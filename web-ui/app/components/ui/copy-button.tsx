@@ -56,9 +56,9 @@ export function CopyButton({
       variant="ghost"
     >
       {isCopied ? (
-        <Check className={cn("size-3.5 text-success", iconClassName)} />
+        <Check key="done" className={cn("rikkahub-icon-in size-3.5 text-success", iconClassName)} />
       ) : (
-        <Copy className={cn("size-3.5", iconClassName)} />
+        <Copy key="idle" className={cn("size-3.5", iconClassName)} />
       )}
     </Button>
   );

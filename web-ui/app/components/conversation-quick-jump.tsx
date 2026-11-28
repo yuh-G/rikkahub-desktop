@@ -106,9 +106,10 @@ const QuickJumpRow = React.memo(function QuickJumpRow({
       />
       <span
         className={cn(
-          "size-1.5 rounded-full transition-opacity duration-200",
+          "size-1.5 rounded-full transition-opacity",
           getRoleDotClass(item.role),
-          isActive ? "animate-pulse opacity-100" : "opacity-0",
+          // 当前位置是静态信息,不闪:宽屏下跳转条常驻,常亮的呼吸点会一直抢眼。
+          isActive ? "opacity-100" : "opacity-0",
         )}
       />
     </button>

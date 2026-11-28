@@ -140,16 +140,34 @@
   --ds-input-shadow-focus: 0px 0px 0.5px 0.5px rgba(0, 0, 0, 0.04), 0 0 0 3px color-mix(in srgb, var(--primary) 10%, transparent), 0.5px 0.5px 1px 0px rgba(0, 0, 0, 0.08);
   --ds-menu-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 2px 1px 5px 0 rgba(50, 48, 48, 0.06), 8px 6px 10px 0 rgba(50, 48, 48, 0.05), 18px 13px 13px 0 rgba(50, 48, 48, 0.03), 31px 24px 16px 0 rgba(50, 48, 48, 0.01);
   --ds-menu-shadow-inset: inset 0.5px 0.5px 0px 0px white;
+  /* ===== 动效语言(UI/UX 与动效专题) =====
+     全项目只有这几条曲线与几档时长,同一类变化用同一组;新代码不要再写裸 duration-N/ease-*。
+     曲线:
+       swift — 颜色/透明度这类微反馈(cubic-out,起步快、收尾短)
+       soft  — 主曲线:进场、位移、尺寸、换态(quint-out,前 1/3 时长走完约 87%,落点柔)
+       exit  — 离场(加速离开,读作"走了",不拖尾)
+     刻意没有回弹曲线:overshoot 在工具型界面里读作玩具感。
+     时长(进场用左列;离场降一档并换 exit 曲线):
+       instant 0     菜单高亮、键盘选中、按下
+       micro   120ms hover/松手的颜色与透明度;fast 档对象的离场
+       fast    180ms 小浮层(菜单/弹出/选择/提示)、图标与文字换态、内容淡入
+       base    240ms 对话框、展开/折叠、指示条与开关位移、侧栏、新消息进场
+       slow    350ms 整屏抽屉、拖拽让位
+       loop    1.6s  所有"进行中"的呼吸/微光循环
+     同一属性的双向 transition(展开/收起、开关)两个方向都用 soft,只缩短收起时长,
+     避免中途打断时速度断档。 */
   --ds-ease-swift: cubic-bezier(0.33, 1, 0.68, 1);
   --ds-ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
-  --ds-ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1);
-  --ds-ease-bounce: cubic-bezier(0.68, -0.55, 0.265, 1.55);
+  --ds-ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
+  --ds-duration-instant: 0ms;
+  --ds-duration-micro: 120ms;
   --ds-duration-fast: 180ms;
   --ds-duration-base: 240ms;
   --ds-duration-slow: 350ms;
+  --ds-loop: 1.6s;
+  --ds-motion-micro: var(--ds-duration-micro) var(--ds-ease-swift);
   --ds-motion-swift: var(--ds-duration-fast) var(--ds-ease-swift);
   --ds-motion-soft: var(--ds-duration-base) var(--ds-ease-soft);
-  --ds-motion-spring: var(--ds-duration-base) var(--ds-ease-spring);
   /* 文字层级/品牌/图标(语义派生:花色主题自动跟随) */
   --ds-text-primary: var(--foreground);
   --ds-text-secondary: color-mix(in srgb, var(--foreground) 64%, transparent);
@@ -172,8 +190,6 @@
   --ds-menu-shadow-plate: none;
   --ds-divider: var(--divider);
   --ds-overlay: rgba(0, 0, 0, 0.3);
-  --ds-duration-bounce: 400ms;
-  --ds-motion-bounce: var(--ds-duration-bounce) var(--ds-ease-bounce);
 }
 
 .dark {
@@ -1270,6 +1286,12 @@
 }
 
 @theme inline {
+  /* 进行中的呼吸统一走 loop 节拍(Tailwind 原 pulse 为 2s,与其余循环不同拍)。 */
+  --animate-pulse: pulse var(--ds-loop) ease-in-out infinite;
+  /* 裸写的 transition / transition-colors / transition-opacity 默认走 micro+swift,
+     约 150 处 hover 反馈因此一处统一(Tailwind 原默认 150ms (0.4,0,0.2,1))。 */
+  --default-transition-duration: var(--ds-duration-micro);
+  --default-transition-timing-function: var(--ds-ease-swift);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -1629,21 +1651,56 @@
     transparent
   );
   transform: translateX(-120%);
-  animation: rikkahub-progress-shimmer 1.45s ease-in-out infinite;
+  animation: rikkahub-progress-shimmer var(--ds-loop) ease-in-out infinite;
   pointer-events: none;
 }
 
-/* Utility animation classes for components */
+/* 进场类:新内容从哪来(上浮 8px / 缩放 0.96),一律 soft 曲线。 */
 .rikkahub-animate-fade-in-up {
-  animation: rikkahub-fade-in-up 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: rikkahub-fade-in-up var(--ds-duration-base) var(--ds-ease-soft) both;
 }
 
 .rikkahub-animate-fade-in-down {
-  animation: rikkahub-fade-in-down 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: rikkahub-fade-in-down var(--ds-duration-base) var(--ds-ease-soft) both;
 }
 
 .rikkahub-animate-scale-in {
-  animation: rikkahub-scale-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: rikkahub-scale-in var(--ds-duration-fast) var(--ds-ease-soft) both;
+}
+
+/* 纯淡入:内容就地换了一份(切分支、阶段文字),没有方向可言。 */
+@keyframes rikkahub-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.rikkahub-animate-fade-in {
+  animation: rikkahub-fade-in var(--ds-duration-fast) var(--ds-ease-soft) both;
+}
+
+/* 换态图标:新状态的图标从 0.8 长到 1(完成的对勾、复制成功、发送/停止互换)。
+   只在 key 变化挂载时播一次,零常驻成本。 */
+@keyframes rikkahub-icon-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+.rikkahub-icon-in {
+  animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) both;
+}
+
+/* 打字指示器:三点透明度波,不做位移(bounce 的上下跳在阅读区里太抢眼)。 */
+@keyframes rk-typing-dot {
+  0%, 100% {
+    opacity: 0.3;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+.rk-typing-dot {
+  animation: rk-typing-dot var(--ds-loop) ease-in-out infinite;
 }
 
 .rikkahub-animate-shimmer {
@@ -1662,7 +1719,7 @@
     transparent
   );
   transform: translateX(-100%);
-  animation: rikkahub-shimmer 1.8s ease-in-out infinite;
+  animation: rikkahub-shimmer var(--ds-loop) ease-in-out infinite;
   pointer-events: none;
 }
 
@@ -1712,7 +1769,6 @@
   overflow: hidden;
   color: var(--ds-text-primary);
   cursor: pointer;
-  transition: background-color var(--ds-motion-swift);
 }
 .ds-menu-item:hover,
 .ds-menu-item[data-highlighted] {
@@ -1775,44 +1831,8 @@
   box-shadow: var(--ds-chat-composer-shadow-focus);
 }
 
-/* 语音/发送动作钮:32px 圆钮,发送态品牌色填充,录音态展开(参考项目 .cpd-action-btn) */
-.cpd-action-btn {
-  transition:
-    background-color var(--ds-duration-slow) var(--ds-ease-soft),
-    color var(--ds-duration-slow) var(--ds-ease-soft),
-    width var(--ds-duration-slow) var(--ds-ease-soft),
-    padding var(--ds-duration-slow) var(--ds-ease-soft);
-  overflow: hidden;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.cpd-action-btn--idle,
-.cpd-action-btn--send {
-  width: 32px;
-  padding: 0 !important;
-  justify-content: center;
-}
-.cpd-action-btn--send {
-  background-color: var(--ds-brand-primary) !important;
-  color: var(--ds-brand-primary-text) !important;
-}
-.cpd-action-btn--recording {
-  background-color: var(--destructive) !important;
-  color: #fff !important;
-  width: 72px;
-  padding-left: 11px !important;
-  padding-right: 11px !important;
-  gap: 5px;
-  justify-content: center;
-}
-@keyframes cpd-icon-in {
-  from { opacity: 0; transform: scale(0.6); }
-  to { opacity: 1; transform: scale(1); }
-}
-.cpd-icon-enter {
-  display: flex;
-  animation: cpd-icon-in var(--ds-motion-soft) both;
-}
+/* 语音/发送动作钮的规则在文件末尾的顶层 @layer utilities 里(.cpd-action-btn),
+   原因同拖拽排序:放在 components 层会被 Button 自带的 transition/size 工具类压掉。 */
 /* 录音态跳动声纹条(参考项目 .cpd-voice-bars 原样移植) */
 .cpd-voice-bars {
   display: flex;
@@ -1961,6 +1981,78 @@
     }
   }
 }
+/* 语音/发送合一钮:32px 圆钮,发送态品牌色填充,录音态展开成 72px 红色胶囊。
+   必须在顶层 utilities 层且用双类提权:Button 自带 transition-[...] 与 size-8 工具类,
+   放在 components 层时整组规则(宽度、过渡)都不生效——录音态从未展开过。 */
+@layer utilities {
+  .cpd-action-btn.cpd-action-btn {
+    transition:
+      background-color var(--ds-motion-soft),
+      color var(--ds-motion-soft),
+      width var(--ds-motion-soft),
+      padding var(--ds-motion-soft);
+    overflow: hidden;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .cpd-action-btn--idle.cpd-action-btn--idle,
+  .cpd-action-btn--send.cpd-action-btn--send {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+  .cpd-action-btn--send.cpd-action-btn--send {
+    background-color: var(--ds-brand-primary);
+    color: var(--ds-brand-primary-text);
+  }
+  .cpd-action-btn--recording.cpd-action-btn--recording {
+    background-color: var(--destructive);
+    color: #fff;
+    width: 72px;
+    padding-left: 11px;
+    padding-right: 11px;
+    gap: 5px;
+    justify-content: center;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cpd-action-btn.cpd-action-btn {
+      transition: none;
+    }
+  }
+}
+/* 按钮内图标换态(麦克风 ↔ 上箭头 ↔ 停止 ↔ 转圈):key 变化时从 0.8 长出。 */
+.cpd-icon-enter {
+  display: flex;
+  animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) both;
+}
+
+/* 减少动态效果:所有过渡与动画压到一瞬(用 .01ms 而非 none,Radix Presence 才能照常收到
+   animationend 卸载浮层)。转圈保留——它承载"还在进行"的信息,不是装饰。 */
+@layer utilities {
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+    .animate-spin {
+      animation-duration: 1s !important;
+      animation-iteration-count: infinite !important;
+    }
+  }
+}
+
+/* 切换明暗/主题时临时挂上:所有元素瞬切到新配色,不出现带过渡的元素各自渐变、
+   新旧配色混在同一帧里的情况(theme-provider 的 applyMode)。 */
+.rk-theme-switching,
+.rk-theme-switching *,
+.rk-theme-switching *::before,
+.rk-theme-switching *::after {
+  transition: none !important;
+}
+
 /* 拖拽期间全局 grabbing 光标(把手 cursor-grab 在 pointer capture 下不跟随指针移动)。 */
 body.rk-dragging-cursor,
 body.rk-dragging-cursor * {

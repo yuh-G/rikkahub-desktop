@@ -10,7 +10,7 @@ import { settingsNavItem, settingsPageKey, type SettingsTabId } from "~/componen
 import { searchSettings, type SettingsSearchEntry } from "~/components/settings/settings-search-index";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { SearchInput } from "~/components/ui/search-input";
-import { cn } from "~/lib/utils";
+import { cn, scrollBehavior } from "~/lib/utils";
 import {
   clearSettingsFocus,
   requestSettingsFocus,
@@ -198,8 +198,7 @@ function findSettingsItem(panel: HTMLElement, title: string): HTMLElement | null
 }
 
 function flashSettingsItem(element: HTMLElement): void {
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  element.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+  element.scrollIntoView({ block: "center", behavior: scrollBehavior() });
   // 连续选中同一项:先摘掉再强制回流,动画才会重放。
   element.removeAttribute(FLASH_ATTR);
   void element.offsetWidth;

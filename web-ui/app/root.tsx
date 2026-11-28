@@ -10,6 +10,7 @@ import * as React from "react";
 import i18n from "~/i18n";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MotionConfig } from "motion/react";
 import type { Route } from "./+types/root";
 import { useSettingsStore, useSettingsSubscription, useMemorySubscription, useAppErrorsSubscription, useMcpHealthSubscription } from "~/stores";
 import { useHotkeys } from "~/hooks/use-hotkeys";
@@ -374,6 +375,8 @@ function AppContent() {
 
   return (
     <ThemeProvider defaultTheme="light">
+      {/* motion 驱动的动画(播放条、图片入场)跟随系统"减少动态效果";CSS 动画由 app.css 统一处理。 */}
+      <MotionConfig reducedMotion="user">
       {/* G7 全局 Tooltip 配置:500ms 出场延迟,300ms 内连续悬停免延迟(浏览器原生手感)。
           sidebar 子树内嵌的 Provider(0ms)就近覆盖,不受影响。 */}
       <TooltipProvider delayDuration={500} skipDelayDuration={300}>
@@ -397,6 +400,7 @@ function AppContent() {
       <GlobalConfirmDialog />
       <SilentUpdateChecker />
       </TooltipProvider>
+      </MotionConfig>
     </ThemeProvider>
   );
 }

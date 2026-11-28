@@ -1,7 +1,11 @@
 {
   "confirm_dialog": {
     "confirm": "确认",
-    "cancel": "取消"
+    "cancel": "取消",
+    "action_delete": "删除",
+    "action_restore": "恢复",
+    "action_clear": "清除",
+    "action_discard": "丢弃"
   },
   "conversation_sidebar": {
     "today": "今天",
@@ -83,7 +87,8 @@
     "exit_multi_select": "退出多选",
     "delete_count": "删除 {{n}}",
     "batch_delete_confirm": "删除选中的 {{count}} 个对话？",
-    "batch_deleted": "已删除 {{count}} 个对话"
+    "batch_deleted": "已删除 {{count}} 个对话",
+    "delete_confirm_named": "删除会话「{{title}}」？"
   },
   "conversation_search": {
     "search_conversations": "搜索对话",

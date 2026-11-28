@@ -126,7 +126,7 @@ export function SettingsAdvancedToggle({
       <ChevronDown
         aria-hidden
         className={cn(
-          "size-3.5 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:transition-none",
+          "size-3.5 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
           open && "rotate-180",
         )}
       />
@@ -154,7 +154,7 @@ export function SettingsAdvancedRegion({
     <div
       id={id}
       className={cn(
-        "animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:animate-none",
+        "animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-soft) motion-reduce:animate-none",
         className,
       )}
     >

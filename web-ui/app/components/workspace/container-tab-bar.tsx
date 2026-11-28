@@ -576,7 +576,7 @@ function ContainerTab({
     >
       <div
         className={cn(
-          "group relative flex h-7 w-full items-center gap-1.5 pl-2.5 pr-1.5 text-compact font-medium transition-colors duration-150",
+          "group relative flex h-7 w-full items-center gap-1.5 pl-2.5 pr-1.5 text-compact font-medium transition-colors",
           active
             ? "rounded-t-[10px] bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)]"
             : "rounded-[10px] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
@@ -592,7 +592,7 @@ function ContainerTab({
               event.stopPropagation();
               onClose();
             }}
-            className="flex h-5 w-0 shrink-0 items-center justify-center overflow-hidden rounded-full opacity-0 transition-all duration-150 group-hover:ml-0.5 group-hover:w-5 group-hover:opacity-100 hover:bg-[var(--ds-on-surface)]"
+            className="ml-0.5 flex size-5 shrink-0 items-center justify-center rounded-full opacity-0 transition-[opacity,background-color] group-hover:opacity-100 hover:bg-[var(--ds-on-surface)]"
           >
             <X className="size-3.5" strokeWidth={1.75} />
           </span>

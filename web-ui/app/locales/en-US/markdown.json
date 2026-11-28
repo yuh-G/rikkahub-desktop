@@ -10,7 +10,8 @@
     "open_in_browser": "Open in browser",
     "open_failed": "Failed to open",
     "download_code": "Download code",
-    "downloaded_toast": "Downloaded to Downloads folder: {{name}}"
+    "downloaded_toast": "Downloaded to Downloads folder: {{name}}",
+    "copied": "Copied"
   },
   "table": {
     "copy": "Copy table"

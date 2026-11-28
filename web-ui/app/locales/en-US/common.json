@@ -1,7 +1,11 @@
 {
   "confirm_dialog": {
     "confirm": "Confirm",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "action_delete": "Delete",
+    "action_restore": "Restore",
+    "action_clear": "Clear",
+    "action_discard": "Discard"
   },
   "conversation_sidebar": {
     "today": "Today",
@@ -83,7 +87,8 @@
     "exit_multi_select": "Exit multi-select",
     "delete_count": "Delete {{n}}",
     "batch_delete_confirm": "Delete the {{count}} selected conversations?",
-    "batch_deleted": "Deleted {{count}} conversations"
+    "batch_deleted": "Deleted {{count}} conversations",
+    "delete_confirm_named": "Delete the conversation \"{{title}}\"?"
   },
   "conversation_search": {
     "search_conversations": "Search conversations",

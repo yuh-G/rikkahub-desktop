@@ -383,7 +383,7 @@ export function ProvidersSection({
     if (settings.providers.length <= 1) return;
     const target = settings.providers.find((item) => item.id === targetId);
     if (!target) return;
-    if (!(await confirmDialog({ title: t("settings:providers.delete_confirm", { name: target.name }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:providers.delete_confirm", { name: target.name }), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序)。
     const removingActive = draft.id === targetId;
     if (removingActive) await autosave.discard();

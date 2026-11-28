@@ -217,7 +217,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
               <div
                 className={cn(
-                  "h-full bg-primary transition-all",
+                  "h-full bg-primary transition-[width] duration-(--ds-duration-base) ease-(--ds-ease-soft)",
                   downloadProgress === 0 && "w-full animate-pulse",
                 )}
                 style={downloadProgress > 0 ? { width: `${downloadProgress}%` } : undefined}

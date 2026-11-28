@@ -167,6 +167,7 @@ function ProgressRing({ percent }: { percent: number | null }) {
         strokeDasharray={circumference}
         strokeDashoffset={circumference * (1 - clamped / 100)}
         strokeLinecap="round"
+        className="transition-[stroke-dashoffset] duration-(--ds-duration-base) ease-(--ds-ease-soft)"
       />
     </svg>
   );
@@ -986,7 +987,7 @@ function ChatInputInner({
                     className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-foreground"
                   >
                     <Plus
-                      className={cn("size-4 transition-transform", uploadMenuOpen && "rotate-45")}
+                      className={cn("size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", uploadMenuOpen && "rotate-45")}
                     />
                   </Button>
                 </DropdownMenuTrigger>
@@ -1077,7 +1078,7 @@ function ChatInputInner({
             <div className="relative flex min-w-0 shrink items-center gap-1">
               {/* 优化较慢提示:浮在按钮组上方,绝对定位不挤占布局(原方案放底部会把整个输入区往下顶)。 */}
               {optimizeHint ? (
-                <span className="animate-pulse absolute -top-8 right-0 z-10 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-mini text-muted-foreground shadow-sm">
+                <span className="rikkahub-animate-fade-in absolute -top-8 right-0 z-10 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-mini text-muted-foreground shadow-sm">
                   {optimizeHint}
                 </span>
               ) : null}
@@ -1154,7 +1155,9 @@ function ChatInputInner({
                 )}
               >
                 {submitting || uploading ? (
-                  <LoaderCircle className="size-4 animate-spin" />
+                  <span className="cpd-icon-enter" key="busy">
+                    <LoaderCircle className="size-4 animate-spin" />
+                  </span>
                 ) : isGenerating && isEmpty ? (
                   <span className="cpd-icon-enter" key="stop">
                     <Square className="size-4" />

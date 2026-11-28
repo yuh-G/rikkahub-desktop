@@ -77,7 +77,7 @@ export function ExpandChevron({ expanded }: { expanded: boolean }) {
     <ChevronDown
       aria-hidden
       className={cn(
-        "size-4 text-[var(--ds-icon)] transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:transition-none",
+        "size-4 text-[var(--ds-icon)] transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
         expanded && "rotate-180",
       )}
     />

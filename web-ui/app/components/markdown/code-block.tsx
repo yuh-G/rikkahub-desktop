@@ -20,6 +20,7 @@ import {
   type TokenizedCode,
 } from "./incremental-shiki";
 import { Button } from "~/components/ui/button";
+import { Collapse } from "~/components/ui/collapse";
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { isDesktopShell } from "~/lib/external-link";
 import { openCodePreviewFile } from "~/services/api";
@@ -688,8 +689,8 @@ function CodeBlockCopyButton({ className, ...props }: CodeBlockActionButtonProps
 
   return (
     <Button
-      aria-label={t("code_block.copy_code")}
-      title={t("code_block.copy_code")}
+      aria-label={isCopied ? t("code_block.copied") : t("code_block.copy_code")}
+      title={isCopied ? t("code_block.copied") : t("code_block.copy_code")}
       className={cn("code-block-icon-button", className)}
       onClick={copyToClipboard}
       size="icon-xs"
@@ -697,7 +698,11 @@ function CodeBlockCopyButton({ className, ...props }: CodeBlockActionButtonProps
       variant="ghost"
       {...props}
     >
-      {isCopied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+      {isCopied ? (
+        <Check key="done" className="rikkahub-icon-in size-3.5 text-success" />
+      ) : (
+        <Copy key="idle" className="size-3.5" />
+      )}
     </Button>
   );
 }
@@ -757,9 +762,9 @@ function CodeBlockOpenButton({ className, ...props }: CodeBlockActionButtonProps
       {...props}
     >
       {isOpened ? (
-        <Check className="size-3.5 text-success" />
+        <Check key="done" className="rikkahub-icon-in size-3.5 text-success" />
       ) : (
-        <ExternalLink className="size-3.5" />
+        <ExternalLink key="idle" className="size-3.5" />
       )}
     </Button>
   );
@@ -812,7 +817,7 @@ function CodeBlockDownloadButton({ className, ...props }: CodeBlockActionButtonP
       {...props}
     >
       {isDownloaded ? (
-        <Check className="size-3.5 text-success" />
+        <Check className="rikkahub-icon-in size-3.5 text-success" />
       ) : (
         <Download className="size-3.5" />
       )}
@@ -1030,7 +1035,7 @@ export function CodeBlock({
           >
             <ChevronDown
               data-export-ignore="true"
-              className={cn("size-3.5 shrink-0 transition-transform duration-200", collapsed && "-rotate-90")}
+              className={cn("size-3.5 shrink-0 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", collapsed && "-rotate-90")}
             />
             <span className="code-block-language truncate">{displayLanguage}</span>
           </button>
@@ -1044,14 +1049,12 @@ export function CodeBlock({
             ) : null}
           </div>
         </div>
+        {/* 折叠走高度过渡;内容常驻(keepMounted),滚动位置与高亮结果不丢。 */}
+        <Collapse open={!collapsed} keepMounted>
         <div
           ref={bodyRef}
           onScroll={handleBodyScroll}
-          className={cn(
-            "code-block-body overflow-auto",
-            CODE_BLOCK_BODY_MAX_HEIGHT_CLASS,
-            collapsed && "hidden",
-          )}
+          className={cn("code-block-body overflow-auto", CODE_BLOCK_BODY_MAX_HEIGHT_CLASS)}
         >
           {showPreview ? (
             previewLanguage === "markdown" ? (
@@ -1086,6 +1089,7 @@ export function CodeBlock({
             />
           )}
         </div>
+        </Collapse>
       </CodeBlockContainer>
     </CodeBlockContext.Provider>
   );

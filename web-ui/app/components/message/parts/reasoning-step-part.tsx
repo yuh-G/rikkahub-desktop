@@ -57,8 +57,9 @@ export function ReasoningStepPart({
       return;
     }
 
+    // 只收起流式期间系统给的预览态;用户自己点开的(Expanded)保持原样,不在读到一半时被收走。
     setExpandState((state) => {
-      if (state === ReasoningCardState.Collapsed) return state;
+      if (state !== ReasoningCardState.Preview) return state;
       return (displaySetting?.autoCloseThinking ?? true)
         ? ReasoningCardState.Collapsed
         : ReasoningCardState.Expanded;

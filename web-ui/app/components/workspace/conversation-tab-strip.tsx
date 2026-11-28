@@ -199,7 +199,7 @@ export function ConversationTabStrip({
                     // 中间闪一帧别的内容。
                     data-tab-nav="1"
                     className={cn(
-                      "group relative flex h-[26px] min-w-14 shrink basis-44 cursor-pointer select-none items-center gap-1 rounded-lg px-2.5 text-compact transition-colors duration-150",
+                      "group relative flex h-[26px] min-w-14 shrink basis-44 cursor-pointer select-none items-center gap-1 rounded-lg px-2.5 text-compact transition-colors",
                       active
                         ? "bg-[var(--ds-on-surface)] font-medium text-[var(--ds-text-primary)] shadow-[inset_0_0_0_0.5px_var(--ds-divider)]"
                         : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
@@ -236,7 +236,7 @@ export function ConversationTabStrip({
                         handleClose(conversationId);
                       }}
                       className={cn(
-                        "flex size-4 shrink-0 items-center justify-center rounded-sm transition-opacity duration-150 hover:bg-[var(--ds-on-surface-active)]",
+                        "flex size-4 shrink-0 items-center justify-center rounded-sm transition-[opacity,background-color] hover:bg-[var(--ds-on-surface-active)]",
                         active ? "opacity-60 hover:opacity-100" : "opacity-0 group-hover:opacity-60",
                       )}
                     >
@@ -297,7 +297,7 @@ export function ConversationTabStrip({
           useContainerTabsStore.getState().clearActiveConversation(container);
           navigate("/");
         }}
-        className="flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--ds-icon)] transition-colors duration-150 hover:bg-[var(--ds-on-surface)] hover:text-foreground"
+        className="flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--ds-icon)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-foreground"
       >
         <Plus className="size-3.5" strokeWidth={1.75} />
       </button>

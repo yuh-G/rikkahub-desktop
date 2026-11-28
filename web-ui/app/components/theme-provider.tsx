@@ -75,6 +75,16 @@ const LEGACY_CUSTOM_LIGHT_SUFFIX = "-custom-light";
 const LEGACY_CUSTOM_DARK_SUFFIX = "-custom-dark";
 const CUSTOM_THEME_STYLE_ID = "rikkahub-custom-theme";
 
+/** 换配色的那一帧关掉全部过渡(next-themes 的 disableTransitionOnChange 同法):否则带
+ *  transition-colors 的元素(按钮、侧栏行、气泡)各自渐变,其余元素瞬切,新旧配色混在一起。
+ *  强制读一次样式让关过渡的状态先生效,下一帧再撤掉;只在真的换配色时调用。 */
+function withTransitionsSuppressed(root: HTMLElement, apply: () => void): void {
+  root.classList.add("rk-theme-switching");
+  apply();
+  void window.getComputedStyle(root).opacity;
+  requestAnimationFrame(() => root.classList.remove("rk-theme-switching"));
+}
+
 function isThemeMode(value: unknown): value is ThemeMode {
   return value === "light" || value === "dark" || value === "system";
 }
@@ -332,9 +342,13 @@ export function ThemeProvider({
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
     const applyMode = (mode: ThemeMode) => {
-      root.classList.remove("light", "dark");
       const resolved = mode === "system" ? (mediaQuery.matches ? "dark" : "light") : mode;
-      root.classList.add(resolved);
+      if (!root.classList.contains(resolved)) {
+        withTransitionsSuppressed(root, () => {
+          root.classList.remove("light", "dark");
+          root.classList.add(resolved);
+        });
+      }
       // 【预绘制·写侧】把解析后的明暗值持久化,供 root.tsx <head> 内联脚本
       // (读侧,搜同键名)在下次启动首帧前重放,消除暗色用户冷启动白闪。
       try {
@@ -363,7 +377,10 @@ export function ThemeProvider({
 
   useEffect(() => {
     const root = window.document.documentElement;
-    root.dataset.theme = colorTheme;
+    if (root.dataset.theme === colorTheme) return;
+    withTransitionsSuppressed(root, () => {
+      root.dataset.theme = colorTheme;
+    });
   }, [colorTheme]);
 
   // 把所有用户主题的 CSS 同时注入到同一个 <style>:每条按自己的 data-theme 作用域隔离,

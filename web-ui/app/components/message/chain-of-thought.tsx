@@ -84,7 +84,7 @@ function ChainOfThought<T>({
         >
           <span className="flex w-6 items-center justify-center">
             <ChevronDown
-              className={cn("size-4 transition-transform duration-200", expanded && "-rotate-180")}
+              className={cn("size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", expanded && "-rotate-180")}
             />
           </span>
           <span>
@@ -163,6 +163,11 @@ function ChainOfThoughtStepContent({
 }: ChainOfThoughtStepContentProps) {
   const hasContent = Boolean(children);
   const clickable = Boolean(onClick || hasContent);
+  // 完成时刻(转圈 → 对勾/叉/完成图标)给新图标一次 0.8→1 的进场;只对亲眼看着它跑完的
+  // 那一次,历史步骤滚回视口重挂载时不播。
+  const sawActiveRef = React.useRef(false);
+  if (active) sawActiveRef.current = true;
+  const settled = !active && sawActiveRef.current;
 
   const handleActivate = () => {
     if (onClick) {
@@ -187,7 +192,9 @@ function ChainOfThoughtStepContent({
   );
 
   const iconContent = icon ? (
-    <div className="size-3.5">{icon}</div>
+    <div key={active ? "running" : "settled"} className={cn("size-3.5", settled && "rikkahub-icon-in")}>
+      {icon}
+    </div>
   ) : (
     <div className="bg-muted-foreground size-2 rounded-full" />
   );
@@ -195,14 +202,14 @@ function ChainOfThoughtStepContent({
   const indicator = onClick ? (
     <ChevronRight
       className={cn(
-        "text-muted-foreground size-4 transition-transform duration-200",
+        "text-muted-foreground size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
         expanded && "rotate-90",
       )}
     />
   ) : hasContent ? (
     <ChevronDown
       className={cn(
-        "text-muted-foreground size-4 transition-transform duration-200",
+        "text-muted-foreground size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
         expanded && "-rotate-180",
       )}
     />
@@ -235,8 +242,13 @@ function ChainOfThoughtStepContent({
         )}
 
         {hasContent && (
+          // 高度用 grid 0fr↔1fr 插值(内容常驻,无需测量);展开 base、收起 fast,同一条 soft 曲线,
+          // 中途反向点击时从当前高度自然接上。chevron 与它同节奏。
           <div
-            className="grid w-full transition-all duration-200 ease-out"
+            className={cn(
+              "grid w-full transition-[grid-template-rows] ease-(--ds-ease-soft)",
+              contentVisible ? "duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
+            )}
             style={{ gridTemplateRows: contentVisible ? "1fr" : "0fr" }}
           >
             <div className="overflow-hidden">

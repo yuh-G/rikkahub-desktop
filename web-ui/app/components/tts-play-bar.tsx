@@ -11,6 +11,7 @@
  */
 
 import * as React from "react";
+import { useTranslation } from "react-i18next";
 import { FastForward, Pause, Play, Rewind, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -22,6 +23,7 @@ import { cn } from "~/lib/utils";
 const SPEED_OPTIONS = [0.8, 1.0, 1.2, 1.5] as const;
 
 export function TtsPlayBar() {
+  const { t } = useTranslation("message");
   const state = useTtsPlaybackState();
   const visible = state.status !== "Idle" && state.status !== "Ended";
   const [speedOpen, setSpeedOpen] = React.useState(false);
@@ -70,23 +72,24 @@ export function TtsPlayBar() {
   const statusLabel = state.errorMessage
     ? state.errorMessage
     : isBuffering
-      ? "合成中..."
+      ? t("tts_bar.buffering")
       : isPaused
-        ? "已暂停"
-        : "朗读中";
+        ? t("tts_bar.paused")
+        : t("tts_bar.playing");
 
   return (
     <AnimatePresence>
       {visible && (
+        // 进出场归 motion(从下方 16px 浮上来,离场更快);拖拽位移放在内层普通 div 上——
+        // 写在 motion.div 的 style.transform 里会被它生成的 transform 覆盖,条就拖不动。
         <motion.div
           key="tts-play-bar"
           initial={{ opacity: 0, y: 16, scale: 0.96 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 12, scale: 0.96 }}
-          transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-          className="pointer-events-none fixed bottom-28 left-1/2 z-40"
-          style={{ transform: `translate(calc(-50% + ${offset.x}px), ${offset.y}px)` }}
+          animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.24, ease: [0.22, 1, 0.36, 1] } }}
+          exit={{ opacity: 0, y: 12, scale: 0.96, transition: { duration: 0.18, ease: [0.32, 0, 0.67, 0] } }}
+          className="pointer-events-none fixed inset-x-0 bottom-28 z-40 flex justify-center"
         >
+          <div style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}>
           <div
             className="pointer-events-auto flex cursor-grab items-center gap-2 rounded-full border border-border/60 bg-background/95 px-4 py-2.5 shadow-lg backdrop-blur active:cursor-grabbing"
             onPointerDown={handlePointerDown}
@@ -116,7 +119,7 @@ export function TtsPlayBar() {
                     strokeDasharray={outerC}
                     strokeDashoffset={outerC * (1 - chunkFraction)}
                     strokeLinecap="round"
-                    className="text-primary transition-[stroke-dashoffset] duration-100"
+                    className="text-primary transition-[stroke-dashoffset] duration-250 ease-linear"
                   />
                   <circle
                     cx="28"
@@ -137,7 +140,7 @@ export function TtsPlayBar() {
                     strokeDasharray={innerC}
                     strokeDashoffset={innerC * (1 - overallFraction)}
                     strokeLinecap="round"
-                    className="text-primary/70 transition-[stroke-dashoffset] duration-200"
+                    className="text-primary/70 transition-[stroke-dashoffset] duration-(--ds-duration-base) ease-(--ds-ease-soft)"
                   />
                 </svg>
               </div>
@@ -153,7 +156,9 @@ export function TtsPlayBar() {
               )}
               title={statusLabel}
             >
-              {statusLabel}
+              <span key={statusLabel} className="rikkahub-animate-fade-in">
+                {statusLabel}
+              </span>
             </span>
 
             <div className="flex items-center gap-0.5">
@@ -163,7 +168,8 @@ export function TtsPlayBar() {
                 size="icon"
                 className="size-9"
                 onClick={() => ttsController.seekBy(-5_000)}
-                title="后退 5 秒"
+                title={t("tts_bar.rewind")}
+                aria-label={t("tts_bar.rewind")}
               >
                 <Rewind className="size-4" />
               </Button>
@@ -173,12 +179,13 @@ export function TtsPlayBar() {
                 size="icon"
                 className="size-10"
                 onClick={togglePlayPause}
-                title={isPlaying || isBuffering ? "暂停" : "继续"}
+                title={isPlaying || isBuffering ? t("tts_bar.pause") : t("tts_bar.resume")}
+                aria-label={isPlaying || isBuffering ? t("tts_bar.pause") : t("tts_bar.resume")}
               >
                 {isPlaying || isBuffering ? (
-                  <Pause className="size-5" />
+                  <Pause key="pause" className="rikkahub-icon-in size-5" />
                 ) : (
-                  <Play className="size-5 translate-x-[1px]" />
+                  <Play key="play" className="rikkahub-icon-in size-5 translate-x-[1px]" />
                 )}
               </Button>
               <Button
@@ -187,7 +194,8 @@ export function TtsPlayBar() {
                 size="icon"
                 className="size-9"
                 onClick={() => ttsController.seekBy(5_000)}
-                title="前进 5 秒"
+                title={t("tts_bar.forward")}
+                aria-label={t("tts_bar.forward")}
               >
                 <FastForward className="size-4" />
               </Button>
@@ -198,6 +206,7 @@ export function TtsPlayBar() {
                     variant="ghost"
                     size="sm"
                     className="h-9 px-2.5 text-sm tabular-nums"
+                    title={t("tts_bar.speed")}
                   >
                     ×{state.speed.toFixed(1)}
                   </Button>
@@ -229,11 +238,13 @@ export function TtsPlayBar() {
                 size="icon"
                 className="size-9"
                 onClick={() => ttsController.stop()}
-                title="停止"
+                title={t("tts_bar.stop")}
+                aria-label={t("tts_bar.stop")}
               >
                 <X className="size-4" />
               </Button>
             </div>
+          </div>
           </div>
         </motion.div>
       )}

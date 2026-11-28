@@ -22,6 +22,13 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** JS 驱动的平滑滚动用:系统开了"减少动态效果"就直接跳到位。 */
+export function scrollBehavior(): "auto" | "smooth" {
+  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "auto"
+    : "smooth";
+}
+
 export function serverNow(): number {
   return Date.now() + useAppStore.getState().clockOffset;
 }

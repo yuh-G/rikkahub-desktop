@@ -3,6 +3,7 @@ import { Bell, ChevronDown, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "~/components/ui/button";
+import { Collapse } from "~/components/ui/collapse";
 import { cn } from "~/lib/utils";
 import type { NoticePart as UINoticePart } from "~/types";
 
@@ -64,11 +65,11 @@ export function NoticeCard({
           ))}
         </span>
         <ChevronDown
-          className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform duration-200", expanded && "-rotate-180")}
+          className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", expanded && "-rotate-180")}
         />
       </button>
-      {expanded ? (
-        <div className="mt-2 flex flex-col gap-2">
+      <Collapse open={expanded}>
+        <div className="flex flex-col gap-2 pt-2">
           {notices.map((notice, index) => (
             <NoticeText key={index} text={notice.text} />
           ))}
@@ -89,7 +90,7 @@ export function NoticeCard({
             </div>
           ) : null}
         </div>
-      ) : null}
+      </Collapse>
     </div>
   );
 }

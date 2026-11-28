@@ -116,7 +116,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
   // 删除收口到列表行(右键/悬停「⋯」):按目标行技能名删,不再依赖右侧选中项。
   const removeSkill = async (skillName: string) => {
     if (!skillName) return;
-    if (!(await confirmDialog({ title: t("settings:mcp.delete_skill_confirm"), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:mcp.delete_skill_confirm"), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序,复审 F1)
     const removingActive = selected === skillName;
     if (removingActive) await autosave.discard();

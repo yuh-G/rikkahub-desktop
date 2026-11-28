@@ -56,7 +56,7 @@ import {
 } from "~/lib/export-markdown";
 import { exportTextFile } from "~/lib/export-file";
 import { refreshSettingsStore } from "~/lib/settings-sync";
-import { cn } from "~/lib/utils";
+import { cn, scrollBehavior } from "~/lib/utils";
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
 import api, { ApiError } from "~/services/api";
 import { useChatInputStore } from "~/stores";
@@ -725,6 +725,45 @@ const QuickJumpOverlay = React.forwardRef<
   );
 });
 
+/** 消息行的入场:挂载那一刻决定播不播,之后记为已知(滚出视口被回收、再滚回来不重播)。
+ *  新的一轮从下方浮上来;同一节点换了内容(切分支、重新生成)只就地淡入——那是横向换版本,
+ *  不是新消息从底部来。 */
+function MessageRow({
+  messageId,
+  nodeId,
+  knownIds,
+  className,
+  children,
+  id,
+}: {
+  messageId: string;
+  nodeId: string;
+  knownIds: Set<string>;
+  className?: string;
+  children: React.ReactNode;
+  id: string;
+}) {
+  const [enter] = React.useState<"up" | "fade" | null>(() =>
+    knownIds.has(messageId) ? null : knownIds.has(nodeId) ? "fade" : "up",
+  );
+  React.useEffect(() => {
+    knownIds.add(messageId);
+    knownIds.add(nodeId);
+  }, [knownIds, messageId, nodeId]);
+  return (
+    <div
+      id={id}
+      className={cn(
+        className,
+        enter === "up" && "rikkahub-animate-fade-in-up",
+        enter === "fade" && "rikkahub-animate-fade-in",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 const ConversationTimeline = React.memo(
   ({
     activeId,
@@ -845,7 +884,7 @@ const ConversationTimeline = React.memo(
     ) {
       knownIdsRef.current = {
         activeId,
-        ids: new Set(selectedNodeMessages.map((item) => item.message.id)),
+        ids: new Set(selectedNodeMessages.flatMap((item) => [item.message.id, item.node.id])),
       };
     }
     const knownMessageIds = knownIdsRef.current.ids;
@@ -863,6 +902,7 @@ const ConversationTimeline = React.memo(
         const prepended = prevOffsetRef.current.offset - nodesOffset;
         for (const item of selectedNodeMessages.slice(0, prepended)) {
           knownIdsRef.current.ids.add(item.message.id);
+          knownIdsRef.current.ids.add(item.node.id);
         }
       }
       prevOffsetRef.current = { activeId, offset: nodesOffset };
@@ -1240,13 +1280,12 @@ const ConversationTimeline = React.memo(
               // compaction_boundary 注解,线画在该消息下方(两模式统一)。
               const dividerBelow = isCompactionBoundaryMessage(message);
               return (
-                <div
+                <MessageRow
                   id={getConversationMessageAnchorId(message.id)}
-                  className={cn(
-                    "mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24",
-                    contentClassName,
-                    !knownMessageIds.has(message.id) && "rikkahub-animate-fade-in-up",
-                  )}
+                  messageId={message.id}
+                  nodeId={node.id}
+                  knownIds={knownMessageIds}
+                  className={cn("mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24", contentClassName)}
                 >
                   <ChatMessage
                     node={node}
@@ -1269,7 +1308,7 @@ const ConversationTimeline = React.memo(
                     onShare={handleShare}
                   />
                   {dividerBelow ? <CompactionDivider /> : null}
-                </div>
+                </MessageRow>
               );
             }}
           />
@@ -1278,7 +1317,7 @@ const ConversationTimeline = React.memo(
         {!detailLoading && !detailError && activeId && selectedNodeMessages.length > 0 ? (
           <>
             {shareSelecting ? (
-              <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-background/95 p-1 shadow-lg">
+              <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-background/95 p-1 shadow-lg transition-[opacity,translate] duration-(--ds-duration-base) ease-(--ds-ease-soft) starting:translate-y-2 starting:opacity-0">
                 <Button
                   variant="ghost"
                   size="icon"
@@ -1312,7 +1351,7 @@ const ConversationTimeline = React.memo(
             {showJumpToBottom ? (
               <Button
                 aria-label={t("conversations.scroll_to_bottom", "滚动到底部")}
-                className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg dark:bg-background dark:hover:bg-muted"
+                className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-[opacity,scale,background-color,box-shadow] duration-(--ds-duration-fast) ease-(--ds-ease-soft) starting:scale-90 starting:opacity-0 hover:shadow-lg dark:bg-background dark:hover:bg-muted"
                 onClick={() => {
                   // 距离超过 3 屏改瞬时:平滑滚动跨大段未测量条目会中途卡死(实测),
                   // 且长距离平滑动画本身也无导向价值
@@ -1322,7 +1361,7 @@ const ConversationTimeline = React.memo(
                     el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 3;
                   virtuosoRef.current?.scrollToIndex({
                     index: selectedNodeMessages.length - 1,
-                    behavior: far ? "auto" : "smooth",
+                    behavior: far ? "auto" : scrollBehavior(),
                     align: "end",
                   });
                 }}
@@ -1343,7 +1382,7 @@ const ConversationTimeline = React.memo(
                 isAtTop={isAtTop}
                 items={quickJumpItems}
                 onItemClick={(index) =>
-                  virtuosoRef.current?.scrollToIndex({ index, behavior: "smooth", align: "start" })
+                  virtuosoRef.current?.scrollToIndex({ index, behavior: scrollBehavior(), align: "start" })
                 }
               />
             ) : null}
@@ -2263,7 +2302,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             <div
               key={zone}
               className={cn(
-                "pointer-events-none absolute inset-y-1 flex items-center justify-center rounded-xl transition-all duration-150",
+                "pointer-events-none absolute inset-y-1 flex items-center justify-center rounded-xl transition-[background-color,box-shadow]",
                 zone === "left" && "left-1 w-1/4",
                 zone === "center" && "left-1/4 right-1/4",
                 zone === "right" && "right-1 w-1/4",

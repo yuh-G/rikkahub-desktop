@@ -322,7 +322,7 @@ export function FontManagerDialog({ open, onClose, onChanged }: FontManagerDialo
 
   async function handleDelete(fileName: string) {
     // R8-1 同模式收口:自定义字体文件删除也是破坏性动作,必须确认
-    if (!(await confirmDialog({ title: t("font_picker.delete_confirm", { name: fileName }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("font_picker.delete_confirm", { name: fileName }), danger: true, action: "delete" }))) return;
     setDeletingName(fileName);
     try {
       await api.delete(`fonts/custom/${encodeURIComponent(fileName)}`);

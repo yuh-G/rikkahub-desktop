@@ -23,7 +23,7 @@
     "read_aloud": "语音播报",
     "stop_reading": "停止播报",
     "translate": "翻译",
-    "translating": "正在翻译",
+    "translating": "正在翻译…",
     "edit_message": "编辑消息",
     "edit": "编辑",
     "regenerate": "重新生成",
@@ -72,7 +72,8 @@
     "expand_translation": "展开译文",
     "collapse_translation": "收起译文",
     "context_window_title": "上下文窗口：",
-    "context_window_usage": "已用 {{used}}%（剩余 {{left}}%）"
+    "context_window_usage": "已用 {{used}}%（剩余 {{left}}%）",
+    "copy_failed": "复制失败"
   },
   "memory": {
     "pending_title": "待确认的记忆",
@@ -196,5 +197,16 @@
     "blocked_no_reason": "被插件 {{plugin}} 拒绝",
     "settings": "插件设置",
     "settings_hint": "打开这个插件的设置，可以关掉它拦截工具调用"
+  },
+  "tts_bar": {
+    "buffering": "合成中…",
+    "paused": "已暂停",
+    "playing": "朗读中",
+    "rewind": "后退 5 秒",
+    "forward": "前进 5 秒",
+    "pause": "暂停",
+    "resume": "继续",
+    "speed": "播放速度",
+    "stop": "停止朗读"
   }
 }

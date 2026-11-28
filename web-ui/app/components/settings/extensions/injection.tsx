@@ -518,7 +518,7 @@ function LorebookEditor({
   const removeLorebookById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
-    if (!(await confirmDialog({ title: t("settings:mcp.lorebook.delete_confirm", { name: textValue(target.name) }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:mcp.lorebook.delete_confirm", { name: textValue(target.name) }), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard;删除后显式选中下一条(复审 F1/F2)
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();
@@ -739,7 +739,7 @@ function PromptItemEditor({
   const removeInjectionById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
-    if (!(await confirmDialog({ title: t("settings:mcp.inject_delete_confirm", { name: textValue(target.name) }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:mcp.inject_delete_confirm", { name: textValue(target.name) }), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard;删除后显式选中下一条(复审 F1/F2)
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();

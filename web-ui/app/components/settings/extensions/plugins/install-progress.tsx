@@ -75,7 +75,7 @@ export function ProgressGlyph({ progress, className }: { progress: PluginInstall
         strokeDashoffset={fraction === null ? 0 : CIRCUMFERENCE * (1 - fraction)}
         className={cn(
           "origin-center",
-          fraction === null ? "animate-spin motion-reduce:animate-none" : "transition-[stroke-dashoffset] duration-300 ease-out motion-reduce:transition-none",
+          fraction === null ? "animate-spin motion-reduce:animate-none" : "transition-[stroke-dashoffset] duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
         )}
       />
     </svg>

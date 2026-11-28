@@ -342,7 +342,7 @@ export function ModelEditDialog({
               variant="outline"
               className="text-destructive hover:bg-destructive/10"
               onClick={async () => {
-                if (await confirmDialog({ title: t("model_edit.delete_confirm", { name: getModelDisplayName(draft.displayName, draft.modelId) }), danger: true })) {
+                if (await confirmDialog({ title: t("model_edit.delete_confirm", { name: getModelDisplayName(draft.displayName, draft.modelId) }), danger: true, action: "delete" })) {
                   onDelete();
                   onOpenChange(false);
                 }

@@ -2,7 +2,7 @@ import * as React from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
-import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Clock3, Copy, Ellipsis, Gauge, GitFork, Languages, Pencil, RefreshCw, Share2, Volume2, VolumeX, Trash2, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, Ellipsis, Gauge, GitFork, Languages, Pencil, RefreshCw, Share2, Volume2, VolumeX, Trash2, Zap } from "lucide-react";
 import { useSettingsStore } from "~/stores";
 import { isNoticeOnly, type AssistantProfile, type MessageDto, type MessageNodeDto, type NoticePart, type ProviderProfile, type ProviderModel, type TokenUsage, type UIMessageAnnotation, type UIMessagePart } from "~/types";
 
@@ -14,6 +14,7 @@ import { getAudioPlaybackKey, stopAudio, useAudioPlaybackKey } from "~/lib/globa
 import { ttsController, useIsTtsActiveForKey } from "~/lib/tts/tts-controller";
 import { prepareSpeechText } from "~/lib/tts/text-filter";
 import { Button } from "~/components/ui/button";
+import { Collapse } from "~/components/ui/collapse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import api from "~/services/api";
 import { useCurrentModel } from "~/hooks/use-current-model";
@@ -605,7 +606,7 @@ const ChatMessageActionsRow = React.memo(
         if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
       } catch {
-        // Ignore copy failures to keep action row interaction uninterrupted.
+        toast.error(t("chat_message.copy_failed"));
       }
     }, [message.parts, t]);
 
@@ -656,7 +657,7 @@ const ChatMessageActionsRow = React.memo(
     const handleDelete = React.useCallback(async () => {
       if (!onDelete) return;
 
-      const confirmed = await confirmDialog({ title: t("chat_message.delete_confirm"), danger: true });
+      const confirmed = await confirmDialog({ title: t("chat_message.delete_confirm"), danger: true, action: "delete" });
       if (!confirmed) return;
 
       setDeleting(true);
@@ -775,7 +776,11 @@ const ChatMessageActionsRow = React.memo(
           type="button"
           variant="ghost"
         >
-          {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+          {copied ? (
+            <Check key="done" className="rikkahub-icon-in size-3.5 text-success" />
+          ) : (
+            <Copy key="idle" className="size-3.5" />
+          )}
         </Button>
 
         {canEdit && (
@@ -1006,7 +1011,7 @@ function NoticeMessage({
   };
   const handleDelete = onDelete
     ? async () => {
-        const confirmed = await confirmDialog({ title: t("chat_message.delete_confirm"), danger: true });
+        const confirmed = await confirmDialog({ title: t("chat_message.delete_confirm"), danger: true, action: "delete" });
         if (confirmed) await onDelete(message.id);
       }
     : undefined;
@@ -1134,9 +1139,9 @@ export const ChatMessage = React.memo(
             <div
               data-message-bubble
               className={cn(
-                "flex flex-col gap-2 text-sm leading-6 transition-[background-color,box-shadow,transform] duration-200",
+                "flex flex-col gap-2 text-sm leading-6",
                 isUser
-                  ? "max-w-[85%] rounded-2xl rounded-tr-md border border-border/30 bg-muted px-4 py-3 text-foreground shadow-card hover:-translate-y-px hover:shadow-elevated"
+                  ? "max-w-[85%] rounded-2xl rounded-tr-md border border-border/30 bg-muted px-4 py-3 text-foreground shadow-card"
                   : showAssistantBubble
                     ? "w-fit max-w-[92%] rounded-2xl border border-border/40 bg-muted/40 px-3 py-2 shadow-sm"
                     : "w-full",
@@ -1162,7 +1167,7 @@ export const ChatMessage = React.memo(
         {showActions && (
           <div
             data-message-actions
-            className="opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover/message:opacity-100"
+            className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
           >
             <ChatMessageActionsRow
               node={node}
@@ -1245,10 +1250,15 @@ const TranslationBlock = React.memo(
             aria-label={collapsed ? t("chat_message.expand_translation") : t("chat_message.collapse_translation")}
             title={collapsed ? t("chat_message.expand_translation") : t("chat_message.collapse_translation")}
           >
-            {collapsed ? <ArrowDown className="size-3.5" /> : <ArrowUp className="size-3.5" />}
+            <ChevronDown
+              className={cn(
+                "size-3.5 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
+                !collapsed && "rotate-180",
+              )}
+            />
           </Button>
         </div>
-        {!collapsed && (
+        <Collapse open={!collapsed}>
           <div
             data-message-bubble
             className="rounded-md border bg-muted/40 px-3 py-2 text-left text-sm"
@@ -1256,7 +1266,7 @@ const TranslationBlock = React.memo(
             {isLoading ? (
               <div className="flex items-center gap-2 text-muted-foreground">
                 <span className="size-3.5 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
-                {t("chat_message.translating")}...
+                {t("chat_message.translating")}
               </div>
             ) : null}
             {content.trim() && content.trim() !== TRANSLATING_SENTINEL ? (
@@ -1268,7 +1278,7 @@ const TranslationBlock = React.memo(
               />
             ) : null}
           </div>
-        )}
+        </Collapse>
       </div>
     );
   },

@@ -277,7 +277,7 @@ function McpServerEditor({
     }
   };
   const clearOAuth = async () => {
-    if (!(await confirmDialog({ title: t("settings:mcp.oauth.clear_confirm"), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:mcp.oauth.clear_confirm"), danger: true, action: "clear" }))) return;
     try {
       await api.post("settings/mcp-server/oauth/clear", { serverId: String(draft.id) });
       await pullSettings(onSettings);
@@ -289,7 +289,7 @@ function McpServerEditor({
   // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。
   const removeServerById = async (targetId: string) => {
     if (!targetId) return;
-    if (!(await confirmDialog({ title: t("settings:mcp.server.delete_confirm"), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:mcp.server.delete_confirm"), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序,复审 F1)
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();

@@ -69,7 +69,7 @@ export function ModelCallErrorCard({
           type="button"
           onClick={() => setExpanded((value) => !value)}
         >
-          <ChevronDown className={cn("size-3.5 transition-transform", expanded && "rotate-180")} />
+          <ChevronDown className={cn("size-3.5 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", expanded && "rotate-180")} />
           {expanded ? t("chat_message.collapse_error") : t("chat_message.expand_error")}
         </button>
       ) : null}

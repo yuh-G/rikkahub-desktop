@@ -189,7 +189,7 @@ export function RemoteBackupPanel({
   };
 
   const restore = async (item: RemoteBackupItem) => {
-    if (!(await confirmDialog({ title: t(keys.restoreConfirm, { name: item.displayName }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t(keys.restoreConfirm, { name: item.displayName }), danger: true, action: "restore" }))) return;
     await run(
       `restore:${item.displayName}`,
       keys.restoreFailed,
@@ -207,7 +207,7 @@ export function RemoteBackupPanel({
   };
 
   const remove = async (item: RemoteBackupItem) => {
-    if (!(await confirmDialog({ title: t("settings:data.delete_confirm", { name: item.displayName }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:data.delete_confirm", { name: item.displayName }), danger: true, action: "delete" }))) return;
     await run(`delete:${item.displayName}`, keys.deleteFailed, async () => {
       const result = await api.post<{ items: RemoteBackupItem[] }>(
         `data/${prefix}/delete`,

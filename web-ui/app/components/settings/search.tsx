@@ -459,7 +459,7 @@ export function SearchSection({
         title: t("settings:search.delete_confirm", {
           name: textValue(target.name) || textValue(target.type),
         }),
-        danger: true,
+        danger: true, action: "delete",
       }))
     )
       return;

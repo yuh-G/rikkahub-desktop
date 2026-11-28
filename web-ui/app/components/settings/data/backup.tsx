@@ -197,7 +197,7 @@ export function BackupSection({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (!(await confirmDialog({ title: t("settings:data.import_confirm"), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:data.import_confirm"), danger: true, action: "restore" }))) return;
 
     patchBackupTask({ importing: true, importPhase: "uploading", importProgress: 0 });
     try {
