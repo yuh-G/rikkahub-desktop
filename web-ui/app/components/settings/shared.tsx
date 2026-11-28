@@ -42,6 +42,47 @@ export function numberText(value: unknown): string {
   return typeof value === "number" || typeof value === "string" ? String(value) : "";
 }
 
+/** 数字输入:打字过程中可以是空串或半截数字(清空再输 5,不会被立刻弹回默认值),
+ *  失焦或回车时才校验;不合法(空、非数、低于 min)就回到上一个有效值。 */
+export function NumberDraftInput({
+  value,
+  onCommit,
+  min,
+  ...props
+}: Omit<React.ComponentProps<typeof Input>, "value" | "onChange" | "min"> & {
+  value: number;
+  onCommit: (value: number) => void;
+  min?: number;
+}) {
+  const [text, setText] = React.useState(String(value));
+  React.useEffect(() => setText(String(value)), [value]);
+  const commit = () => {
+    const parsed = Number(text);
+    if (text.trim() === "" || !Number.isFinite(parsed) || (min !== undefined && parsed < min)) {
+      setText(String(value));
+      return;
+    }
+    if (parsed !== value) onCommit(parsed);
+  };
+  return (
+    <Input
+      {...props}
+      inputMode="numeric"
+      min={min}
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={(event) => {
+        commit();
+        props.onBlur?.(event);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") commit();
+        props.onKeyDown?.(event);
+      }}
+    />
+  );
+}
+
 export function PasswordInput({
   id,
   value,

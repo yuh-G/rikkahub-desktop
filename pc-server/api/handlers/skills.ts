@@ -29,10 +29,28 @@ export async function handleSkillRoutes(request: Request, _url: URL, path: strin
     return json({ ...metadata, content });
   }
   if (path === "skills/detail" && request.method === "POST") {
-    const body = await readJson<{ name?: string; content?: string }>(request);
+    // previousName:编辑器里改了 frontmatter 的 name = 改名。整个目录(连同随附脚本)搬到新名下,
+    // 助手里已勾选的技能一并改名;否则旧目录留着,列表里多出一个技能。
+    // createOnly:新建技能时不得覆盖同名的已有技能(旧行为是静默覆盖,原内容找不回来)。
+    const body = await readJson<{ name?: string; content?: string; previousName?: string; createOnly?: boolean }>(request);
     const requestedName = String(body.name ?? parseSkillFrontmatter(body.content ?? "").name ?? "new-skill").trim();
     const dir = safeSkillDir(requestedName);
     if (!dir) return error("Invalid skill name", 400);
+    const previousName = typeof body.previousName === "string" ? body.previousName.trim() : "";
+    const previousDir = previousName && previousName !== requestedName ? safeSkillDir(previousName) : null;
+    if ((previousDir || body.createOnly) && existsSync(dir)) {
+      return error("A skill with this name already exists", 409, "skill_name_taken");
+    }
+    if (previousDir && existsSync(previousDir)) {
+      renameSync(previousDir, dir);
+      updateSettings({
+        ...state.settings,
+        assistants: state.settings.assistants.map((assistant) => ({
+          ...assistant,
+          enabledSkills: assistant.enabledSkills.map((skillName) => (skillName === previousName ? requestedName : skillName)),
+        })),
+      });
+    }
     mkdirSync(dir, { recursive: true });
     const content = String(body.content ?? defaultSkillContent(requestedName));
     // 原子写(对齐 APP 9f02586d):先写同目录临时文件再 rename 覆盖——写到一半失败

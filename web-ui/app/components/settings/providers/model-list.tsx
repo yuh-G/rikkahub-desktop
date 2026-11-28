@@ -127,10 +127,22 @@ export function ProviderModelList({
   // so "select filtered" works intuitively when searching.
   const allFilteredEnabled =
     visibleModels.length > 0 && visibleModels.every((model) => selectedModelIds.has(model.modelId));
+  // 取消勾选会把模型连同用户改过的显示名/能力/请求头一起删掉;记在内存里,本次会话内重新勾上
+  // 就把原配置拿回来,而不是出厂默认。
+  const removedConfigRef = React.useRef(new Map<string, ProviderModel>());
+  // 撤销只作用于发起它的那个供应商:提示还没消失时用户可能已经切到别的供应商。
+  const currentProviderIdRef = React.useRef(draft.id);
+  currentProviderIdRef.current = draft.id;
+  const restoreOrDefault = (model: ProviderModel) =>
+    removedConfigRef.current.get(model.modelId) ?? applyAutoModelType(model);
   const toggleModel = (model: ProviderModel, checked: boolean) => {
+    if (!checked) {
+      const existing = (draft.models ?? []).find((item) => item.modelId === model.modelId);
+      if (existing) removedConfigRef.current.set(model.modelId, existing);
+    }
     const models = checked
       ? // Auto-fill type for newly enabled models (CHAT/IMAGE/EMBEDDING) — user can override per-row.
-        [...(draft.models ?? []), applyAutoModelType(model)].filter(
+        [...(draft.models ?? []), restoreOrDefault(model)].filter(
           (item, index, arr) => arr.findIndex((x) => x.modelId === item.modelId) === index,
         )
       : (draft.models ?? []).filter((item) => item.modelId !== model.modelId);
@@ -156,13 +168,26 @@ export function ProviderModelList({
       const existingIds = new Set((draft.models ?? []).map((model) => model.modelId));
       const additions = modelsToToggle
         .filter((model) => !existingIds.has(model.modelId))
-        .map(applyAutoModelType);
+        .map(restoreOrDefault);
       if (additions.length === 0) return;
       patchDraft({ models: [...(draft.models ?? []), ...additions] });
     } else {
-      const remaining = (draft.models ?? []).filter((model) => !ids.has(model.modelId));
-      if (remaining.length === (draft.models ?? []).length) return;
+      const before = draft.models ?? [];
+      const remaining = before.filter((model) => !ids.has(model.modelId));
+      const removed = before.length - remaining.length;
+      if (removed === 0) return;
+      for (const model of before) if (ids.has(model.modelId)) removedConfigRef.current.set(model.modelId, model);
       patchDraft({ models: remaining });
+      // 批量取消是一键清空几十个模型的动作:给一个能撤销的出口。
+      const providerId = draft.id;
+      toast(t("settings:providers.models_disabled_undo", { count: removed }), {
+        action: {
+          label: t("common:undo"),
+          onClick: () => {
+            if (currentProviderIdRef.current === providerId) patchDraft({ models: before });
+          },
+        },
+      });
     }
   };
   const openAddModelDialog = () => {

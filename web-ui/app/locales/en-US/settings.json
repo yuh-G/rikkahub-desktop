@@ -148,7 +148,12 @@
     "global_agents_create_hint": "Creates the global instruction file, applied to every workspace session.",
     "global_agents_edit_hint": "Edit the global instructions. The next workspace session reads the new content.",
     "global_agents_saved": "Global instructions saved",
-    "global_agents_failed": "Save failed, please try again"
+    "global_agents_failed": "Save failed, please try again",
+    "edit": "Edit memory",
+    "delete": "Delete memory",
+    "save_hint": "Save (Ctrl+Enter)",
+    "cancel_hint": "Cancel (Esc)",
+    "save_failed": "Save failed"
   },
   "donate": {
     "subtitle": "If this app helps you, consider supporting it to keep it going.",
@@ -191,7 +196,8 @@
     "show_key": "Show API Key",
     "advanced": "Advanced settings",
     "advanced_attention": "Some advanced settings need attention",
-    "none_dash": "—"
+    "none_dash": "—",
+    "item_deleted": "Deleted"
   },
   "general": {
     "nickname": "Nickname",
@@ -393,7 +399,10 @@
       "responses": "OpenAI Response API"
     },
     "path_reset_on_kind": "The endpoint path was also reset to its default.",
-    "clear_search": "Clear search"
+    "clear_search": "Clear search",
+    "test_checks_partial": "{{ok}}/{{total}} checks passed",
+    "test_checks_failed": "Connection test failed",
+    "models_disabled_undo": "Disabled {{count}} models"
   },
   "assistants": {
     "add": "Add assistant",
@@ -678,7 +687,8 @@
       "depth_standard": "Standard",
       "depth_advanced": "Advanced",
       "depth_deep": "Deep"
-    }
+    },
+    "needs_test_hint": "This engine shows up in the chat's search picker after a test passes. Changing the key or address needs a new test."
   },
   "models": {
     "note": "Lists the available models from enabled providers. Pick a model for each scene; for scenes with a prompt, use the button on the right to view or restore the default.",
@@ -744,7 +754,8 @@
         "title": "Image generation",
         "desc": "Entry point for models with image generation capability. Image generation is unavailable until a model is set."
       }
-    }
+    },
+    "reset_default_done": "Restored the default prompt"
   },
   "mcp": {
     "connection_title": "Connection",
@@ -901,7 +912,8 @@
     "param_required": "(required)",
     "from_plugin": "From plugin {{name}}",
     "from_plugin_disabled": "From plugin {{name}} · plugin disabled",
-    "from_plugin_open": "Open plugin details"
+    "from_plugin_open": "Open plugin details",
+    "skill_name_taken": "A skill named \"{{name}}\" already exists. Pick another name to save."
   },
   "speech": {
     "tts_delete_confirm": "Delete the TTS provider \"{{name}}\"?",
@@ -1125,7 +1137,8 @@
     },
     "progress_mb": "{{loaded}} / {{total}} MB · {{percent}}%",
     "progress_percent": "{{percent}}%",
-    "delete_backup": "Delete this backup"
+    "delete_backup": "Delete this backup",
+    "remote_not_loaded": "The remote folder hasn't been read yet."
   },
   "hotkeys": {
     "reset_all": "Reset all to defaults",

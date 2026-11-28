@@ -432,6 +432,9 @@ function AssistantEditor({
   const switchesId = React.useId();
   const advancedId = React.useId();
   const [extensionsOpen, setExtensionsOpen] = React.useState(false);
+  // 撤销只回到发起它的那个助手(提示还在时用户可能已切到别的助手)。
+  const draftIdRef = React.useRef(draft.id);
+  draftIdRef.current = draft.id;
 
   const messageTemplateValue =
     typeof draft.messageTemplate === "string" ? draft.messageTemplate : DEFAULT_MESSAGE_TEMPLATE;
@@ -489,6 +492,16 @@ function AssistantEditor({
     index: number,
   ) => {
     patchDraft({ [key]: items.filter((_, itemIndex) => itemIndex !== index) } as Partial<AssistantProfile>);
+    // 子条目删除不弹确认(不打断),但给撤销:几百字的预设消息/正则一点就没、自动保存后找不回。
+    const assistantId = draft.id;
+    toast(t("settings:common.item_deleted"), {
+      action: {
+        label: t("common:undo"),
+        onClick: () => {
+          if (draftIdRef.current === assistantId) patchDraft({ [key]: items } as Partial<AssistantProfile>);
+        },
+      },
+    });
   };
 
   // 温度 / Top P:未设置(null)= 不发送,用模型默认值。滑块需要一个位置,未设置时停在 1 并淡化

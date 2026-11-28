@@ -529,7 +529,16 @@ export function DefaultModelsSection({
               <Button
                 type="button"
                 variant="tertiary"
-                onClick={() => patchDraft({ [activePromptKey]: promptMeta[activePromptKey].defaultValue })}
+                onClick={() => {
+                  // 改过的提示词一键就被换掉,给个撤销。
+                  const key = activePromptKey;
+                  const previous = draft[key];
+                  if (previous === promptMeta[key].defaultValue) return;
+                  patchDraft({ [key]: promptMeta[key].defaultValue });
+                  toast(t("settings:models.reset_default_done"), {
+                    action: { label: t("common:undo"), onClick: () => patchDraft({ [key]: previous }) },
+                  });
+                }}
               >
                 <RefreshCw className="size-4" />
                 {t("settings:models.reset_default")}

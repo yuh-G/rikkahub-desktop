@@ -289,5 +289,6 @@
     "saved": "头像已保存",
     "upload_failed": "头像上传失败",
     "process_failed": "头像处理失败"
-  }
+  },
+  "undo": "撤销"
 }

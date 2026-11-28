@@ -5,6 +5,7 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Database, ExternalLink, Loader2 } from "lucide-react";
+import { scrollBehavior } from "~/lib/utils";
 import { toast } from "sonner";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { claudePromptCachingDefault, claudePromptCachingEnabled } from "@server/model-providers/prompt-cache-defaults";
@@ -81,6 +82,7 @@ export function ProvidersSection({
   onSettings: (settings: Settings) => void;
 }) {
   const { t } = useTranslation();
+  const apiKeyInputId = React.useId();
   // ?providerId= deep-link is only honored on first mount, so subsequent settings updates
   // (autosave, SSE) don't snap the selection back to the URL value or the default first provider.
   const initialProviderId = React.useMemo(() => {
@@ -210,6 +212,10 @@ export function ProvidersSection({
     // 订阅供应商:凭据在服务端 oauth 里,前端 apiKey 恒空——闸门看 oauthStatus 而非 apiKey。
     if (draft.authMode !== "oauth" && !textValue(draft.apiKey).trim()) {
       toast.error(t("settings:providers.key_required_enable"));
+      // 直接把人带到要填的那一格,不让用户自己找。
+      const keyInput = document.getElementById(apiKeyInputId);
+      keyInput?.scrollIntoView({ block: "center", behavior: scrollBehavior() });
+      keyInput?.focus({ preventScroll: true });
       return;
     }
     setFetchingModels(true);
@@ -430,6 +436,7 @@ export function ProvidersSection({
                 <AIIcon name={provider.name} size={24} className="justify-self-start" />
                 <span
                   className={`size-2 rounded-full ${provider.enabled ? "bg-success" : "bg-muted-foreground/40"}`}
+                  title={provider.enabled ? t("settings:data.enabled") : t("settings:data.disabled")}
                 />
                 <span className="min-w-0 flex-1 truncate">{provider.name}</span>
               </span>
@@ -512,7 +519,7 @@ export function ProvidersSection({
                   ) : undefined
                 }
               >
-                <PasswordInput value={textValue(draft.apiKey)} onChange={(apiKey) => patchDraft({ apiKey })} />
+                <PasswordInput id={apiKeyInputId} value={textValue(draft.apiKey)} onChange={(apiKey) => patchDraft({ apiKey })} />
               </SettingsField>
             )}
           </SettingsGroup>

@@ -454,6 +454,13 @@ export function PortRequestSection({ settings }: { settings: Settings; onSetting
   // 端点(它做范围校验并返回 requiresRestart 提示)。
   const initialPort = settings.preferredPort ?? null;
   const [portDraft, setPortDraft] = React.useState<string>(initialPort == null ? "" : String(initialPort));
+  // 「需要重启」只在填的端口和正在用的端口真的不一样时出现;端口没动就不该一直挂着黄条。
+  const draftPort = parsePort(portDraft);
+  const portNeedsRestart =
+    status !== null &&
+    draftPort !== "invalid" &&
+    status.runningPort != null &&
+    (draftPort ?? status.defaultPort) !== status.runningPort;
   const portAutosave = useAutosaveDraft(
     async () => {
       const parsed = parsePort(portDraft);
@@ -573,7 +580,7 @@ export function PortRequestSection({ settings }: { settings: Settings; onSetting
         </SettingsRows>
         {status?.containerMode ? (
           <div className="text-xs text-[var(--ds-text-secondary)]">{t("settings:proxy.port_container_locked")}</div>
-        ) : status ? (
+        ) : status && portNeedsRestart ? (
           <Notice
             tone="warning"
             action={

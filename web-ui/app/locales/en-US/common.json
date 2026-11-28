@@ -289,5 +289,6 @@
     "saved": "Avatar saved",
     "upload_failed": "Failed to upload avatar",
     "process_failed": "Failed to process avatar"
-  }
+  },
+  "undo": "Undo"
 }
