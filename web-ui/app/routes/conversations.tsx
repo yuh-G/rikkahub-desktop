@@ -787,6 +787,7 @@ function MessageRow({
 const ConversationTimeline = React.memo(
   ({
     activeId,
+    active = true,
     isHomeRoute,
     settings,
     contentClassName,
@@ -799,6 +800,8 @@ const ConversationTimeline = React.memo(
     onToolApproval,
   }: {
     activeId: string | null;
+    /** 是否是窗格当前显示的那一份(见 RetainedTimelines;隐藏的保活实例不抢流式注意力、不响应 ?msg=)。 */
+    active?: boolean;
     isHomeRoute: boolean;
     settings: Settings | null;
     contentClassName?: string;
@@ -954,11 +957,12 @@ const ConversationTimeline = React.memo(
       setIsAtBottom(atBottom);
     }, []);
     // 用户往上翻着看时到达的新消息,等他滚回来时已经是旧消息了,不该在视口边缘浮上来:
-    // 不在底部时出现的新 id 直接记为已知。只在条数变化时扫一遍已加载窗口。
+    // 不在底部时出现的新 id 直接记为已知。保活的隐藏实例同理:离开期间产生、回来时随快照
+    // 补进来的消息(subscribing = 快照还没落地)也不是「刚刚出现」的。只在条数变化时扫一遍已加载窗口。
     const lastSeenCountRef = React.useRef(selectedNodeMessages.length);
     if (selectedNodeMessages.length !== lastSeenCountRef.current) {
       lastSeenCountRef.current = selectedNodeMessages.length;
-      if (!isAtBottomRef.current && knownIdsRef.current) {
+      if ((!isAtBottomRef.current || !active || entry?.subscribing) && knownIdsRef.current) {
         for (const item of selectedNodeMessages) {
           knownIdsRef.current.ids.add(item.message.id);
           knownIdsRef.current.ids.add(item.node.id);
@@ -968,10 +972,10 @@ const ConversationTimeline = React.memo(
     // 流式注意力上报:贴底观看当前会话 -> 增量逐帧落地;滚离底部/切会话/卸载 -> 攒批
     // 250ms(根治"流式表格/大块时滚动看别处掉到十几帧",见 conversation-stream.ts)。
     React.useEffect(() => {
-      if (!activeId || !isAtBottom) return;
+      if (!active || !activeId || !isAtBottom) return;
       setConversationStreamAttention(activeId);
       return () => setConversationStreamAttention(null);
-    }, [activeId, isAtBottom]);
+    }, [active, activeId, isAtBottom]);
     const handleTotalListHeightChanged = React.useCallback((height: number) => {
       const previous = totalListHeightRef.current;
       totalListHeightRef.current = height;
@@ -1091,7 +1095,8 @@ const ConversationTimeline = React.memo(
 
     // 搜索命中跳转时 URL 带 ?msg=<messageId>,用它定位到命中那条消息(对齐安卓)。
     const [searchParams] = useSearchParams();
-    const focusMessageId = searchParams.get("msg");
+    // ?msg= 指向当前显示的会话;隐藏着的保活实例不认它(否则会去它自己的消息里找、找不到还拉全量)。
+    const focusMessageId = active ? searchParams.get("msg") : null;
 
     // 加载指示延迟出现:本地请求通常几十 ms 内返回,"加载中"只闪一帧反而像故障。
     // 250ms 内完成则全程只见空白→内容;真慢(远端大会话)才浮现文案。
@@ -1219,7 +1224,7 @@ const ConversationTimeline = React.memo(
       // @container/timeline:消息区自身作为容器基准。分栏时窗格窄,右侧轮次跳转轨需要
       // 在消息列(max-w-3xl)之外留出 gutter 才不压正文——视口断点(lg:)判不出单个窗格
       // 的真实宽度,正是「轨道贴着消息叠在一起」的根因。
-      <div data-view-swap-part="conversation" className="@container/timeline relative flex-1 min-h-0">
+      <div className="@container/timeline relative flex-1 min-h-0">
         {!activeId && !isHomeRoute ? (
           <ConversationEmptyState
             icon={<MessageSquare className="size-10" />}
@@ -1432,6 +1437,75 @@ const ConversationTimeline = React.memo(
     );
   },
 );
+
+/** 每个窗格除正在看的会话外,再保留几份最近看过的会话视图(切回来时内容、滚动位置都还在)。 */
+const RETAINED_TIMELINES = 3;
+
+type TimelineProps = React.ComponentProps<typeof ConversationTimeline>;
+
+/**
+ * 会话视图保活:最近看过的几个会话各自留一份 ConversationTimeline,不在看的隐藏起来(仍占位排版、
+ * 不可见、不可交互),切回来时不必重新挂载、重排虚拟列表,内容当帧就在,滚动位置也还是离开时的样子。
+ * 消息列表是虚拟化的,每份只有视口附近的几条在 DOM 里,保活成本是常数级。隐藏实例不订阅流
+ * (订阅只跟着当前会话走),回来时快照校正。
+ *
+ * 用 content-visibility:hidden 而不是 display:none 隐藏:前者跳过隐藏内容的排版与绘制(不拖慢正在看的
+ * 会话滚动),但保留布局状态与滚动位置;display:none 会让虚拟列表量到 0 高,回来时要重新测量、位置会跳。槽位按下标固定,换人只替换最久没看的那个槽位,其余实例的 DOM 位置不动(移动滚动容器的
+ * DOM 节点会丢滚动位置)。
+ */
+function RetainedTimelines({
+  activeId,
+  hidden,
+  ...props
+}: Omit<TimelineProps, "activeId" | "active"> & { activeId: string | null; hidden?: boolean }) {
+  const slotsRef = React.useRef<(string | null)[]>(Array.from({ length: RETAINED_TIMELINES }, () => null));
+  const recentRef = React.useRef<string[]>([]);
+  // 会话被删除(store 显式淘汰其条目)后,它的保活实例跟着腾出槽位。
+  const evicted = useConversationStore((state) =>
+    slotsRef.current.filter((id) => id && id !== activeId && !state.entries[id]).join(","),
+  );
+  if (evicted) {
+    for (const id of evicted.split(",")) {
+      const index = slotsRef.current.indexOf(id);
+      if (index >= 0) slotsRef.current[index] = null;
+    }
+  }
+  // render 期登记(幂等:重复执行结果相同),当帧就把当前会话放进槽位。
+  if (activeId && !hidden) {
+    const slots = slotsRef.current;
+    if (!slots.includes(activeId)) {
+      const empty = slots.indexOf(null);
+      const victim = empty >= 0 ? empty : slots.indexOf(recentRef.current[recentRef.current.length - 1] ?? null);
+      slots[victim >= 0 ? victim : 0] = activeId;
+    }
+    recentRef.current = [activeId, ...recentRef.current.filter((id) => id !== activeId && slots.includes(id))];
+  }
+  const shownId = hidden ? null : activeId;
+  return (
+    <>
+      {slotsRef.current.map((id, index) => {
+        if (!id) return <React.Fragment key={`slot-${index}`} />;
+        const shown = id === shownId;
+        return (
+          <div
+            key={id}
+            className={cn("absolute inset-0 flex", !shown && "invisible [content-visibility:hidden]")}
+            data-timeline-shown={shown ? "" : undefined}
+            aria-hidden={shown ? undefined : true}
+            inert={!shown || undefined}
+          >
+            <ConversationTimeline {...props} activeId={id} active={shown} isHomeRoute={shown && props.isHomeRoute} />
+          </div>
+        );
+      })}
+      {!hidden && !activeId ? (
+        <div key="none" className="absolute inset-0 flex" data-timeline-shown="">
+          <ConversationTimeline {...props} activeId={null} />
+        </div>
+      ) : null}
+    </>
+  );
+}
 
 export function meta() {
   return [
@@ -2254,21 +2328,27 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
 
       <div
         className={cn(
-          "flex flex-1 flex-col min-h-0 overflow-hidden",
+          "relative flex flex-1 flex-col min-h-0 overflow-hidden",
           isNewChat && "justify-center",
         )}
       >
-        {!isNewChat && (
-          <>
-            {canOverrideConversationSystemPrompt && hasDetail ? (
-              <ConversationSystemPromptButton
-                value={conversationSystemPrompt}
-                onSave={handleSaveConversationSystemPromptValue}
-              />
-            ) : null}
-            <div className="relative flex min-h-0 flex-1">
-              <ConversationTimeline
+        {!isNewChat && canOverrideConversationSystemPrompt && hasDetail ? (
+          <ConversationSystemPromptButton
+            value={conversationSystemPrompt}
+            onSave={handleSaveConversationSystemPromptValue}
+          />
+        ) : null}
+        {/* 新对话首页没有消息区,但保活的会话视图不卸载:藏在后面,回到会话时还在。 */}
+        <div
+          // 会话切换过渡只拍这一块(消息区);标签条与输入框是同一组件,不参与。
+          data-view-swap-part="conversation"
+          className={cn(
+            isNewChat ? "invisible absolute inset-0 [content-visibility:hidden]" : "relative flex min-h-0 flex-1",
+          )}
+        >
+              <RetainedTimelines
                 activeId={activeId}
+                hidden={isNewChat}
                 isHomeRoute={paneIsHome}
                 settings={settings}
                 onEdit={handleStartEdit}
@@ -2279,9 +2359,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
                 onTranslate={handleTranslateMessage}
                 onToolApproval={handleToolApproval}
               />
-            </div>
-          </>
-        )}
+        </div>
 
         <div>
           {isNewChat &&

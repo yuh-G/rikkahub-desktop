@@ -147,7 +147,7 @@ export function swapToConversation(targetId: string | null, apply: () => void): 
     if (!pane) return false;
     if (targetId === null) return true;
     // 没有消息的会话没有列表,靠总时限放行。
-    const list = pane.querySelector("[data-testid=virtuoso-item-list]");
+    const list = pane.querySelector("[data-timeline-shown] [data-testid=virtuoso-item-list]");
     return Boolean(list && list.children.length > 0);
   });
 }
