@@ -26,16 +26,20 @@ export interface ConfirmOptions {
 type ConfirmResult = boolean | null;
 
 interface ConfirmStoreState {
-  pending: (ConfirmOptions & { resolve: (result: ConfirmResult) => void }) | null;
+  pending: (ConfirmOptions & { resolve: (result: ConfirmResult) => void; requestId?: number }) | null;
   open: (req: ConfirmOptions & { resolve: (result: ConfirmResult) => void }) => void;
   settle: (result: ConfirmResult) => void;
 }
+
+let requestSeq = 0;
 
 export const useConfirmStore = create<ConfirmStoreState>((set, get) => ({
   pending: null,
   open: (req) => {
     get().pending?.resolve(null);
-    set({ pending: req });
+    // 每次请求一个新 id:连续两个确认框时第二个复用了第一个还在离场的 DOM,autoFocus 不会再执行,
+    // 焦点会停在上一步刚点过的按钮上。按 id 重挂载,焦点规则每次都生效。
+    set({ pending: { ...req, requestId: ++requestSeq } });
   },
   settle: (result) => {
     const current = get().pending;

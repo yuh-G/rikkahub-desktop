@@ -1065,11 +1065,14 @@ export function ToolPart({
           </div>
         )}
       </DetailDrawer>
-      <DenyReasonDialog
-        open={denyDialogOpen}
-        onOpenChange={setDenyDialogOpen}
-        onConfirm={(reason) => void onToolApproval?.(tool.toolCallId, false, reason)}
-      />
+      {/* 只在等待审批(或弹窗开着)时挂:长会话里每张历史工具卡都常驻一个 Dialog 是白付的开销。 */}
+      {isPending || denyDialogOpen ? (
+        <DenyReasonDialog
+          open={denyDialogOpen}
+          onOpenChange={setDenyDialogOpen}
+          onConfirm={(reason) => void onToolApproval?.(tool.toolCallId, false, reason)}
+        />
+      ) : null}
     </>
   );
 }

@@ -21,7 +21,7 @@ export function GlobalConfirmDialog() {
 
   return (
     <Dialog open={pending !== null} onOpenChange={(open) => { if (!open) settle(null); }}>
-      <DialogContent className="sm:max-w-sm" showCloseButton={false}>
+      <DialogContent key={shown?.requestId} className="sm:max-w-sm" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{shown?.title}</DialogTitle>
           {shown?.description ? <DialogDescription>{shown.description}</DialogDescription> : null}

@@ -2,6 +2,7 @@ import * as React from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { Card } from "~/components/ui/card";
+import { Collapse } from "~/components/ui/collapse";
 import { cn } from "~/lib/utils";
 
 interface ChainOfThoughtProps<T> extends React.ComponentProps<typeof Card> {
@@ -241,20 +242,12 @@ function ChainOfThoughtStepContent({
           </div>
         )}
 
+        {/* 收起后卸载(历史思考的 Markdown、终端输出不常驻 DOM,也不能被 Tab 聚焦);
+            chevron 与它同节奏。 */}
         {hasContent && (
-          // 高度用 grid 0fr↔1fr 插值(内容常驻,无需测量);展开 base、收起 fast,同一条 soft 曲线,
-          // 中途反向点击时从当前高度自然接上。chevron 与它同节奏。
-          <div
-            className={cn(
-              "grid w-full transition-[grid-template-rows] ease-(--ds-ease-soft)",
-              contentVisible ? "duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
-            )}
-            style={{ gridTemplateRows: contentVisible ? "1fr" : "0fr" }}
-          >
-            <div className="overflow-hidden">
-              <div className="px-1 pb-2 pt-1">{children}</div>
-            </div>
-          </div>
+          <Collapse open={contentVisible} className="w-full">
+            <div className="px-1 pb-2 pt-1">{children}</div>
+          </Collapse>
         )}
       </div>
     </div>

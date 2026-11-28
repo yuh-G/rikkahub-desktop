@@ -894,7 +894,10 @@ function ChatInputInner({
             // 限高两行 chip + 区内滚动,输入框本体高度不受附件数量影响。
             <div className="flex max-h-[68px] flex-wrap gap-2 overflow-y-auto px-2 pt-1">
               {attachments.map((part, index) => {
-                const key = `${part.type}-${index}`;
+                // 按文件身份做 key:删掉前面一个附件时,后面的 chip 不换 key、不重播进场。
+                const fileId = getPartFileId(part);
+                const url = "url" in part && typeof part.url === "string" ? part.url : "";
+                const key = fileId != null ? `file-${fileId}` : url ? `url-${url}` : `${part.type}-${index}`;
                 return (
                   <div
                     key={key}
@@ -1210,7 +1213,7 @@ function ChatInputInner({
                     <Mic className="size-4" />
                   </span>
                 ) : isEmpty ? (
-                  <span className="flex" key="send-idle">
+                  <span className="flex" key="send">
                     <ArrowUp className="size-4" />
                   </span>
                 ) : (

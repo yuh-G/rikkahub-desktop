@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { conversationsDbPath, dataDir } from "../foundation/paths";
-import { checkoutConversation, configureWorkingSet, peekConversation, releaseConversation, startWorkingSetSweep } from "./working-set";
+import { checkoutConversation, configureWorkingSet, peekConversation, releaseConversation, startWorkingSetSweep, workingSetIds } from "./working-set";
 import { hasQueuedMessages } from "./message-queue";
 import { getConversationMeta } from "./read-queries";
 import { generating } from "./generation-state";
@@ -157,6 +157,38 @@ export function parseExtensionSelection(text: string | null | undefined): Conver
   } catch {
     return null; // 损坏的列按「没固定过」处理,下次在左下角改动时整组重写
   }
+}
+
+/** 技能改名后,把会话里固定过的技能勾选一并改名(D19 起每个会话可以有自己的一份 enabledSkills,
+ *  它优先于助手默认;不改的话技能在这些会话里静默失效)。内存里驻留的实例与库里的行都改;
+ *  LIKE 先粗筛,只解析可能含旧名的行。 */
+export function renameSkillInConversations(previousName: string, nextName: string): number {
+  const rename = (list: unknown): string[] | null =>
+    Array.isArray(list) && list.includes(previousName)
+      ? list.map((name) => (name === previousName ? nextName : name)) as string[]
+      : null;
+  for (const id of workingSetIds()) {
+    const live = peekConversation(id);
+    const renamed = rename(live?.extensionSelection?.enabledSkills);
+    if (live?.extensionSelection && renamed) live.extensionSelection = { ...live.extensionSelection, enabledSkills: renamed };
+  }
+  const db = getConversationsDb();
+  if (!db) return 0;
+  const rows = db
+    .prepare("SELECT id, extension_selection FROM pc_conversation WHERE extension_selection LIKE ?")
+    .all(`%${JSON.stringify(previousName)}%`) as { id: string; extension_selection: string | null }[];
+  const update = db.prepare("UPDATE pc_conversation SET extension_selection = ? WHERE id = ?");
+  let changed = 0;
+  db.transaction(() => {
+    for (const row of rows) {
+      const selection = parseExtensionSelection(row.extension_selection);
+      const renamed = rename(selection?.enabledSkills);
+      if (!selection || !renamed) continue;
+      update.run(JSON.stringify({ ...selection, enabledSkills: renamed }), row.id);
+      changed += 1;
+    }
+  })();
+  return changed;
 }
 
 export function ensureConversationEngineCompactionsColumn(db: InstanceType<typeof Database>): void {

@@ -174,8 +174,10 @@ export function RemoteBackupPanel({
       remoteListedOnce.add(kind);
       setListed(true);
     });
+  // 只在打开页面时配置就已齐全才自动读;正在填配置时不抢着读(敲一个字母就去连会报错)。
+  const autoListRef = React.useRef(canList);
   React.useEffect(() => {
-    if (!canList || remoteListedOnce.has(kind) || busy) return;
+    if (!autoListRef.current || remoteListedOnce.has(kind) || busy) return;
     remoteListedOnce.add(kind);
     void refreshList();
     // 只在首次具备条件时触发;refreshList 每次渲染都是新闭包,不进依赖。

@@ -507,14 +507,25 @@ function useDraftInputController({
     // 列的容器而不是全局激活容器,否则在非聚焦列发第一句会挂到邻列的工作区上。
     // 左下角在发出前改过的拓展选择一并带上,作这个会话的初值(D19)。
     const extensionSelection = useChatInputStore.getState().extensionDrafts[draftKey];
+    const sentDraft = useChatInputStore.getState().drafts[draftKey];
     await api.post<{ status: string }>(`conversations/${conversationId}/messages`, {
       parts,
       ...(container !== CHAT_CONTAINER ? { workspaceId: container } : {}),
       ...(extensionSelection ? { extensionSelection } : {}),
     });
     // 换新草稿键放在请求成功之后:失败时(网络断开、工作区已删)输入框里的内容还在原地。
+    // 请求途中接着打的字不跟着发出去的那份一起清掉,带到新会话的输入框里。
+    const draftNow = useChatInputStore.getState().drafts[draftKey];
     setHomeDraftId(createHomeDraftId());
     clearDraft(draftKey);
+    if (draftNow && sentDraft && draftNow !== sentDraft) {
+      const extraText = draftNow.text.startsWith(sentDraft.text)
+        ? draftNow.text.slice(sentDraft.text.length).trimStart()
+        : draftNow.text;
+      const extraParts = draftNow.parts.filter((part) => !sentDraft.parts.includes(part));
+      if (extraText) setDraftText(conversationId, extraText);
+      if (extraParts.length > 0) addDraftParts(conversationId, extraParts);
+    }
     useChatInputStore.getState().clearExtensionDraft(draftKey);
     useContainerTabsStore.getState().openConversation(container, conversationId);
 
@@ -523,6 +534,7 @@ function useDraftInputController({
     refreshList();
   }, [
     activeId,
+    addDraftParts,
     clearDraft,
     container,
     draftKey,
@@ -530,6 +542,7 @@ function useDraftInputController({
     navigate,
     refreshList,
     setActiveId,
+    setDraftText,
     setHomeDraftId,
   ]);
 
@@ -835,7 +848,7 @@ const ConversationTimeline = React.memo(
     // 域4-1 审批等待(本地订阅,同 colocation 原则):pending 工具卡的计时存活判据——
     // 挂起仍在 = 等用户期间秒数照走(#59 刻意语义);重启后遗留的死 pending 卡不再走表。
     const awaitingApproval = useConversationEngineStatus(activeId)?.phase === "awaiting_approval";
-    const conversationTitle = detail?.title ?? "";
+    const conversationTitle = conversationTitleOrEmpty(detail?.title);
     const conversationAssistantId = detail?.assistantId ?? null;
     const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
       if (!detail) return [];
@@ -939,6 +952,18 @@ const ConversationTimeline = React.memo(
       isAtBottomRef.current = atBottom;
       setIsAtBottom(atBottom);
     }, []);
+    // 用户往上翻着看时到达的新消息,等他滚回来时已经是旧消息了,不该在视口边缘浮上来:
+    // 不在底部时出现的新 id 直接记为已知。只在条数变化时扫一遍已加载窗口。
+    const lastSeenCountRef = React.useRef(selectedNodeMessages.length);
+    if (selectedNodeMessages.length !== lastSeenCountRef.current) {
+      lastSeenCountRef.current = selectedNodeMessages.length;
+      if (!isAtBottomRef.current && knownIdsRef.current) {
+        for (const item of selectedNodeMessages) {
+          knownIdsRef.current.ids.add(item.message.id);
+          knownIdsRef.current.ids.add(item.node.id);
+        }
+      }
+    }
     // 流式注意力上报:贴底观看当前会话 -> 增量逐帧落地;滚离底部/切会话/卸载 -> 攒批
     // 250ms(根治"流式表格/大块时滚动看别处掉到十几帧",见 conversation-stream.ts)。
     React.useEffect(() => {
@@ -2951,7 +2976,7 @@ function ConversationsPageInner() {
         <RenameConversationDialog
           open={renameOpen}
           onOpenChange={setRenameOpen}
-          currentTitle={conversations.find((c) => c.id === activeId)?.title ?? ""}
+          currentTitle={conversationTitleOrEmpty(conversations.find((c) => c.id === activeId)?.title)}
           onConfirm={(nextTitle) => {
             if (!activeId) return;
             void handleUpdateConversationTitle(activeId, nextTitle);

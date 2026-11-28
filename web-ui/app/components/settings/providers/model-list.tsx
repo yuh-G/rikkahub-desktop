@@ -130,9 +130,15 @@ export function ProviderModelList({
   // 取消勾选会把模型连同用户改过的显示名/能力/请求头一起删掉;记在内存里,本次会话内重新勾上
   // 就把原配置拿回来,而不是出厂默认。
   const removedConfigRef = React.useRef(new Map<string, ProviderModel>());
-  // 撤销只作用于发起它的那个供应商:提示还没消失时用户可能已经切到别的供应商。
-  const currentProviderIdRef = React.useRef(draft.id);
-  currentProviderIdRef.current = draft.id;
+  // 撤销只作用于发起它的那个供应商的、仍挂着的这个列表:切到别的供应商时本组件按 key 卸载,
+  // 卸载后 ref 置空,迟到的「撤销」直接作废,不会把 A 的模型写进 B。
+  const liveProviderIdRef = React.useRef<string | null>(draft.id);
+  liveProviderIdRef.current = draft.id;
+  React.useEffect(() => () => {
+    liveProviderIdRef.current = null;
+  }, []);
+  const latestModelsRef = React.useRef(draft.models ?? []);
+  latestModelsRef.current = draft.models ?? [];
   const restoreOrDefault = (model: ProviderModel) =>
     removedConfigRef.current.get(model.modelId) ?? applyAutoModelType(model);
   const toggleModel = (model: ProviderModel, checked: boolean) => {
@@ -184,7 +190,12 @@ export function ProviderModelList({
         action: {
           label: t("common:undo"),
           onClick: () => {
-            if (currentProviderIdRef.current === providerId) patchDraft({ models: before });
+            if (liveProviderIdRef.current !== providerId) return;
+            // 只把这次取消的补回去,期间做的其他改动保留。
+            const current = latestModelsRef.current;
+            const present = new Set(current.map((model) => model.modelId));
+            const restored = before.filter((model) => ids.has(model.modelId) && !present.has(model.modelId));
+            patchDraft({ models: [...current, ...restored] });
           },
         },
       });

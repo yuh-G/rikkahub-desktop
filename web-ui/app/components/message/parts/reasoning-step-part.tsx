@@ -79,7 +79,13 @@ export function ReasoningStepPart({
   // live=loading:孤儿思考卡(消息不再生成)无终点即无时长,不再对墙钟走表。
   const duration = useElapsedSeconds(reasoning.createdAt, reasoning.finishedAt, loading);
 
-  const preview = expandState === ReasoningCardState.Preview;
+  // 从预览态自动收起时,收拢过程中保持预览窗的限高:否则限高一摘,高度插值从全文高度起算,
+  // 思考块会先猛地撑开再收回。
+  const lastOpenStateRef = React.useRef(expandState);
+  if (expandState !== ReasoningCardState.Collapsed) lastOpenStateRef.current = expandState;
+  const preview =
+    expandState === ReasoningCardState.Preview ||
+    (expandState === ReasoningCardState.Collapsed && lastOpenStateRef.current === ReasoningCardState.Preview);
 
   return (
     <div data-part="reasoning" data-reasoning-loading={loading || undefined}>

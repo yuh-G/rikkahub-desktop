@@ -92,7 +92,8 @@ export function SkillsSection({ onSettings }: SectionProps) {
         throw error;
       }
       creatingRef.current = false;
-      const stillHere = selectedRef.current === (loaded ?? name) || selectedRef.current === name;
+      // selected 是发起这次保存时的选中项;保存途中用户切走了就不把选中项拽回来。
+      const stillHere = selectedRef.current === selected;
       await load();
       // 保存途中用户已切到别的技能:不把选中项拽回来。
       if (stillHere) {
@@ -128,6 +129,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
         // selectedSkill 触发本 effect,无守卫会把在飞键击冲掉(R8-2 病根)。
         if (autosave.isDirty()) return;
         loadedNameRef.current = selected;
+        creatingRef.current = false;
         setContent(skill.content ?? "");
       })
       .catch(() => setContent(""));
@@ -183,6 +185,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
       await load();
       setSelected(result.skill.name);
       loadedNameRef.current = result.skill.name;
+      creatingRef.current = false;
       setContent(result.skill.content ?? "");
       autosave.reset();
       setGithubUrl("");
@@ -217,6 +220,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
       if (first) {
         setSelected(first.name);
         loadedNameRef.current = first.name;
+        creatingRef.current = false;
         setContent(first.content ?? "");
         autosave.reset();
       }
@@ -254,9 +258,19 @@ export function SkillsSection({ onSettings }: SectionProps) {
       selectedId={selected}
       emptyLabel={t("settings:mcp.empty_skill")}
       onSelect={(next) => {
-        // 切走前把手上的改动落盘(保存用的还是当前这份内容和名字)。
-        if (autosave.isDirty()) void autosave.saveNow();
-        setSelected(next);
+        void (async () => {
+          // 切走前把手上的改动落盘;落盘失败(如重名)就留在原地,不让编辑器和列表对不上。
+          if (autosave.isDirty()) {
+            try {
+              await autosave.saveNow();
+            } catch (error) {
+              toast.error(error instanceof Error ? error.message : t("settings:mcp.import_failed"));
+              return;
+            }
+          }
+          creatingRef.current = false;
+          setSelected(next);
+        })();
       }}
       titleOf={(item) => textValue(item.name)}
       rowMenuOf={(item) => {

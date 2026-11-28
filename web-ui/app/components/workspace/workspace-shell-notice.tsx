@@ -27,6 +27,7 @@ interface ShellStatus {
 
 /** 服务端探测是进程级缓存,前端模块级镜像一份,避免每次进空态页都发请求。 */
 let cachedStatus: ShellStatus | null = null;
+let shellPollRunning = false;
 
 export function WorkspaceShellNotice() {
   const { t } = useTranslation("page");
@@ -50,22 +51,38 @@ export function WorkspaceShellNotice() {
     };
   }, []);
 
-  // 内置终端在后台落地期间,系统自己每 5 秒重探一次,就绪后提示自动消失——不让用户守着点「重新检测」。
+  // 内置终端在后台落地期间,系统自己退避重探(5s/10s/20s/40s,共四次),就绪后提示自动消失。
+  // 有上限:重探在服务端是同步探测,落地彻底失败(杀软删了内嵌 bash、又没装 Git)时不能一直跑。
+  // 全局只有一个轮询者(分栏时每个空态页各挂一份通知)。
   const unavailable = status !== null && !status.available;
   React.useEffect(() => {
-    if (!unavailable) return;
-    const timer = window.setInterval(() => {
-      api
-        .post<{ shell: ShellStatus }>("workspaces/shell-status/refresh")
-        .then((res) => {
-          cachedStatus = res.shell;
-          setStatus(res.shell);
-        })
-        .catch(() => {
-          /* 后端重启窗口:下一轮再试 */
-        });
-    }, 5000);
-    return () => window.clearInterval(timer);
+    if (!unavailable || shellPollRunning) return;
+    shellPollRunning = true;
+    let cancelled = false;
+    let timer = 0;
+    const attempt = (n: number) => {
+      if (cancelled || n >= 4) {
+        shellPollRunning = false;
+        return;
+      }
+      timer = window.setTimeout(() => {
+        api
+          .post<{ shell: ShellStatus }>("workspaces/shell-status/refresh")
+          .then((res) => {
+            cachedStatus = res.shell;
+            if (!cancelled) setStatus(res.shell);
+            if (res.shell.available) shellPollRunning = false;
+            else attempt(n + 1);
+          })
+          .catch(() => attempt(n + 1));
+      }, 5000 * 2 ** n);
+    };
+    attempt(0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      shellPollRunning = false;
+    };
   }, [unavailable]);
 
   if (!status || status.available) return null;

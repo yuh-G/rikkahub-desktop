@@ -636,7 +636,9 @@ function LorebookEditor({
                         action: {
                           label: t("common:undo"),
                           onClick: () => {
-                            if (draftIdRef.current === lorebookId) setEntries(before);
+                            if (draftIdRef.current !== lorebookId) return;
+                            autosave.markDirty();
+                            setDraft((current) => ({ ...current, entries: before }));
                           },
                         },
                       });

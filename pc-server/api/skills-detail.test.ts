@@ -13,6 +13,7 @@ import type { State } from "../foundation/types";
 import { skillsDir } from "../foundation/paths";
 import { setState, state } from "../persistence/json-store";
 import { handleSkillRoutes } from "./handlers/skills";
+import { getConversationsDb, openConversationsDb } from "../conversations";
 
 const skillMd = (name: string, body = "正文") => `---\nname: ${name}\ndescription: 测试技能\n---\n\n${body}\n`;
 
@@ -26,6 +27,10 @@ async function save(body: Record<string, unknown>): Promise<Response> {
 
 beforeAll(() => {
   setState({ settings: { assistants: [{ id: "a1", enabledSkills: ["alpha", "other"] }] } } as unknown as State);
+  // 一个固定过技能勾选的会话(D19:会话这份优先于助手默认),改名后也必须跟着改。
+  openConversationsDb()
+    .prepare("INSERT INTO pc_conversation (id, assistant_id, create_at, update_at, extension_selection) VALUES (?, ?, 0, 0, ?)")
+    .run("c1", "a1", JSON.stringify({ enabledSkills: ["alpha"], mcpServers: [], enginePluginIds: [], quickMessageIds: [], mcpToolOverrides: {} }));
 });
 
 describe("skills/detail 保存", () => {
@@ -44,6 +49,8 @@ describe("skills/detail 保存", () => {
     expect(existsSync(join(skillsDir, "alpha"))).toBe(false);
     expect(existsSync(join(skillsDir, "beta", "helper.sh"))).toBe(true);
     expect(state.settings.assistants[0]!.enabledSkills).toEqual(["beta", "other"]);
+    const row = getConversationsDb()!.prepare("SELECT extension_selection FROM pc_conversation WHERE id = 'c1'").get() as { extension_selection: string };
+    expect(JSON.parse(row.extension_selection).enabledSkills).toEqual(["beta"]);
   });
 
   test("改成已被占用的名字被拒绝,两个技能都不动", async () => {

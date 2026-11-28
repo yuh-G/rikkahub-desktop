@@ -78,6 +78,11 @@ export function SettingsDialog() {
         // 快捷键录制中 Esc 是"取消录制",由录制按钮自己消费;此时不能顺带关掉整个设置。
         // 侧栏搜索有输入时 Esc 先清空搜索,再按一次才关闭。
         onEscapeKeyDown={(event) => {
+          // 行内编辑(记忆编辑框等)自己处理 Esc = 取消编辑;Radix 在捕获阶段先拿到 Esc,这里放行给它。
+          if (event.target instanceof Element && event.target.closest("[data-local-escape]")) {
+            event.preventDefault();
+            return;
+          }
           if (areHotkeysPaused()) {
             event.preventDefault();
             return;

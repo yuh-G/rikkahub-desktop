@@ -2,12 +2,13 @@
 // 纪律：纯搬迁自 server.ts routeApi()。
 
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { state } from "../../persistence/json-store";
 import { defaultSkillContent, copySkillTree, listSkillFiles, listSkillsWithDiagnostics, parseSkillFrontmatter, readSkillContent, safeSkillDir, skillMetadataFromFile } from "../../tools/skills";
 import { error, json, readJson } from "../request";
 import { updateSettings } from "../../app-config";
 import { importSkillFromBuffer, importSkillFromGitHub } from "../../tools/skills-import";
+import { renameSkillInConversations } from "../../conversations";
 
 export async function handleSkillRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
   // P4:列表带诊断(available=false 的技能 pi 拒加载,前端内联警告;字段只增不减,
@@ -38,7 +39,9 @@ export async function handleSkillRoutes(request: Request, _url: URL, path: strin
     if (!dir) return error("Invalid skill name", 400);
     const previousName = typeof body.previousName === "string" ? body.previousName.trim() : "";
     const previousDir = previousName && previousName !== requestedName ? safeSkillDir(previousName) : null;
-    if ((previousDir || body.createOnly) && existsSync(dir)) {
+    // NTFS 不分大小写:只改大小写时新旧是同一个目录,不能当成「名字已被占用」。
+    const sameDir = previousDir !== null && resolve(previousDir).toLowerCase() === resolve(dir).toLowerCase();
+    if ((previousDir || body.createOnly) && !sameDir && existsSync(dir)) {
       return error("A skill with this name already exists", 409, "skill_name_taken");
     }
     if (previousDir && existsSync(previousDir)) {
@@ -50,6 +53,7 @@ export async function handleSkillRoutes(request: Request, _url: URL, path: strin
           enabledSkills: assistant.enabledSkills.map((skillName) => (skillName === previousName ? requestedName : skillName)),
         })),
       });
+      renameSkillInConversations(previousName, requestedName);
     }
     mkdirSync(dir, { recursive: true });
     const content = String(body.content ?? defaultSkillContent(requestedName));

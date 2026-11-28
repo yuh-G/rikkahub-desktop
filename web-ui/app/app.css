@@ -1699,8 +1699,12 @@
     opacity: 1;
   }
 }
-.rk-typing-dot {
-  animation: rk-typing-dot var(--ds-loop) ease-in-out infinite;
+/* 放进 components 层:不在层里的 animation 简写会压过 utilities 的 [animation-delay:…],
+   三个点就同步闪了;backwards 让延迟期间停在 0.3 而不是全亮。 */
+@layer components {
+  .rk-typing-dot {
+    animation: rk-typing-dot var(--ds-loop) ease-in-out infinite backwards;
+  }
 }
 
 .rikkahub-animate-shimmer {
@@ -1995,6 +1999,10 @@
     white-space: nowrap;
     flex-shrink: 0;
   }
+  /* 按压即时变暗(与 Button 的 active:duration-0 同义;这里的 transition 简写同优先级且更靠后)。 */
+  .cpd-action-btn.cpd-action-btn:active {
+    transition-duration: 0s;
+  }
   .cpd-action-btn--idle.cpd-action-btn--idle,
   .cpd-action-btn--send.cpd-action-btn--send {
     width: 32px;
@@ -2041,6 +2049,11 @@
       animation-duration: 1s !important;
       animation-iteration-count: infinite !important;
     }
+    /* 只改透明度的呼吸也保留(慢一档):不确定进度条压成一帧会定格成满条,读成"已完成"。 */
+    .animate-pulse {
+      animation-duration: 2.4s !important;
+      animation-iteration-count: infinite !important;
+    }
   }
 }
 
@@ -2051,6 +2064,20 @@
 .rk-theme-switching *::before,
 .rk-theme-switching *::after {
   transition: none !important;
+}
+
+/* 抽屉(vaul):它在运行时注入不分层的 0.5s 动画样式,工具类压不过;这里按它的选择器再加
+   data-slot 提权,对齐 Sheet 的节奏(进 slow+soft,出 base+exit)。拖拽松手的回弹由 vaul 的
+   JS 内联过渡负责,不受影响。 */
+[data-slot="drawer-overlay"][data-vaul-overlay][data-vaul-snap-points="false"],
+[data-slot="drawer-content"][data-vaul-drawer][data-vaul-snap-points="false"] {
+  animation-duration: var(--ds-duration-slow);
+  animation-timing-function: var(--ds-ease-soft);
+}
+[data-slot="drawer-overlay"][data-vaul-overlay][data-vaul-snap-points="false"][data-state="closed"],
+[data-slot="drawer-content"][data-vaul-drawer][data-vaul-snap-points="false"][data-state="closed"] {
+  animation-duration: var(--ds-duration-base);
+  animation-timing-function: var(--ds-ease-exit);
 }
 
 /* 拖拽期间全局 grabbing 光标(把手 cursor-grab 在 pointer capture 下不跟随指针移动)。 */

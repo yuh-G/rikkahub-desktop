@@ -178,6 +178,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
       {/* 下载中点遮罩/按 Esc 不关:关掉会丢下载进度,而「稍后」按钮此时也是禁用的。 */}
       <DialogContent
         className="max-w-xl"
+        showCloseButton={!downloading}
         onInteractOutside={(event) => {
           if (downloading) event.preventDefault();
         }}

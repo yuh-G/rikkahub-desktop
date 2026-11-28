@@ -97,6 +97,7 @@ function MemoryItem({ entry, scope, assistantId }: {
             onChange={(e) => setDraft(e.target.value)}
             rows={2}
             autoFocus
+            data-local-escape
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {

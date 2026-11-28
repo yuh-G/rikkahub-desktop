@@ -70,7 +70,14 @@ export function NumberDraftInput({
       inputMode="numeric"
       min={min}
       value={text}
-      onChange={(event) => setText(event.target.value)}
+      onChange={(event) => {
+        setText(event.target.value);
+        // 合法值立刻提交(Esc 关设置时不一定有 blur);空串/半截数字只留在框里。
+        const parsed = Number(event.target.value);
+        if (event.target.value.trim() !== "" && Number.isFinite(parsed) && (min === undefined || parsed >= min) && parsed !== value) {
+          onCommit(parsed);
+        }
+      }}
       onBlur={(event) => {
         commit();
         props.onBlur?.(event);
@@ -252,6 +259,7 @@ export function InlineEditText({
     return (
       <Input
         autoFocus
+        data-local-escape
         value={text}
         aria-label={ariaLabel}
         placeholder={placeholder}
