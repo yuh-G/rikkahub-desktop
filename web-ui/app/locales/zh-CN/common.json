@@ -10,7 +10,7 @@
   "conversation_sidebar": {
     "today": "今天",
     "yesterday": "昨天",
-    "unnamed_conversation": "未命名会话",
+    "unnamed_conversation": "新对话",
     "generating": "生成中",
     "awaiting_approval": "等待审批",
     "awaiting_answer": "等待回答",
@@ -97,7 +97,7 @@
     "searching": "搜索中...",
     "type_to_start": "输入关键词开始搜索",
     "no_results": "没有找到匹配的消息",
-    "unnamed_conversation": "未命名会话"
+    "unnamed_conversation": "新对话"
   },
   "quick_jump": {
     "role_user": "用户",

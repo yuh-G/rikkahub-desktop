@@ -28,8 +28,12 @@ export function Collapse({
   const [mounted, setMounted] = React.useState(open);
   const [expanded, setExpanded] = React.useState(open);
   const fallbackRef = React.useRef<number>(0);
+  // 首次挂载什么都不排:长会话滚动时每个代码块/工具卡都会挂载一次,不能各自排两帧 rAF。
+  const prevOpenRef = React.useRef(open);
 
   React.useLayoutEffect(() => {
+    if (prevOpenRef.current === open) return undefined;
+    prevOpenRef.current = open;
     window.clearTimeout(fallbackRef.current);
     if (open) {
       setMounted(true);

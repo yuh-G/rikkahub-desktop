@@ -10,7 +10,7 @@
   "conversation_sidebar": {
     "today": "Today",
     "yesterday": "Yesterday",
-    "unnamed_conversation": "Untitled conversation",
+    "unnamed_conversation": "New chat",
     "generating": "Generating",
     "awaiting_approval": "Awaiting approval",
     "awaiting_answer": "Awaiting your answer",
@@ -97,7 +97,7 @@
     "searching": "Searching...",
     "type_to_start": "Type keywords to start searching",
     "no_results": "No matching messages found",
-    "unnamed_conversation": "Untitled conversation"
+    "unnamed_conversation": "New chat"
   },
   "quick_jump": {
     "role_user": "user",

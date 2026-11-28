@@ -9,6 +9,7 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 import api from "~/services/api";
 import { onHotkeyAction } from "~/lib/hotkey-events";
 import { formatRelativeTime } from "~/lib/relative-time";
+import { conversationTitleOrEmpty } from "~/lib/display";
 import type { MessageSearchResultDto } from "~/types";
 
 export interface ConversationSearchButtonProps {
@@ -176,7 +177,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-sm font-medium">
-                        {item.title || t("conversation_search.unnamed_conversation")}
+                        {conversationTitleOrEmpty(item.title) || t("conversation_search.unnamed_conversation")}
                       </span>
                       <span className="shrink-0 text-xs text-muted-foreground">
                         {formatRelativeTime(item.updateAt, t)}

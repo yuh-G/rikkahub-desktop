@@ -58,6 +58,7 @@ import {
 import { exportTextFile } from "~/lib/export-file";
 import { refreshSettingsStore } from "~/lib/settings-sync";
 import { cn, scrollBehavior } from "~/lib/utils";
+import { conversationTitleOrEmpty } from "~/lib/display";
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
 import api, { ApiError } from "~/services/api";
 import { useChatInputStore } from "~/stores";
@@ -2634,7 +2635,8 @@ function ConversationsPageInner() {
 
   React.useEffect(() => {
     const base = t("conversations.meta.title");
-    document.title = activeConversation?.title ? `${activeConversation.title} - ${base}` : base;
+    const shownTitle = conversationTitleOrEmpty(activeConversation?.title);
+    document.title = shownTitle ? `${shownTitle} - ${base}` : base;
     return () => {
       document.title = base;
     };

@@ -109,7 +109,7 @@ export function SlashCommandMenu({ id, commands, selectedIndex, query, onHover, 
       id={id}
       role="listbox"
       aria-label={t("commands.menu_label")}
-      className="absolute bottom-full left-0 z-20 mb-2 w-full max-w-[420px] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95"
+      className="absolute bottom-full left-0 z-20 mb-2 w-full max-w-[420px] overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md origin-bottom-left animate-in fade-in-0 zoom-in-[0.96] duration-(--ds-duration-fast) ease-(--ds-ease-soft)"
     >
       <div ref={listRef} className="max-h-[280px] overflow-y-auto p-1">
         {groups.map((group, groupIndex) => (

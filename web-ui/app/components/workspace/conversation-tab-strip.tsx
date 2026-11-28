@@ -22,6 +22,7 @@ import {
 import { Input } from "~/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
+import { conversationTitleOrEmpty } from "~/lib/display";
 import { useContainerTabsStore, type ContainerKey } from "~/stores/container-tabs-store";
 import { useConversationStore } from "~/stores/conversation-store";
 import { useTabDragStore } from "~/stores/tab-drag-store";
@@ -122,7 +123,7 @@ export function ConversationTabStrip({
 
   const titleById = React.useMemo(() => {
     const map = new Map<string, string>();
-    for (const item of conversations) map.set(item.id, item.title);
+    for (const item of conversations) map.set(item.id, conversationTitleOrEmpty(item.title));
     return map;
   }, [conversations]);
 

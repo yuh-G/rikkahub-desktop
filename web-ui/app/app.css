@@ -1929,7 +1929,7 @@
 
 /* 连接/转写呼吸点:缓慢明暗,表达"在准备/在整理"。 */
 .vm-breathe {
-  animation: vm-breathe 1.4s ease-in-out infinite;
+  animation: vm-breathe var(--ds-loop) ease-in-out infinite;
 }
 @keyframes vm-breathe {
   0%, 100% { opacity: 0.35; }

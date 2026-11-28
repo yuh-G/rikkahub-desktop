@@ -80,6 +80,7 @@ import { ConversationSearchButton } from "~/components/conversation-search-butto
 import { CustomThemeDialog } from "~/components/custom-theme-dialog";
 import { getAssistantDisplayName } from "~/lib/display";
 import { cn, scrollBehavior } from "~/lib/utils";
+import { conversationTitleOrEmpty } from "~/lib/display";
 import { refreshSettingsStore } from "~/lib/settings-sync";
 import { clearWebAuthToken } from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
@@ -328,7 +329,7 @@ const ConversationListRow = React.memo(
                 </span>
               )}
               <span className="flex-1 truncate">
-                {conversation.title || t("conversation_sidebar.unnamed_conversation")}
+                {conversationTitleOrEmpty(conversation.title) || t("conversation_sidebar.unnamed_conversation")}
               </span>
               {conversation.isPinned && <Pin className="size-3 text-primary" aria-hidden />}
               {conversation.isGenerating && (
@@ -487,8 +488,8 @@ const ConversationListRow = React.memo(
                       onSelect={async (event) => {
                         event.preventDefault();
                         if (!(await confirmDialog({
-                          title: conversation.title
-                            ? t("conversation_sidebar.delete_confirm_named", { title: conversation.title })
+                          title: conversationTitleOrEmpty(conversation.title)
+                            ? t("conversation_sidebar.delete_confirm_named", { title: conversationTitleOrEmpty(conversation.title) })
                             : t("conversation_sidebar.delete_confirm"),
                           danger: true,
                           action: "delete",
@@ -520,7 +521,7 @@ const ConversationListRow = React.memo(
           <RenameConversationDialog
             open={renameOpen}
             onOpenChange={setRenameOpen}
-            currentTitle={conversation.title}
+            currentTitle={conversationTitleOrEmpty(conversation.title)}
             onConfirm={(nextTitle) => {
               if (!onUpdateTitle) return;
               void runAction(
