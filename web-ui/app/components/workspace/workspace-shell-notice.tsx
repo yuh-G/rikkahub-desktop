@@ -50,6 +50,24 @@ export function WorkspaceShellNotice() {
     };
   }, []);
 
+  // 内置终端在后台落地期间,系统自己每 5 秒重探一次,就绪后提示自动消失——不让用户守着点「重新检测」。
+  const unavailable = status !== null && !status.available;
+  React.useEffect(() => {
+    if (!unavailable) return;
+    const timer = window.setInterval(() => {
+      api
+        .post<{ shell: ShellStatus }>("workspaces/shell-status/refresh")
+        .then((res) => {
+          cachedStatus = res.shell;
+          setStatus(res.shell);
+        })
+        .catch(() => {
+          /* 后端重启窗口:下一轮再试 */
+        });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [unavailable]);
+
   if (!status || status.available) return null;
 
   const recheck = async () => {

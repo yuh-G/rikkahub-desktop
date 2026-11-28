@@ -111,7 +111,7 @@
     "send_failed": "发送失败",
     "drop_to_upload": "拖拽文件到这里上传",
     "drop_anywhere_to_upload": "松开鼠标即可上传到当前对话",
-    "editing_tip": "正在编辑消息，发送后会创建新分支",
+    "editing_tip": "正在编辑消息，原内容会保留为另一个版本",
     "cancel_edit": "取消编辑",
     "delete_attachment_failed": "删除附件失败",
     "upload_image": "上传图片",
@@ -132,7 +132,11 @@
     "extraction_empty": "未能提取出文本（可能是扫描件或不支持的格式）",
     "stop_generating": "停止生成",
     "queue_send": "发送并排队（不打断当前回复）",
-    "command_queue_blocked": "指令需在当前回复完成后使用"
+    "command_queue_blocked": "指令需在当前回复完成后使用",
+    "stop_generating_esc": "停止生成（Esc）",
+    "remove_attachment": "移除附件",
+    "add_menu": "添加附件与更多",
+    "type_to_send": "输入内容后发送"
   },
   "queue": {
     "held_failed": "上一条回复失败，排队消息已暂停",
@@ -188,7 +192,10 @@
     "balanced_hint": "仅对潜在不安全操作询问",
     "full_access": "完全访问",
     "full_access_hint": "不受限制操作电脑文件",
-    "save_failed": "保存权限档位失败"
+    "save_failed": "保存权限档位失败",
+    "full_access_confirm_title": "给这个工作区「完全访问」？",
+    "full_access_confirm_desc": "AI 可以不经询问读写电脑上的任意文件、执行任何命令。对这个工作区里的所有会话生效。",
+    "full_access_confirm": "允许完全访问"
   },
   "integrations": {
     "title": "拓展",

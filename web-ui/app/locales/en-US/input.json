@@ -111,7 +111,7 @@
     "send_failed": "Send failed",
     "drop_to_upload": "Drop files here to upload",
     "drop_anywhere_to_upload": "Release to upload to the current chat",
-    "editing_tip": "Editing message, sending will create a new branch",
+    "editing_tip": "Editing message — the original is kept as another version",
     "cancel_edit": "Cancel Edit",
     "delete_attachment_failed": "Failed to delete attachment",
     "upload_image": "Upload Image",
@@ -132,7 +132,11 @@
     "extraction_empty": "No text could be extracted (scanned or unsupported file)",
     "stop_generating": "Stop generating",
     "queue_send": "Send to queue (won't interrupt the current reply)",
-    "command_queue_blocked": "Commands are available once the current reply finishes"
+    "command_queue_blocked": "Commands are available once the current reply finishes",
+    "stop_generating_esc": "Stop generating (Esc)",
+    "remove_attachment": "Remove attachment",
+    "add_menu": "Attachments and more",
+    "type_to_send": "Type a message to send"
   },
   "queue": {
     "held_failed": "The last reply failed; queued messages are paused",
@@ -188,7 +192,10 @@
     "balanced_hint": "Only ask for potentially unsafe actions",
     "full_access": "Full access",
     "full_access_hint": "Unrestricted access to files on this computer",
-    "save_failed": "Failed to save permission preset"
+    "save_failed": "Failed to save permission preset",
+    "full_access_confirm_title": "Give this workspace full access?",
+    "full_access_confirm_desc": "AI can read and write any file on this computer and run any command without asking. Applies to every conversation in this workspace.",
+    "full_access_confirm": "Allow full access"
   },
   "integrations": {
     "title": "Extensions",

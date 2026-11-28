@@ -33,6 +33,7 @@ import { Input } from "~/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "~/components/ui/resizable";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
 import { Textarea } from "~/components/ui/textarea";
+import { Collapse } from "~/components/ui/collapse";
 import {
   Select,
   SelectContent,
@@ -100,6 +101,7 @@ import {
   useContainerTabsStore,
 } from "~/stores/container-tabs-store";
 import { useTabDragStore } from "~/stores/tab-drag-store";
+import { confirmDialog } from "~/stores/confirm-store";
 import {
   useWorkbench,
   useWorkbenchController,
@@ -116,6 +118,7 @@ import {
 import {
   ArrowDown,
   Check,
+  ChevronDown,
   ListChecks,
   Loader2,
   MessageSquare,
@@ -225,6 +228,7 @@ const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
 const WORKBENCH_DEFAULT_WIDTH_PCT = 36;
 const WORKBENCH_MIN_WIDTH_PCT = 20;
 const COMPRESS_KEEP_OPTIONS = [0, 16, 32, 64];
+const TRANSLATION_LANGUAGE_KEY = "rikkahub:translate-language";
 const TRANSLATION_LANGUAGES = [
   { value: "zh-CN" },
   { value: "zh-TW" },
@@ -493,7 +497,6 @@ function useDraftInputController({
     }
 
     const conversationId = uuidv4();
-    setHomeDraftId(createHomeDraftId());
 
     // Send the message BEFORE setting activeId so the detail fetcher doesn't race
     // (`POST /messages` calls ensureConversation on the server; only then does the
@@ -508,6 +511,8 @@ function useDraftInputController({
       ...(container !== CHAT_CONTAINER ? { workspaceId: container } : {}),
       ...(extensionSelection ? { extensionSelection } : {}),
     });
+    // 换新草稿键放在请求成功之后:失败时(网络断开、工作区已删)输入框里的内容还在原地。
+    setHomeDraftId(createHomeDraftId());
     clearDraft(draftKey);
     useChatInputStore.getState().clearExtensionDraft(draftKey);
     useContainerTabsStore.getState().openConversation(container, conversationId);
@@ -1485,6 +1490,8 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const [compressDialogOpen, setCompressDialogOpen] = React.useState(false);
   const [compressTargetTokens, setCompressTargetTokens] = React.useState(2000);
   const [compressKeepRecent, setCompressKeepRecent] = React.useState(32);
+  // 目标 Token / 保留条数系统有合理默认(与 /compact 指令同值),收进「高级选项」,不每次摆给用户。
+  const [compressAdvancedOpen, setCompressAdvancedOpen] = React.useState(false);
   const [compressAdditionalPrompt, setCompressAdditionalPrompt] = React.useState("");
   // 压缩状态全局化(compress-store):压缩是长任务,状态不随本组件卸载而丢——切页回来
   // busy 互斥/spinner/取消句柄照常;取消语义(R7-4)不变,后端落库前查 request.signal。
@@ -1492,9 +1499,24 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const [translationDialogMessageId, setTranslationDialogMessageId] = React.useState<string | null>(
     null,
   );
-  const [translationLanguage, setTranslationLanguage] = React.useState(() =>
-    i18n.language?.startsWith("zh") ? "zh-CN" : navigator.language || "en-US",
-  );
+  // 记住上次选的目标语言:多数人总是译成同一种,下次打开直接回车即可。
+  const [translationLanguage, setTranslationLanguageState] = React.useState(() => {
+    try {
+      const saved = localStorage.getItem(TRANSLATION_LANGUAGE_KEY);
+      if (saved && TRANSLATION_LANGUAGES.some((item) => item.value === saved)) return saved;
+    } catch {
+      /* 隐私模式/存储被禁:退回按界面语言猜 */
+    }
+    return i18n.language?.startsWith("zh") ? "zh-CN" : navigator.language || "en-US";
+  });
+  const setTranslationLanguage = React.useCallback((value: string) => {
+    setTranslationLanguageState(value);
+    try {
+      localStorage.setItem(TRANSLATION_LANGUAGE_KEY, value);
+    } catch {
+      /* 同上:只是少记一次偏好 */
+    }
+  }, []);
   const [translatingMessage, setTranslatingMessage] = React.useState(false);
   const [systemPromptDialogOpen, setSystemPromptDialogOpen] = React.useState(false);
   const [systemPromptDraft, setSystemPromptDraft] = React.useState("");
@@ -1759,6 +1781,22 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     if (draftParts.length === 0) return;
 
     const nextParts = buildEditedParts(editingSession, draftParts);
+
+    // 编辑用户消息 = 从它重新生成,服务端会截掉它之后的所有轮次;不是最后一轮时先说清楚。
+    const detailNow = useConversationStore.getState().entries[activeId]?.detail;
+    const editedNodeIndex =
+      detailNow?.messages.findIndex((node) => node.messages.some((m) => m.id === editingSession.messageId)) ?? -1;
+    const editedRole = editedNodeIndex >= 0
+      ? detailNow?.messages[editedNodeIndex]?.messages.find((m) => m.id === editingSession.messageId)?.role
+      : undefined;
+    if (
+      editedRole === "USER" &&
+      detailNow &&
+      editedNodeIndex < detailNow.messages.length - 1 &&
+      !(await confirmDialog({ title: t("message:chat_message.edit_truncate_confirm"), danger: true }))
+    ) {
+      return;
+    }
 
     await api.post<{ status: string }>(
       `conversations/${activeId}/messages/${editingSession.messageId}/edit`,
@@ -2342,7 +2380,23 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             {/* P5:工作区会话走 pi 原生压缩,目标 Token/保留最近消息是 UI 历史压缩的
                 参数(服务端忽略),隐藏以免误导;额外要求透传为压缩自定义指示。 */}
             {!isWorkspaceConversation ? (
-              <>
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={compressAdvancedOpen}
+                  className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  onClick={() => setCompressAdvancedOpen((open) => !open)}
+                >
+                  {t("conversations.compress.advanced")}
+                  <ChevronDown
+                    className={cn(
+                      "size-3.5 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
+                      compressAdvancedOpen && "rotate-180",
+                    )}
+                  />
+                </button>
+                <Collapse open={compressAdvancedOpen}>
+                <div className="space-y-5 pt-3">
                 <div className="space-y-2">
                   <div className="text-sm font-medium">{t("conversations.compress.target_tokens")}</div>
                   <div className="grid grid-cols-4 gap-2">
@@ -2381,7 +2435,9 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
                     ))}
                   </div>
                 </div>
-              </>
+                </div>
+                </Collapse>
+              </div>
             ) : null}
             <label className="block space-y-2">
               <span className="text-sm font-medium">

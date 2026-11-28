@@ -66,7 +66,7 @@
         "compress_in_progress": "A compression is already in progress, please wait"
       },
       "dialog_title": "Compress conversation history",
-      "dialog_description": "Uses the context compression model from Scene models to summarize earlier messages while keeping recent ones.",
+      "dialog_description": "Turns earlier messages into a summary and keeps recent ones as they are, so the rest of the conversation uses less context.",
       "workspace_description": "Compacts the workspace engine's working memory: the current chat model summarizes earlier execution history. Your message history in the UI stays intact, and the next generation uses the compacted context.",
       "target_tokens": "Target tokens",
       "keep_recent": "Keep recent messages",
@@ -77,7 +77,8 @@
       "success": "Conversation history compressed",
       "workspace_success": "Engine working memory compacted",
       "aborted": "Compression stopped — your context is unchanged",
-      "failed": "Compression failed"
+      "failed": "Compression failed",
+      "advanced": "Advanced options"
     },
     "engine_status": {
       "compacting": "Compacting context",

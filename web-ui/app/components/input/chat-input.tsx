@@ -435,6 +435,11 @@ function ChatInputInner({
   const canUseQuickMessage = ready && !disabled && !uploading && !submitting;
   const canUseAsr = ready && !disabled && !isGenerating && !uploading && !submitting;
   const actionDisabled = submitting || uploading || (!canStop && !canSend);
+  // 没配语音识别时,空输入的主按钮不显示一个点了只会报错的麦克风,而是置灰的发送箭头。
+  const asrConfigured = Boolean(
+    settings?.selectedASRProviderId &&
+      settings.asrProviders?.some((item) => item.id === settings.selectedASRProviderId),
+  );
 
   const releaseAsrResources = React.useCallback(() => {
     asrCaptureRef.current?.stop();
@@ -702,6 +707,22 @@ function ChatInputInner({
     [canUseQuickMessage, error, onSuggestionClick],
   );
 
+  // 换到另一个会话 / 新建会话 / 点了「编辑」后,输入框直接接住键盘,不用先点一下。
+  // 只在用户此刻没在别的输入控件里打字、也没开着对话框时接管;触屏不抢(会弹出软键盘)。
+  React.useEffect(() => {
+    if (!ready || disabled) return;
+    if (window.matchMedia("(pointer: coarse)").matches) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body) {
+      if (active.closest("[role='dialog'], [role='menu'], [role='listbox']")) return;
+      if (active.matches("input, textarea, select, [contenteditable='true']")) return;
+    }
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (isEditing) el.setSelectionRange(el.value.length, el.value.length);
+  }, [draftKey, isEditing, ready, disabled]);
+
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       // 斜杠推荐菜单优先消费(↑↓/Tab/Enter/Esc;菜单打开时 Enter=补全,绝不发送)。
@@ -709,10 +730,15 @@ function ChatInputInner({
 
       // 域9-2(3D):编辑模式 Esc = 点"取消"按钮。菜单开着时上面已消费(第一次 Esc 只关
       // 菜单);IME 组合输入中(isComposing)不响应,避免中/日文输入法取词 Esc 误退编辑。
+      // 生成中按 Esc = 停止(输入框里有草稿时主按钮是「排队发送」,这是唯一不用先删草稿的停止入口)。
       if (event.key === "Escape") {
-        if (isEditing && !event.nativeEvent.isComposing) {
+        if (event.nativeEvent.isComposing) return;
+        if (isEditing) {
           event.preventDefault();
           onCancelEdit?.();
+        } else if (canStop) {
+          event.preventDefault();
+          void onStop?.();
         }
         return;
       }
@@ -736,7 +762,7 @@ function ChatInputInner({
       event.preventDefault();
       void handlePrimaryAction();
     },
-    [handlePrimaryAction, hasParsingAttachments, isEditing, isGenerating, onCancelEdit, sendOnEnter, slash.handleMenuKeyDown, t],
+    [canStop, handlePrimaryAction, hasParsingAttachments, isEditing, isGenerating, onCancelEdit, onStop, sendOnEnter, slash.handleMenuKeyDown, t],
   );
 
   const handleUploadInputChange = React.useCallback(
@@ -872,7 +898,7 @@ function ChatInputInner({
                 return (
                   <div
                     key={key}
-                    className="group inline-flex max-w-[220px] items-center gap-1 rounded-full border bg-background/80 px-2 py-1 text-xs"
+                    className="group inline-flex max-w-[220px] items-center gap-1 rounded-full border bg-background/80 px-2 py-1 text-xs transition-[opacity,scale] duration-(--ds-duration-fast) ease-(--ds-ease-soft) starting:scale-[0.96] starting:opacity-0"
                   >
                     {part.type === "image" ? (
                       <img
@@ -887,8 +913,11 @@ function ChatInputInner({
                     <ExtractionBadge part={part} />
                     <button
                       className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                      aria-label={t("chat.remove_attachment")}
+                      title={t("chat.remove_attachment")}
                       onClick={async () => {
-                        if (!ready || disabled || isGenerating || submitting) return;
+                        // 生成中也能移除:生成中允许添加附件,加错了当然要能拿掉(草稿不影响在跑的生成)。
+                        if (!ready || disabled || submitting) return;
 
                         const fileId = getPartFileId(part);
                         if (fileId != null && (shouldDeleteFileOnRemove?.(part) ?? true)) {
@@ -984,6 +1013,8 @@ function ChatInputInner({
                     variant="ghost"
                     size="icon"
                     disabled={!canUpload}
+                    aria-label={t("chat.add_menu")}
+                    title={t("chat.add_menu")}
                     className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-foreground"
                   >
                     <Plus
@@ -1124,17 +1155,23 @@ function ChatInputInner({
                 variant="ghost"
                 size="icon"
                 disabled={
-                  isGenerating || !isEmpty ? actionDisabled : !canUseAsr && !asrListening
+                  isGenerating || !isEmpty
+                    ? actionDisabled
+                    : asrListening
+                      ? false
+                      : !canUseAsr || !asrConfigured
                 }
                 title={
                   isGenerating
                     ? isEmpty
-                      ? t("chat.stop_generating")
+                      ? t("chat.stop_generating_esc")
                       : t("chat.queue_send")
                     : asrListening
                       ? t("asr.stop")
                       : isEmpty
-                        ? t("asr.start")
+                        ? asrConfigured
+                          ? t("asr.start")
+                          : t("chat.type_to_send")
                         : hasParsingAttachments
                           ? t("chat.parsing_send_blocked")
                           : undefined
@@ -1168,9 +1205,13 @@ function ChatInputInner({
                     <span />
                     <span />
                   </span>
-                ) : isEmpty ? (
+                ) : isEmpty && asrConfigured ? (
                   <span className="cpd-icon-enter" key="mic">
                     <Mic className="size-4" />
+                  </span>
+                ) : isEmpty ? (
+                  <span className="flex" key="send-idle">
+                    <ArrowUp className="size-4" />
                   </span>
                 ) : (
                   <span className="cpd-icon-enter" key="send">

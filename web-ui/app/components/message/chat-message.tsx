@@ -566,11 +566,14 @@ const ChatMessageActionsRow = React.memo(
     onFork,
     onTranslate,
     onShare,
+    hasLaterMessages = false,
   }: {
     node: MessageNodeDto;
     message: MessageDto;
     loading: boolean;
     alignRight: boolean;
+    /** 下方还有消息:重新生成会把它们清掉,需要先说清楚。 */
+    hasLaterMessages?: boolean;
     onEdit?: (message: MessageDto) => void | Promise<void>;
     onRegenerate?: (messageId: string) => void | Promise<void>;
     onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
@@ -620,8 +623,16 @@ const ChatMessageActionsRow = React.memo(
     const handleRegenerate = React.useCallback(async () => {
       if (!onRegenerate) return;
 
+      // 服务端重新生成会截掉这条之后的所有轮次(不可撤回):USER 一律确认;ASSISTANT 只有不是
+      // 最后一条时才确认——最后一条的重新生成是高频操作,而且旧回复作为分支保留。
       if (message.role === "USER") {
-        const confirmed = await confirmDialog({ title: t("chat_message.regenerate_from_user_confirm") });
+        const confirmed = await confirmDialog({ title: t("chat_message.regenerate_from_user_confirm"), danger: true });
+        if (!confirmed) return;
+      } else if (hasLaterMessages) {
+        const confirmed = await confirmDialog({
+          title: t("chat_message.regenerate_truncate_confirm"),
+          danger: true,
+        });
         if (!confirmed) return;
       }
 
@@ -634,7 +645,7 @@ const ChatMessageActionsRow = React.memo(
       } finally {
         setRegenerating(false);
       }
-    }, [message.id, message.role, onRegenerate, t]);
+    }, [hasLaterMessages, message.id, message.role, onRegenerate, t]);
 
     const handleSwitchBranch = React.useCallback(
       async (selectIndex: number) => {
@@ -1181,12 +1192,17 @@ export const ChatMessage = React.memo(
               onFork={onFork}
               onTranslate={onTranslate}
               onShare={onShare}
+              hasLaterMessages={!isLastMessage}
             />
           </div>
         )}
 
         {hasModelCallError ? (
-          <ModelCallErrorCard annotations={message.annotations} settingsSearch={modelSettingsSearch} />
+          <ModelCallErrorCard
+            annotations={message.annotations}
+            settingsSearch={modelSettingsSearch}
+            onRetry={isLastMessage && !loading && onRegenerate ? () => void onRegenerate(message.id) : undefined}
+          />
         ) : null}
 
         <ChatMessageAnnotationsRow annotations={message.annotations} alignRight={isUser} />

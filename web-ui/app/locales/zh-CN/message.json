@@ -73,10 +73,8 @@
     "collapse_translation": "收起译文",
     "context_window_title": "上下文窗口：",
     "context_window_usage": "已用 {{used}}%（剩余 {{left}}%）",
-    "copy_failed": "复制失败"
-  },
-  "memory": {
-    "pending_title": "待确认的记忆",
+    "copy_failed": "复制失败",
+    "regenerate_truncate_confirm": "重新生成这条回复会清理它下方的所有消息（不可撤回），确认继续吗？",
     "pending_subtitle": "AI 从对话里记下了 {{n}} 条,确认后才会真正保存。",
     "pending_tooltip": "{{n}} 条待确认",
     "pending_inline": "存在待用户确认的消息",
@@ -93,7 +91,9 @@
     "save_success": "已保存",
     "save_failed": "保存失败",
     "batch_success": "批量操作成功",
-    "batch_failed": "批量操作失败"
+    "batch_failed": "批量操作失败",
+    "edit_truncate_confirm": "发送修改后会从这条消息重新生成，它下方的所有消息会被清理（不可撤回），确认继续吗？",
+    "retry": "重试"
   },
   "tool_part": {
     "memory_create": "创建记忆",
