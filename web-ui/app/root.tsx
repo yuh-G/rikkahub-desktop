@@ -380,10 +380,9 @@ function AppContent() {
       {/* G7 全局 Tooltip 配置:500ms 出场延迟,300ms 内连续悬停免延迟(浏览器原生手感)。
           sidebar 子树内嵌的 Provider(0ms)就近覆盖,不受影响。 */}
       <TooltipProvider delayDuration={500} skipDelayDuration={300}>
-      {/* 路由切换即时呈现,不做过渡动画(专题1 B 族终案):AnimatePresence mode="wait" 的
-          串行动画(旧页淡出→新页淡入)必然穿越空白帧,在整页切换场景被感知为闪动;
-          成熟桌面应用的主区域切换均为即时切换 —— React 单次提交内旧页换新页,
-          不存在中间帧,是唯一确定性零闪的形态。 */}
+      {/* 路由切换不在这里做过渡:AnimatePresence mode="wait" 的串行动画(旧页淡出→新页淡入)
+          必然穿越空白帧,被感知为闪动。站内跳转改由 lib/view-swap.ts 处理——新页在一次提交里
+          直接就位,只有旧页的快照叠在上面淡出,没有空白帧。 */}
       <Outlet />
       {/* 设置模态挂在 Outlet 之后、全局确认框之前:同为 z-50 的 portal 按挂载先后叠放,
           分区里触发的确认框必须盖在设置模态之上。 */}

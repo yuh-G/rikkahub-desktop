@@ -20,6 +20,7 @@ import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { startRowDrag } from "~/components/settings/drag-reorder";
 import { cn } from "~/lib/utils";
+import { runViewSwap } from "~/lib/view-swap";
 
 export function textValue(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -793,6 +794,7 @@ export function SettingsSplit({
           {list}
         </div>
         <div
+          data-view-swap-region="detail"
           className={cn(
             "min-w-0 @2xl:pl-6",
             scroll &&
@@ -1006,7 +1008,12 @@ export function SettingsListRow({
             <GripVertical className="size-4" />
           </span>
         ) : null}
-        <button type="button" className="min-w-0 flex-1" onClick={onSelect}>
+        <button
+          type="button"
+          className="min-w-0 flex-1"
+          // 换选中项 = 换详情栏内容,走统一的内容切换过渡(lib/view-swap.ts);点已选中的行不算。
+          onClick={() => (active ? onSelect?.() : runViewSwap("detail", () => onSelect?.()))}
+        >
           {children}
         </button>
         {trailing != null ? <div className="flex shrink-0 items-center gap-3">{trailing}</div> : null}

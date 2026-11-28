@@ -37,6 +37,7 @@ import {
   CreateFolderWorkspaceDialog,
   WorkspaceTrustDialog,
 } from "~/components/workspace/workspace-create-dialogs";
+import { swapToConversation } from "~/lib/view-swap";
 import api from "~/services/api";
 import {
   CHAT_CONTAINER,
@@ -68,15 +69,21 @@ const TAB_CORNER_R = 13;
 // workspaceHeaderLeftPadding(26)同量。行外层已有 px-1(4px),故本值 = 26 - 4。
 const FIRST_TAB_INSET = 22;
 
-/** 点击/循环切换容器:激活并导航到该容器上次停留的会话(无则回"新对话"首页)。 */
-function navigateToContainer(key: ContainerKey, navigate: (to: string) => void) {
+/** 点击/循环切换容器:激活并导航到该容器上次停留的会话(无则回"新对话"首页)。
+ *  换的是聚焦列的内容,走会话切换同一套过渡(lib/view-swap.ts);分栏落位这类改布局的
+ *  调用传 animate=false。 */
+function navigateToContainer(key: ContainerKey, navigate: (to: string) => void, animate = true) {
   const store = useContainerTabsStore.getState();
-  store.activateContainer(key);
   // 容器的"上次停留会话" = 聚焦窗格的激活会话。
   const panes = store.panes[key] ?? [];
   const focused = Math.max(0, Math.min(store.focusedPane[key] ?? 0, panes.length - 1));
   const conversationId = panes[focused]?.active ?? null;
-  navigate(conversationId ? `/c/${conversationId}` : "/");
+  const go = () => {
+    useContainerTabsStore.getState().activateContainer(key);
+    navigate(conversationId ? `/c/${conversationId}` : "/");
+  };
+  if (animate && store.activeTab !== key) swapToConversation(conversationId, go);
+  else go();
 }
 
 /** 组焦点容器被并入邻组(或换成别的容器)后,把路由/会话选择交还给全局焦点列。 */
@@ -184,7 +191,7 @@ export function ContainerTabBar({
         toast.error(t("workspace.tabs.split_full", { max: MAX_PANES }));
         return;
       }
-      navigateToContainer(key, navigate);
+      navigateToContainer(key, navigate, false);
     },
     [group, activeTab, navigate, t],
   );

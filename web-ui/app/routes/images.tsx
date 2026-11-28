@@ -1,7 +1,8 @@
 import * as React from "react";
 
 import { ArrowLeft, CheckSquare, Download, ImagePlus, Loader2, Plus, Trash2, WandSparkles, X } from "lucide-react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
+import { routeSwapClick } from "~/lib/view-swap";
 import { SettingsLink } from "~/components/settings/settings-link";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -130,6 +131,7 @@ function GeneratingPlaceholderCard({
 
 export default function ImagesPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const settings = useSettingsStore((state) => state.settings);
   const setSettings = useSettingsStore((state) => state.setSettings);
   const [prompt, setPrompt] = React.useState("");
@@ -353,7 +355,7 @@ export default function ImagesPage() {
   }, []);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background text-foreground">
+    <div data-view-swap-region="route" className="flex h-screen overflow-hidden bg-background text-foreground">
       {/* 问题7(2.0.0 内测):镶边结构与主界面对齐——侧栏通顶(顶行兼窗口拖拽区),
           窗控条只嵌在右侧内容列顶部,不再横贯全宽把侧栏压下一条。 */}
       <aside
@@ -370,6 +372,7 @@ export default function ImagesPage() {
           <Button asChild size="icon-sm" variant="ghost">
             <Link
               to="/"
+              onClick={(event) => routeSwapClick(event, navigate, "/")}
               aria-label={t("image_page.back_to_chat")}
               title={t("image_page.back_to_chat")}
             >
@@ -462,7 +465,7 @@ export default function ImagesPage() {
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="border-b px-4 py-3 md:hidden">
           <div className="flex items-center justify-between">
-            <Link className="text-sm text-muted-foreground" to="/">
+            <Link className="text-sm text-muted-foreground" to="/" onClick={(event) => routeSwapClick(event, navigate, "/")}>
               {t("image_page.back_to_chat")}
             </Link>
             <SettingsLink className="text-sm text-muted-foreground" search="?section=models&sub=scenes">

@@ -26,6 +26,7 @@ import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { useIsDesktop } from "~/hooks/use-mobile";
 import { cn } from "~/lib/utils";
+import { runViewSwap } from "~/lib/view-swap";
 import {
   openSettingsDialog,
   rememberSettingsLocation,
@@ -111,6 +112,12 @@ function SettingsPage({
   };
   const pageKey = settingsPageKey(location.section, location.sub);
   useSettingsSearchFocus(pageKey);
+  // 钻进内容 / 退回导航是整屏换页,切二级是内容区换页;都走统一的内容切换过渡(lib/view-swap.ts)。
+  const openContent = (section: SettingsTabId, sub: string | null) =>
+    runViewSwap("route", () => {
+      go(section, sub);
+      setContentOpen(true);
+    });
 
   if (!settings) {
     return (
@@ -129,7 +136,7 @@ function SettingsPage({
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
 
   return (
-    <div className="flex h-svh overflow-hidden bg-background">
+    <div data-view-swap-region="route" className="flex h-svh overflow-hidden bg-background">
       <aside
         data-sidebar-surface=""
         data-app-titlebar=""
@@ -154,14 +161,8 @@ function SettingsPage({
         <div className="flex min-h-0 flex-1 flex-col pt-2">
           <SettingsSidebarNav
             active={location.section}
-            onSelect={(next) => {
-              go(next, useSettingsDialogStore.getState().subBySection[next] ?? null);
-              setContentOpen(true);
-            }}
-            onLocate={(section, sub) => {
-              go(section, sub);
-              setContentOpen(true);
-            }}
+            onSelect={(next) => openContent(next, useSettingsDialogStore.getState().subBySection[next] ?? null)}
+            onLocate={openContent}
             listClassName="px-2 pb-2"
           />
         </div>
@@ -177,7 +178,10 @@ function SettingsPage({
           key={`header:${location.section}`}
           section={location.section}
           sub={location.sub}
-          onSub={(sub) => go(location.section, sub)}
+          onSub={(sub) => {
+            if (sub === location.sub) return;
+            runViewSwap("tab", () => go(location.section, sub));
+          }}
           className="pt-2"
           leading={
             <Button
@@ -185,13 +189,13 @@ function SettingsPage({
               variant="ghost"
               className="-ml-2 shrink-0"
               aria-label={t("settings:nav.back")}
-              onClick={() => setContentOpen(false)}
+              onClick={() => runViewSwap("route", () => setContentOpen(false))}
             >
               <ArrowLeft className="size-4" />
             </Button>
           }
         />
-        <main className="flex min-h-0 flex-1 flex-col">
+        <main data-view-swap-region="tab" className="flex min-h-0 flex-1 flex-col">
           {docked ? (
             // 停靠页不走 Radix ScrollArea(其 display:table 内容层掐断栏内滚动的高度链),
             // 定高 + overflow 收口的容器让 Split 栏内滚动接管。窄屏钻取式下 Split 堆叠成
@@ -201,7 +205,7 @@ function SettingsPage({
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={location.sub ? "tabpanel" : undefined}
-              className="mx-auto min-h-0 w-full max-w-5xl animate-in fade-in-0 overflow-y-auto px-6 pt-1 pb-8 duration-(--ds-duration-fast) ease-(--ds-ease-soft) motion-reduce:animate-none"
+              className="mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8"
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>

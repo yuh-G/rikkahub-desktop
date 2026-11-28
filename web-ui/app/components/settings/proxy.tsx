@@ -116,8 +116,16 @@ function statusOf(result: ProxySaveResult): ProxyStatus {
  * readSystemProxy 有 2s TTL 缓存,轮询命中缓存的成本几乎为零,用户开关 Clash 后状态最多
  * ~5s 更新。setStatus 供保存响应直接写回(响应里带着最新状态,不必等下一轮)。
  */
+// 上一次拿到的状态:两页来回切换时新挂载的页面先用它画,不必等首个请求回来——否则说明文案
+// (带默认端口号)、端口框的禁用态会在页面出现后再变一次,下面整页跟着往下挪。
+let lastProxyStatus: ProxyStatus | null = null;
+
 function useProxyStatus() {
-  const [status, setStatus] = React.useState<ProxyStatus | null>(null);
+  const [status, setStatusState] = React.useState<ProxyStatus | null>(lastProxyStatus);
+  const setStatus = React.useCallback((next: ProxyStatus | null) => {
+    if (next) lastProxyStatus = next;
+    setStatusState(next);
+  }, []);
   React.useEffect(() => {
     let cancelled = false;
     const refresh = async () => {
@@ -134,7 +142,7 @@ function useProxyStatus() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [setStatus]);
   return { status, setStatus };
 }
 

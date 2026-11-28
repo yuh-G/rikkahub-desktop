@@ -6,7 +6,7 @@ import { Loader2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 
-import { settingsPageKey } from "~/components/settings/settings-nav";
+import { settingsPageKey, type SettingsTabId } from "~/components/settings/settings-nav";
 import { SETTINGS_DOCKED_PAGES, SETTINGS_PAGES } from "~/components/settings/settings-registry";
 import {
   SETTINGS_PAGE_PANEL_ID,
@@ -22,6 +22,7 @@ import { windowDragRegionProps } from "~/components/window-controls";
 import { useIsDesktop } from "~/hooks/use-mobile";
 import { areHotkeysPaused } from "~/lib/hotkey-events";
 import { DEFAULT_KEYBINDINGS, formatToken, normalizeTokens } from "~/lib/hotkeys";
+import { runViewSwap } from "~/lib/view-swap";
 import { onStartupPending, onWebAuthRequired } from "~/services/api";
 import { useSettingsStore } from "~/stores/app-store";
 import {
@@ -126,6 +127,25 @@ function SettingsDialogBody() {
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
   useSettingsSearchFocus(pageKey);
 
+  // 切一级/二级走统一的内容切换过渡(lib/view-swap.ts):旧页淡出、新页直接就位。
+  // 原地点当前项不算切换。
+  const selectSection = React.useCallback((next: SettingsTabId) => {
+    if (next === useSettingsDialogStore.getState().section) return setSettingsDialogSection(next);
+    runViewSwap("section", () => setSettingsDialogSection(next));
+  }, []);
+  const selectSub = React.useCallback((next: string) => {
+    if (next === currentSettingsSub(useSettingsDialogStore.getState())) return setSettingsDialogSub(next);
+    runViewSwap("tab", () => setSettingsDialogSub(next));
+  }, []);
+  const locate = React.useCallback((nextSection: SettingsTabId, nextSub: string | null) => {
+    const state = useSettingsDialogStore.getState();
+    const same = nextSection === state.section && (nextSub === null || nextSub === currentSettingsSub(state));
+    if (same) return setSettingsDialogLocation(nextSection, nextSub);
+    runViewSwap(nextSection === state.section ? "tab" : "section", () =>
+      setSettingsDialogLocation(nextSection, nextSub),
+    );
+  }, []);
+
   return (
     <>
       <aside className="flex w-56 shrink-0 flex-col bg-[var(--ds-surface-300)]">
@@ -141,20 +161,20 @@ function SettingsDialogBody() {
         </div>
         <SettingsSidebarNav
           active={section}
-          onSelect={setSettingsDialogSection}
-          onLocate={setSettingsDialogLocation}
+          onSelect={selectSection}
+          onLocate={locate}
           focusShortcut
           listClassName="px-2 pb-3"
         />
       </aside>
-      <div className="relative flex min-w-0 flex-1 flex-col">
+      <div data-view-swap-region="section" className="relative flex min-w-0 flex-1 flex-col">
         {/* 页头兼作窗口拖拽区:无边框窗口被遮罩盖住后,它与左栏标题行是仅有的拖拽把手。
             关闭钮在标题行文档流内(拖拽放行选择器认得 button,不会误触拖拽)。 */}
         <SettingsPageHeader
           key={`header:${section}`}
           section={section}
           sub={sub}
-          onSub={setSettingsDialogSub}
+          onSub={selectSub}
           trailing={
             <Button
               variant="ghost"
@@ -169,7 +189,7 @@ function SettingsDialogBody() {
           }
         />
         {settings ? (
-          // key=页键:切一级或二级时滚动位置归零并重放淡入,"新页从顶部开始"。
+          // key=页键:切一级或二级时滚动位置归零,"新页从顶部开始"。切换过渡见 selectSection。
           // 停靠页(SETTINGS_DOCKED_PAGES,双栏各自内滚)不走 Radix ScrollArea:其内容
           // 包裹层是 display:table(table 的子元素拿不到受约束高度,栏内滚动链必断),
           // 改用普通定高容器,栏内滚动自己管;普通页维持 Radix 整页滚动。overflow-y-auto
@@ -180,16 +200,17 @@ function SettingsDialogBody() {
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={sub ? "tabpanel" : undefined}
-              className="flex min-h-0 flex-1 animate-in fade-in-0 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8 duration-(--ds-duration-fast) ease-(--ds-ease-soft) motion-reduce:animate-none"
+              data-view-swap-region="tab"
+              className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8"
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>
           ) : (
-            <ScrollArea key={pageKey} className="min-h-0 flex-1">
+            <ScrollArea key={pageKey} data-view-swap-region="tab" className="min-h-0 flex-1">
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
                 role={sub ? "tabpanel" : undefined}
-                className="min-h-full px-6 pt-1 pb-8 animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-soft) motion-reduce:animate-none"
+                className="min-h-full px-6 pt-1 pb-8"
               >
                 <Page settings={settings} onSettings={setSettings} />
               </div>

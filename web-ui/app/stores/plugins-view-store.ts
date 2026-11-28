@@ -6,6 +6,7 @@
 import { create } from "zustand";
 
 import { openSettingsDialog } from "~/stores/settings-dialog-store";
+import { runViewSwap } from "~/lib/view-swap";
 import type {
   EnginePluginDetailDto,
   EnginePluginListDto,
@@ -116,22 +117,31 @@ export function topPluginView(stack: readonly PluginView[]): PluginView {
   return stack[stack.length - 1] ?? HOME;
 }
 
+// 视图栈的前进/返回/替换走统一的内容切换过渡(lib/view-swap.ts;插件页整页滚动,拍的是
+// 设置内容区那一框)。
 export function pushPluginView(view: PluginView): void {
-  usePluginsViewStore.setState((state) => ({ stack: [...state.stack, view], direction: "forward" }));
+  runViewSwap("tab", () =>
+    usePluginsViewStore.setState((state) => ({ stack: [...state.stack, view], direction: "forward" })),
+  );
 }
 
 export function backPluginView(): void {
-  usePluginsViewStore.setState((state) =>
-    state.stack.length > 1 ? { stack: state.stack.slice(0, -1), direction: "back" } : state,
+  if (usePluginsViewStore.getState().stack.length <= 1) return;
+  runViewSwap("tab", () =>
+    usePluginsViewStore.setState((state) =>
+      state.stack.length > 1 ? { stack: state.stack.slice(0, -1), direction: "back" } : state,
+    ),
   );
 }
 
 /** 换掉栈顶(上传装好后换成新插件的详情,返回即回首页)。栈底的首页不被换掉,那时等于前进。 */
 export function replacePluginView(view: PluginView): void {
-  usePluginsViewStore.setState((state) => ({
-    stack: state.stack.length > 1 ? [...state.stack.slice(0, -1), view] : [HOME, view],
-    direction: "forward",
-  }));
+  runViewSwap("tab", () =>
+    usePluginsViewStore.setState((state) => ({
+      stack: state.stack.length > 1 ? [...state.stack.slice(0, -1), view] : [HOME, view],
+      direction: "forward",
+    })),
+  );
 }
 
 export function resetPluginsView(): void {

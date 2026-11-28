@@ -2066,6 +2066,33 @@
   transition: none !important;
 }
 
+/* 视图切换(lib/view-swap.ts):切换前给将被替换的区域起名(rk-view-swap)、拍下旧画面,
+   随即撤名,新内容不进快照、保持为活 DOM;旧快照叠在上面淡出。根节点不参与(页面其余部分
+   照常绘制、照常可点)。 */
+:root[data-view-swap] {
+  view-transition-name: none;
+}
+::view-transition {
+  pointer-events: none;
+}
+/* 旧画面只淡出、不位移:新内容是活的、静止的,旧画面一动就会和它错开成两层。
+   设置里的切换频繁,用 fast;会话与整页切换内容量大,用 base,读得出「换了一页」。 */
+::view-transition-old(rk-view-swap) {
+  animation: rk-view-swap-out var(--ds-duration-fast) var(--ds-ease-soft) both;
+}
+:root[data-view-swap="conversation"]::view-transition-old(rk-view-swap),
+:root[data-view-swap="route"]::view-transition-old(rk-view-swap) {
+  animation-duration: var(--ds-duration-base);
+}
+::view-transition-group(rk-view-swap) {
+  animation: none;
+}
+@keyframes rk-view-swap-out {
+  to {
+    opacity: 0;
+  }
+}
+
 /* 抽屉(vaul):它在运行时注入不分层的 0.5s 动画样式,工具类压不过;这里按它的选择器再加
    data-slot 提权,对齐 Sheet 的节奏(进 slow+soft,出 base+exit)。拖拽松手的回弹由 vaul 的
    JS 内联过渡负责,不受影响。 */
