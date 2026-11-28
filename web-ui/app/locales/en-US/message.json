@@ -75,6 +75,11 @@
     "context_window_usage": "{{used}}% used ({{left}}% left)",
     "copy_failed": "Copy failed",
     "regenerate_truncate_confirm": "Regenerating this reply removes every message below it (this can't be undone). Continue?",
+    "edit_truncate_confirm": "Sending this edit regenerates from this message and removes every message below it (this can't be undone). Continue?",
+    "retry": "Retry"
+  },
+  "memory": {
+    "pending_title": "Memories to confirm",
     "pending_subtitle": "The AI drafted {{n}} memories from your chats. They're saved only after you confirm.",
     "pending_tooltip": "{{n}} pending",
     "pending_inline": "Memories awaiting your confirmation",
@@ -91,9 +96,7 @@
     "save_success": "Saved",
     "save_failed": "Save failed",
     "batch_success": "Batch operation succeeded",
-    "batch_failed": "Batch operation failed",
-    "edit_truncate_confirm": "Sending this edit regenerates from this message and removes every message below it (this can't be undone). Continue?",
-    "retry": "Retry"
+    "batch_failed": "Batch operation failed"
   },
   "tool_part": {
     "memory_create": "Create memory",
