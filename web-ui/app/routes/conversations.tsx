@@ -58,7 +58,6 @@ import {
 import { exportTextFile } from "~/lib/export-file";
 import { refreshSettingsStore } from "~/lib/settings-sync";
 import { cn, scrollBehavior } from "~/lib/utils";
-import { swapToConversation } from "~/lib/view-swap";
 import { conversationTitleOrEmpty } from "~/lib/display";
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
 import api, { ApiError } from "~/services/api";
@@ -1489,7 +1488,9 @@ function RetainedTimelines({
         return (
           <div
             key={id}
-            className={cn("absolute inset-0 flex", !shown && "invisible [content-visibility:hidden]")}
+            // 显示时挂 .rk-conversation-in:首次挂载、从隐藏切回来都重放「淡入并上移 6px」
+            // (类名摘掉再挂上动画会重新开始);旧会话当帧藏起,两份不会叠在一起。
+            className={cn("absolute inset-0 flex", shown ? "rk-conversation-in" : "invisible [content-visibility:hidden]")}
             data-timeline-shown={shown ? "" : undefined}
             aria-hidden={shown ? undefined : true}
             inert={!shown || undefined}
@@ -1499,7 +1500,7 @@ function RetainedTimelines({
         );
       })}
       {!hidden && !activeId ? (
-        <div key="none" className="absolute inset-0 flex" data-timeline-shown="">
+        <div key="none" className="rk-conversation-in absolute inset-0 flex" data-timeline-shown="">
           <ConversationTimeline {...props} activeId={null} />
         </div>
       ) : null}
@@ -2286,11 +2287,6 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     <PaneContainerProvider container={container}>
     <div
       className="relative flex h-full min-h-0 flex-1 flex-col"
-      // 会话切换过渡(lib/view-swap.ts swapToConversation):只有聚焦列参与,旧画面留到
-      // 本列换上目标会话、快照到达为止。
-      data-view-swap-region={focused ? "conversation" : undefined}
-      data-conversation-id={activeId ?? "home"}
-      data-conversation-ready={detailLoading ? undefined : ""}
       // 点击非焦点列任意处 → 聚焦并把路由切到它的激活会话。会话标签自己会导航到它指定
       // 的会话(data-tab-nav),不能让这里先抢一次焦点切换,否则先跳本列旧会话、
       // 再跳目标会话,中间闪一帧。
@@ -2340,8 +2336,6 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         ) : null}
         {/* 新对话首页没有消息区,但保活的会话视图不卸载:藏在后面,回到会话时还在。 */}
         <div
-          // 会话切换过渡只拍这一块(消息区);标签条与输入框是同一组件,不参与。
-          data-view-swap-part="conversation"
           className={cn(
             isNewChat ? "invisible absolute inset-0 [content-visibility:hidden]" : "relative flex min-h-0 flex-1",
           )}
@@ -2362,14 +2356,18 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         </div>
 
         <div>
-          {isNewChat &&
-            (activeWorkspace ? (
-              <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
-            ) : (
-              <div className="mb-6 text-center">
-                <EmptyGreeting />
-              </div>
-            ))}
+          {isNewChat ? (
+            // 回到新对话首页:会话视图当帧藏起,问候语淡入。
+            <div className="rk-swap-in relative">
+              {activeWorkspace ? (
+                <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
+              ) : (
+                <div className="mb-6 text-center">
+                  <EmptyGreeting />
+                </div>
+              )}
+            </div>
+          ) : null}
           {/* 分块 TTS 播放条是全局单例状态,只挂在聚焦窗格,避免分栏时重复显示。 */}
           {focused ? <TtsPlayBar /> : null}
           {/* pi 引擎瞬态状态条(P5):按窗格各自订阅本会话状态,分栏互不串扰。 */}
@@ -2753,18 +2751,14 @@ function ConversationsPageInner() {
 
   const handleSelect = React.useCallback(
     (id: string, messageId?: string) => {
-      const go = () => {
-        setActiveId(id);
-        // 搜索命中带 messageId 时通过 URL query 传给详情页,加载完成后滚到那条消息位置
-        // (对齐安卓);普通点击不带 messageId,维持原"进入会话滚底部"行为。
-        const target = messageId ? `/c/${id}?msg=${messageId}` : `/c/${id}`;
-        // 同会话也要 navigate 以更新 query(搜索当前会话的某条消息)
-        if (routeId !== id || messageId) {
-          navigate(target);
-        }
-      };
-      if (routeId === id) go();
-      else swapToConversation(id, go);
+      setActiveId(id);
+      // 搜索命中带 messageId 时通过 URL query 传给详情页,加载完成后滚到那条消息位置
+      // (对齐安卓);普通点击不带 messageId,维持原"进入会话滚底部"行为。
+      const target = messageId ? `/c/${id}?msg=${messageId}` : `/c/${id}`;
+      // 同会话也要 navigate 以更新 query(搜索当前会话的某条消息)
+      if (routeId !== id || messageId) {
+        navigate(target);
+      }
     },
     [navigate, routeId, setActiveId],
   );
@@ -2871,17 +2865,13 @@ function ConversationsPageInner() {
   );
 
   const handleCreateConversation = React.useCallback(() => {
-    const go = () => {
-      closePanel();
-      setActiveId(null);
-      setHomeDraftId(createHomeDraftId());
+    closePanel();
+    setActiveId(null);
+    setHomeDraftId(createHomeDraftId());
 
-      if (routeId) {
-        navigate("/");
-      }
-    };
-    if (routeId) swapToConversation(null, go);
-    else go();
+    if (routeId) {
+      navigate("/");
+    }
   }, [closePanel, navigate, routeId, setActiveId]);
 
   // 切换到上/下个会话(按侧边栏列表顺序:置顶优先,然后按更新时间降序,与展示一致)。
@@ -2891,10 +2881,8 @@ function ConversationsPageInner() {
     if (index === -1) return;
     const target = containerConversations[index + direction];
     if (!target) return;
-    swapToConversation(target.id, () => {
-      setActiveId(target.id);
-      navigate(`/c/${target.id}`);
-    });
+    setActiveId(target.id);
+    navigate(`/c/${target.id}`);
   };
 
   // 重命名当前会话:打开自定义 Dialog(替代 WebView2 原生 prompt —— 其标题栏硬编码
@@ -3046,7 +3034,7 @@ function ConversationsPageInner() {
   };
 
   return (
-    <div data-view-swap-region="route" className="flex h-svh flex-col overflow-hidden bg-background">
+    <div className="rk-swap-in relative flex h-svh flex-col overflow-hidden bg-background [--rk-swap-bg:var(--background)]">
       {/* 顶带(用户产品决策):Logo 品牌行 + 窗口控制钮直接坐在画布上,不属于任何卡片;
           侧栏卡片自其下方(头像行)起。整带即窗口拖拽区,双击最大化行为不变。
           data-app-titlebar:窗口 chrome 的标记——设置模态遮罩从带下缘起算,模态打开时

@@ -381,8 +381,7 @@ function AppContent() {
           sidebar 子树内嵌的 Provider(0ms)就近覆盖,不受影响。 */}
       <TooltipProvider delayDuration={500} skipDelayDuration={300}>
       {/* 路由切换不在这里做过渡:AnimatePresence mode="wait" 的串行动画(旧页淡出→新页淡入)
-          必然穿越空白帧,被感知为闪动。站内跳转改由 lib/view-swap.ts 处理——新页在一次提交里
-          直接就位,只有旧页的快照叠在上面淡出,没有空白帧。 */}
+          必然穿越空白帧。旧页在一次提交里直接换成新页,新页根节点自己淡入(.rk-swap-in)。 */}
       <Outlet />
       {/* 设置模态挂在 Outlet 之后、全局确认框之前:同为 z-50 的 portal 按挂载先后叠放,
           分区里触发的确认框必须盖在设置模态之上。 */}

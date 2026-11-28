@@ -20,7 +20,7 @@ import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { startRowDrag } from "~/components/settings/drag-reorder";
 import { cn } from "~/lib/utils";
-import { runViewSwap } from "~/lib/view-swap";
+import { swapDetail } from "~/lib/view-swap";
 
 export function textValue(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -779,6 +779,7 @@ export function SettingsSplit({
   return (
     <div className={cn("@container", scroll && "min-h-0 h-full")}>
       <div
+        data-view-swap-scope=""
         className={cn(
           "grid gap-6 @2xl:grid-cols-[17.5rem_minmax(0,1fr)] @2xl:gap-0",
           scroll && "@2xl:min-h-0 @2xl:h-full",
@@ -796,7 +797,7 @@ export function SettingsSplit({
         <div
           data-view-swap-region="detail"
           className={cn(
-            "min-w-0 @2xl:pl-6",
+            "relative min-w-0 @2xl:pl-6",
             scroll &&
               "@2xl:min-h-0 @2xl:overflow-y-auto @2xl:overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           )}
@@ -1011,8 +1012,8 @@ export function SettingsListRow({
         <button
           type="button"
           className="min-w-0 flex-1"
-          // 换选中项 = 换详情栏内容,走统一的内容切换过渡(lib/view-swap.ts);点已选中的行不算。
-          onClick={() => (active ? onSelect?.() : runViewSwap("detail", () => onSelect?.()))}
+          // 换选中项 = 换详情栏内容:详情栏淡入(lib/view-swap.ts);点已选中的行不算。
+          onClick={(event) => (active ? onSelect?.() : swapDetail(event.currentTarget, () => onSelect?.()))}
         >
           {children}
         </button>

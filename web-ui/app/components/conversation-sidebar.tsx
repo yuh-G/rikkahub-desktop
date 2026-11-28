@@ -25,8 +25,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Link, useNavigate } from "react-router";
-import { routeSwapClick } from "~/lib/view-swap";
+import { Link } from "react-router";
 import { SettingsLink } from "~/components/settings/settings-link";
 import { useTranslation } from "react-i18next";
 
@@ -647,7 +646,6 @@ export const ConversationSidebar = React.memo(
     webAuthEnabled = false,
   }: ConversationSidebarProps) => {
     const { t, i18n } = useTranslation();
-    const navigate = useNavigate();
     const {
       colorTheme,
       setColorTheme,
@@ -1254,7 +1252,7 @@ export const ConversationSidebar = React.memo(
               aria-label={t("conversation_sidebar.image_generation")}
               title={t("conversation_sidebar.image_generation")}
             >
-              <Link to="/images" onClick={(event) => routeSwapClick(event, navigate, "/images")}>
+              <Link to="/images">
                 <Images className="size-4" />
               </Link>
             </Button>

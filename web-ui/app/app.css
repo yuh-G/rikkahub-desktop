@@ -2066,30 +2066,60 @@
   transition: none !important;
 }
 
-/* 视图切换(lib/view-swap.ts):切换前给将被替换的区域起名(rk-view-swap)、拍下旧画面,
-   随即撤名,新内容不进快照、保持为活 DOM;旧快照叠在上面淡出。根节点不参与(页面其余部分
-   照常绘制、照常可点)。 */
-:root[data-view-swap] {
-  view-transition-name: none;
+/* 内容切换:旧内容当帧消失,新内容淡入(设置页、插件视图、详情栏、整页、新对话首页 140ms),
+   会话视图淡入并上移 6px(保活的会话从隐藏变为显示时重放)。没有新旧两层同时可见的时刻。
+   「淡入」不改新内容自己的 opacity,而是在它上面盖一层与底色相同的遮罩、让遮罩淡出:对纯色底来说
+   两者每一帧的颜色完全相同,但新内容始终不透明、不进合成层——Windows 上不透明的文字用彩色次像素
+   渲染,半透明期间退成灰度,淡入结束那一帧会整体换一种字形(看起来像字左移、图标缩一下)。
+   上移同理用 top/bottom 偏移而不用 transform(分数 DPR 下 transform 结束那帧会重新对齐像素)。
+   会话视图是 absolute inset-0,top/bottom 同移 6px,高度不变,虚拟列表不会被触发重排。
+   元素须自带定位(relative/absolute);遮罩色默认是内容面板色,别处用 --rk-swap-bg 指定。
+   isolation 把遮罩的层级关在元素自己的层叠上下文里,不会盖住同时弹出的对话框。 */
+.rk-swap-in,
+.rk-conversation-in,
+[data-swap-in] {
+  isolation: isolate;
 }
-::view-transition {
+.rk-swap-in::after,
+.rk-conversation-in::after,
+[data-swap-in]::after {
+  content: "";
+  position: absolute;
+  top: var(--rk-swap-scroll, 0px);
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2147483647;
   pointer-events: none;
+  background: var(--rk-swap-bg, var(--ds-surface-200));
+  opacity: 0;
+  animation: rk-swap-cover 140ms ease-out;
 }
-/* 旧画面只淡出、不位移:新内容是活的、静止的,旧画面一动就会和它错开成两层。
-   设置里的切换频繁,用 fast;会话与整页切换内容量大,用 base,读得出「换了一页」。 */
-::view-transition-old(rk-view-swap) {
-  animation: rk-view-swap-out var(--ds-duration-fast) var(--ds-ease-soft) both;
+.rk-conversation-in {
+  animation: rk-conversation-rise var(--ds-motion-swift);
 }
-:root[data-view-swap="conversation"]::view-transition-old(rk-view-swap),
-:root[data-view-swap="route"]::view-transition-old(rk-view-swap) {
-  animation-duration: var(--ds-duration-base);
+.rk-conversation-in::after {
+  animation: rk-swap-cover var(--ds-motion-swift);
 }
-::view-transition-group(rk-view-swap) {
-  animation: none;
+@keyframes rk-swap-cover {
+  from {
+    opacity: 1;
+  }
 }
-@keyframes rk-view-swap-out {
-  to {
-    opacity: 0;
+@keyframes rk-conversation-rise {
+  from {
+    top: 6px;
+    bottom: -6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rk-swap-in::after,
+  .rk-conversation-in::after,
+  [data-swap-in]::after {
+    content: none;
+  }
+  .rk-conversation-in {
+    animation: none;
   }
 }
 

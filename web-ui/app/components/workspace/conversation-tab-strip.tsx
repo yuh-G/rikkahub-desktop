@@ -24,7 +24,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip
 import { cn } from "~/lib/utils";
 import { conversationTitleOrEmpty } from "~/lib/display";
 import { useContainerTabsStore, type ContainerKey } from "~/stores/container-tabs-store";
-import { swapToConversation } from "~/lib/view-swap";
 import { useConversationStore } from "~/stores/conversation-store";
 import { useTabDragStore } from "~/stores/tab-drag-store";
 import type { ConversationListDto } from "~/types";
@@ -211,13 +210,8 @@ export function ConversationTabStrip({
                       // 先夺焦(幂等):点标签 = "我要看这一栏的这个会话"。只靠 navigate
                       // 不够——若目标标签恰好就是当前路由会话,URL 不变则没有任何效应会把
                       // 焦点搬过来,点击就成了哑操作。
-                      const go = () => {
-                        useContainerTabsStore.getState().focusPane(container, paneIndex);
-                        navigate(`/c/${conversationId}`);
-                      };
-                      // 切本列的另一个标签才算换内容;点别的列只是挪焦点,不过渡。
-                      if (focused) swapToConversation(conversationId, go);
-                      else go();
+                      useContainerTabsStore.getState().focusPane(container, paneIndex);
+                      navigate(`/c/${conversationId}`);
                     }}
                     onAuxClick={(event) => {
                       if (event.button === 1) handleClose(conversationId);
