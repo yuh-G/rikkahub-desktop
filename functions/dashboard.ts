@@ -924,7 +924,8 @@ function drawCharts(d) {
       ];
       if (showMA) sets.push({ label:'7日均', data: movingAvg(t.map(x=>x.dau),7), borderColor:'#fbbf24', borderDash:[5,4], fill:false, tension:0.3, pointRadius:0, borderWidth:1.5 });
       if (showCmp && d.prevTrends && d.prevTrends.length) {
-        // 按索引对齐:上一期第 i 天对应本期第 i 天(等长窗口,后端保证)
+        // 按索引对齐:上一期第 i 天对应本期第 i 天(等长窗口,后端保证;采集故障日
+        // 整日剔除,两窗口所含故障日数不同时长度会差这几天,叠加线近似对齐即可)
         sets.push({ label:'上期日活', data: d.prevTrends.map(x=>x.dau||0), borderColor:'#71717a', borderDash:[4,4], fill:false, tension:0.3, pointRadius:0, borderWidth:1.5 });
       }
       new Chart(dauC, { type:'line', data:{ labels, datasets: sets }, options: base });
