@@ -768,10 +768,13 @@ export function SettingsField({
 export function SettingsSplit({
   list,
   children,
+  detailKey,
   scroll = false,
 }: {
   list: React.ReactNode;
   children: React.ReactNode;
+  /** 选中项 id:换详情时重挂载右栏,回到顶部并自然重播一次内容淡入。 */
+  detailKey: React.Key;
   /** 见上方注释:仅当本组件独占页面主区时开启。 */
   scroll?: boolean;
 }) {
@@ -793,8 +796,9 @@ export function SettingsSplit({
           {list}
         </div>
         <div
+          key={detailKey}
           className={cn(
-            "min-w-0 @2xl:pl-6",
+            "rk-content-enter min-w-0 @2xl:pl-6",
             scroll &&
               "@2xl:min-h-0 @2xl:overflow-y-auto @2xl:overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           )}

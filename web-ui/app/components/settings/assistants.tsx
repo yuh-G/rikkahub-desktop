@@ -353,7 +353,7 @@ export function AssistantsSection({
 
   return (
     <>
-      <SettingsSplit scroll list={list}>
+      <SettingsSplit scroll detailKey={draft?.id ?? "empty"} list={list}>
         {draft ? (
           <AssistantEditor
             draft={draft}

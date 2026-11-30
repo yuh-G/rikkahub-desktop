@@ -556,6 +556,7 @@ export function SearchSection({
     <>
       <SettingsSplit
         scroll
+        detailKey={String(draft.id ?? "empty")}
         list={
           <div className="space-y-1">
           <SettingsListAddButton

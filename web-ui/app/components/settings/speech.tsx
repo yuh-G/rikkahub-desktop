@@ -322,6 +322,7 @@ export function TtsSection({
         </SettingsRows>
       </SettingsGroup>
       <SettingsSplit
+        detailKey={selectedId || "empty"}
         list={
           <div className="space-y-1">
             <SettingsListAddButton
@@ -552,6 +553,7 @@ export function AsrSection({
   return (
     <SettingsSplit
       scroll
+      detailKey={selectedId || "empty"}
       list={
         <div className="space-y-1">
           <SettingsListAddButton

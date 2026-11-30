@@ -408,6 +408,7 @@ export function ProvidersSection({
   return (
     <SettingsSplit
       scroll
+      detailKey={draft.id}
       list={
         <div className="space-y-1">
           <SettingsListAddButton label={t("settings:providers.add")} onClick={() => void addProvider()} />
