@@ -169,7 +169,7 @@ function SettingsDialogBody() {
           }
         />
         {settings ? (
-          // key=页键:切一级或二级时滚动位置归零,"新页从顶部开始";旧页在同一次提交里换掉。
+          // key=页键:切一级或二级时滚动位置归零,"新页从顶部开始";新页挂载即播一次淡入。
           // 停靠页(SETTINGS_DOCKED_PAGES,双栏各自内滚)不走 Radix ScrollArea:其内容
           // 包裹层是 display:table(table 的子元素拿不到受约束高度,栏内滚动链必断),
           // 改用普通定高容器,栏内滚动自己管;普通页维持 Radix 整页滚动。overflow-y-auto
@@ -180,12 +180,12 @@ function SettingsDialogBody() {
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={sub ? "tabpanel" : undefined}
-              className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8"
+              className="rk-content-enter flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8"
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>
           ) : (
-            <ScrollArea key={pageKey} className="min-h-0 flex-1">
+            <ScrollArea key={pageKey} className="rk-content-enter min-h-0 flex-1">
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
                 role={sub ? "tabpanel" : undefined}

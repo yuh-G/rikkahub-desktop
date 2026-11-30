@@ -200,12 +200,12 @@ function SettingsPage({
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={location.sub ? "tabpanel" : undefined}
-              className="mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8"
+              className="rk-content-enter mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8"
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>
           ) : (
-            <ScrollArea key={pageKey} className="h-full">
+            <ScrollArea key={pageKey} className="rk-content-enter h-full">
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
                 role={location.sub ? "tabpanel" : undefined}

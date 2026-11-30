@@ -1488,7 +1488,7 @@ function RetainedTimelines({
         return (
           <div
             key={id}
-            className={cn("absolute inset-0 flex", !shown && "invisible [content-visibility:hidden]")}
+            className={cn("absolute inset-0 flex", shown ? "rk-content-enter rk-content-enter--conversation" : "invisible [content-visibility:hidden]")}
             data-timeline-shown={shown ? "" : undefined}
             aria-hidden={shown ? undefined : true}
             inert={!shown || undefined}
@@ -1498,7 +1498,7 @@ function RetainedTimelines({
         );
       })}
       {!hidden && !activeId ? (
-        <div key="none" className="absolute inset-0 flex" data-timeline-shown="">
+        <div key="none" className="rk-content-enter rk-content-enter--conversation absolute inset-0 flex" data-timeline-shown="">
           <ConversationTimeline {...props} activeId={null} />
         </div>
       ) : null}
@@ -2354,14 +2354,17 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         </div>
 
         <div>
-          {isNewChat &&
-            (activeWorkspace ? (
-              <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
-            ) : (
-              <div className="mb-6 text-center">
-                <EmptyGreeting />
-              </div>
-            ))}
+          {isNewChat ? (
+            <div className="rk-content-enter rk-content-enter--conversation">
+              {activeWorkspace ? (
+                <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
+              ) : (
+                <div className="mb-6 text-center">
+                  <EmptyGreeting />
+                </div>
+              )}
+            </div>
+          ) : null}
           {/* 分块 TTS 播放条是全局单例状态,只挂在聚焦窗格,避免分栏时重复显示。 */}
           {focused ? <TtsPlayBar /> : null}
           {/* pi 引擎瞬态状态条(P5):按窗格各自订阅本会话状态,分栏互不串扰。 */}

@@ -1417,6 +1417,10 @@
   body {
     @apply bg-background text-foreground;
     font-family: var(--rikkahub-ui-font, var(--font-sans));
+    /* 静止与透明动画期间始终使用同一种灰度抗锯齿。否则 Windows 会在淡入结束、
+       文字恢复不透明时切回彩色次像素字形，整页看起来像横移/缩了一下。 */
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 }
 
@@ -2064,6 +2068,29 @@
 .rk-theme-switching *::before,
 .rk-theme-switching *::after {
   transition: none !important;
+}
+
+/* 内容进场:旧内容在同一次 React 提交里移除,只让新的、仍然可交互的 DOM 进场;
+   不拍旧快照、不加遮罩,也没有新旧文字重叠的阶段。只动 opacity/transform 这两个合成属性。
+   设置/详情/插件视图:140ms 纯淡入;会话:180ms 淡入并上移 6px,不回弹。
+   会话用 both 保持 translateY(0) 的最终合成状态:若结束瞬间退回 transform:none,分数 DPR 下
+   Chromium 会重新对齐并栅格化整页,最后一帧反而跳一下(1.25 DPR 截图差分实测)。
+   只为当前显示的一份会话保留这个状态;隐藏实例摘掉类,不持有合成动画。 */
+.rk-content-enter {
+  animation: rk-content-fade 140ms ease-out;
+}
+.rk-content-enter--conversation {
+  animation: rk-conversation-enter var(--ds-duration-fast) var(--ds-ease-soft) both;
+}
+@keyframes rk-content-fade {
+  from { opacity: 0; }
+}
+@keyframes rk-conversation-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rk-content-enter { animation: none; }
 }
 
 /* 抽屉(vaul):它在运行时注入不分层的 0.5s 动画样式,工具类压不过;这里按它的选择器再加
