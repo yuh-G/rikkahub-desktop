@@ -1488,9 +1488,7 @@ function RetainedTimelines({
         return (
           <div
             key={id}
-            // 显示时挂 .rk-conversation-in:首次挂载、从隐藏切回来都重放「淡入并上移 6px」
-            // (类名摘掉再挂上动画会重新开始);旧会话当帧藏起,两份不会叠在一起。
-            className={cn("absolute inset-0 flex", shown ? "rk-conversation-in" : "invisible [content-visibility:hidden]")}
+            className={cn("absolute inset-0 flex", !shown && "invisible [content-visibility:hidden]")}
             data-timeline-shown={shown ? "" : undefined}
             aria-hidden={shown ? undefined : true}
             inert={!shown || undefined}
@@ -1500,7 +1498,7 @@ function RetainedTimelines({
         );
       })}
       {!hidden && !activeId ? (
-        <div key="none" className="rk-conversation-in absolute inset-0 flex" data-timeline-shown="">
+        <div key="none" className="absolute inset-0 flex" data-timeline-shown="">
           <ConversationTimeline {...props} activeId={null} />
         </div>
       ) : null}
@@ -2356,18 +2354,14 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         </div>
 
         <div>
-          {isNewChat ? (
-            // 回到新对话首页:会话视图当帧藏起,问候语淡入。
-            <div className="rk-swap-in relative">
-              {activeWorkspace ? (
-                <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
-              ) : (
-                <div className="mb-6 text-center">
-                  <EmptyGreeting />
-                </div>
-              )}
-            </div>
-          ) : null}
+          {isNewChat &&
+            (activeWorkspace ? (
+              <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
+            ) : (
+              <div className="mb-6 text-center">
+                <EmptyGreeting />
+              </div>
+            ))}
           {/* 分块 TTS 播放条是全局单例状态,只挂在聚焦窗格,避免分栏时重复显示。 */}
           {focused ? <TtsPlayBar /> : null}
           {/* pi 引擎瞬态状态条(P5):按窗格各自订阅本会话状态,分栏互不串扰。 */}
@@ -3034,7 +3028,7 @@ function ConversationsPageInner() {
   };
 
   return (
-    <div className="rk-swap-in relative flex h-svh flex-col overflow-hidden bg-background [--rk-swap-bg:var(--background)]">
+    <div className="flex h-svh flex-col overflow-hidden bg-background">
       {/* 顶带(用户产品决策):Logo 品牌行 + 窗口控制钮直接坐在画布上,不属于任何卡片;
           侧栏卡片自其下方(头像行)起。整带即窗口拖拽区,双击最大化行为不变。
           data-app-titlebar:窗口 chrome 的标记——设置模态遮罩从带下缘起算,模态打开时

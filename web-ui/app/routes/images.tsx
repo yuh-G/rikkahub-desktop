@@ -353,7 +353,7 @@ export default function ImagesPage() {
   }, []);
 
   return (
-    <div className="rk-swap-in relative flex h-screen overflow-hidden bg-background text-foreground [--rk-swap-bg:var(--background)]">
+    <div className="flex h-screen overflow-hidden bg-background text-foreground">
       {/* 问题7(2.0.0 内测):镶边结构与主界面对齐——侧栏通顶(顶行兼窗口拖拽区),
           窗控条只嵌在右侧内容列顶部,不再横贯全宽把侧栏压下一条。 */}
       <aside

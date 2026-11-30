@@ -380,8 +380,8 @@ function AppContent() {
       {/* G7 全局 Tooltip 配置:500ms 出场延迟,300ms 内连续悬停免延迟(浏览器原生手感)。
           sidebar 子树内嵌的 Provider(0ms)就近覆盖,不受影响。 */}
       <TooltipProvider delayDuration={500} skipDelayDuration={300}>
-      {/* 路由切换不在这里做过渡:AnimatePresence mode="wait" 的串行动画(旧页淡出→新页淡入)
-          必然穿越空白帧。旧页在一次提交里直接换成新页,新页根节点自己淡入(.rk-swap-in)。 */}
+      {/* 主区域换内容即时呈现:一次提交里旧页换新页,不经过空白帧,也不给整屏文字做
+          透明度/位移动画。动效留给浮层、抽屉和真正新增的元素(专题1 B 族终案)。 */}
       <Outlet />
       {/* 设置模态挂在 Outlet 之后、全局确认框之前:同为 z-50 的 portal 按挂载先后叠放,
           分区里触发的确认框必须盖在设置模态之上。 */}
