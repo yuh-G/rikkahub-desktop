@@ -111,8 +111,7 @@ function SettingsPage({
   };
   const pageKey = settingsPageKey(location.section, location.sub);
   useSettingsSearchFocus(pageKey);
-  // 钻进内容 / 退回导航:两屏是 hidden 切换,display 从 none 变回来时 .rk-swap-in 重放淡入;
-  // 切二级时内容按页键重新挂载,同样淡入(app.css「内容切换」)。
+  // 钻进内容 / 退回导航只换显示的一屏;切二级时内容按页键重新挂载、从顶部开始。
   const openContent = (section: SettingsTabId, sub: string | null) => {
     go(section, sub);
     setContentOpen(true);
@@ -140,7 +139,7 @@ function SettingsPage({
         data-sidebar-surface=""
         data-app-titlebar=""
         className={cn(
-          "rk-swap-in relative w-full flex-col bg-sidebar text-sidebar-foreground [--rk-swap-bg:var(--sidebar)]",
+          "w-full flex-col bg-sidebar text-sidebar-foreground",
           contentOpen ? "hidden" : "flex",
         )}
       >
@@ -168,7 +167,7 @@ function SettingsPage({
       </aside>
       <div
         className={cn(
-          "rk-swap-in relative min-w-0 flex-1 flex-col bg-[var(--ds-surface-200)] text-foreground",
+          "min-w-0 flex-1 flex-col bg-[var(--ds-surface-200)] text-foreground",
           contentOpen ? "flex" : "hidden",
         )}
       >
@@ -201,12 +200,12 @@ function SettingsPage({
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={location.sub ? "tabpanel" : undefined}
-              className="rk-swap-in relative mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8"
+              className="mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8"
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>
           ) : (
-            <ScrollArea key={pageKey} className="rk-swap-in h-full">
+            <ScrollArea key={pageKey} className="h-full">
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
                 role={location.sub ? "tabpanel" : undefined}

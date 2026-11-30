@@ -1,5 +1,5 @@
-// 设置 → 拓展 → 插件(D20,方案 §5.13 / P6.2):页内视图栈的宿主。按栈顶渲染视图,换视图时旧视图当帧卸掉、
-// 新视图淡入(app.css「内容切换」,点了立刻有反应);记住与恢复各视图的滚动位置;接住深链 `?plugin=<id>[&tab=]`(新开的
+// 设置 → 拓展 → 插件(D20,方案 §5.13 / P6.2):页内视图栈的宿主。按栈顶渲染视图并记住各视图的
+// 滚动位置;接住深链 `?plugin=<id>[&tab=]`(新开的
 // 页面没有内存里的栈)。列表与更新两份补充数据在这里取,首页与详情共用。
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -48,7 +48,7 @@ export function PluginsSection({ settings }: SectionProps) {
     // overflow-x-clip:宽内容不撑出横向滚动条(clip 不成为滚动容器,吸顶仍相对设置的内容面板)。
     // 两侧各留 12px 再裁:列表行的悬停底色、返回键的底色向外伸出 8–10px,裁在内容边上会切掉圆角与左半截。
     <div ref={rootRef} className="@container -mx-3 overflow-x-clip px-3">
-      <div key={viewKey} className="rk-swap-in relative">
+      <div key={viewKey}>
         <PluginViewOutlet view={view} settings={settings} backLabel={backLabel} />
       </div>
     </div>

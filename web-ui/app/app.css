@@ -2066,39 +2066,6 @@
   transition: none !important;
 }
 
-/* 设置内容切换:旧内容当帧消失,新内容上方的同色遮罩淡出(140ms)。
-   遮罩而非内容自身半透明,避免 Windows 在淡入结束那帧切换文字抗锯齿。
-   元素须自带定位;遮罩默认用内容面板色,isolation 把它关在自己的层叠上下文里。 */
-.rk-swap-in,
-[data-swap-in] {
-  isolation: isolate;
-}
-.rk-swap-in::after,
-[data-swap-in]::after {
-  content: "";
-  position: absolute;
-  top: var(--rk-swap-scroll, 0px);
-  left: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 2147483647;
-  pointer-events: none;
-  background: var(--rk-swap-bg, var(--ds-surface-200));
-  opacity: 0;
-  animation: rk-swap-cover 140ms ease-out;
-}
-@keyframes rk-swap-cover {
-  from {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .rk-swap-in::after,
-  [data-swap-in]::after {
-    content: none;
-  }
-}
-
 /* 抽屉(vaul):它在运行时注入不分层的 0.5s 动画样式,工具类压不过;这里按它的选择器再加
    data-slot 提权,对齐 Sheet 的节奏(进 slow+soft,出 base+exit)。拖拽松手的回弹由 vaul 的
    JS 内联过渡负责,不受影响。 */
