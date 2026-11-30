@@ -139,7 +139,7 @@ function SettingsPage({
         data-sidebar-surface=""
         data-app-titlebar=""
         className={cn(
-          "w-full flex-col bg-sidebar text-sidebar-foreground",
+          "rk-content-enter w-full flex-col bg-sidebar text-sidebar-foreground",
           contentOpen ? "hidden" : "flex",
         )}
       >

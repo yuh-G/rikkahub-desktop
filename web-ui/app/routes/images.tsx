@@ -470,7 +470,7 @@ export default function ImagesPage() {
             </SettingsLink>
           </div>
         </div>
-        <ScrollArea className="flex-1">
+        <ScrollArea className="rk-content-enter flex-1">
           <div className="mx-auto max-w-6xl space-y-6 p-4 pb-8 md:pt-6">
             <section className="rounded-xl border bg-card p-4 shadow-card">
               <Textarea

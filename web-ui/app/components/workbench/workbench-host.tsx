@@ -222,7 +222,7 @@ export function WorkbenchHost({ panel, onClose, className }: WorkbenchHostProps)
         </Button>
       </div>
 
-      <div className="flex-1 min-h-0">
+      <div key={`${panel.type}:${panel.title}`} className="rk-content-enter flex-1 min-h-0">
         {renderer ? renderer.render(panel) : <UnknownPanel panel={panel} />}
       </div>
     </section>
