@@ -3,6 +3,7 @@
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
+import i18n from "~/i18n";
 import { CheckCircle2, Database, Loader2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
@@ -30,6 +31,26 @@ interface ProviderTestInfo {
   modelCount: number;
   preview: string;
   checks?: ProviderTestCheck[];
+}
+
+/** 测试结束的提示按三项检查的真实结果给:全过=成功,部分通过=警告,全挂=错误并带第一条失败原因。
+ *  服务端三项全失败也照常发 done,只看「跑完了」会把写错的 Key 报成「连接测试成功」。 */
+function reportChecks(checks: ProviderTestCheck[], successText: string): void {
+  if (checks.length === 0) {
+    toast.success(successText);
+    return;
+  }
+  const passed = checks.filter((item) => item.ok).length;
+  if (passed === checks.length) {
+    toast.success(successText);
+  } else if (passed > 0) {
+    toast.warning(i18n.t("settings:providers.test_checks_partial", { ok: passed, total: checks.length }));
+  } else {
+    const first = checks.find((item) => !item.ok);
+    toast.error(i18n.t("settings:providers.test_checks_failed"), {
+      description: first?.preview ? first.preview.slice(0, 200) : undefined,
+    });
+  }
 }
 
 export function ProviderTestPanel({
@@ -176,7 +197,7 @@ export function ProviderTestPanel({
           }),
         );
         onSettings(await api.get<Settings>("settings"));
-        toast.success(t("settings:providers.test_done_ok"));
+        reportChecks(fallback.checks ?? [], t("settings:providers.test_done_ok"));
         return;
       }
       const checks: ProviderTestCheck[] = [];
@@ -246,7 +267,7 @@ export function ProviderTestPanel({
         }
       }
       onSettings(await api.get<Settings>("settings"));
-      toast.success(t("settings:providers.test_success"));
+      reportChecks(checks, t("settings:providers.test_success"));
     } catch (error) {
       const message = error instanceof Error ? error.message : t("settings:providers.test_failed");
       setTestInfo(null);

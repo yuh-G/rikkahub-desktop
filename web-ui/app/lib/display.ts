@@ -11,6 +11,15 @@ export function getDisplayName(value: string | null | undefined, fallback: strin
   return normalized.length > 0 ? normalized : fallback;
 }
 
+/** 服务端在标题生成出来之前先填的占位标题(英文固定串,标题生成据它判断"还没起名")。
+ *  界面上不直接露出这串英文,当作没有标题,由各处走同一条「新对话」兜底。 */
+const PLACEHOLDER_CONVERSATION_TITLE = "New Conversation";
+
+export function conversationTitleOrEmpty(title: string | null | undefined): string {
+  const trimmed = title?.trim() ?? "";
+  return trimmed === PLACEHOLDER_CONVERSATION_TITLE ? "" : trimmed;
+}
+
 export function getAssistantDisplayName(name: string | null | undefined): string {
   return getDisplayName(name, "默认助手");
 }

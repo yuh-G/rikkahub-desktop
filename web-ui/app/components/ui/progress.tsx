@@ -25,7 +25,7 @@ function Progress({
       <ProgressPrimitive.Indicator
         data-slot="progress-indicator"
         className={cn(
-          "h-full w-full rounded-full bg-[var(--ds-brand-primary)] transition-transform duration-(--ds-duration-base) ease-(--ds-ease-swift)",
+          "h-full w-full rounded-full bg-[var(--ds-brand-primary)] transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
           indeterminate && "animate-pulse"
         )}
         style={indeterminate ? undefined : { transform: `translateX(-${100 - value}%)` }}

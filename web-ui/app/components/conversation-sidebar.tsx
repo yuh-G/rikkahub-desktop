@@ -79,7 +79,8 @@ import {
 import { ConversationSearchButton } from "~/components/conversation-search-button";
 import { CustomThemeDialog } from "~/components/custom-theme-dialog";
 import { getAssistantDisplayName } from "~/lib/display";
-import { cn } from "~/lib/utils";
+import { cn, scrollBehavior } from "~/lib/utils";
+import { conversationTitleOrEmpty } from "~/lib/display";
 import { refreshSettingsStore } from "~/lib/settings-sync";
 import { clearWebAuthToken } from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
@@ -328,7 +329,7 @@ const ConversationListRow = React.memo(
                 </span>
               )}
               <span className="flex-1 truncate">
-                {conversation.title || t("conversation_sidebar.unnamed_conversation")}
+                {conversationTitleOrEmpty(conversation.title) || t("conversation_sidebar.unnamed_conversation")}
               </span>
               {conversation.isPinned && <Pin className="size-3 text-primary" aria-hidden />}
               {conversation.isGenerating && (
@@ -486,7 +487,13 @@ const ConversationListRow = React.memo(
                       disabled={pendingAction !== null}
                       onSelect={async (event) => {
                         event.preventDefault();
-                        if (!(await confirmDialog({ title: t("conversation_sidebar.delete_confirm"), danger: true }))) {
+                        if (!(await confirmDialog({
+                          title: conversationTitleOrEmpty(conversation.title)
+                            ? t("conversation_sidebar.delete_confirm_named", { title: conversationTitleOrEmpty(conversation.title) })
+                            : t("conversation_sidebar.delete_confirm"),
+                          danger: true,
+                          action: "delete",
+                        }))) {
                           return;
                         }
                         void runAction(
@@ -514,7 +521,7 @@ const ConversationListRow = React.memo(
           <RenameConversationDialog
             open={renameOpen}
             onOpenChange={setRenameOpen}
-            currentTitle={conversation.title}
+            currentTitle={conversationTitleOrEmpty(conversation.title)}
             onConfirm={(nextTitle) => {
               if (!onUpdateTitle) return;
               void runAction(
@@ -563,7 +570,11 @@ function ThemeModeToggle() {
         isDark ? t("conversations.theme_toggle.to_light") : t("conversations.theme_toggle.to_dark")
       }
     >
-      {isDark ? <Moon className="size-4" /> : <Sun className="size-4" />}
+      {isDark ? (
+        <Moon key="moon" className="rikkahub-icon-in size-4" />
+      ) : (
+        <Sun key="sun" className="rikkahub-icon-in size-4" />
+      )}
     </Button>
   );
 }
@@ -766,7 +777,7 @@ export const ConversationSidebar = React.memo(
     const handleBackToTop = React.useCallback(() => {
       const scrollContainer = document.getElementById("conversationScrollTarget");
       if (!scrollContainer) return;
-      scrollContainer.scrollTo({ top: 0, behavior: "smooth" });
+      scrollContainer.scrollTo({ top: 0, behavior: scrollBehavior() });
     }, []);
 
     const handleWebLogout = React.useCallback(() => {
@@ -793,7 +804,7 @@ export const ConversationSidebar = React.memo(
       if (
         !(await confirmDialog({
           title: t("conversation_sidebar.batch_delete_confirm", { count: selectedConversationIds.length }),
-          danger: true,
+          danger: true, action: "delete",
         }))
       )
         return;

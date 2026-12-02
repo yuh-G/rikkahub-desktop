@@ -3,6 +3,7 @@
 // = 加一行登记 + 后端同构端点,不再复制一整套处理函数。长任务状态在 backup-task-store(模块级),
 // 切页再回来进度与禁用态仍在。
 
+import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Download, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -13,6 +14,9 @@ import { useSettingsStore } from "~/stores/app-store";
 import { patchRemoteTask, useBackupTaskStore, type RemoteBackupItem, type RemoteKind } from "~/stores/backup-task-store";
 import { confirmDialog } from "~/stores/confirm-store";
 import type { Settings } from "~/types";
+
+/** 本次运行里已经读过远端列表的种类(切页回来不再重读,结果在 backup-task-store 里)。 */
+const remoteListedOnce = new Set<RemoteKind>();
 import { SettingsEmpty, SettingsRow, SettingsRows } from "~/components/settings/shared";
 import { BackupProgress } from "~/components/settings/data/progress";
 import { warnIfNoSchema } from "~/components/settings/data/android-compat";
@@ -142,6 +146,9 @@ export function RemoteBackupPanel({
   const { t } = useTranslation();
   const { prefix, keys } = REMOTE_BACKUP_KINDS[kind];
   const { busy, progress, items } = useBackupTaskStore((state) => state.remote[kind]);
+  // 配置齐全就自己读一次远端列表(本次运行只读一次);没读过时空状态说「还没读取」,
+  // 不说「暂无远端备份」——后者会让人以为备份丢了。
+  const [listed, setListed] = React.useState(() => remoteListedOnce.has(kind));
 
   /** 占住 busy 槽跑一个操作;失败统一 toast。withProgress:备份/恢复带进度条,收尾一并清掉。 */
   const run = async (busyKey: string, failedKey: string, action: () => Promise<void>, withProgress = false) => {
@@ -164,7 +171,18 @@ export function RemoteBackupPanel({
       await ensureSaved();
       const result = await api.get<{ items: RemoteBackupItem[] }>(`data/${prefix}/list`, { timeout: false });
       patchRemoteTask(kind, { items: result.items });
+      remoteListedOnce.add(kind);
+      setListed(true);
     });
+  // 只在打开页面时配置就已齐全才自动读;正在填配置时不抢着读(敲一个字母就去连会报错)。
+  const autoListRef = React.useRef(canList);
+  React.useEffect(() => {
+    if (!autoListRef.current || remoteListedOnce.has(kind) || busy) return;
+    remoteListedOnce.add(kind);
+    void refreshList();
+    // 只在首次具备条件时触发;refreshList 每次渲染都是新闭包,不进依赖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canList, kind]);
 
   const testConnection = () =>
     run("test", keys.connFailed, async () => {
@@ -189,7 +207,7 @@ export function RemoteBackupPanel({
   };
 
   const restore = async (item: RemoteBackupItem) => {
-    if (!(await confirmDialog({ title: t(keys.restoreConfirm, { name: item.displayName }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t(keys.restoreConfirm, { name: item.displayName }), danger: true, action: "restore" }))) return;
     await run(
       `restore:${item.displayName}`,
       keys.restoreFailed,
@@ -207,7 +225,7 @@ export function RemoteBackupPanel({
   };
 
   const remove = async (item: RemoteBackupItem) => {
-    if (!(await confirmDialog({ title: t("settings:data.delete_confirm", { name: item.displayName }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:data.delete_confirm", { name: item.displayName }), danger: true, action: "delete" }))) return;
     await run(`delete:${item.displayName}`, keys.deleteFailed, async () => {
       const result = await api.post<{ items: RemoteBackupItem[] }>(
         `data/${prefix}/delete`,
@@ -255,7 +273,7 @@ export function RemoteBackupPanel({
       <RemoteBackupList
         items={items}
         busy={busy}
-        emptyText={t(keys.empty)}
+        emptyText={listed ? t(keys.empty) : t("settings:data.remote_not_loaded")}
         onRestore={(item) => void restore(item)}
         onDelete={(item) => void remove(item)}
       />

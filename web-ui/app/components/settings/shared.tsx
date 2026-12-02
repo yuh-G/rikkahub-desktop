@@ -42,6 +42,54 @@ export function numberText(value: unknown): string {
   return typeof value === "number" || typeof value === "string" ? String(value) : "";
 }
 
+/** 数字输入:打字过程中可以是空串或半截数字(清空再输 5,不会被立刻弹回默认值),
+ *  失焦或回车时才校验;不合法(空、非数、低于 min)就回到上一个有效值。 */
+export function NumberDraftInput({
+  value,
+  onCommit,
+  min,
+  ...props
+}: Omit<React.ComponentProps<typeof Input>, "value" | "onChange" | "min"> & {
+  value: number;
+  onCommit: (value: number) => void;
+  min?: number;
+}) {
+  const [text, setText] = React.useState(String(value));
+  React.useEffect(() => setText(String(value)), [value]);
+  const commit = () => {
+    const parsed = Number(text);
+    if (text.trim() === "" || !Number.isFinite(parsed) || (min !== undefined && parsed < min)) {
+      setText(String(value));
+      return;
+    }
+    if (parsed !== value) onCommit(parsed);
+  };
+  return (
+    <Input
+      {...props}
+      inputMode="numeric"
+      min={min}
+      value={text}
+      onChange={(event) => {
+        setText(event.target.value);
+        // 合法值立刻提交(Esc 关设置时不一定有 blur);空串/半截数字只留在框里。
+        const parsed = Number(event.target.value);
+        if (event.target.value.trim() !== "" && Number.isFinite(parsed) && (min === undefined || parsed >= min) && parsed !== value) {
+          onCommit(parsed);
+        }
+      }}
+      onBlur={(event) => {
+        commit();
+        props.onBlur?.(event);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") commit();
+        props.onKeyDown?.(event);
+      }}
+    />
+  );
+}
+
 export function PasswordInput({
   id,
   value,
@@ -126,7 +174,7 @@ export function SettingsAdvancedToggle({
       <ChevronDown
         aria-hidden
         className={cn(
-          "size-3.5 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:transition-none",
+          "size-3.5 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
           open && "rotate-180",
         )}
       />
@@ -154,7 +202,7 @@ export function SettingsAdvancedRegion({
     <div
       id={id}
       className={cn(
-        "animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:animate-none",
+        "animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-soft) motion-reduce:animate-none",
         className,
       )}
     >
@@ -211,6 +259,7 @@ export function InlineEditText({
     return (
       <Input
         autoFocus
+        data-local-escape
         value={text}
         aria-label={ariaLabel}
         placeholder={placeholder}
@@ -719,10 +768,13 @@ export function SettingsField({
 export function SettingsSplit({
   list,
   children,
+  detailKey,
   scroll = false,
 }: {
   list: React.ReactNode;
   children: React.ReactNode;
+  /** 选中项 id:换详情时重挂载右栏,回到顶部并自然重播一次内容淡入。 */
+  detailKey: React.Key;
   /** 见上方注释:仅当本组件独占页面主区时开启。 */
   scroll?: boolean;
 }) {
@@ -744,8 +796,9 @@ export function SettingsSplit({
           {list}
         </div>
         <div
+          key={detailKey}
           className={cn(
-            "min-w-0 @2xl:pl-6",
+            "rk-content-enter min-w-0 @2xl:pl-6",
             scroll &&
               "@2xl:min-h-0 @2xl:overflow-y-auto @2xl:overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           )}

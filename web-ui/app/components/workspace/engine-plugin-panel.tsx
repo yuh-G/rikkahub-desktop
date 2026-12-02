@@ -16,7 +16,7 @@ import type { EngineUiResponseDto, EngineUiStateEventDto } from "~/types";
 type DialogItem = EngineUiStateEventDto["dialogs"][number];
 type Answer = { cancelled: true } | { value: string | boolean };
 
-const ENTER_IN = "animate-in fade-in-0 slide-in-from-bottom-1 duration-200 motion-reduce:animate-none";
+const ENTER_IN = "animate-in fade-in-0 slide-in-from-bottom-1 duration-(--ds-duration-fast) ease-(--ds-ease-soft) motion-reduce:animate-none";
 const SAVE_SHORTCUT = formatBinding([IS_MAC_PLATFORM ? "Meta" : "Ctrl", "Enter"]);
 
 // 插件界面(P5.5 起,P6.3 完整呈现):输入框上方的对话框卡、挂件、状态条目与进行中提示。

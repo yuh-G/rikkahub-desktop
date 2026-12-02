@@ -83,7 +83,7 @@ export function MemoryBadge() {
     action: "global" | "assistant" | "discard",
     content: string,
   ) => {
-    if (action === "discard" && !(await confirmDialog({ title: t("memory.discard_confirm", { n: 1 }), danger: true }))) return;
+    if (action === "discard" && !(await confirmDialog({ title: t("memory.discard_confirm", { n: 1 }), danger: true, action: "discard" }))) return;
     setSaving(pendingId);
     try {
       await api.post(`memory/pending/${encodeURIComponent(pendingId)}`, { action, content });
@@ -105,7 +105,7 @@ export function MemoryBadge() {
   // 批量处理选中项。discard 前二次确认(带选中数)。成功后关弹窗 + 清空 selected。
   const handleBatchSave = async (action: "global" | "assistant" | "discard") => {
     if (selected.size === 0) return;
-    if (action === "discard" && !(await confirmDialog({ title: t("memory.discard_confirm", { n: selected.size }), danger: true }))) return;
+    if (action === "discard" && !(await confirmDialog({ title: t("memory.discard_confirm", { n: selected.size }), danger: true, action: "discard" }))) return;
     setSaving("batch");
     try {
       const items = snapshot.pending

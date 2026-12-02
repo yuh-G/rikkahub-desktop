@@ -10,7 +10,8 @@
     "open_in_browser": "在浏览器中打开",
     "open_failed": "打开失败",
     "download_code": "下载代码",
-    "downloaded_toast": "已下载至\"下载\"文件夹：{{name}}"
+    "downloaded_toast": "已下载至\"下载\"文件夹：{{name}}",
+    "copied": "已复制"
   },
   "table": {
     "copy": "复制表格"

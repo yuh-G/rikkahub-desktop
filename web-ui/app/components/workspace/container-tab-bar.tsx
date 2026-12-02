@@ -576,14 +576,22 @@ function ContainerTab({
     >
       <div
         className={cn(
-          "group relative flex h-7 w-full items-center gap-1.5 pl-2.5 pr-1.5 text-compact font-medium transition-colors duration-150",
+          "group relative flex h-7 w-full items-center gap-1.5 pl-2.5 pr-1.5 text-compact font-medium transition-colors",
           active
             ? "rounded-t-[10px] bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)]"
             : "rounded-[10px] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
         )}
       >
         <Icon className="size-4 shrink-0" strokeWidth={1.75} />
-        <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-left",
+            // 关闭钮悬停时浮在标签末尾,文字末端淡出让位:不占常驻宽度,悬停时文字也不被挤动。
+            closable && "group-hover:[mask-image:linear-gradient(to_left,transparent_20px,black_36px)]",
+          )}
+        >
+          {label}
+        </span>
         {closable ? (
           <span
             role="button"
@@ -592,7 +600,7 @@ function ContainerTab({
               event.stopPropagation();
               onClose();
             }}
-            className="flex h-5 w-0 shrink-0 items-center justify-center overflow-hidden rounded-full opacity-0 transition-all duration-150 group-hover:ml-0.5 group-hover:w-5 group-hover:opacity-100 hover:bg-[var(--ds-on-surface)]"
+            className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-full opacity-0 transition-[opacity,background-color] group-hover:opacity-100 hover:bg-[var(--ds-on-surface)]"
           >
             <X className="size-3.5" strokeWidth={1.75} />
           </span>

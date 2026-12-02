@@ -25,6 +25,7 @@ import { languageForPath } from "~/components/markdown/code-language";
 import { DiffView, parseDiffStats } from "~/components/workspace/diff-view";
 import { TerminalOutput } from "~/components/workspace/terminal-output";
 import { useToolElapsedSeconds } from "~/hooks/use-elapsed-since";
+import { Collapse } from "~/components/ui/collapse";
 import { cn } from "~/lib/utils";
 import {
   buildWorkspaceActionModel,
@@ -313,7 +314,7 @@ function OpenDetailsButton({ view }: { view: WorkspaceActionView }) {
         event.stopPropagation();
         view.setDrawerOpen(true);
       }}
-      className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors duration-150 hover:bg-muted hover:text-foreground"
+      className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground"
     >
       <Maximize2 className="size-3" />
     </span>
@@ -375,12 +376,15 @@ export function WorkspaceActionCard({
   const view = useWorkspaceActionView(tool, loading, messageCreatedAt, messageFinishedAt);
   const { t, model, running, expanded, setUserExpanded, title, TitleIcon } = view;
 
+  const sawRunningRef = React.useRef(false);
+  if (running) sawRunningRef.current = true;
+  const settledClass = !running && sawRunningRef.current ? "rikkahub-icon-in" : undefined;
   const statusIcon = running ? (
-    <Loader2 className="size-4 animate-spin text-primary" />
+    <Loader2 key="running" className="size-4 animate-spin text-primary" />
   ) : model.failed ? (
-    <CircleX className="size-4 text-[oklch(0.55_0.18_25)] dark:text-[oklch(0.7_0.16_25)]" />
+    <CircleX className={cn("size-4 text-[oklch(0.55_0.18_25)] dark:text-[oklch(0.7_0.16_25)]", settledClass)} />
   ) : (
-    <CircleCheck className="size-4 text-[oklch(0.55_0.14_150)] dark:text-[oklch(0.72_0.13_150)]" />
+    <CircleCheck className={cn("size-4 text-[oklch(0.55_0.14_150)] dark:text-[oklch(0.72_0.13_150)]", settledClass)} />
   );
 
   return (
@@ -391,7 +395,7 @@ export function WorkspaceActionCard({
         <button
           type="button"
           onClick={() => setUserExpanded(!expanded)}
-          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors duration-150 hover:bg-muted/40"
+          className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/40"
         >
           <span className="shrink-0">{statusIcon}</span>
           <TitleIcon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />
@@ -421,17 +425,18 @@ export function WorkspaceActionCard({
           <OpenDetailsButton view={view} />
           <ChevronDown
             className={cn(
-              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-200",
+              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
               !expanded && "-rotate-90",
             )}
           />
         </button>
 
-        {expanded ? (
+        {/* 执行结束自动收起时整段输出不再瞬间消失、下方内容不再上跳:高度收拢后才卸载。 */}
+        <Collapse open={expanded}>
           <div className="border-t border-border/50">
             <WorkspaceActionBody view={view} />
           </div>
-        ) : null}
+        </Collapse>
       </div>
 
       <WorkspaceActionDrawer view={view} toolName={tool.toolName} />

@@ -14,6 +14,7 @@ import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import { usePaneContainer } from "~/components/workspace/pane-container-context";
+import { confirmDialog } from "~/stores/confirm-store";
 import { CHAT_CONTAINER } from "~/stores/container-tabs-store";
 import { useWorkspaceStore } from "~/stores/workspace-store";
 import type { WorkspaceDto } from "~/types";
@@ -52,6 +53,18 @@ export function WorkspacePermissionPicker({ className }: { className?: string })
 
   const applyPreset = async (preset: Preset) => {
     if (preset === workspace.permissionPreset || saving) return;
+    // 升到完全访问是唯一需要拦一下的方向(下拉里一次误点,AI 就能动整台电脑);降级不问。
+    if (
+      preset === "full_access" &&
+      !(await confirmDialog({
+        title: t("workspace_permission.full_access_confirm_title"),
+        description: t("workspace_permission.full_access_confirm_desc"),
+        confirmLabel: t("workspace_permission.full_access_confirm"),
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     setSaving(true);
     try {
       await api.patch<{ workspace: WorkspaceDto }>(`workspaces/${workspace.id}`, { permissionPreset: preset });

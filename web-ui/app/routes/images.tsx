@@ -183,7 +183,7 @@ export default function ImagesPage() {
     if (ids.length === 0 || batchBusy) return;
     if (!(await confirmDialog({
       title: t("image_page.delete_selected_confirm", { count: ids.length }),
-      danger: true,
+      danger: true, action: "delete",
     }))) return;
     setBatchBusy(true);
     try {
@@ -470,7 +470,7 @@ export default function ImagesPage() {
             </SettingsLink>
           </div>
         </div>
-        <ScrollArea className="flex-1">
+        <ScrollArea className="rk-content-enter flex-1">
           <div className="mx-auto max-w-6xl space-y-6 p-4 pb-8 md:pt-6">
             <section className="rounded-xl border bg-card p-4 shadow-card">
               <Textarea
@@ -635,10 +635,11 @@ export default function ImagesPage() {
                   key={image.id}
                   initial={{ opacity: 0, scale: 0.96, y: 8 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
+                  // 错峰封顶 8 张(约 0.24s):图多时最后一张不再等好几秒才出现。
                   transition={{
-                    duration: 0.3,
-                    delay: index * 0.05,
-                    ease: [0.16, 1, 0.3, 1],
+                    duration: 0.24,
+                    delay: Math.min(index, 8) * 0.03,
+                    ease: [0.22, 1, 0.36, 1],
                   }}
                   className={cn(
                     "group overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-card",
@@ -675,7 +676,7 @@ export default function ImagesPage() {
                         <img
                           src={image.url}
                           alt={image.prompt}
-                          className="aspect-square w-full object-contain transition-transform duration-300 group-hover:scale-[1.02]"
+                          className="aspect-square w-full object-contain transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft) group-hover:scale-[1.02]"
                         />
                       </a>
                     )}
@@ -697,7 +698,7 @@ export default function ImagesPage() {
                         size="icon-sm"
                         onClick={async (event) => {
                           event.stopPropagation();
-                          if (!(await confirmDialog({ title: t("image_page.delete_confirm"), danger: true }))) return;
+                          if (!(await confirmDialog({ title: t("image_page.delete_confirm"), danger: true, action: "delete" }))) return;
                           await api.delete(`images/${image.id}`);
                           setImages((current) => current.filter((item) => item.id !== image.id));
                         }}

@@ -322,7 +322,7 @@ export function FontManagerDialog({ open, onClose, onChanged }: FontManagerDialo
 
   async function handleDelete(fileName: string) {
     // R8-1 同模式收口:自定义字体文件删除也是破坏性动作,必须确认
-    if (!(await confirmDialog({ title: t("font_picker.delete_confirm", { name: fileName }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("font_picker.delete_confirm", { name: fileName }), danger: true, action: "delete" }))) return;
     setDeletingName(fileName);
     try {
       await api.delete(`fonts/custom/${encodeURIComponent(fileName)}`);
@@ -479,10 +479,12 @@ export function FontPickerPair({
         />
       </div>
       <div className="space-y-1 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-3 py-2">
+        {/* 每行定高、居中对齐:中文字形换到另一款字体(子集按需加载、字体切换)时上下沿不同,
+            按基线对齐会让这一行的高度跟着变,下面的行被推上推下。 */}
         {previewRows.map((row) => (
-          <div key={row.tag} className="flex items-baseline gap-2 text-sm">
-            <span className="w-8 shrink-0 text-mini text-muted-foreground">{row.tag}</span>
-            <span style={{ fontFamily: row.family }} className="min-w-0 truncate">
+          <div key={row.tag} className="flex h-5 items-center gap-2 text-sm">
+            <span className="w-8 shrink-0 text-mini leading-5 text-muted-foreground">{row.tag}</span>
+            <span style={{ fontFamily: row.family }} className="min-w-0 truncate leading-5">
               {row.text}
             </span>
           </div>

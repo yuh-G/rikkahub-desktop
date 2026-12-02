@@ -43,7 +43,7 @@ export function LogsSection({ logs, onClear }: { logs: RequestLog[]; onClear: ()
   // clearErrors 在弹窗弹出前就已执行——用户点"取消"错误日志也没了,二次确认形同虚设。
   // 收口:本层统一确认一次,通过后才按当前筛选分发两类清空;onClear 退化为纯删除动作。
   const clearVisible = React.useCallback(async () => {
-    if (!(await confirmDialog({ title: t("settings:logs.clear_confirm"), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:logs.clear_confirm"), danger: true, action: "clear" }))) return;
     if (filter !== "errors") onClear();
     if (filter !== "requests") void clearErrors();
   }, [filter, onClear, clearErrors, t]);

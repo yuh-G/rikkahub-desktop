@@ -23,7 +23,7 @@
     "read_aloud": "Read aloud",
     "stop_reading": "Stop reading",
     "translate": "Translate",
-    "translating": "Translating",
+    "translating": "Translating…",
     "edit_message": "Edit message",
     "edit": "Edit",
     "regenerate": "Regenerate",
@@ -72,7 +72,11 @@
     "expand_translation": "Expand translation",
     "collapse_translation": "Collapse translation",
     "context_window_title": "Context window:",
-    "context_window_usage": "{{used}}% used ({{left}}% left)"
+    "context_window_usage": "{{used}}% used ({{left}}% left)",
+    "copy_failed": "Copy failed",
+    "regenerate_truncate_confirm": "Regenerating this reply removes every message below it (this can't be undone). Continue?",
+    "edit_truncate_confirm": "Sending this edit regenerates from this message and removes every message below it (this can't be undone). Continue?",
+    "retry": "Retry"
   },
   "memory": {
     "pending_title": "Memories to confirm",
@@ -196,5 +200,16 @@
     "blocked_no_reason": "Blocked by plugin {{plugin}}",
     "settings": "Plugin settings",
     "settings_hint": "Open this plugin's settings, where you can stop it from intercepting tool calls"
+  },
+  "tts_bar": {
+    "buffering": "Synthesizing…",
+    "paused": "Paused",
+    "playing": "Reading aloud",
+    "rewind": "Back 5 seconds",
+    "forward": "Forward 5 seconds",
+    "pause": "Pause",
+    "resume": "Resume",
+    "speed": "Playback speed",
+    "stop": "Stop reading"
   }
 }

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ChevronDown, Copy, Settings2, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, Copy, RefreshCw, Settings2, TriangleAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { SettingsLink } from "~/components/settings/settings-link";
@@ -17,10 +17,13 @@ const ERROR_PREVIEW_LENGTH = 200;
 export function ModelCallErrorCard({
   annotations,
   settingsSearch,
+  onRetry,
 }: {
   annotations: UIMessageAnnotation[] | undefined;
   /** 设置深链查询串(定位到出错模型所属的供应商)。 */
   settingsSearch: string;
+  /** 最常见的下一步就是重试(限流、断网);只在最后一条消息上提供。 */
+  onRetry?: () => void;
 }) {
   const { t } = useTranslation("message");
   const errorMessage =
@@ -69,17 +72,27 @@ export function ModelCallErrorCard({
           type="button"
           onClick={() => setExpanded((value) => !value)}
         >
-          <ChevronDown className={cn("size-3.5 transition-transform", expanded && "rotate-180")} />
+          <ChevronDown className={cn("size-3.5 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", expanded && "rotate-180")} />
           {expanded ? t("chat_message.collapse_error") : t("chat_message.expand_error")}
         </button>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        {onRetry ? (
+          <button
+            className="inline-flex items-center gap-1 rounded-md border border-destructive/30 bg-card/60 px-2 py-1 text-xs transition hover:bg-accent"
+            type="button"
+            onClick={onRetry}
+          >
+            <RefreshCw className="size-3" />
+            {t("chat_message.retry")}
+          </button>
+        ) : null}
         <button
           className="inline-flex items-center gap-1 rounded-md border border-destructive/30 bg-card/60 px-2 py-1 text-xs transition hover:bg-accent"
           type="button"
           onClick={() => void handleCopy()}
         >
-          <Copy className="size-3" />
+          {copied ? <Check className="rikkahub-icon-in size-3 text-success" /> : <Copy className="size-3" />}
           {copied ? t("chat_message.copied") : t("chat_message.copy_error")}
         </button>
         <SettingsLink

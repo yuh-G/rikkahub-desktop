@@ -111,6 +111,11 @@ function SettingsPage({
   };
   const pageKey = settingsPageKey(location.section, location.sub);
   useSettingsSearchFocus(pageKey);
+  // 钻进内容 / 退回导航只换显示的一屏;切二级时内容按页键重新挂载、从顶部开始。
+  const openContent = (section: SettingsTabId, sub: string | null) => {
+    go(section, sub);
+    setContentOpen(true);
+  };
 
   if (!settings) {
     return (
@@ -134,7 +139,7 @@ function SettingsPage({
         data-sidebar-surface=""
         data-app-titlebar=""
         className={cn(
-          "w-full flex-col bg-sidebar text-sidebar-foreground",
+          "rk-content-enter w-full flex-col bg-sidebar text-sidebar-foreground",
           contentOpen ? "hidden" : "flex",
         )}
       >
@@ -154,14 +159,8 @@ function SettingsPage({
         <div className="flex min-h-0 flex-1 flex-col pt-2">
           <SettingsSidebarNav
             active={location.section}
-            onSelect={(next) => {
-              go(next, useSettingsDialogStore.getState().subBySection[next] ?? null);
-              setContentOpen(true);
-            }}
-            onLocate={(section, sub) => {
-              go(section, sub);
-              setContentOpen(true);
-            }}
+            onSelect={(next) => openContent(next, useSettingsDialogStore.getState().subBySection[next] ?? null)}
+            onLocate={openContent}
             listClassName="px-2 pb-2"
           />
         </div>
@@ -201,12 +200,12 @@ function SettingsPage({
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={location.sub ? "tabpanel" : undefined}
-              className="mx-auto min-h-0 w-full max-w-5xl animate-in fade-in-0 overflow-y-auto px-6 pt-1 pb-8 duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:animate-none"
+              className="rk-content-enter mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8"
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>
           ) : (
-            <ScrollArea key={pageKey} className="h-full">
+            <ScrollArea key={pageKey} className="rk-content-enter h-full">
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
                 role={location.sub ? "tabpanel" : undefined}

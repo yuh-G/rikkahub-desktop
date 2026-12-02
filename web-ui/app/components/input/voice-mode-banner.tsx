@@ -70,7 +70,7 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
 
   return (
     <div className="mb-2 flex justify-center" data-testid="voice-mode-banner">
-      <div className="ds-inset-overlay vm-pill relative flex items-center gap-3 rounded-full border border-white/10 px-4 py-2 shadow-[0_8px_30px_rgb(0,0,0,0.12)]">
+      <div className="rikkahub-animate-scale-in ds-inset-overlay vm-pill relative flex items-center gap-3 rounded-full border border-white/10 px-4 py-2 shadow-[0_8px_30px_rgb(0,0,0,0.12)]">
         {/* 阶段可视化:聆听=声波,朗读=声环,转写/连接=呼吸点,出错=红点。 */}
         <span className={cn("flex shrink-0 items-center", accent)}>
           {phase === "listening" ? (
@@ -88,7 +88,7 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
         </span>
 
         <div className="flex min-w-0 flex-col">
-          <span className="text-[13px] font-medium leading-4 text-foreground/90">{subtitle}</span>
+          <span key={phase} className="rikkahub-animate-fade-in text-[13px] font-medium leading-4 text-foreground/90">{subtitle}</span>
           {state.transcript ? (
             <span className="mt-0.5 line-clamp-1 text-[12px] leading-4 text-muted-foreground/80">
               {state.transcript}

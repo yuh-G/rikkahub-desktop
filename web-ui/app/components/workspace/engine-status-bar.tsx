@@ -94,9 +94,10 @@ export function EngineStatusBar({ conversationId }: { conversationId: string | n
         : t(`conversations.${ns}.elapsed_seconds`, { seconds: elapsed });
 
   // Codex 式行内状态(内测拍板):左对齐、无边框背景、小图标+灰字,与消息列同宽对齐;
-  // 压缩相用折叠图标+文字呼吸(pulse),重试相保留 spinner(旋转更贴"重试中"语义)。
+  // 压缩相用折叠图标,重试相保留 spinner(旋转更贴"重试中"语义)。文字静止,阶段一换就地淡入;
+  // "无响应"是警告,靠颜色和图标表达,不闪。
   return (
-    <div className="mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 px-4 text-muted-foreground text-xs">
+    <div className="rikkahub-animate-fade-in mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 px-4 text-muted-foreground text-xs">
       {status.phase === "unresponsive" ? (
         <TriangleAlert className="size-3.5 shrink-0 text-warning" />
       ) : status.phase === "retrying" ? (
@@ -110,7 +111,7 @@ export function EngineStatusBar({ conversationId }: { conversationId: string | n
       ) : (
         <FoldVertical className="size-3.5 shrink-0" />
       )}
-      <span className="animate-pulse">{text}</span>
+      <span key={status.phase} className="rikkahub-animate-fade-in">{text}</span>
       {elapsedText ? <span className="shrink-0">· {elapsedText}</span> : null}
       {canInterrupt && conversationId ? (
         <button

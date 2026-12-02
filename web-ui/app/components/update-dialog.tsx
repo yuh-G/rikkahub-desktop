@@ -175,7 +175,17 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
         if (!o) handleClose();
       }}
     >
-      <DialogContent className="max-w-xl">
+      {/* 下载中点遮罩/按 Esc 不关:关掉会丢下载进度,而「稍后」按钮此时也是禁用的。 */}
+      <DialogContent
+        className="max-w-xl"
+        showCloseButton={!downloading}
+        onInteractOutside={(event) => {
+          if (downloading) event.preventDefault();
+        }}
+        onEscapeKeyDown={(event) => {
+          if (downloading) event.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{info.isNewer ? t("update.title_new") : t("update.title_latest")}</DialogTitle>
           <DialogDescription>
@@ -217,7 +227,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
               <div
                 className={cn(
-                  "h-full bg-primary transition-all",
+                  "h-full bg-primary transition-[width] duration-(--ds-duration-base) ease-(--ds-ease-soft)",
                   downloadProgress === 0 && "w-full animate-pulse",
                 )}
                 style={downloadProgress > 0 ? { width: `${downloadProgress}%` } : undefined}

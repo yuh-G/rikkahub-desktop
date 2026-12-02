@@ -4,6 +4,7 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, Database, Link2, Loader2, Plus, X, XCircle } from "lucide-react";
 import { toast } from "sonner";
+import { Notice } from "~/components/ui/notice";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -34,7 +35,7 @@ import {
   copyRowAction,
   deleteRowAction,
   moveItem,
-  numberText,
+  NumberDraftInput,
   PasswordInput,
   SettingsAdvancedSection,
   SettingsDetailFooter,
@@ -250,13 +251,16 @@ const DEFAULT_CUSTOM_JS_SCRAPE_SCRIPT = `async function scrape(urls) {
   };
 }`;
 
-function createSearchService(): Record<string, unknown> {
+function createSearchService(type: string = "tavily"): Record<string, unknown> {
   return {
     id: createId(),
-    type: "tavily",
-    name: "Tavily",
+    type,
+    name: searchServiceLabelForType(type),
     apiKey: "",
-    depth: "advanced",
+    ...(type === "tavily" ? { depth: "advanced" } : {}),
+    ...(type === "custom_js"
+      ? { searchScript: DEFAULT_CUSTOM_JS_SEARCH_SCRIPT, scrapeScript: DEFAULT_CUSTOM_JS_SCRAPE_SCRIPT }
+      : {}),
   };
 }
 
@@ -339,8 +343,9 @@ export function SearchSection({
   // 现统一为 hook 的 persist 体;原顺带改写全局 searchServiceSelected 的行为是自动保存
   // 之前的遗留(测试一个服务不应劫持全局选中),一并去除。
   const save = () => autosave.saveNow({ force: true });
-  const addService = () => {
-    const service = createSearchService();
+  // 与语音、拓展页一致:先选类型再建,不再固定建一个 Tavily 让用户回头改类型。
+  const addService = (type?: string) => {
+    const service = createSearchService(type);
     void api
       .post<{ service: Record<string, unknown> }>("settings/search/service/detail", service)
       .then((result) => {
@@ -350,6 +355,7 @@ export function SearchSection({
         setDraft(savedService as unknown as Record<string, unknown>);
         setSelectedId(String(savedService.id));
         setTestResult("");
+        if (type === "searxng") setAdvancedOpen(true);
         toast.success(t("settings:search.added"));
       })
       .catch((error: Error) => toast.error(error.message || t("settings:search.add_failed")));
@@ -459,7 +465,7 @@ export function SearchSection({
         title: t("settings:search.delete_confirm", {
           name: textValue(target.name) || textValue(target.type),
         }),
-        danger: true,
+        danger: true, action: "delete",
       }))
     )
       return;
@@ -536,12 +542,12 @@ export function SearchSection({
     ) : null;
   const resultCountField = (
     <SettingsField label={t("settings:search.result_count")} htmlFor={`${fieldId}-result-count`}>
-      <Input
+      <NumberDraftInput
         id={`${fieldId}-result-count`}
         className="w-24"
-        inputMode="numeric"
-        value={numberText(draft.resultSize ?? settings.searchCommonOptions.resultSize)}
-        onChange={(event) => patchDraft({ resultSize: Number(event.target.value) || 10 })}
+        min={1}
+        value={Number(draft.resultSize ?? settings.searchCommonOptions.resultSize) || 10}
+        onCommit={(resultSize) => patchDraft({ resultSize })}
       />
     </SettingsField>
   );
@@ -550,9 +556,18 @@ export function SearchSection({
     <>
       <SettingsSplit
         scroll
+        detailKey={String(draft.id ?? "empty")}
         list={
           <div className="space-y-1">
-          <SettingsListAddButton label={t("settings:search.add")} onClick={addService} />
+          <SettingsListAddButton
+            label={t("settings:search.add")}
+            items={SEARCH_SERVICE_CREATABLE_TYPES.map((type) => ({
+              key: type,
+              label: searchServiceLabelForType(type),
+              icon: <AIIcon name={searchServiceLabelForType(type)} size={16} className="bg-transparent" />,
+              onSelect: () => addService(type),
+            }))}
+          />
           {settings.searchServices.map((service, index) => (
             <SettingsListRow
               key={String(service.id ?? index)}
@@ -635,6 +650,19 @@ export function SearchSection({
               </Button>
             }
           />
+          {/* 选择器只放行测试通过的引擎,这件事原先只藏在左栏灰点的 title 里。 */}
+          {(() => {
+            const type = textValue(draft.type).toLowerCase();
+            const live = settings.searchServices.find((item) => String(item.id) === selectedId) as
+              | Record<string, unknown>
+              | undefined;
+            const preset = type === "bing_local" || type === "rikkahub";
+            return !preset && live && live.testPassed !== true ? (
+              <Notice tone="info" className="mb-4">
+                {t("settings:search.needs_test_hint")}
+              </Notice>
+            ) : null;
+          })()}
           <section>
           <div className="grid gap-4 @xl:grid-cols-2">
             <SettingsField label={t("settings:search.type")} htmlFor={`${fieldId}-type`} className="@xl:col-span-2">

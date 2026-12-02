@@ -1,12 +1,16 @@
 {
   "confirm_dialog": {
     "confirm": "Confirm",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "action_delete": "Delete",
+    "action_restore": "Restore",
+    "action_clear": "Clear",
+    "action_discard": "Discard"
   },
   "conversation_sidebar": {
     "today": "Today",
     "yesterday": "Yesterday",
-    "unnamed_conversation": "Untitled conversation",
+    "unnamed_conversation": "New chat",
     "generating": "Generating",
     "awaiting_approval": "Awaiting approval",
     "awaiting_answer": "Awaiting your answer",
@@ -83,7 +87,8 @@
     "exit_multi_select": "Exit multi-select",
     "delete_count": "Delete {{n}}",
     "batch_delete_confirm": "Delete the {{count}} selected conversations?",
-    "batch_deleted": "Deleted {{count}} conversations"
+    "batch_deleted": "Deleted {{count}} conversations",
+    "delete_confirm_named": "Delete the conversation \"{{title}}\"?"
   },
   "conversation_search": {
     "search_conversations": "Search conversations",
@@ -92,7 +97,7 @@
     "searching": "Searching...",
     "type_to_start": "Type keywords to start searching",
     "no_results": "No matching messages found",
-    "unnamed_conversation": "Untitled conversation"
+    "unnamed_conversation": "New chat"
   },
   "quick_jump": {
     "role_user": "user",
@@ -284,5 +289,6 @@
     "saved": "Avatar saved",
     "upload_failed": "Failed to upload avatar",
     "process_failed": "Failed to process avatar"
-  }
+  },
+  "undo": "Undo"
 }

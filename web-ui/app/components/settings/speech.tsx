@@ -203,7 +203,7 @@ export function TtsSection({
     const target = providers.find((provider) => provider.id === targetId);
     if (!target || target.type === "system") return;
     // R8-1:破坏性删除必须确认(与供应商/助手/MCP 删除同规)
-    if (!(await confirmDialog({ title: t("settings:speech.tts_delete_confirm", { name: String(target.name ?? "") }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:speech.tts_delete_confirm", { name: String(target.name ?? "") }), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序,复审 F1)
     const removingActive = draft?.id === targetId;
     if (removingActive) await autosave.discard();
@@ -322,6 +322,7 @@ export function TtsSection({
         </SettingsRows>
       </SettingsGroup>
       <SettingsSplit
+        detailKey={selectedId || "empty"}
         list={
           <div className="space-y-1">
             <SettingsListAddButton
@@ -527,7 +528,7 @@ export function AsrSection({
     const target = providers.find((provider) => provider.id === targetId);
     if (!target) return;
     // R8-1:破坏性删除必须确认(与供应商/助手/MCP 删除同规)
-    if (!(await confirmDialog({ title: t("settings:speech.asr_delete_confirm", { name: String(target.name ?? "") }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:speech.asr_delete_confirm", { name: String(target.name ?? "") }), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序,复审 F1)
     const removingActive = draft?.id === targetId;
     if (removingActive) await autosave.discard();
@@ -552,6 +553,7 @@ export function AsrSection({
   return (
     <SettingsSplit
       scroll
+      detailKey={selectedId || "empty"}
       list={
         <div className="space-y-1">
           <SettingsListAddButton

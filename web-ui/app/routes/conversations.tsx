@@ -33,6 +33,7 @@ import { Input } from "~/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "~/components/ui/resizable";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
 import { Textarea } from "~/components/ui/textarea";
+import { Collapse } from "~/components/ui/collapse";
 import {
   Select,
   SelectContent,
@@ -56,7 +57,8 @@ import {
 } from "~/lib/export-markdown";
 import { exportTextFile } from "~/lib/export-file";
 import { refreshSettingsStore } from "~/lib/settings-sync";
-import { cn } from "~/lib/utils";
+import { cn, scrollBehavior } from "~/lib/utils";
+import { conversationTitleOrEmpty } from "~/lib/display";
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
 import api, { ApiError } from "~/services/api";
 import { useChatInputStore } from "~/stores";
@@ -100,6 +102,7 @@ import {
   useContainerTabsStore,
 } from "~/stores/container-tabs-store";
 import { useTabDragStore } from "~/stores/tab-drag-store";
+import { confirmDialog } from "~/stores/confirm-store";
 import {
   useWorkbench,
   useWorkbenchController,
@@ -116,6 +119,7 @@ import {
 import {
   ArrowDown,
   Check,
+  ChevronDown,
   ListChecks,
   Loader2,
   MessageSquare,
@@ -225,6 +229,7 @@ const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
 const WORKBENCH_DEFAULT_WIDTH_PCT = 36;
 const WORKBENCH_MIN_WIDTH_PCT = 20;
 const COMPRESS_KEEP_OPTIONS = [0, 16, 32, 64];
+const TRANSLATION_LANGUAGE_KEY = "rikkahub:translate-language";
 const TRANSLATION_LANGUAGES = [
   { value: "zh-CN" },
   { value: "zh-TW" },
@@ -493,7 +498,6 @@ function useDraftInputController({
     }
 
     const conversationId = uuidv4();
-    setHomeDraftId(createHomeDraftId());
 
     // Send the message BEFORE setting activeId so the detail fetcher doesn't race
     // (`POST /messages` calls ensureConversation on the server; only then does the
@@ -503,12 +507,25 @@ function useDraftInputController({
     // 列的容器而不是全局激活容器,否则在非聚焦列发第一句会挂到邻列的工作区上。
     // 左下角在发出前改过的拓展选择一并带上,作这个会话的初值(D19)。
     const extensionSelection = useChatInputStore.getState().extensionDrafts[draftKey];
+    const sentDraft = useChatInputStore.getState().drafts[draftKey];
     await api.post<{ status: string }>(`conversations/${conversationId}/messages`, {
       parts,
       ...(container !== CHAT_CONTAINER ? { workspaceId: container } : {}),
       ...(extensionSelection ? { extensionSelection } : {}),
     });
+    // 换新草稿键放在请求成功之后:失败时(网络断开、工作区已删)输入框里的内容还在原地。
+    // 请求途中接着打的字不跟着发出去的那份一起清掉,带到新会话的输入框里。
+    const draftNow = useChatInputStore.getState().drafts[draftKey];
+    setHomeDraftId(createHomeDraftId());
     clearDraft(draftKey);
+    if (draftNow && sentDraft && draftNow !== sentDraft) {
+      const extraText = draftNow.text.startsWith(sentDraft.text)
+        ? draftNow.text.slice(sentDraft.text.length).trimStart()
+        : draftNow.text;
+      const extraParts = draftNow.parts.filter((part) => !sentDraft.parts.includes(part));
+      if (extraText) setDraftText(conversationId, extraText);
+      if (extraParts.length > 0) addDraftParts(conversationId, extraParts);
+    }
     useChatInputStore.getState().clearExtensionDraft(draftKey);
     useContainerTabsStore.getState().openConversation(container, conversationId);
 
@@ -517,6 +534,7 @@ function useDraftInputController({
     refreshList();
   }, [
     activeId,
+    addDraftParts,
     clearDraft,
     container,
     draftKey,
@@ -524,6 +542,7 @@ function useDraftInputController({
     navigate,
     refreshList,
     setActiveId,
+    setDraftText,
     setHomeDraftId,
   ]);
 
@@ -725,9 +744,49 @@ const QuickJumpOverlay = React.forwardRef<
   );
 });
 
+/** 消息行的入场:挂载那一刻决定播不播,之后记为已知(滚出视口被回收、再滚回来不重播)。
+ *  新的一轮从下方浮上来;同一节点换了内容(切分支、重新生成)只就地淡入——那是横向换版本,
+ *  不是新消息从底部来。 */
+function MessageRow({
+  messageId,
+  nodeId,
+  knownIds,
+  className,
+  children,
+  id,
+}: {
+  messageId: string;
+  nodeId: string;
+  knownIds: Set<string>;
+  className?: string;
+  children: React.ReactNode;
+  id: string;
+}) {
+  const [enter] = React.useState<"up" | "fade" | null>(() =>
+    knownIds.has(messageId) ? null : knownIds.has(nodeId) ? "fade" : "up",
+  );
+  React.useEffect(() => {
+    knownIds.add(messageId);
+    knownIds.add(nodeId);
+  }, [knownIds, messageId, nodeId]);
+  return (
+    <div
+      id={id}
+      className={cn(
+        className,
+        enter === "up" && "rikkahub-animate-fade-in-up",
+        enter === "fade" && "rikkahub-animate-fade-in",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 const ConversationTimeline = React.memo(
   ({
     activeId,
+    active = true,
     isHomeRoute,
     settings,
     contentClassName,
@@ -740,6 +799,8 @@ const ConversationTimeline = React.memo(
     onToolApproval,
   }: {
     activeId: string | null;
+    /** 是否是窗格当前显示的那一份(见 RetainedTimelines;隐藏的保活实例不抢流式注意力、不响应 ?msg=)。 */
+    active?: boolean;
     isHomeRoute: boolean;
     settings: Settings | null;
     contentClassName?: string;
@@ -790,7 +851,7 @@ const ConversationTimeline = React.memo(
     // 域4-1 审批等待(本地订阅,同 colocation 原则):pending 工具卡的计时存活判据——
     // 挂起仍在 = 等用户期间秒数照走(#59 刻意语义);重启后遗留的死 pending 卡不再走表。
     const awaitingApproval = useConversationEngineStatus(activeId)?.phase === "awaiting_approval";
-    const conversationTitle = detail?.title ?? "";
+    const conversationTitle = conversationTitleOrEmpty(detail?.title);
     const conversationAssistantId = detail?.assistantId ?? null;
     const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
       if (!detail) return [];
@@ -845,7 +906,7 @@ const ConversationTimeline = React.memo(
     ) {
       knownIdsRef.current = {
         activeId,
-        ids: new Set(selectedNodeMessages.map((item) => item.message.id)),
+        ids: new Set(selectedNodeMessages.flatMap((item) => [item.message.id, item.node.id])),
       };
     }
     const knownMessageIds = knownIdsRef.current.ids;
@@ -863,6 +924,7 @@ const ConversationTimeline = React.memo(
         const prepended = prevOffsetRef.current.offset - nodesOffset;
         for (const item of selectedNodeMessages.slice(0, prepended)) {
           knownIdsRef.current.ids.add(item.message.id);
+          knownIdsRef.current.ids.add(item.node.id);
         }
       }
       prevOffsetRef.current = { activeId, offset: nodesOffset };
@@ -893,13 +955,26 @@ const ConversationTimeline = React.memo(
       isAtBottomRef.current = atBottom;
       setIsAtBottom(atBottom);
     }, []);
+    // 用户往上翻着看时到达的新消息,等他滚回来时已经是旧消息了,不该在视口边缘浮上来:
+    // 不在底部时出现的新 id 直接记为已知。保活的隐藏实例同理:离开期间产生、回来时随快照
+    // 补进来的消息(subscribing = 快照还没落地)也不是「刚刚出现」的。只在条数变化时扫一遍已加载窗口。
+    const lastSeenCountRef = React.useRef(selectedNodeMessages.length);
+    if (selectedNodeMessages.length !== lastSeenCountRef.current) {
+      lastSeenCountRef.current = selectedNodeMessages.length;
+      if ((!isAtBottomRef.current || !active || entry?.subscribing) && knownIdsRef.current) {
+        for (const item of selectedNodeMessages) {
+          knownIdsRef.current.ids.add(item.message.id);
+          knownIdsRef.current.ids.add(item.node.id);
+        }
+      }
+    }
     // 流式注意力上报:贴底观看当前会话 -> 增量逐帧落地;滚离底部/切会话/卸载 -> 攒批
     // 250ms(根治"流式表格/大块时滚动看别处掉到十几帧",见 conversation-stream.ts)。
     React.useEffect(() => {
-      if (!activeId || !isAtBottom) return;
+      if (!active || !activeId || !isAtBottom) return;
       setConversationStreamAttention(activeId);
       return () => setConversationStreamAttention(null);
-    }, [activeId, isAtBottom]);
+    }, [active, activeId, isAtBottom]);
     const handleTotalListHeightChanged = React.useCallback((height: number) => {
       const previous = totalListHeightRef.current;
       totalListHeightRef.current = height;
@@ -1019,7 +1094,8 @@ const ConversationTimeline = React.memo(
 
     // 搜索命中跳转时 URL 带 ?msg=<messageId>,用它定位到命中那条消息(对齐安卓)。
     const [searchParams] = useSearchParams();
-    const focusMessageId = searchParams.get("msg");
+    // ?msg= 指向当前显示的会话;隐藏着的保活实例不认它(否则会去它自己的消息里找、找不到还拉全量)。
+    const focusMessageId = active ? searchParams.get("msg") : null;
 
     // 加载指示延迟出现:本地请求通常几十 ms 内返回,"加载中"只闪一帧反而像故障。
     // 250ms 内完成则全程只见空白→内容;真慢(远端大会话)才浮现文案。
@@ -1240,13 +1316,12 @@ const ConversationTimeline = React.memo(
               // compaction_boundary 注解,线画在该消息下方(两模式统一)。
               const dividerBelow = isCompactionBoundaryMessage(message);
               return (
-                <div
+                <MessageRow
                   id={getConversationMessageAnchorId(message.id)}
-                  className={cn(
-                    "mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24",
-                    contentClassName,
-                    !knownMessageIds.has(message.id) && "rikkahub-animate-fade-in-up",
-                  )}
+                  messageId={message.id}
+                  nodeId={node.id}
+                  knownIds={knownMessageIds}
+                  className={cn("mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24", contentClassName)}
                 >
                   <ChatMessage
                     node={node}
@@ -1269,7 +1344,7 @@ const ConversationTimeline = React.memo(
                     onShare={handleShare}
                   />
                   {dividerBelow ? <CompactionDivider /> : null}
-                </div>
+                </MessageRow>
               );
             }}
           />
@@ -1278,7 +1353,7 @@ const ConversationTimeline = React.memo(
         {!detailLoading && !detailError && activeId && selectedNodeMessages.length > 0 ? (
           <>
             {shareSelecting ? (
-              <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-background/95 p-1 shadow-lg">
+              <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-background/95 p-1 shadow-lg transition-[opacity,translate] duration-(--ds-duration-base) ease-(--ds-ease-soft) starting:translate-y-2 starting:opacity-0">
                 <Button
                   variant="ghost"
                   size="icon"
@@ -1312,7 +1387,7 @@ const ConversationTimeline = React.memo(
             {showJumpToBottom ? (
               <Button
                 aria-label={t("conversations.scroll_to_bottom", "滚动到底部")}
-                className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg dark:bg-background dark:hover:bg-muted"
+                className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-[opacity,scale,background-color,box-shadow] duration-(--ds-duration-fast) ease-(--ds-ease-soft) starting:scale-90 starting:opacity-0 hover:shadow-lg dark:bg-background dark:hover:bg-muted"
                 onClick={() => {
                   // 距离超过 3 屏改瞬时:平滑滚动跨大段未测量条目会中途卡死(实测),
                   // 且长距离平滑动画本身也无导向价值
@@ -1322,7 +1397,7 @@ const ConversationTimeline = React.memo(
                     el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 3;
                   virtuosoRef.current?.scrollToIndex({
                     index: selectedNodeMessages.length - 1,
-                    behavior: far ? "auto" : "smooth",
+                    behavior: far ? "auto" : scrollBehavior(),
                     align: "end",
                   });
                 }}
@@ -1343,7 +1418,7 @@ const ConversationTimeline = React.memo(
                 isAtTop={isAtTop}
                 items={quickJumpItems}
                 onItemClick={(index) =>
-                  virtuosoRef.current?.scrollToIndex({ index, behavior: "smooth", align: "start" })
+                  virtuosoRef.current?.scrollToIndex({ index, behavior: scrollBehavior(), align: "start" })
                 }
               />
             ) : null}
@@ -1361,6 +1436,75 @@ const ConversationTimeline = React.memo(
     );
   },
 );
+
+/** 每个窗格除正在看的会话外,再保留几份最近看过的会话视图(切回来时内容、滚动位置都还在)。 */
+const RETAINED_TIMELINES = 3;
+
+type TimelineProps = React.ComponentProps<typeof ConversationTimeline>;
+
+/**
+ * 会话视图保活:最近看过的几个会话各自留一份 ConversationTimeline,不在看的隐藏起来(仍占位排版、
+ * 不可见、不可交互),切回来时不必重新挂载、重排虚拟列表,内容当帧就在,滚动位置也还是离开时的样子。
+ * 消息列表是虚拟化的,每份只有视口附近的几条在 DOM 里,保活成本是常数级。隐藏实例不订阅流
+ * (订阅只跟着当前会话走),回来时快照校正。
+ *
+ * 用 content-visibility:hidden 而不是 display:none 隐藏:前者跳过隐藏内容的排版与绘制(不拖慢正在看的
+ * 会话滚动),但保留布局状态与滚动位置;display:none 会让虚拟列表量到 0 高,回来时要重新测量、位置会跳。槽位按下标固定,换人只替换最久没看的那个槽位,其余实例的 DOM 位置不动(移动滚动容器的
+ * DOM 节点会丢滚动位置)。
+ */
+function RetainedTimelines({
+  activeId,
+  hidden,
+  ...props
+}: Omit<TimelineProps, "activeId" | "active"> & { activeId: string | null; hidden?: boolean }) {
+  const slotsRef = React.useRef<(string | null)[]>(Array.from({ length: RETAINED_TIMELINES }, () => null));
+  const recentRef = React.useRef<string[]>([]);
+  // 会话被删除(store 显式淘汰其条目)后,它的保活实例跟着腾出槽位。
+  const evicted = useConversationStore((state) =>
+    slotsRef.current.filter((id) => id && id !== activeId && !state.entries[id]).join(","),
+  );
+  if (evicted) {
+    for (const id of evicted.split(",")) {
+      const index = slotsRef.current.indexOf(id);
+      if (index >= 0) slotsRef.current[index] = null;
+    }
+  }
+  // render 期登记(幂等:重复执行结果相同),当帧就把当前会话放进槽位。
+  if (activeId && !hidden) {
+    const slots = slotsRef.current;
+    if (!slots.includes(activeId)) {
+      const empty = slots.indexOf(null);
+      const victim = empty >= 0 ? empty : slots.indexOf(recentRef.current[recentRef.current.length - 1] ?? null);
+      slots[victim >= 0 ? victim : 0] = activeId;
+    }
+    recentRef.current = [activeId, ...recentRef.current.filter((id) => id !== activeId && slots.includes(id))];
+  }
+  const shownId = hidden ? null : activeId;
+  return (
+    <>
+      {slotsRef.current.map((id, index) => {
+        if (!id) return <React.Fragment key={`slot-${index}`} />;
+        const shown = id === shownId;
+        return (
+          <div
+            key={id}
+            className={cn("absolute inset-0 flex", shown ? "rk-content-enter rk-content-enter--conversation" : "invisible [content-visibility:hidden]")}
+            data-timeline-shown={shown ? "" : undefined}
+            aria-hidden={shown ? undefined : true}
+            inert={!shown || undefined}
+          >
+            <ConversationTimeline {...props} activeId={id} active={shown} isHomeRoute={shown && props.isHomeRoute} />
+          </div>
+        );
+      })}
+      {!hidden && !activeId ? (
+        <div key="none" className="rk-content-enter rk-content-enter--conversation absolute inset-0 flex" data-timeline-shown="">
+          <ConversationTimeline {...props} activeId={null} />
+        </div>
+      ) : null}
+    </>
+  );
+}
 
 export function meta() {
   return [
@@ -1446,6 +1590,8 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const [compressDialogOpen, setCompressDialogOpen] = React.useState(false);
   const [compressTargetTokens, setCompressTargetTokens] = React.useState(2000);
   const [compressKeepRecent, setCompressKeepRecent] = React.useState(32);
+  // 目标 Token / 保留条数系统有合理默认(与 /compact 指令同值),收进「高级选项」,不每次摆给用户。
+  const [compressAdvancedOpen, setCompressAdvancedOpen] = React.useState(false);
   const [compressAdditionalPrompt, setCompressAdditionalPrompt] = React.useState("");
   // 压缩状态全局化(compress-store):压缩是长任务,状态不随本组件卸载而丢——切页回来
   // busy 互斥/spinner/取消句柄照常;取消语义(R7-4)不变,后端落库前查 request.signal。
@@ -1453,9 +1599,24 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const [translationDialogMessageId, setTranslationDialogMessageId] = React.useState<string | null>(
     null,
   );
-  const [translationLanguage, setTranslationLanguage] = React.useState(() =>
-    i18n.language?.startsWith("zh") ? "zh-CN" : navigator.language || "en-US",
-  );
+  // 记住上次选的目标语言:多数人总是译成同一种,下次打开直接回车即可。
+  const [translationLanguage, setTranslationLanguageState] = React.useState(() => {
+    try {
+      const saved = localStorage.getItem(TRANSLATION_LANGUAGE_KEY);
+      if (saved && TRANSLATION_LANGUAGES.some((item) => item.value === saved)) return saved;
+    } catch {
+      /* 隐私模式/存储被禁:退回按界面语言猜 */
+    }
+    return i18n.language?.startsWith("zh") ? "zh-CN" : navigator.language || "en-US";
+  });
+  const setTranslationLanguage = React.useCallback((value: string) => {
+    setTranslationLanguageState(value);
+    try {
+      localStorage.setItem(TRANSLATION_LANGUAGE_KEY, value);
+    } catch {
+      /* 同上:只是少记一次偏好 */
+    }
+  }, []);
   const [translatingMessage, setTranslatingMessage] = React.useState(false);
   const [systemPromptDialogOpen, setSystemPromptDialogOpen] = React.useState(false);
   const [systemPromptDraft, setSystemPromptDraft] = React.useState("");
@@ -1720,6 +1881,22 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     if (draftParts.length === 0) return;
 
     const nextParts = buildEditedParts(editingSession, draftParts);
+
+    // 编辑用户消息 = 从它重新生成,服务端会截掉它之后的所有轮次;不是最后一轮时先说清楚。
+    const detailNow = useConversationStore.getState().entries[activeId]?.detail;
+    const editedNodeIndex =
+      detailNow?.messages.findIndex((node) => node.messages.some((m) => m.id === editingSession.messageId)) ?? -1;
+    const editedRole = editedNodeIndex >= 0
+      ? detailNow?.messages[editedNodeIndex]?.messages.find((m) => m.id === editingSession.messageId)?.role
+      : undefined;
+    if (
+      editedRole === "USER" &&
+      detailNow &&
+      editedNodeIndex < detailNow.messages.length - 1 &&
+      !(await confirmDialog({ title: t("message:chat_message.edit_truncate_confirm"), danger: true }))
+    ) {
+      return;
+    }
 
     await api.post<{ status: string }>(
       `conversations/${activeId}/messages/${editingSession.messageId}/edit`,
@@ -2145,21 +2322,25 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
 
       <div
         className={cn(
-          "flex flex-1 flex-col min-h-0 overflow-hidden",
+          "relative flex flex-1 flex-col min-h-0 overflow-hidden",
           isNewChat && "justify-center",
         )}
       >
-        {!isNewChat && (
-          <>
-            {canOverrideConversationSystemPrompt && hasDetail ? (
-              <ConversationSystemPromptButton
-                value={conversationSystemPrompt}
-                onSave={handleSaveConversationSystemPromptValue}
-              />
-            ) : null}
-            <div className="relative flex min-h-0 flex-1">
-              <ConversationTimeline
+        {!isNewChat && canOverrideConversationSystemPrompt && hasDetail ? (
+          <ConversationSystemPromptButton
+            value={conversationSystemPrompt}
+            onSave={handleSaveConversationSystemPromptValue}
+          />
+        ) : null}
+        {/* 新对话首页没有消息区,但保活的会话视图不卸载:藏在后面,回到会话时还在。 */}
+        <div
+          className={cn(
+            isNewChat ? "invisible absolute inset-0 [content-visibility:hidden]" : "relative flex min-h-0 flex-1",
+          )}
+        >
+              <RetainedTimelines
                 activeId={activeId}
+                hidden={isNewChat}
                 isHomeRoute={paneIsHome}
                 settings={settings}
                 onEdit={handleStartEdit}
@@ -2170,19 +2351,20 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
                 onTranslate={handleTranslateMessage}
                 onToolApproval={handleToolApproval}
               />
-            </div>
-          </>
-        )}
+        </div>
 
         <div>
-          {isNewChat &&
-            (activeWorkspace ? (
-              <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
-            ) : (
-              <div className="mb-6 text-center">
-                <EmptyGreeting />
-              </div>
-            ))}
+          {isNewChat ? (
+            <div className="rk-content-enter rk-content-enter--conversation">
+              {activeWorkspace ? (
+                <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
+              ) : (
+                <div className="mb-6 text-center">
+                  <EmptyGreeting />
+                </div>
+              )}
+            </div>
+          ) : null}
           {/* 分块 TTS 播放条是全局单例状态,只挂在聚焦窗格,避免分栏时重复显示。 */}
           {focused ? <TtsPlayBar /> : null}
           {/* pi 引擎瞬态状态条(P5):按窗格各自订阅本会话状态,分栏互不串扰。 */}
@@ -2263,7 +2445,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             <div
               key={zone}
               className={cn(
-                "pointer-events-none absolute inset-y-1 flex items-center justify-center rounded-xl transition-all duration-150",
+                "pointer-events-none absolute inset-y-1 flex items-center justify-center rounded-xl transition-[background-color,box-shadow]",
                 zone === "left" && "left-1 w-1/4",
                 zone === "center" && "left-1/4 right-1/4",
                 zone === "right" && "right-1 w-1/4",
@@ -2303,7 +2485,23 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             {/* P5:工作区会话走 pi 原生压缩,目标 Token/保留最近消息是 UI 历史压缩的
                 参数(服务端忽略),隐藏以免误导;额外要求透传为压缩自定义指示。 */}
             {!isWorkspaceConversation ? (
-              <>
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={compressAdvancedOpen}
+                  className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  onClick={() => setCompressAdvancedOpen((open) => !open)}
+                >
+                  {t("conversations.compress.advanced")}
+                  <ChevronDown
+                    className={cn(
+                      "size-3.5 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
+                      compressAdvancedOpen && "rotate-180",
+                    )}
+                  />
+                </button>
+                <Collapse open={compressAdvancedOpen}>
+                <div className="space-y-5 pt-3">
                 <div className="space-y-2">
                   <div className="text-sm font-medium">{t("conversations.compress.target_tokens")}</div>
                   <div className="grid grid-cols-4 gap-2">
@@ -2342,7 +2540,9 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
                     ))}
                   </div>
                 </div>
-              </>
+                </div>
+                </Collapse>
+              </div>
             ) : null}
             <label className="block space-y-2">
               <span className="text-sm font-medium">
@@ -2539,7 +2739,8 @@ function ConversationsPageInner() {
 
   React.useEffect(() => {
     const base = t("conversations.meta.title");
-    document.title = activeConversation?.title ? `${activeConversation.title} - ${base}` : base;
+    const shownTitle = conversationTitleOrEmpty(activeConversation?.title);
+    document.title = shownTitle ? `${shownTitle} - ${base}` : base;
     return () => {
       document.title = base;
     };
@@ -2854,7 +3055,7 @@ function ConversationsPageInner() {
         <RenameConversationDialog
           open={renameOpen}
           onOpenChange={setRenameOpen}
-          currentTitle={conversations.find((c) => c.id === activeId)?.title ?? ""}
+          currentTitle={conversationTitleOrEmpty(conversations.find((c) => c.id === activeId)?.title)}
           onConfirm={(nextTitle) => {
             if (!activeId) return;
             void handleUpdateConversationTitle(activeId, nextTitle);

@@ -1,4 +1,5 @@
 // 7-4:confirmDialog() 的渲染端,root.tsx 挂载一次。见 stores/confirm-store.ts。
+import * as React from "react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "./ui/button";
@@ -9,20 +10,32 @@ export function GlobalConfirmDialog() {
   const { t } = useTranslation("common");
   const pending = useConfirmStore((s) => s.pending);
   const settle = useConfirmStore((s) => s.settle);
+  // 关闭时 pending 立刻变空,但对话框还要播 fast 档的离场;沿用上一份内容,
+  // 标题和按钮不在淡出途中先消失、对话框缩成一条。
+  const lastRef = React.useRef(pending);
+  if (pending) lastRef.current = pending;
+  const shown = pending ?? lastRef.current;
+  const confirmLabel =
+    shown?.confirmLabel ??
+    (shown?.action ? t(`confirm_dialog.action_${shown.action}`) : t("confirm_dialog.confirm"));
 
   return (
-    <Dialog open={pending !== null} onOpenChange={(open) => { if (!open) settle(false); }}>
-      <DialogContent className="sm:max-w-sm" showCloseButton={false}>
+    <Dialog open={pending !== null} onOpenChange={(open) => { if (!open) settle(null); }}>
+      <DialogContent key={shown?.requestId} className="sm:max-w-sm" showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>{pending?.title}</DialogTitle>
-          {pending?.description ? <DialogDescription>{pending.description}</DialogDescription> : null}
+          <DialogTitle>{shown?.title}</DialogTitle>
+          {shown?.description ? <DialogDescription>{shown.description}</DialogDescription> : null}
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" onClick={() => settle(false)}>
-            {pending?.cancelLabel ?? t("confirm_dialog.cancel")}
+          <Button variant="outline" autoFocus={Boolean(shown?.danger)} onClick={() => settle(false)}>
+            {shown?.cancelLabel ?? t("confirm_dialog.cancel")}
           </Button>
-          <Button variant={pending?.danger ? "destructive" : "default"} autoFocus onClick={() => settle(true)}>
-            {pending?.confirmLabel ?? t("confirm_dialog.confirm")}
+          <Button
+            variant={shown?.danger ? "destructive" : "default"}
+            autoFocus={!shown?.danger}
+            onClick={() => settle(true)}
+          >
+            {confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -10,6 +10,7 @@ import * as React from "react";
 import i18n from "~/i18n";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MotionConfig } from "motion/react";
 import type { Route } from "./+types/root";
 import { useSettingsStore, useSettingsSubscription, useMemorySubscription, useAppErrorsSubscription, useMcpHealthSubscription } from "~/stores";
 import { useHotkeys } from "~/hooks/use-hotkeys";
@@ -374,13 +375,13 @@ function AppContent() {
 
   return (
     <ThemeProvider defaultTheme="light">
+      {/* motion 驱动的动画(播放条、图片入场)跟随系统"减少动态效果";CSS 动画由 app.css 统一处理。 */}
+      <MotionConfig reducedMotion="user">
       {/* G7 全局 Tooltip 配置:500ms 出场延迟,300ms 内连续悬停免延迟(浏览器原生手感)。
           sidebar 子树内嵌的 Provider(0ms)就近覆盖,不受影响。 */}
       <TooltipProvider delayDuration={500} skipDelayDuration={300}>
-      {/* 路由切换即时呈现,不做过渡动画(专题1 B 族终案):AnimatePresence mode="wait" 的
-          串行动画(旧页淡出→新页淡入)必然穿越空白帧,在整页切换场景被感知为闪动;
-          成熟桌面应用的主区域切换均为即时切换 —— React 单次提交内旧页换新页,
-          不存在中间帧,是唯一确定性零闪的形态。 */}
+      {/* 路由不在外层串行等待旧页退场:一次提交里旧页换新页,新内容的局部边界
+          自己播 .rk-content-enter,避免 AnimatePresence mode="wait" 的空白帧。 */}
       <Outlet />
       {/* 设置模态挂在 Outlet 之后、全局确认框之前:同为 z-50 的 portal 按挂载先后叠放,
           分区里触发的确认框必须盖在设置模态之上。 */}
@@ -397,6 +398,7 @@ function AppContent() {
       <GlobalConfirmDialog />
       <SilentUpdateChecker />
       </TooltipProvider>
+      </MotionConfig>
     </ThemeProvider>
   );
 }

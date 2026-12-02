@@ -256,7 +256,7 @@ export function McpToolOverrides({
   return (
     <div
       className={cn(
-        "mt-2 divide-y divide-[var(--ds-divider)] rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2.5 animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:animate-none",
+        "mt-2 divide-y divide-[var(--ds-divider)] rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2.5 animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-soft) motion-reduce:animate-none",
         !selected && "opacity-60",
       )}
     >

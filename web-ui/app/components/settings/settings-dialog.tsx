@@ -78,6 +78,11 @@ export function SettingsDialog() {
         // 快捷键录制中 Esc 是"取消录制",由录制按钮自己消费;此时不能顺带关掉整个设置。
         // 侧栏搜索有输入时 Esc 先清空搜索,再按一次才关闭。
         onEscapeKeyDown={(event) => {
+          // 行内编辑(记忆编辑框等)自己处理 Esc = 取消编辑;Radix 在捕获阶段先拿到 Esc,这里放行给它。
+          if (event.target instanceof Element && event.target.closest("[data-local-escape]")) {
+            event.preventDefault();
+            return;
+          }
           if (areHotkeysPaused()) {
             event.preventDefault();
             return;
@@ -97,7 +102,7 @@ export function SettingsDialog() {
           event.preventDefault();
           active.focus({ preventScroll: true });
         }}
-        className="flex h-[min(720px,calc(100svh-48px))] w-[min(1060px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 duration-(--ds-duration-fast) ease-(--ds-ease-swift) data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] sm:max-w-none motion-reduce:animate-none"
+        className="flex h-[min(720px,calc(100svh-48px))] w-[min(1060px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] sm:max-w-none motion-reduce:animate-none"
         style={{
           // 居中基准 = 整视口(遮罩全屏覆盖后,面板不再从顶带下缘起算,回到标准视口居中)。
           // 居中偏移交给基础类的 translate-x/y-[-50%](tailwind v4 是独立 translate 属性,
@@ -164,7 +169,7 @@ function SettingsDialogBody() {
           }
         />
         {settings ? (
-          // key=页键:切一级或二级时滚动位置归零并重放淡入,"新页从顶部开始"。
+          // key=页键:切一级或二级时滚动位置归零,"新页从顶部开始";新页挂载即播一次淡入。
           // 停靠页(SETTINGS_DOCKED_PAGES,双栏各自内滚)不走 Radix ScrollArea:其内容
           // 包裹层是 display:table(table 的子元素拿不到受约束高度,栏内滚动链必断),
           // 改用普通定高容器,栏内滚动自己管;普通页维持 Radix 整页滚动。overflow-y-auto
@@ -175,16 +180,16 @@ function SettingsDialogBody() {
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={sub ? "tabpanel" : undefined}
-              className="flex min-h-0 flex-1 animate-in fade-in-0 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8 duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:animate-none"
+              className="rk-content-enter flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8"
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>
           ) : (
-            <ScrollArea key={pageKey} className="min-h-0 flex-1">
+            <ScrollArea key={pageKey} className="rk-content-enter min-h-0 flex-1">
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
                 role={sub ? "tabpanel" : undefined}
-                className="min-h-full px-6 pt-1 pb-8 animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-swift) motion-reduce:animate-none"
+                className="min-h-full px-6 pt-1 pb-8"
               >
                 <Page settings={settings} onSettings={setSettings} />
               </div>

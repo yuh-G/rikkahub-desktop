@@ -31,7 +31,7 @@ import { patchSettingsLocal, upsertById } from "~/lib/settings-patch";
 import { cn } from "~/lib/utils";
 import { AutosaveStatusRow } from "~/components/settings/autosave-status";
 import api from "~/services/api";
-import { confirmDialog } from "~/stores/confirm-store";
+import { confirmChoice, confirmDialog } from "~/stores/confirm-store";
 import type { AssistantProfile, ProviderModel, Settings } from "~/types";
 import {
   clone,
@@ -286,17 +286,19 @@ export function AssistantsSection({
     } catch { /* 记忆查询失败按 0 处理 */ }
     let deleteMemories = false;
     if (memoryCount > 0) {
-      if (!(await confirmDialog({ title: t("settings:assistants.delete_confirm_with_memories", { name: nameLabel, n: memoryCount }), danger: true }))) return;
-      // 第二步:确定=同时删记忆,取消=保留为孤儿(记忆页可管理)
-      deleteMemories = await confirmDialog({
+      if (!(await confirmDialog({ title: t("settings:assistants.delete_confirm_with_memories", { name: nameLabel, n: memoryCount }), danger: true, action: "delete" }))) return;
+      // 第二步:确定=同时删记忆,取消=保留为孤儿(记忆页可管理);Esc/点遮罩=整个删除作罢。
+      const choice = await confirmChoice({
         title: t("settings:assistants.delete_memories_title", { n: memoryCount }),
         description: t("settings:assistants.delete_memories_desc"),
         confirmLabel: t("settings:assistants.delete_memories_label"),
         cancelLabel: t("settings:assistants.keep_memories_label"),
         danger: true,
       });
+      if (choice === null) return;
+      deleteMemories = choice;
     } else {
-      if (!(await confirmDialog({ title: t("settings:assistants.delete_confirm", { name: nameLabel }), danger: true }))) return;
+      if (!(await confirmDialog({ title: t("settings:assistants.delete_confirm", { name: nameLabel }), danger: true, action: "delete" }))) return;
     }
     // 防复活:丢弃待保存脏编辑并等在飞保存收尾,DELETE 不与迟到 POST 乱序(复审 F1)。
     // 仅当删的是正在编辑的那条才需要 discard(其余行的草稿与本编辑会话无关)。
@@ -351,7 +353,7 @@ export function AssistantsSection({
 
   return (
     <>
-      <SettingsSplit scroll list={list}>
+      <SettingsSplit scroll detailKey={draft?.id ?? "empty"} list={list}>
         {draft ? (
           <AssistantEditor
             draft={draft}
@@ -430,6 +432,9 @@ function AssistantEditor({
   const switchesId = React.useId();
   const advancedId = React.useId();
   const [extensionsOpen, setExtensionsOpen] = React.useState(false);
+  // 撤销只回到发起它的那个助手(提示还在时用户可能已切到别的助手)。
+  const draftIdRef = React.useRef(draft.id);
+  draftIdRef.current = draft.id;
 
   const messageTemplateValue =
     typeof draft.messageTemplate === "string" ? draft.messageTemplate : DEFAULT_MESSAGE_TEMPLATE;
@@ -487,6 +492,16 @@ function AssistantEditor({
     index: number,
   ) => {
     patchDraft({ [key]: items.filter((_, itemIndex) => itemIndex !== index) } as Partial<AssistantProfile>);
+    // 子条目删除不弹确认(不打断),但给撤销:几百字的预设消息/正则一点就没、自动保存后找不回。
+    const assistantId = draft.id;
+    toast(t("settings:common.item_deleted"), {
+      action: {
+        label: t("common:undo"),
+        onClick: () => {
+          if (draftIdRef.current === assistantId) patchDraft({ [key]: items } as Partial<AssistantProfile>);
+        },
+      },
+    });
   };
 
   // 温度 / Top P:未设置(null)= 不发送,用模型默认值。滑块需要一个位置,未设置时停在 1 并淡化

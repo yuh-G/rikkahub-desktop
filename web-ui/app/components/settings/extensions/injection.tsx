@@ -24,6 +24,7 @@ import {
   copyRowAction,
   deleteRowAction,
   moveItem,
+  NumberDraftInput,
   numberText,
   SettingsAdvancedSection,
   SettingsDetailFooter,
@@ -224,12 +225,12 @@ function InjectionPlacementFields({
           </SettingsField>
           {position === "at_depth" ? (
             <SettingsField label={t("settings:mcp.inject_depth")} hint={t("settings:mcp.inject_depth_hint")}>
-              <Input
+              <NumberDraftInput
                 type="number"
                 min={1}
                 className="w-32"
-                value={numberText(value.injectDepth ?? 4)}
-                onChange={(event) => onChange({ injectDepth: Math.max(1, Number(event.target.value) || 4) })}
+                value={Number(value.injectDepth ?? 4) || 4}
+                onCommit={(injectDepth) => onChange({ injectDepth })}
                 placeholder="4"
               />
             </SettingsField>
@@ -348,12 +349,12 @@ function LorebookEntryRow({
           </SettingsField>
           <InjectionPlacementFields value={entry} onChange={patch} />
           <SettingsField label={t("settings:mcp.scan_depth")} hint={t("settings:mcp.scan_depth_hint")}>
-            <Input
+            <NumberDraftInput
               type="number"
               min={1}
               className="w-32"
-              value={numberText(entry.scanDepth ?? 4)}
-              onChange={(event) => patch({ scanDepth: Math.max(1, Number(event.target.value) || 4) })}
+              value={Number(entry.scanDepth ?? 4) || 4}
+              onCommit={(scanDepth) => patch({ scanDepth })}
               placeholder="4"
             />
           </SettingsField>
@@ -462,6 +463,8 @@ function LorebookEditor({
   const selected =
     items.find((item) => String(item.id) === selectedId) ?? items[0] ?? createLorebook();
   const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
+  const draftIdRef = React.useRef(draft.id);
+  draftIdRef.current = draft.id;
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
   const autosave = useAutosaveDraft(
     async () => {
@@ -518,7 +521,7 @@ function LorebookEditor({
   const removeLorebookById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
-    if (!(await confirmDialog({ title: t("settings:mcp.lorebook.delete_confirm", { name: textValue(target.name) }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:mcp.lorebook.delete_confirm", { name: textValue(target.name) }), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard;删除后显式选中下一条(复审 F1/F2)
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();
@@ -624,7 +627,22 @@ function LorebookEditor({
                     entry={entry}
                     index={index}
                     onChange={(next) => setEntries(entries.map((item, idx) => (idx === index ? next : item)))}
-                    onDelete={() => setEntries(entries.filter((_, idx) => idx !== index))}
+                    onDelete={() => {
+                      const before = entries;
+                      const lorebookId = draft.id;
+                      setEntries(entries.filter((_, idx) => idx !== index));
+                      // 条目可能有几百字;不弹确认打断,但给撤销。
+                      toast(t("settings:common.item_deleted"), {
+                        action: {
+                          label: t("common:undo"),
+                          onClick: () => {
+                            if (draftIdRef.current !== lorebookId) return;
+                            autosave.markDirty();
+                            setDraft((current) => ({ ...current, entries: before }));
+                          },
+                        },
+                      });
+                    }}
                   />
                 ))}
               </div>
@@ -739,7 +757,7 @@ function PromptItemEditor({
   const removeInjectionById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
-    if (!(await confirmDialog({ title: t("settings:mcp.inject_delete_confirm", { name: textValue(target.name) }), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:mcp.inject_delete_confirm", { name: textValue(target.name) }), danger: true, action: "delete" }))) return;
     // 防复活:仅当删的是正在编辑的那条才 discard;删除后显式选中下一条(复审 F1/F2)
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();

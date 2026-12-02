@@ -2,6 +2,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2, Pencil, Check, X, FileJson } from "lucide-react";
 
+import { toast } from "sonner";
 import api from "~/services/api";
 import { useMemoryStore } from "~/stores";
 import type { Settings, MemoryEntry, WriteStrategy } from "~/types";
@@ -67,12 +68,20 @@ function MemoryItem({ entry, scope, assistantId }: {
     const content = draft.trim();
     if (!content) return;
     const path = scope === "global" ? "memory/global" : `memory/assistant/${assistantId}`;
-    await api.post(path, { id: entry.id, content });
+    try {
+      await api.post(path, { id: entry.id, content });
+      setEditing(false);
+    } catch {
+      toast.error(t("settings:memory.save_failed"));
+    }
+  };
+  const cancel = () => {
     setEditing(false);
+    setDraft(entry.content);
   };
   const remove = async () => {
     // R8-1:破坏性删除必须确认(记忆无回收站,删了就没了)
-    if (!(await confirmDialog({ title: t("settings:memory.delete_confirm"), danger: true }))) return;
+    if (!(await confirmDialog({ title: t("settings:memory.delete_confirm"), danger: true, action: "delete" }))) return;
     const path = scope === "global"
       ? `memory/global/${entry.id}`
       : `memory/assistant/${assistantId}/${entry.id}`;
@@ -83,18 +92,34 @@ function MemoryItem({ entry, scope, assistantId }: {
     <div className="py-2 text-sm">
       {editing ? (
         <div className="space-y-2">
-          <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} />
+          <Textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={2}
+            autoFocus
+            data-local-escape
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault();
+                void save();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                cancel();
+              }
+            }}
+          />
           <div className="flex gap-1">
-            <Button size="compact" onClick={() => void save()}><Check className="size-3.5" /></Button>
-            <Button size="compact" variant="tertiary" onClick={() => { setEditing(false); setDraft(entry.content); }}><X className="size-3.5" /></Button>
+            <Button size="compact" onClick={() => void save()} title={t("settings:memory.save_hint")} aria-label={t("settings:memory.save_hint")}><Check className="size-3.5" /></Button>
+            <Button size="compact" variant="tertiary" onClick={cancel} title={t("settings:memory.cancel_hint")} aria-label={t("settings:memory.cancel_hint")}><X className="size-3.5" /></Button>
           </div>
         </div>
       ) : (
         <div className="flex items-start justify-between gap-2">
           <div className="flex-1 whitespace-pre-wrap break-words">{entry.content}</div>
           <div className="flex shrink-0 gap-1">
-            <Button size="icon" variant="ghost" className="size-6" onClick={() => setEditing(true)}><Pencil className="size-3" /></Button>
-            <Button size="icon" variant="ghost" className="size-6" onClick={() => void remove()}><Trash2 className="size-3" /></Button>
+            <Button size="icon" variant="ghost" className="size-6" onClick={() => setEditing(true)} title={t("settings:memory.edit")} aria-label={t("settings:memory.edit")}><Pencil className="size-3" /></Button>
+            <Button size="icon" variant="ghost" className="size-6" onClick={() => void remove()} title={t("settings:memory.delete")} aria-label={t("settings:memory.delete")}><Trash2 className="size-3" /></Button>
           </div>
         </div>
       )}
@@ -120,10 +145,16 @@ export function MemorySection({
   const [newByAssistant, setNewByAssistant] = React.useState<Record<string, string>>({});
   const [assistantQuery, setAssistantQuery] = React.useState("");
 
+  // 开关先改界面(按下就有回应),失败了拨回去并说一声,不让开关停在一个没生效的位置。
   const updateMemorySettings = async (patch: Partial<{ globalEnabled: boolean; writeStrategy: WriteStrategy }>) => {
     const next = { ...ms, ...patch };
     onSettings({ ...settings, memorySettings: next });
-    await api.post("settings/memory-settings", patch);
+    try {
+      await api.post("settings/memory-settings", patch);
+    } catch {
+      onSettings({ ...settings, memorySettings: ms });
+      toast.error(t("settings:memory.save_failed"));
+    }
   };
 
   const batchButton = (scope: "global" | "assistant") => (
@@ -157,7 +188,13 @@ export function MemorySection({
     const assistants = settings.assistants.map((a) => (a.id === assistantId ? { ...a, enableMemory: enabled } : a));
     onSettings({ ...settings, assistants });
     const updated = assistants.find((x) => x.id === assistantId);
-    if (updated) await api.post("settings/assistant/detail", updated);
+    if (!updated) return;
+    try {
+      await api.post("settings/assistant/detail", updated);
+    } catch {
+      onSettings(settings);
+      toast.error(t("settings:memory.save_failed"));
+    }
   };
 
   // 批量编辑(高级用户直接编辑原始 JSON,§9.3)。实时 JSON.parse 校验;提交前二次确认;

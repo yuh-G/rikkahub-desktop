@@ -56,6 +56,7 @@ import { AudioPart as AudioPartRenderer } from "./audio-part";
 import { PluginSourceLink, PluginSourceTag, PluginVetoNotice, readToolAttribution } from "./plugin-attribution";
 import { ImagePart as ImagePartRenderer } from "./image-part";
 import { VideoPart as VideoPartRenderer } from "./video-part";
+import { DenyReasonDialog } from "../deny-reason-dialog";
 
 interface ToolPartProps {
   tool: UIToolPart;
@@ -855,12 +856,12 @@ export function ToolPart({
     await onToolApproval(tool.toolCallId, true, "");
   };
 
-  const handleDeny = async (event: React.MouseEvent<HTMLButtonElement>) => {
+  // 拒绝理由用应用内弹窗(与工作区工具卡同一个):原生 prompt 的标题栏写着「localhost 显示」。
+  const [denyDialogOpen, setDenyDialogOpen] = React.useState(false);
+  const handleDeny = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (!onToolApproval) return;
-    const reason = window.prompt(t("tool_part.deny_reason_prompt"), "");
-    if (reason === null) return;
-    await onToolApproval(tool.toolCallId, false, reason);
+    setDenyDialogOpen(true);
   };
 
   return (
@@ -1064,6 +1065,14 @@ export function ToolPart({
           </div>
         )}
       </DetailDrawer>
+      {/* 只在等待审批(或弹窗开着)时挂:长会话里每张历史工具卡都常驻一个 Dialog 是白付的开销。 */}
+      {isPending || denyDialogOpen ? (
+        <DenyReasonDialog
+          open={denyDialogOpen}
+          onOpenChange={setDenyDialogOpen}
+          onConfirm={(reason) => void onToolApproval?.(tool.toolCallId, false, reason)}
+        />
+      ) : null}
     </>
   );
 }
@@ -1142,11 +1151,10 @@ export function PendingToolAttentionCard({
     await onToolApproval(tool.toolCallId, true, "", undefined, alwaysAllowInSession || undefined);
   };
 
-  const handleDeny = async () => {
+  const [denyDialogOpen, setDenyDialogOpen] = React.useState(false);
+  const handleDeny = () => {
     if (!onToolApproval) return;
-    const reason = window.prompt(t("tool_part.deny_reason_prompt"), "");
-    if (reason === null) return;
-    await onToolApproval(tool.toolCallId, false, reason);
+    setDenyDialogOpen(true);
   };
 
   const argsPreview = (() => {
@@ -1211,6 +1219,11 @@ export function PendingToolAttentionCard({
           {t("tool_part.pending_approve")}
         </Button>
       </div>
+      <DenyReasonDialog
+        open={denyDialogOpen}
+        onOpenChange={setDenyDialogOpen}
+        onConfirm={(reason) => void onToolApproval?.(tool.toolCallId, false, reason)}
+      />
     </div>
   );
 }
