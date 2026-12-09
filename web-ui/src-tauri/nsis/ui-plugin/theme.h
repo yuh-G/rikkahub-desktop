@@ -8,60 +8,55 @@
 #include <gdiplus.h>
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace rk {
 
-// RikkaHub design tokens (aligned 1:1 with web-ui/app/app.css A0 theme)
+// Clean, restrained, native Windows 11 Fluent neutral palette.
+// Pure white / neutral zinc dark canvas, obsidian / off-white primary CTA,
+// steel blue accent reserved strictly for active selection, focus, and progress.
 struct Palette {
   bool dark = false;
 
-  // Core surfaces
-  COLORREF canvas;          // Outer warm cream #F2EEE6 / dark charcoal #191A1A
-  COLORREF surface;         // Elevated card/input #FFFFFF / #202221
-  COLORREF surfaceSubtle;   // Secondary linen #FAF9F5 / #1D1F1E
-  COLORREF footerBg;        // Footer action bar #F6F4EF / #1F2120
-  COLORREF hoverBg;         // Subtle hover fill #EAE5DC / #292C2B
-  COLORREF activeBg;        // Subtle active fill #E2DDD3 / #303433
+  // Surfaces
+  COLORREF canvas;          // Main window surface (#FFFFFF / #18181B)
+  COLORREF surface;         // Interactive control fill (#FFFFFF / #202024)
+  COLORREF surfaceSubtle;   // Recessed / read-only / footer (#F7F8FA / #1C1C20)
+  COLORREF hoverBg;         // Subtle hover wash (#F3F4F6 / #27272C)
+  COLORREF activeBg;        // Pressed wash (#E9EBEF / #303037)
 
-  // Brand panel (hero split left pane)
-  COLORREF brandBgTop;      // Deep forest green #2D4739 / deep charcoal-pine #1B2420
-  COLORREF brandBgBottom;   // Richer pine #21362B / deeper #141B18
-  COLORREF brandText;       // Cream white #F8F6F1 / #EFF3F0
-  COLORREF brandSubtext;    // Muted light #C6D4CC / #8FA599
-  COLORREF brandRing;       // Subtle geometric accent ring
+  // Primary CTA (high-contrast monochrome — timeless, never clashes)
+  COLORREF ctaFill;         // #18191D / #F4F4F6
+  COLORREF ctaHover;        // #2B2D34 / #FFFFFF
+  COLORREF ctaPressed;      // #0E0F12 / #E4E4E7
+  COLORREF ctaText;         // #FFFFFF / #141417
 
-  // Brand primary CTA & accents
-  COLORREF primary;         // #2D4739 / #36D385
-  COLORREF primaryHover;    // #23382D / #48DC92
-  COLORREF primaryPressed;  // #1B2C23 / #2AC277
-  COLORREF primaryText;     // #FFFFFF / #0E1612
-  COLORREF primarySoft;     // Soft tint badge/selected bg #E4ECE7 / #1D3328
-  COLORREF primarySoftText; // Badge text #243C30 / #5CE29E
+  // Selection & Focus Accent (calm steel blue)
+  COLORREF accent;          // #2563EB / #3B82F6
+  COLORREF accentSoft;      // #EFF6FF / #1B2840
+  COLORREF accentSoftText;  // #1D4ED8 / #93C5FD
 
   // Text hierarchy
-  COLORREF textPrimary;     // #181B19 / #EBEEEC
-  COLORREF textSecondary;   // #595E5B / #9DA3A0
-  COLORREF textTertiary;    // #848986 / #6E7471
+  COLORREF textPrimary;     // #141518 / #F4F4F6
+  COLORREF textSecondary;   // #5C616B / #A1A1AA
+  COLORREF textTertiary;    // #8A909C / #71717A
 
   // Borders & hairlines
-  COLORREF border;          // #DDD9D0 / #313533
-  COLORREF borderHover;     // #C6C1B6 / #434946
-  COLORREF divider;         // #E6E2D9 / #282B2A
-  COLORREF windowBorder;    // Outer crisp 1px edge #D2CEC4 / #363A38
+  COLORREF border;          // #E5E7EB / #2C2C32
+  COLORREF borderHover;     // #CFD4DC / #3F3F48
+  COLORREF divider;         // #ECEEF2 / #26262B
+  COLORREF windowBorder;    // #DCDFE5 / #323239
 
   // Semantic accents
-  COLORREF success;         // #287D46 / #36D385
-  COLORREF successSoft;     // #E6F3EA / #1A3024
-  COLORREF infoBg;          // #F4EFE3 / #26251F
-  COLORREF infoBorder;      // #E3D9C1 / #3E3A2A
-  COLORREF infoText;        // #6B5724 / #D8C285
-  COLORREF danger;          // #B64A34 / #E56555
-  COLORREF dangerSoft;      // #F9ECE9 / #35211F
+  COLORREF success;         // #16A34A / #22C55E
+  COLORREF successSoft;     // #F0FDF4 / #16291D
+  COLORREF danger;          // #DC2626 / #F87171
+  COLORREF dangerSoft;      // #FEF2F2 / #2C191A
   COLORREF closeHover;      // #C42B1C / #C42B1C
 };
 
 inline bool DetectDarkMode() {
-  // Allow explicit theme override for deterministic visual QA.
   WCHAR env[32] = {};
   if (GetEnvironmentVariableW(L"RIKKAHUB_INSTALLER_THEME", env, 32) > 0) {
     if (lstrcmpiW(env, L"dark") == 0) return true;
@@ -85,81 +80,65 @@ inline Palette MakePalette(bool dark) {
   Palette p{};
   p.dark = dark;
   if (!dark) {
-    p.canvas          = RGB(0xF2, 0xEE, 0xE6);
-    p.surface         = RGB(0xFF, 0xFF, 0xFF);
-    p.surfaceSubtle   = RGB(0xFA, 0xF9, 0xF5);
-    p.footerBg        = RGB(0xF6, 0xF4, 0xEF);
-    p.hoverBg         = RGB(0xEA, 0xE5, 0xDC);
-    p.activeBg        = RGB(0xE0, 0xDA, 0xCF);
+    p.canvas         = RGB(0xFF, 0xFF, 0xFF);
+    p.surface        = RGB(0xFF, 0xFF, 0xFF);
+    p.surfaceSubtle  = RGB(0xF7, 0xF8, 0xFA);
+    p.hoverBg        = RGB(0xF2, 0xF4, 0xF7);
+    p.activeBg       = RGB(0xE8, 0xEB, 0xF0);
 
-    p.brandBgTop      = RGB(0x2D, 0x47, 0x39);
-    p.brandBgBottom   = RGB(0x1F, 0x34, 0x29);
-    p.brandText       = RGB(0xF7, 0xF5, 0xF0);
-    p.brandSubtext    = RGB(0xC2, 0xD2, 0xC9);
-    p.brandRing       = RGB(0x3D, 0x5B, 0x4B);
+    p.ctaFill        = RGB(0x18, 0x19, 0x1D);
+    p.ctaHover       = RGB(0x2B, 0x2D, 0x35);
+    p.ctaPressed     = RGB(0x0E, 0x0F, 0x12);
+    p.ctaText        = RGB(0xFF, 0xFF, 0xFF);
 
-    p.primary         = RGB(0x2D, 0x47, 0x39);
-    p.primaryHover    = RGB(0x23, 0x38, 0x2D);
-    p.primaryPressed  = RGB(0x1B, 0x2C, 0x23);
-    p.primaryText     = RGB(0xFF, 0xFF, 0xFF);
-    p.primarySoft     = RGB(0xE3, 0xEC, 0xE7);
-    p.primarySoftText = RGB(0x24, 0x3D, 0x30);
+    p.accent         = RGB(0x25, 0x63, 0xEB);
+    p.accentSoft     = RGB(0xEF, 0xF6, 0xFF);
+    p.accentSoftText = RGB(0x1D, 0x4E, 0xD8);
 
-    p.textPrimary     = RGB(0x18, 0x1B, 0x19);
-    p.textSecondary   = RGB(0x5A, 0x5F, 0x5C);
-    p.textTertiary    = RGB(0x82, 0x87, 0x84);
+    p.textPrimary    = RGB(0x14, 0x15, 0x18);
+    p.textSecondary  = RGB(0x5C, 0x61, 0x6B);
+    p.textTertiary   = RGB(0x8A, 0x90, 0x9C);
 
-    p.border          = RGB(0xDC, 0xD7, 0xCE);
-    p.borderHover     = RGB(0xC4, 0xBE, 0xB3);
-    p.divider         = RGB(0xE6, 0xE2, 0xD9);
-    p.windowBorder    = RGB(0xD2, 0xCD, 0xC3);
+    p.border         = RGB(0xE4, 0xE7, 0xEC);
+    p.borderHover    = RGB(0xCD, 0xD3, 0xDC);
+    p.divider        = RGB(0xEE, 0xF0, 0xF3);
+    p.windowBorder   = RGB(0xDC, 0xE0, 0xE6);
 
-    p.success         = RGB(0x28, 0x7D, 0x46);
-    p.successSoft     = RGB(0xE5, 0xF3, 0xEA);
-    p.infoBg          = RGB(0xF6, 0xF0, 0xE2);
-    p.infoBorder      = RGB(0xE4, 0xD9, 0xC1);
-    p.infoText        = RGB(0x6B, 0x56, 0x24);
-    p.danger          = RGB(0xB6, 0x4A, 0x34);
-    p.dangerSoft      = RGB(0xFA, 0xEC, 0xE9);
-    p.closeHover      = RGB(0xC4, 0x2B, 0x1C);
+    p.success        = RGB(0x16, 0xA3, 0x4A);
+    p.successSoft    = RGB(0xEC, 0xFD, 0xF3);
+    p.danger         = RGB(0xDC, 0x26, 0x26);
+    p.dangerSoft     = RGB(0xFE, 0xF2, 0xF2);
+    p.closeHover     = RGB(0xC4, 0x2B, 0x1C);
   } else {
-    p.canvas          = RGB(0x19, 0x1A, 0x1A);
-    p.surface         = RGB(0x21, 0x23, 0x22);
-    p.surfaceSubtle   = RGB(0x1D, 0x1F, 0x1E);
-    p.footerBg        = RGB(0x1E, 0x20, 0x1F);
-    p.hoverBg         = RGB(0x2A, 0x2D, 0x2C);
-    p.activeBg        = RGB(0x32, 0x36, 0x34);
+    p.canvas         = RGB(0x18, 0x18, 0x1B);
+    p.surface        = RGB(0x20, 0x20, 0x24);
+    p.surfaceSubtle  = RGB(0x1C, 0x1C, 0x20);
+    p.hoverBg        = RGB(0x27, 0x27, 0x2C);
+    p.activeBg       = RGB(0x30, 0x30, 0x37);
 
-    p.brandBgTop      = RGB(0x1D, 0x28, 0x23);
-    p.brandBgBottom   = RGB(0x13, 0x1A, 0x17);
-    p.brandText       = RGB(0xEE, 0xF3, 0xF0);
-    p.brandSubtext    = RGB(0x90, 0xA5, 0x9A);
-    p.brandRing       = RGB(0x28, 0x3B, 0x32);
+    p.ctaFill        = RGB(0xF4, 0xF4, 0xF6);
+    p.ctaHover       = RGB(0xFF, 0xFF, 0xFF);
+    p.ctaPressed     = RGB(0xDF, 0xDF, 0xE4);
+    p.ctaText        = RGB(0x14, 0x14, 0x17);
 
-    p.primary         = RGB(0x36, 0xD3, 0x85);
-    p.primaryHover    = RGB(0x49, 0xDC, 0x93);
-    p.primaryPressed  = RGB(0x2A, 0xBD, 0x74);
-    p.primaryText     = RGB(0x0E, 0x17, 0x12);
-    p.primarySoft     = RGB(0x1C, 0x32, 0x27);
-    p.primarySoftText = RGB(0x5B, 0xE3, 0x9F);
+    p.accent         = RGB(0x3B, 0x82, 0xF6);
+    p.accentSoft     = RGB(0x1B, 0x27, 0x3D);
+    p.accentSoftText = RGB(0x93, 0xC5, 0xFD);
 
-    p.textPrimary     = RGB(0xEB, 0xEE, 0xEC);
-    p.textSecondary   = RGB(0x9E, 0xA4, 0xA1);
-    p.textTertiary    = RGB(0x70, 0x76, 0x73);
+    p.textPrimary    = RGB(0xF4, 0xF4, 0xF6);
+    p.textSecondary  = RGB(0xA1, 0xA1, 0xAA);
+    p.textTertiary   = RGB(0x71, 0x71, 0x7A);
 
-    p.border          = RGB(0x32, 0x36, 0x34);
-    p.borderHover     = RGB(0x46, 0x4C, 0x49);
-    p.divider         = RGB(0x28, 0x2B, 0x2A);
-    p.windowBorder    = RGB(0x38, 0x3C, 0x3A);
+    p.border         = RGB(0x2D, 0x2D, 0x34);
+    p.borderHover    = RGB(0x41, 0x41, 0x4B);
+    p.divider        = RGB(0x26, 0x26, 0x2C);
+    p.windowBorder   = RGB(0x34, 0x34, 0x3C);
 
-    p.success         = RGB(0x36, 0xD3, 0x85);
-    p.successSoft     = RGB(0x1B, 0x31, 0x25);
-    p.infoBg          = RGB(0x26, 0x24, 0x1D);
-    p.infoBorder      = RGB(0x3F, 0x3A, 0x2A);
-    p.infoText        = RGB(0xDC, 0xC6, 0x88);
-    p.danger          = RGB(0xE5, 0x65, 0x55);
-    p.dangerSoft      = RGB(0x36, 0x22, 0x20);
-    p.closeHover      = RGB(0xC4, 0x2B, 0x1C);
+    p.success        = RGB(0x22, 0xC5, 0x5E);
+    p.successSoft    = RGB(0x16, 0x29, 0x1D);
+    p.danger         = RGB(0xF8, 0x71, 0x71);
+    p.dangerSoft     = RGB(0x2C, 0x19, 0x1A);
+    p.closeHover     = RGB(0xC4, 0x2B, 0x1C);
   }
   return p;
 }
@@ -171,8 +150,8 @@ inline Gdiplus::Color ToGdip(COLORREF c, BYTE alpha = 255) {
 inline COLORREF LerpColor(COLORREF a, COLORREF b, float t) {
   if (t <= 0.0f) return a;
   if (t >= 1.0f) return b;
-  int r = static_cast<int>(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t + 0.5f);
-  int g = static_cast<int>(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t + 0.5f);
+  int r  = static_cast<int>(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t + 0.5f);
+  int g  = static_cast<int>(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t + 0.5f);
   int bl = static_cast<int>(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t + 0.5f);
   return RGB(r, g, bl);
 }
@@ -208,7 +187,7 @@ inline float ScaleDpiF(float dip, UINT dpi) {
 }
 
 inline void AddRoundRectPath(Gdiplus::GraphicsPath& path, Gdiplus::RectF r, float radius) {
-  if (radius <= 0.5f) {
+  if (radius <= 0.5f || r.Width <= 1.0f || r.Height <= 1.0f) {
     path.AddRectangle(r);
     return;
   }
@@ -230,17 +209,88 @@ inline void FillRoundRect(Gdiplus::Graphics& g, Gdiplus::RectF r, float radius,
   g.FillPath(&br, &path);
 }
 
+// Pixel-uniform rounded border: always inset by width*0.5 and use PenAlignmentCenter
+// (avoids GDI+'s PenAlignmentInset rasterizer gap artifacts along bottom/right edges).
 inline void StrokeRoundRect(Gdiplus::Graphics& g, Gdiplus::RectF r, float radius,
                             Gdiplus::Color stroke, float width = 1.0f) {
+  float half = width * 0.5f;
+  Gdiplus::RectF inset(r.X + half, r.Y + half, r.Width - width, r.Height - width);
+  float innerRad = radius - half;
+  if (innerRad < 0.0f) innerRad = 0.0f;
   Gdiplus::GraphicsPath path;
-  AddRoundRectPath(path, r, radius);
+  AddRoundRectPath(path, inset, innerRad);
   Gdiplus::Pen pen(stroke, width);
-  pen.SetAlignment(Gdiplus::PenAlignmentInset);
+  pen.SetAlignment(Gdiplus::PenAlignmentCenter);
   g.DrawPath(&pen, &path);
 }
 
+// Custom multi-line paragraph renderer with proper line-height (1.5x default),
+// wrapping both Latin words and CJK characters cleanly without Win32 STATIC cramping.
+inline int DrawParagraph(HDC hdc, HFONT font, COLORREF color, const std::wstring& text,
+                         RECT rc, UINT alignFlags = DT_LEFT, float lineHeightMul = 1.48f) {
+  if (text.empty()) return 0;
+  HGDIOBJ oldF = SelectObject(hdc, font);
+  SetBkMode(hdc, TRANSPARENT);
+  SetTextColor(hdc, color);
+
+  TEXTMETRICW tm{};
+  GetTextMetricsW(hdc, &tm);
+  int lineH = static_cast<int>(static_cast<float>(tm.tmHeight) * lineHeightMul + 0.5f);
+  int maxW = rc.right - rc.left;
+  if (maxW <= 0) {
+    SelectObject(hdc, oldF);
+    return 0;
+  }
+
+  // Word/CJK greedy line breaker
+  std::vector<std::wstring> lines;
+  auto isBreakable = [](WCHAR c) -> bool {
+    return c == L' ' || c == L'\t' || (c >= 0x2E80 && c <= 0x9FFF) ||
+           (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF);
+  };
+
+  size_t i = 0;
+  const size_t n = text.size();
+  while (i < n) {
+    if (text[i] == L'\r') { ++i; continue; }
+    if (text[i] == L'\n') { lines.emplace_back(); ++i; continue; }
+    size_t start = i;
+    size_t lastGood = start;
+    while (i < n && text[i] != L'\n' && text[i] != L'\r') {
+      size_t next = i + 1;
+      SIZE sz{};
+      GetTextExtentPoint32W(hdc, text.c_str() + start, static_cast<int>(next - start), &sz);
+      if (sz.cx > maxW && next - start > 1) {
+        if (lastGood > start) {
+          i = lastGood;
+        }
+        break;
+      }
+      i = next;
+      if (isBreakable(text[i - 1])) lastGood = i;
+    }
+    std::wstring line = text.substr(start, i - start);
+    while (!line.empty() && line.back() == L' ') line.pop_back();
+    lines.push_back(std::move(line));
+    while (i < n && text[i] == L' ') ++i;
+    if (i < n && text[i] == L'\r') ++i;
+    if (i < n && text[i] == L'\n') ++i;
+  }
+
+  int y = rc.top;
+  for (const auto& line : lines) {
+    if (y >= rc.bottom) break;
+    RECT lr{rc.left, y, rc.right, y + lineH};
+    DrawTextW(hdc, line.c_str(), -1, &lr, alignFlags | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+    y += lineH;
+  }
+
+  SelectObject(hdc, oldF);
+  return y - rc.top;
+}
+
 // Crisp vector RikkaHub Bunny Mark (exact geometry from web-ui/public/splash.html,
-// viewBox="227 79 680 976"). Rendered via GDI+ Bezier curves for razor-sharp HiDPI scaling.
+// viewBox="227 79 680 976").
 namespace detail {
 
 inline bool ReadSvgFloat(const char*& p, float& out) {
@@ -306,9 +356,7 @@ inline void AppendSvgPath(Gdiplus::GraphicsPath& path, const char* d) {
       if (!ReadSvgFloat(p, x1) || !ReadSvgFloat(p, y1) ||
           !ReadSvgFloat(p, x2) || !ReadSvgFloat(p, y2) ||
           !ReadSvgFloat(p, x)  || !ReadSvgFloat(p, y)) break;
-      if (rel) {
-        x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy;
-      }
+      if (rel) { x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy; }
       path.AddBezier(cx, cy, x1, y1, x2, y2, x, y);
       lastCtrlX = x2; lastCtrlY = y2;
       cx = x; cy = y;
@@ -335,11 +383,28 @@ inline void AppendSvgPath(Gdiplus::GraphicsPath& path, const char* d) {
   }
 }
 
+inline int CALLBACK CheckFontEnumProc(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lp) {
+  *reinterpret_cast<bool*>(lp) = true;
+  return 0;
+}
+
+inline bool HasSystemFont(const WCHAR* faceName) {
+  bool found = false;
+  HDC hdc = GetDC(nullptr);
+  if (hdc) {
+    LOGFONTW lf{};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, faceName, LF_FACESIZE);
+    EnumFontFamiliesExW(hdc, &lf, CheckFontEnumProc, reinterpret_cast<LPARAM>(&found), 0);
+    ReleaseDC(nullptr, hdc);
+  }
+  return found;
+}
+
 }  // namespace detail
 
 inline void DrawRikkaHubLogo(Gdiplus::Graphics& g, float x, float y, float height,
                              Gdiplus::Color color) {
-  // Original viewBox: x=227, y=79, w=680, h=976 (aspect ~0.6967)
   static const char* kPathOutline =
       "M876.11 661.31 777.97 491.4c-7.69-13.37-17.78-24.86-30.02-34.32-3.4-2.64-4.91-6.56-4.16-10.34"
       "l29.27-128.16c2.01-8.7 2.01-18.04 0-26.87l-35.45-155.78C731.3 108.3 707.09 89 678.7 89h-31.03"
@@ -390,95 +455,46 @@ inline void DrawRikkaHubLogo(Gdiplus::Graphics& g, float x, float y, float heigh
   g.Restore(st);
 }
 
-// Clean minimalist vector icons for Welcome features, Finish badge, Tips, and Chrome
 inline void DrawCheckIcon(Gdiplus::Graphics& g, float cx, float cy, float size,
-                          Gdiplus::Color color, float strokeWidth = 2.0f) {
+                          Gdiplus::Color color, float strokeWidth = 1.9f) {
   Gdiplus::Pen pen(color, strokeWidth);
   pen.SetStartCap(Gdiplus::LineCapRound);
   pen.SetEndCap(Gdiplus::LineCapRound);
   pen.SetLineJoin(Gdiplus::LineJoinRound);
   Gdiplus::PointF pts[3] = {
-      {cx - size * 0.36f, cy + size * 0.02f},
-      {cx - size * 0.08f, cy + size * 0.30f},
-      {cx + size * 0.38f, cy - size * 0.28f},
+      {cx - size * 0.35f, cy + size * 0.02f},
+      {cx - size * 0.08f, cy + size * 0.29f},
+      {cx + size * 0.37f, cy - size * 0.27f},
   };
   g.DrawLines(&pen, pts, 3);
 }
 
 inline void DrawInfoIcon(Gdiplus::Graphics& g, float cx, float cy, float r,
                          Gdiplus::Color color) {
-  Gdiplus::Pen pen(color, 1.5f);
+  Gdiplus::Pen pen(color, 1.3f);
   g.DrawEllipse(&pen, cx - r, cy - r, r * 2.0f, r * 2.0f);
   Gdiplus::SolidBrush br(color);
-  float dot = r * 0.24f;
+  float dot = r * 0.22f;
   g.FillEllipse(&br, cx - dot, cy - r * 0.52f, dot * 2.0f, dot * 2.0f);
   pen.SetStartCap(Gdiplus::LineCapRound);
   pen.SetEndCap(Gdiplus::LineCapRound);
-  g.DrawLine(&pen, cx, cy - r * 0.05f, cx, cy + r * 0.48f);
+  g.DrawLine(&pen, cx, cy - r * 0.06f, cx, cy + r * 0.48f);
 }
 
-inline void DrawFeatureIcon(Gdiplus::Graphics& g, int index, float cx, float cy, float r,
-                            Gdiplus::Color color) {
-  Gdiplus::Pen pen(color, 1.55f);
-  pen.SetStartCap(Gdiplus::LineCapRound);
-  pen.SetEndCap(Gdiplus::LineCapRound);
-  pen.SetLineJoin(Gdiplus::LineJoinRound);
-  if (index == 0) {
-    // Sparkle / multi-model diamond star
-    Gdiplus::PointF pts[8] = {
-        {cx, cy - r},
-        {cx + r * 0.28f, cy - r * 0.28f},
-        {cx + r, cy},
-        {cx + r * 0.28f, cy + r * 0.28f},
-        {cx, cy + r},
-        {cx - r * 0.28f, cy + r * 0.28f},
-        {cx - r, cy},
-        {cx - r * 0.28f, cy - r * 0.28f},
-    };
-    g.DrawPolygon(&pen, pts, 8);
-  } else if (index == 1) {
-    // Stacked layers / workspace tools
-    Gdiplus::PointF top[4] = {
-        {cx, cy - r * 0.85f}, {cx + r * 0.9f, cy - r * 0.35f},
-        {cx, cy + r * 0.15f}, {cx - r * 0.9f, cy - r * 0.35f},
-    };
-    g.DrawPolygon(&pen, top, 4);
-    g.DrawLine(&pen, cx - r * 0.85f, cy + r * 0.18f, cx, cy + r * 0.62f);
-    g.DrawLine(&pen, cx, cy + r * 0.62f, cx + r * 0.85f, cy + r * 0.18f);
-  } else {
-    // Shield / local-first privacy
-    Gdiplus::GraphicsPath shield;
-    shield.AddLine(cx, cy - r * 0.92f, cx + r * 0.78f, cy - r * 0.56f);
-    shield.AddLine(cx + r * 0.78f, cy - r * 0.56f, cx + r * 0.78f, cy + r * 0.05f);
-    shield.AddBezier(cx + r * 0.78f, cy + r * 0.05f,
-                     cx + r * 0.78f, cy + r * 0.62f,
-                     cx + r * 0.30f, cy + r * 0.82f,
-                     cx, cy + r * 0.96f);
-    shield.AddBezier(cx, cy + r * 0.96f,
-                     cx - r * 0.30f, cy + r * 0.82f,
-                     cx - r * 0.78f, cy + r * 0.62f,
-                     cx - r * 0.78f, cy + r * 0.05f);
-    shield.AddLine(cx - r * 0.78f, cy + r * 0.05f, cx - r * 0.78f, cy - r * 0.56f);
-    shield.CloseFigure();
-    g.DrawPath(&pen, &shield);
-  }
-}
-
+// Restrained, calibrated Fluent typography scale.
+// Maintained as TWO permanent sets (fontsZh & fontsEn) so toggling language NEVER
+// deletes an HFONT held by any live control.
 struct FontSet {
-  HFONT heroTitle = nullptr;   // 20pt SemiBold
-  HFONT pageTitle = nullptr;   // 14.5pt SemiBold
-  HFONT cardTitle = nullptr;   // 10pt SemiBold
-  HFONT body = nullptr;        // 9.5pt Regular
-  HFONT bodyMedium = nullptr;  // 9.5pt SemiBold
-  HFONT caption = nullptr;     // 8.5pt Regular
-  HFONT badge = nullptr;       // 8pt SemiBold
-  HFONT brandName = nullptr;   // 15pt SemiBold
-  HFONT topBrand = nullptr;    // 9.5pt SemiBold
-  bool isCjk = false;
+  HFONT heroTitle  = nullptr;  // 16.5-17.5pt SemiBold (Welcome / Finish)
+  HFONT pageTitle  = nullptr;  // 13.5-14pt SemiBold (Inner page title)
+  HFONT cardTitle  = nullptr;  // 9.5pt SemiBold (Radio/checkbox title)
+  HFONT body       = nullptr;  // 9pt Regular (Descriptions, inputs, secondary buttons)
+  HFONT bodyMedium = nullptr;  // 9pt Medium (Primary CTA, field labels, tabular %)
+  HFONT caption    = nullptr;  // 8.5pt Regular (Subtitles, hints, space metrics)
+  HFONT micro      = nullptr;  // 8pt Medium (Step label, badge, topbar brand)
 
   void Destroy() {
-    HFONT* all[] = {&heroTitle, &pageTitle, &cardTitle, &body, &bodyMedium,
-                    &caption, &badge, &brandName, &topBrand};
+    HFONT* all[] = {&heroTitle, &pageTitle, &cardTitle, &body, &bodyMedium, &caption, &micro};
     for (HFONT* f : all) {
       if (*f) { DeleteObject(*f); *f = nullptr; }
     }
@@ -493,17 +509,25 @@ struct FontSet {
 
   void Rebuild(UINT dpi, bool cjk) {
     Destroy();
-    isCjk = cjk;
-    const WCHAR* face = cjk ? L"Microsoft YaHei UI" : L"Segoe UI";
-    heroTitle  = MakeFont(face, cjk ? 19.5f : 20.5f, FW_SEMIBOLD, dpi);
-    pageTitle  = MakeFont(face, cjk ? 14.0f : 14.5f, FW_SEMIBOLD, dpi);
-    cardTitle  = MakeFont(face, 10.0f, FW_SEMIBOLD, dpi);
-    body       = MakeFont(face, 9.5f,  FW_NORMAL,   dpi);
-    bodyMedium = MakeFont(face, 9.5f,  FW_SEMIBOLD, dpi);
-    caption    = MakeFont(face, 8.5f,  FW_NORMAL,   dpi);
-    badge      = MakeFont(face, 8.0f,  FW_SEMIBOLD, dpi);
-    brandName  = MakeFont(L"Segoe UI", 16.0f, FW_SEMIBOLD, dpi);
-    topBrand   = MakeFont(L"Segoe UI", 9.5f,  FW_SEMIBOLD, dpi);
+    const WCHAR* displayFace = L"Segoe UI";
+    const WCHAR* textFace = L"Segoe UI";
+    if (cjk) {
+      displayFace = L"Microsoft YaHei UI";
+      textFace = L"Microsoft YaHei UI";
+    } else if (detail::HasSystemFont(L"Segoe UI Variable Text")) {
+      displayFace = detail::HasSystemFont(L"Segoe UI Variable Display")
+                        ? L"Segoe UI Variable Display"
+                        : L"Segoe UI Variable Text";
+      textFace = L"Segoe UI Variable Text";
+    }
+
+    heroTitle  = MakeFont(displayFace, cjk ? 16.5f : 17.5f, FW_SEMIBOLD, dpi);
+    pageTitle  = MakeFont(displayFace, cjk ? 13.5f : 14.0f, FW_SEMIBOLD, dpi);
+    cardTitle  = MakeFont(textFace,    9.5f,                FW_SEMIBOLD, dpi);
+    body       = MakeFont(textFace,    9.0f,                FW_NORMAL,   dpi);
+    bodyMedium = MakeFont(textFace,    9.0f,                FW_MEDIUM,   dpi);
+    caption    = MakeFont(textFace,    8.5f,                FW_NORMAL,   dpi);
+    micro      = MakeFont(textFace,    8.0f,                FW_MEDIUM,   dpi);
   }
 };
 

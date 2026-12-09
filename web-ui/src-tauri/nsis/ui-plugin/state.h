@@ -6,14 +6,13 @@
 
 namespace rk {
 
-// Logical DIP window geometry (640 x 440 balanced modern proportion)
-constexpr int kWinWidthDip     = 640;
-constexpr int kWinHeightDip    = 444;
-constexpr int kTopBarDip       = 44;
-constexpr int kHeaderBandDip   = 70;
-constexpr int kFooterBarDip    = 62;
-constexpr int kBrandPaneDip    = 216;
-constexpr int kContentPadXDip  = 28;
+// Compact, crisp, single-column native Windows 11 installer proportions.
+constexpr int kWinWidthDip    = 520;
+constexpr int kWinHeightDip   = 380;
+constexpr int kTopBarDip      = 40;
+constexpr int kHeaderBandDip  = 74;
+constexpr int kFooterBarDip   = 56;
+constexpr int kPadXDip        = 32;
 
 enum class PageKind {
   None = 0,
@@ -27,14 +26,9 @@ enum class PageKind {
   UnInstFiles,
 };
 
-struct FeatureItem {
-  std::wstring title;
-  std::wstring desc;
-};
-
 struct EditFrameSlot {
   HWND edit = nullptr;
-  RECT boxRect{};      // In inner dialog client coordinates
+  RECT boxRect{};
   bool focused = false;
   bool readOnly = false;
 };
@@ -53,19 +47,22 @@ struct UiState {
   UINT dpi = 96;
   int langId = 2052;
   Palette pal{};
-  FontSet fonts{};
 
-  // Cached solid brushes for WM_CTLCOLOR*
+  // Dual permanent font sets: switching language NEVER deletes live HFONT handles.
+  FontSet fontsZh{};
+  FontSet fontsEn{};
+
+  const FontSet& Fonts() const {
+    return (langId == 2052) ? fontsZh : fontsEn;
+  }
+
+  // Solid brushes for WM_CTLCOLOR*
   HBRUSH hbrCanvas = nullptr;
   HBRUSH hbrSurface = nullptr;
   HBRUSH hbrSurfaceSubtle = nullptr;
-  HBRUSH hbrFooter = nullptr;
-  HBRUSH hbrInfo = nullptr;
 
   // Chrome metadata
-  std::wstring version;
-  std::wstring tagline;
-  std::wstring footerHint;
+  std::wstring versionLine;
   std::wstring langBtnText;
   int langCallbackAddr = 0;
 
@@ -81,100 +78,101 @@ struct UiState {
   PageKind page = PageKind::None;
   std::wstring headerTitle;
   std::wstring headerSubtitle;
-  int stepIndex = 0;   // 1-based; 0 = hide stepper
+  int stepIndex = 0;
   int stepTotal = 0;
   bool showLangToggle = true;
 
-  // Welcome features
-  FeatureItem features[3];
+  // Inner page canvas text (rendered double-buffered with proper 1.5x line-height —
+  // immune to Win32 STATIC font/erase glitches on live language toggling).
+  std::wstring heroTitle;
+  std::wstring heroBody;
 
-  // Inner page card/callout painting geometry (inner dialog client coords)
-  bool hasInfoBanner = false;
-  RECT rcInfoBanner{};
-  std::wstring infoBannerText;
-
-  bool hasTipCard = false;
-  RECT rcTipCard{};
-  std::wstring tipCardText;
+  bool hasLeadText = false;
+  RECT rcLeadText{};
+  std::wstring leadText;
 
   bool hasFieldLabel = false;
   RECT rcFieldLabel{};
   std::wstring fieldLabelText;
 
-  bool hasMetricsRow = false;
-  RECT rcMetricsRow{};
-  HWND hwndSpaceReq = nullptr;
-  HWND hwndSpaceAvail = nullptr;
+  bool hasFootnote = false;
+  RECT rcFootnote{};
+  std::wstring footnoteText;
 
   std::vector<EditFrameSlot> editFrames;
 
-  // InstFiles state
+  // Directory space labels
+  HWND hwndSpaceReq = nullptr;
+  HWND hwndSpaceAvail = nullptr;
+
+  // InstFiles controls
+  HWND hwndStatus = nullptr;
   HWND hwndProgress = nullptr;
   HWND hwndLog = nullptr;
   HWND hwndDetailsBtn = nullptr;
-  bool detailsExpanded = false;
-  std::wstring showDetailsText;
-  std::wstring hideDetailsText;
+
+  void RebuildAllFonts() {
+    fontsZh.Rebuild(dpi, true);
+    fontsEn.Rebuild(dpi, false);
+  }
 
   void RebuildBrushes() {
     if (hbrCanvas)        DeleteObject(hbrCanvas);
     if (hbrSurface)       DeleteObject(hbrSurface);
     if (hbrSurfaceSubtle) DeleteObject(hbrSurfaceSubtle);
-    if (hbrFooter)        DeleteObject(hbrFooter);
-    if (hbrInfo)          DeleteObject(hbrInfo);
     hbrCanvas        = CreateSolidBrush(pal.canvas);
     hbrSurface       = CreateSolidBrush(pal.surface);
     hbrSurfaceSubtle = CreateSolidBrush(pal.surfaceSubtle);
-    hbrFooter        = CreateSolidBrush(pal.footerBg);
-    hbrInfo          = CreateSolidBrush(pal.infoBg);
   }
 
   void Cleanup() {
-    fonts.Destroy();
+    fontsZh.Destroy();
+    fontsEn.Destroy();
     if (hbrCanvas)        { DeleteObject(hbrCanvas);        hbrCanvas        = nullptr; }
     if (hbrSurface)       { DeleteObject(hbrSurface);       hbrSurface       = nullptr; }
     if (hbrSurfaceSubtle) { DeleteObject(hbrSurfaceSubtle); hbrSurfaceSubtle = nullptr; }
-    if (hbrFooter)        { DeleteObject(hbrFooter);        hbrFooter        = nullptr; }
-    if (hbrInfo)          { DeleteObject(hbrInfo);          hbrInfo          = nullptr; }
     if (gdipToken)        { Gdiplus::GdiplusShutdown(gdipToken); gdipToken = 0; }
     initialized = false;
   }
 
-  bool IsHeroPage() const {
+  bool IsCenteredPage() const {
     return page == PageKind::Welcome || page == PageKind::Finish;
   }
 };
 
 extern UiState g_ui;
 
-// Controls API (controls.cpp)
 enum class ButtonVariant {
   Primary,
   Secondary,
-  Ghost,
+  TextLink,
 };
 
 void SubclassModernButton(HWND hwnd, ButtonVariant variant);
-void SubclassModernRadioCard(HWND hwnd, const std::wstring& desc, const std::wstring& badge);
-void SubclassModernCheckboxCard(HWND hwnd, const std::wstring& subtitle, bool dangerWhenChecked);
+void SubclassModernRadioRow(HWND hwnd, const std::wstring& desc, const std::wstring& badge);
+void SubclassModernCheckbox(HWND hwnd, const std::wstring& subtitle, bool dangerWhenChecked);
 void SubclassModernEdit(HWND hwnd, bool readOnly);
 void SubclassModernProgressBar(HWND hwnd);
-void UpdateRadioCardMeta(HWND hwnd, const std::wstring& desc, const std::wstring& badge);
-void UpdateCheckboxCardMeta(HWND hwnd, const std::wstring& subtitle);
 
-// Page setup API (pages.cpp)
 void LayoutOuterChrome();
-void SetupWelcomePage(HWND inner, HWND title, HWND text, HWND image);
+void SetupWelcomePage(HWND inner, HWND title, HWND text, HWND image,
+                      const std::wstring& titleStr, const std::wstring& textStr);
 void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
+                        const std::wstring& descStr,
                         const std::wstring& r1Desc, const std::wstring& r2Desc,
                         const std::wstring& r1Badge, const std::wstring& r2Badge);
 void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
-                        HWND spaceReq, HWND spaceAvail, const std::wstring& labelText);
-void SetupDataDirPage(HWND inner, HWND desc, HWND label, HWND edit, HWND browse, HWND tip);
+                        HWND spaceReq, HWND spaceAvail,
+                        const std::wstring& descStr, const std::wstring& labelStr);
+void SetupDataDirPage(HWND inner, HWND desc, HWND label, HWND edit, HWND browse, HWND tip,
+                      const std::wstring& descStr, const std::wstring& labelStr,
+                      const std::wstring& tipStr);
 void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWND log,
-                        const std::wstring& showText, const std::wstring& hideText, bool isUninst);
-void SetupFinishPage(HWND inner, HWND title, HWND text, HWND image, HWND runChk, HWND desktopChk);
+                        const std::wstring& showText, bool isUninst);
+void SetupFinishPage(HWND inner, HWND title, HWND text, HWND image, HWND runChk, HWND desktopChk,
+                     const std::wstring& titleStr, const std::wstring& textStr);
 void SetupUnConfirmPage(HWND inner, HWND text, HWND locLabel, HWND dirEdit, HWND delChk,
+                        const std::wstring& descStr, const std::wstring& locStr,
                         const std::wstring& delHint);
 void PaintInnerPageBackground(HWND hwnd, HDC hdc);
 void DetachInnerSubclass();

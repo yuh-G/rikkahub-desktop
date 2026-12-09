@@ -13,7 +13,7 @@ namespace {
 
 constexpr UINT_PTR kTimerAnim = 101;
 constexpr UINT_PTR kTimerProg = 102;
-constexpr DWORD kAnimDurationMs = 120;
+constexpr DWORD kAnimDurationMs = 100;
 
 void StepFloat(float& cur, float target, float dtSec) {
   float speed = 1000.0f / static_cast<float>(kAnimDurationMs);
@@ -22,7 +22,7 @@ void StepFloat(float& cur, float target, float dtSec) {
   else if (cur > target) cur = (cur - delta < target) ? target : (cur - delta);
 }
 
-// --- 1. ModernButton ----------------------------------------------------------------
+// --- 1. ModernButton (Fluent 6px radius, crisp PenAlignmentCenter borders) ----------
 struct ButtonData {
   ButtonVariant variant = ButtonVariant::Secondary;
   bool hovered = false;
@@ -45,36 +45,37 @@ void DrawButton(HWND hwnd, HDC hdc, ButtonData* bd) {
   HGDIOBJ oldBmp = SelectObject(memDc, bmp);
 
   HWND parent = GetParent(hwnd);
-  COLORREF parentBg = (parent == g_ui.hwndParent) ? g_ui.pal.footerBg : g_ui.pal.canvas;
+  COLORREF parentBg = (parent == g_ui.hwndParent) ? g_ui.pal.surfaceSubtle : g_ui.pal.canvas;
   HBRUSH hbrBg = CreateSolidBrush(parentBg);
   FillRect(memDc, &rc, hbrBg);
   DeleteObject(hbrBg);
 
   Gdiplus::Graphics g(memDc);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 
+  const UINT d = g_ui.dpi;
   bool enabled = IsWindowEnabled(hwnd) != FALSE;
   float hE = EaseOutCubic(bd->hoverT);
   float pE = EaseOutCubic(bd->pressT);
-  float radius = ScaleDpiF(8.0f, g_ui.dpi);
-  Gdiplus::RectF box(0.5f, 0.5f, static_cast<float>(w) - 1.0f, static_cast<float>(h) - 1.0f);
+  float radius = ScaleDpiF(6.0f, d);
+  Gdiplus::RectF box(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
 
-  COLORREF fill = g_ui.pal.surface;
-  COLORREF border = g_ui.pal.border;
   COLORREF textCol = g_ui.pal.textPrimary;
 
   if (bd->variant == ButtonVariant::Primary) {
+    COLORREF fill;
     if (!enabled) {
-      fill = LerpColor(parentBg, g_ui.pal.primary, 0.32f);
-      textCol = LerpColor(fill, g_ui.pal.primaryText, 0.65f);
+      fill = LerpColor(parentBg, g_ui.pal.ctaFill, 0.28f);
+      textCol = LerpColor(fill, g_ui.pal.ctaText, 0.65f);
     } else {
-      fill = LerpColor(g_ui.pal.primary, g_ui.pal.primaryHover, hE);
-      fill = LerpColor(fill, g_ui.pal.primaryPressed, pE);
-      textCol = g_ui.pal.primaryText;
+      fill = LerpColor(g_ui.pal.ctaFill, g_ui.pal.ctaHover, hE);
+      fill = LerpColor(fill, g_ui.pal.ctaPressed, pE);
+      textCol = g_ui.pal.ctaText;
     }
     FillRoundRect(g, box, radius, ToGdip(fill));
   } else if (bd->variant == ButtonVariant::Secondary) {
+    COLORREF fill, border;
     if (!enabled) {
       fill = g_ui.pal.surfaceSubtle;
       border = g_ui.pal.divider;
@@ -88,30 +89,27 @@ void DrawButton(HWND hwnd, HDC hdc, ButtonData* bd) {
     FillRoundRect(g, box, radius, ToGdip(fill));
     StrokeRoundRect(g, box, radius, ToGdip(border), 1.0f);
   } else {
-    // Subtle pill button (e.g. Show details)
-    COLORREF bg = enabled ? LerpColor(g_ui.pal.surfaceSubtle, g_ui.pal.hoverBg, hE) : parentBg;
-    if (enabled && pE > 0.01f) bg = LerpColor(bg, g_ui.pal.activeBg, pE);
-    FillRoundRect(g, box, ScaleDpiF(6.0f, g_ui.dpi), ToGdip(bg));
-    COLORREF brd = enabled ? LerpColor(g_ui.pal.border, g_ui.pal.borderHover, hE) : g_ui.pal.divider;
-    StrokeRoundRect(g, box, ScaleDpiF(6.0f, g_ui.dpi), ToGdip(brd), 1.0f);
+    // Borderless quiet text link (e.g. "Show details") — soft hover wash only on hover
+    if (enabled && (hE > 0.01f || pE > 0.01f)) {
+      COLORREF bg = LerpColor(parentBg, g_ui.pal.hoverBg, hE);
+      bg = LerpColor(bg, g_ui.pal.activeBg, pE);
+      FillRoundRect(g, box, ScaleDpiF(5.0f, d), ToGdip(bg));
+    }
     textCol = enabled ? LerpColor(g_ui.pal.textSecondary, g_ui.pal.textPrimary, hE)
                       : g_ui.pal.textTertiary;
   }
 
   if (bd->focused && enabled) {
-    Gdiplus::RectF focusBox(1.5f, 1.5f, static_cast<float>(w) - 3.0f, static_cast<float>(h) - 3.0f);
-    COLORREF ring = (bd->variant == ButtonVariant::Primary) ? g_ui.pal.primaryText : g_ui.pal.primary;
-    StrokeRoundRect(g, focusBox, radius - 1.0f, ToGdip(ring, 140), 1.5f);
+    Gdiplus::RectF focusBox(1.0f, 1.0f, static_cast<float>(w) - 2.0f, static_cast<float>(h) - 2.0f);
+    StrokeRoundRect(g, focusBox, radius - 1.0f, ToGdip(g_ui.pal.accent, 150), 1.5f);
   }
 
   WCHAR label[256] = {};
   GetWindowTextW(hwnd, label, 256);
   std::wstring clean(label);
-  // Strip classic NSIS "< " / " >" arrows & "(N)" style mnemonics for clean modern typography.
   if (clean.size() >= 2 && clean[0] == L'<' && clean[1] == L' ') clean.erase(0, 2);
   if (clean.size() >= 2 && clean[clean.size() - 2] == L' ' && clean[clean.size() - 1] == L'>')
     clean.erase(clean.size() - 2);
-  // Strip trailing "(&N)" / "(&B)" / "(&C)" / "(&I)" / "(&R)" / "(&U)" / "(&L)" / "(&D)"
   size_t ampPos = clean.find(L"(&");
   if (ampPos != std::wstring::npos && ampPos + 3 < clean.size() && clean[ampPos + 3] == L')') {
     clean.erase(ampPos, 4);
@@ -119,8 +117,7 @@ void DrawButton(HWND hwnd, HDC hdc, ButtonData* bd) {
   while (!clean.empty() && clean.back() == L' ') clean.pop_back();
   while (!clean.empty() && clean.front() == L' ') clean.erase(clean.begin());
 
-  // Keep built-in NSIS nav button captions aligned with live language toggle even after
-  // NSIS resets button text at InstFiles completion.
+  // Keep built-in NSIS nav buttons synced with live language toggle even after InstFiles completes.
   if (parent == g_ui.hwndParent) {
     struct NavPair { const WCHAR* zh; const WCHAR* en; };
     static const NavPair kPairs[] = {
@@ -141,14 +138,33 @@ void DrawButton(HWND hwnd, HDC hdc, ButtonData* bd) {
 
   SetBkMode(memDc, TRANSPARENT);
   SetTextColor(memDc, textCol);
-  HFONT font = (bd->variant == ButtonVariant::Primary) ? g_ui.fonts.bodyMedium
-               : (bd->variant == ButtonVariant::Ghost) ? g_ui.fonts.caption
-                                                       : g_ui.fonts.body;
+  HFONT font = (bd->variant == ButtonVariant::Primary)    ? g_ui.Fonts().bodyMedium
+               : (bd->variant == ButtonVariant::TextLink) ? g_ui.Fonts().caption
+                                                          : g_ui.Fonts().body;
   HGDIOBJ oldFont = SelectObject(memDc, font);
   RECT textRc = rc;
   if (bd->pressed && enabled) OffsetRect(&textRc, 0, 1);
-  DrawTextW(memDc, clean.c_str(), -1, &textRc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_HIDEPREFIX);
+
+  if (bd->variant == ButtonVariant::TextLink) {
+    textRc.left += ScaleDpi(6, d);
+    DrawTextW(memDc, clean.c_str(), -1, &textRc,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SIZE tsz{};
+    GetTextExtentPoint32W(memDc, clean.c_str(), static_cast<int>(clean.size()), &tsz);
+    // Subtle downward chevron after "Show details"
+    float cx = static_cast<float>(textRc.left + tsz.cx + ScaleDpi(8, d));
+    float cy = static_cast<float>(h) * 0.5f + ScaleDpiF(0.5f, d);
+    float s = ScaleDpiF(3.0f, d);
+    Gdiplus::Pen chev(ToGdip(textCol), ScaleDpiF(1.25f, d));
+    chev.SetStartCap(Gdiplus::LineCapRound);
+    chev.SetEndCap(Gdiplus::LineCapRound);
+    chev.SetLineJoin(Gdiplus::LineJoinRound);
+    Gdiplus::PointF pts[3] = {{cx - s, cy - s * 0.5f}, {cx, cy + s * 0.55f}, {cx + s, cy - s * 0.5f}};
+    g.DrawLines(&chev, pts, 3);
+  } else {
+    DrawTextW(memDc, clean.c_str(), -1, &textRc,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_HIDEPREFIX);
+  }
   SelectObject(memDc, oldFont);
 
   BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
@@ -250,8 +266,8 @@ LRESULT CALLBACK ModernButtonProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// --- 2. ModernRadioCard -------------------------------------------------------------
-struct RadioCardData {
+// --- 2. ModernRadioRow (Refined 8px Fluent option row, pixel-perfect border) --------
+struct RadioRowData {
   std::wstring desc;
   std::wstring badge;
   bool hovered = false;
@@ -274,7 +290,7 @@ void RepaintSiblingButtons(HWND hwnd) {
   }
 }
 
-void DrawRadioCard(HWND hwnd, HDC hdc, RadioCardData* rd) {
+void DrawRadioRow(HWND hwnd, HDC hdc, RadioRowData* rd) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
   int w = rc.right - rc.left;
@@ -290,7 +306,7 @@ void DrawRadioCard(HWND hwnd, HDC hdc, RadioCardData* rd) {
   DeleteObject(hbrCanvas);
 
   Gdiplus::Graphics g(memDc);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 
   const UINT d = g_ui.dpi;
@@ -298,88 +314,83 @@ void DrawRadioCard(HWND hwnd, HDC hdc, RadioCardData* rd) {
   bool checked = (SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED);
   float hE = enabled ? EaseOutCubic(rd->hoverT) : 0.0f;
 
-  float radius = ScaleDpiF(10.0f, d);
-  Gdiplus::RectF box(0.5f, 0.5f, static_cast<float>(w) - 1.0f, static_cast<float>(h) - 1.0f);
+  float radius = ScaleDpiF(8.0f, d);
+  Gdiplus::RectF box(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
 
-  COLORREF baseBg = checked ? LerpColor(g_ui.pal.surface, g_ui.pal.primarySoft, g_ui.pal.dark ? 0.45f : 0.38f)
-                            : g_ui.pal.surface;
-  if (!enabled) baseBg = g_ui.pal.surfaceSubtle;
-  COLORREF fill = LerpColor(baseBg, g_ui.pal.hoverBg, hE * (checked ? 0.25f : 0.45f));
+  COLORREF baseBg = !enabled ? g_ui.pal.surfaceSubtle
+                    : checked ? LerpColor(g_ui.pal.surface, g_ui.pal.accentSoft, g_ui.pal.dark ? 0.55f : 0.65f)
+                              : g_ui.pal.surface;
+  COLORREF fill = LerpColor(baseBg, g_ui.pal.hoverBg, hE * (checked ? 0.2f : 0.7f));
   COLORREF borderCol = !enabled ? g_ui.pal.divider
-                       : checked ? g_ui.pal.primary
+                       : checked ? g_ui.pal.accent
                                  : LerpColor(g_ui.pal.border, g_ui.pal.borderHover, hE);
-  float borderW = checked ? ScaleDpiF(1.5f, d) : 1.0f;
+  float borderW = checked ? ScaleDpiF(1.4f, d) : 1.0f;
 
   FillRoundRect(g, box, radius, ToGdip(fill));
   StrokeRoundRect(g, box, radius, ToGdip(borderCol), borderW);
 
-  // Radio circle on the left
-  float circleR = ScaleDpiF(8.5f, d);
-  float cx = ScaleDpiF(22.0f, d);
+  // Radio circle
+  float circleR = ScaleDpiF(7.5f, d);
+  float cx = ScaleDpiF(20.0f, d);
   float cy = static_cast<float>(h) * 0.5f;
   if (checked) {
-    Gdiplus::SolidBrush brDot(ToGdip(enabled ? g_ui.pal.primary : g_ui.pal.textTertiary));
-    g.FillEllipse(&brDot, cx - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f);
-    float innerR = ScaleDpiF(3.2f, d);
-    Gdiplus::SolidBrush brInner(ToGdip(g_ui.pal.primaryText));
-    g.FillEllipse(&brInner, cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f);
+    Gdiplus::SolidBrush brOuter(ToGdip(enabled ? g_ui.pal.accent : g_ui.pal.textTertiary));
+    g.FillEllipse(&brOuter, cx - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f);
+    float innerR = ScaleDpiF(2.8f, d);
+    Gdiplus::SolidBrush brDot(Gdiplus::Color(255, 255, 255, 255));
+    g.FillEllipse(&brDot, cx - innerR, cy - innerR, innerR * 2.0f, innerR * 2.0f);
   } else {
-    Gdiplus::Pen penRing(ToGdip(enabled ? g_ui.pal.borderHover : g_ui.pal.divider), ScaleDpiF(1.5f, d));
+    Gdiplus::Pen penRing(ToGdip(enabled ? g_ui.pal.borderHover : g_ui.pal.divider), ScaleDpiF(1.35f, d));
     g.DrawEllipse(&penRing, cx - circleR, cy - circleR, circleR * 2.0f, circleR * 2.0f);
   }
 
-  // Title + optional Recommended badge + subtitle
   WCHAR titleBuf[256] = {};
   GetWindowTextW(hwnd, titleBuf, 256);
 
-  int textLeft = ScaleDpi(44, d);
-  int textRight = w - ScaleDpi(16, d);
+  int textLeft = ScaleDpi(40, d);
+  int textRight = w - ScaleDpi(14, d);
   bool hasDesc = !rd->desc.empty();
 
   SetBkMode(memDc, TRANSPARENT);
-  HGDIOBJ oldF = SelectObject(memDc, g_ui.fonts.cardTitle);
+  HGDIOBJ oldF = SelectObject(memDc, g_ui.Fonts().cardTitle);
   SetTextColor(memDc, enabled ? g_ui.pal.textPrimary : g_ui.pal.textTertiary);
 
-  int titleTop = hasDesc ? ScaleDpi(12, d) : 0;
-  int titleBot = hasDesc ? ScaleDpi(34, d) : h;
+  int titleTop = hasDesc ? ScaleDpi(10, d) : 0;
+  int titleBot = hasDesc ? ScaleDpi(29, d) : h;
   RECT rcTitle{textLeft, titleTop, textRight, titleBot};
   DrawTextW(memDc, titleBuf, -1, &rcTitle,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_HIDEPREFIX | DT_END_ELLIPSIS);
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 
   if (!rd->badge.empty() && enabled) {
     SIZE tSz{};
     GetTextExtentPoint32W(memDc, titleBuf, lstrlenW(titleBuf), &tSz);
-    SelectObject(memDc, g_ui.fonts.badge);
+    SelectObject(memDc, g_ui.Fonts().micro);
     SIZE bSz{};
     GetTextExtentPoint32W(memDc, rd->badge.c_str(), static_cast<int>(rd->badge.size()), &bSz);
 
-    int bx = textLeft + tSz.cx + ScaleDpi(10, d);
-    int bw = bSz.cx + ScaleDpi(14, d);
-    int bh = ScaleDpi(19, d);
+    int bx = textLeft + tSz.cx + ScaleDpi(8, d);
+    int bw = bSz.cx + ScaleDpi(12, d);
+    int bh = ScaleDpi(17, d);
     int by = titleTop + (titleBot - titleTop - bh) / 2;
     if (bx + bw < textRight) {
       Gdiplus::RectF brRect(static_cast<float>(bx), static_cast<float>(by),
                             static_cast<float>(bw), static_cast<float>(bh));
-      FillRoundRect(g, brRect, ScaleDpiF(9.5f, d), ToGdip(g_ui.pal.primarySoft));
-      SetTextColor(memDc, g_ui.pal.primarySoftText);
+      FillRoundRect(g, brRect, ScaleDpiF(4.0f, d), ToGdip(g_ui.pal.accentSoft));
+      SetTextColor(memDc, g_ui.pal.accentSoftText);
       RECT rcBadge{bx, by, bx + bw, by + bh};
-      DrawTextW(memDc, rd->badge.c_str(), -1, &rcBadge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+      DrawTextW(memDc, rd->badge.c_str(), -1, &rcBadge,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
   }
 
   if (hasDesc) {
-    SelectObject(memDc, g_ui.fonts.caption);
+    SelectObject(memDc, g_ui.Fonts().caption);
     SetTextColor(memDc, enabled ? g_ui.pal.textSecondary : g_ui.pal.textTertiary);
-    RECT rcDesc{textLeft, ScaleDpi(36, d), textRight, h - ScaleDpi(10, d)};
+    RECT rcDesc{textLeft, ScaleDpi(31, d), textRight, h - ScaleDpi(8, d)};
     DrawTextW(memDc, rd->desc.c_str(), -1, &rcDesc,
               DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
   }
   SelectObject(memDc, oldF);
-
-  if (rd->focused && enabled) {
-    Gdiplus::RectF fBox(2.5f, 2.5f, static_cast<float>(w) - 5.0f, static_cast<float>(h) - 5.0f);
-    StrokeRoundRect(g, fBox, radius - 2.0f, ToGdip(g_ui.pal.primary, 90), 1.0f);
-  }
 
   BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
   SelectObject(memDc, oldBmp);
@@ -387,16 +398,16 @@ void DrawRadioCard(HWND hwnd, HDC hdc, RadioCardData* rd) {
   DeleteDC(memDc);
 }
 
-LRESULT CALLBACK ModernRadioCardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-                                     UINT_PTR /*id*/, DWORD_PTR refData) {
-  auto* rd = reinterpret_cast<RadioCardData*>(refData);
+LRESULT CALLBACK ModernRadioRowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                    UINT_PTR /*id*/, DWORD_PTR refData) {
+  auto* rd = reinterpret_cast<RadioRowData*>(refData);
   switch (msg) {
     case WM_ERASEBKGND:
       return 1;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
-      DrawRadioCard(hwnd, hdc, rd);
+      DrawRadioRow(hwnd, hdc, rd);
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -455,15 +466,15 @@ LRESULT CALLBACK ModernRadioCardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
       break;
     case WM_NCDESTROY:
       KillTimer(hwnd, kTimerAnim);
-      RemoveWindowSubclass(hwnd, ModernRadioCardProc, 2);
+      RemoveWindowSubclass(hwnd, ModernRadioRowProc, 2);
       delete rd;
       break;
   }
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// --- 3. ModernCheckboxCard ----------------------------------------------------------
-struct CheckCardData {
+// --- 3. ModernCheckbox (Clean native borderless row; subtle danger wash if checked) -
+struct CheckData {
   std::wstring subtitle;
   bool dangerWhenChecked = false;
   bool hovered = false;
@@ -472,7 +483,7 @@ struct CheckCardData {
   DWORD lastTick = 0;
 };
 
-void DrawCheckboxCard(HWND hwnd, HDC hdc, CheckCardData* cd) {
+void DrawCheckbox(HWND hwnd, HDC hdc, CheckData* cd) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
   int w = rc.right - rc.left;
@@ -488,80 +499,73 @@ void DrawCheckboxCard(HWND hwnd, HDC hdc, CheckCardData* cd) {
   DeleteObject(hbrCanvas);
 
   Gdiplus::Graphics g(memDc);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 
   const UINT d = g_ui.dpi;
   bool enabled = IsWindowEnabled(hwnd) != FALSE;
   bool checked = (SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED);
   float hE = enabled ? EaseOutCubic(cd->hoverT) : 0.0f;
+  bool hasSub = !cd->subtitle.empty();
 
-  float radius = ScaleDpiF(10.0f, d);
-  Gdiplus::RectF box(0.5f, 0.5f, static_cast<float>(w) - 1.0f, static_cast<float>(h) - 1.0f);
+  Gdiplus::RectF box(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
+  float radius = ScaleDpiF(7.0f, d);
 
-  COLORREF accent = (cd->dangerWhenChecked && checked) ? g_ui.pal.danger : g_ui.pal.primary;
-  COLORREF accentSoft = (cd->dangerWhenChecked && checked) ? g_ui.pal.dangerSoft : g_ui.pal.primarySoft;
+  // Subtle background only on hover, or danger wash when danger-checked.
+  if (cd->dangerWhenChecked && checked) {
+    COLORREF fill = LerpColor(g_ui.pal.dangerSoft, g_ui.pal.hoverBg, hE * 0.15f);
+    FillRoundRect(g, box, radius, ToGdip(fill));
+    StrokeRoundRect(g, box, radius, ToGdip(g_ui.pal.danger, 110), 1.0f);
+  } else if (hE > 0.01f) {
+    COLORREF fill = LerpColor(g_ui.pal.canvas, g_ui.pal.hoverBg, hE);
+    FillRoundRect(g, box, radius, ToGdip(fill));
+  }
 
-  COLORREF baseBg = checked
-                        ? LerpColor(g_ui.pal.surface, accentSoft, cd->dangerWhenChecked ? 0.72f : 0.30f)
-                        : g_ui.pal.surface;
-  COLORREF fill = LerpColor(baseBg, g_ui.pal.hoverBg, hE * 0.4f);
-  COLORREF borderCol = checked
-                           ? (cd->dangerWhenChecked ? g_ui.pal.danger
-                                                    : LerpColor(g_ui.pal.border, g_ui.pal.primary, 0.65f))
-                           : LerpColor(g_ui.pal.border, g_ui.pal.borderHover, hE);
+  COLORREF accent = (cd->dangerWhenChecked && checked) ? g_ui.pal.danger : g_ui.pal.accent;
 
-  FillRoundRect(g, box, radius, ToGdip(fill));
-  StrokeRoundRect(g, box, radius, ToGdip(borderCol),
-                  (checked && cd->dangerWhenChecked) ? ScaleDpiF(1.4f, d) : 1.0f);
-
-  // Rounded square checkbox indicator
-  float chkSz = ScaleDpiF(17.0f, d);
-  float chkX = ScaleDpiF(14.0f, d);
-  float chkY = (static_cast<float>(h) - chkSz) * 0.5f;
+  float chkSz = ScaleDpiF(16.0f, d);
+  float chkX = ScaleDpiF(hasSub ? 10.0f : 6.0f, d);
+  float chkY = hasSub ? ScaleDpiF(11.0f, d) : (static_cast<float>(h) - chkSz) * 0.5f;
   Gdiplus::RectF chkRect(chkX, chkY, chkSz, chkSz);
-  float chkRad = ScaleDpiF(4.5f, d);
+  float chkRad = ScaleDpiF(4.0f, d);
 
   if (checked) {
     FillRoundRect(g, chkRect, chkRad, ToGdip(accent));
-    COLORREF markCol = cd->dangerWhenChecked ? RGB(255, 255, 255) : g_ui.pal.primaryText;
     DrawCheckIcon(g, chkX + chkSz * 0.5f, chkY + chkSz * 0.5f, chkSz * 0.72f,
-                  ToGdip(markCol), ScaleDpiF(1.85f, d));
+                  Gdiplus::Color(255, 255, 255, 255), ScaleDpiF(1.75f, d));
   } else {
     FillRoundRect(g, chkRect, chkRad, ToGdip(g_ui.pal.surface));
-    StrokeRoundRect(g, chkRect, chkRad, ToGdip(g_ui.pal.borderHover), ScaleDpiF(1.35f, d));
+    StrokeRoundRect(g, chkRect, chkRad, ToGdip(g_ui.pal.borderHover), ScaleDpiF(1.25f, d));
   }
 
   WCHAR labelBuf[256] = {};
   GetWindowTextW(hwnd, labelBuf, 256);
 
-  int textLeft = ScaleDpi(42, d);
-  int textRight = w - ScaleDpi(14, d);
-  bool hasSub = !cd->subtitle.empty();
+  int textLeft = static_cast<int>(chkX + chkSz) + ScaleDpi(10, d);
+  int textRight = w - ScaleDpi(8, d);
 
   SetBkMode(memDc, TRANSPARENT);
-  HGDIOBJ oldF = SelectObject(memDc, hasSub ? g_ui.fonts.cardTitle : g_ui.fonts.body);
+  HGDIOBJ oldF = SelectObject(memDc, hasSub ? g_ui.Fonts().bodyMedium : g_ui.Fonts().body);
   SetTextColor(memDc, (cd->dangerWhenChecked && checked) ? g_ui.pal.danger : g_ui.pal.textPrimary);
 
   if (hasSub) {
-    RECT rcT{textLeft, ScaleDpi(9, d), textRight, ScaleDpi(30, d)};
+    RECT rcT{textLeft, ScaleDpi(8, d), textRight, ScaleDpi(28, d)};
     DrawTextW(memDc, labelBuf, -1, &rcT,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_HIDEPREFIX | DT_END_ELLIPSIS);
-    SelectObject(memDc, g_ui.fonts.caption);
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(memDc, g_ui.Fonts().caption);
     SetTextColor(memDc, g_ui.pal.textSecondary);
-    RECT rcS{textLeft, ScaleDpi(30, d), textRight, h - ScaleDpi(8, d)};
+    RECT rcS{textLeft, ScaleDpi(28, d), textRight, h - ScaleDpi(6, d)};
     DrawTextW(memDc, cd->subtitle.c_str(), -1, &rcS,
               DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
   } else {
     RECT rcT{textLeft, 0, textRight, h};
     DrawTextW(memDc, labelBuf, -1, &rcT,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_HIDEPREFIX | DT_END_ELLIPSIS);
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
   }
   SelectObject(memDc, oldF);
 
   if (cd->focused && enabled) {
-    Gdiplus::RectF fBox(2.0f, 2.0f, static_cast<float>(w) - 4.0f, static_cast<float>(h) - 4.0f);
-    StrokeRoundRect(g, fBox, radius - 1.5f, ToGdip(accent, 90), 1.0f);
+    StrokeRoundRect(g, box, radius, ToGdip(accent, 110), 1.0f);
   }
 
   BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
@@ -570,16 +574,16 @@ void DrawCheckboxCard(HWND hwnd, HDC hdc, CheckCardData* cd) {
   DeleteDC(memDc);
 }
 
-LRESULT CALLBACK ModernCheckboxCardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-                                        UINT_PTR /*id*/, DWORD_PTR refData) {
-  auto* cd = reinterpret_cast<CheckCardData*>(refData);
+LRESULT CALLBACK ModernCheckboxProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                    UINT_PTR /*id*/, DWORD_PTR refData) {
+  auto* cd = reinterpret_cast<CheckData*>(refData);
   switch (msg) {
     case WM_ERASEBKGND:
       return 1;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
-      DrawCheckboxCard(hwnd, hdc, cd);
+      DrawCheckbox(hwnd, hdc, cd);
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -638,14 +642,14 @@ LRESULT CALLBACK ModernCheckboxCardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
       break;
     case WM_NCDESTROY:
       KillTimer(hwnd, kTimerAnim);
-      RemoveWindowSubclass(hwnd, ModernCheckboxCardProc, 3);
+      RemoveWindowSubclass(hwnd, ModernCheckboxProc, 3);
       delete cd;
       break;
   }
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// --- 4. ModernEdit (Focus ring notifier for parent rounded input card) --------------
+// --- 4. ModernEdit ------------------------------------------------------------------
 LRESULT CALLBACK ModernEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                 UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
   if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
@@ -667,7 +671,7 @@ LRESULT CALLBACK ModernEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// --- 5. ModernProgressBar (Smooth rounded GDI+ track + shimmer + percentage) --------
+// --- 5. ModernProgressBar (Sleek 6 DIP track + calm blue fill + tabular %) ----------
 struct ProgData {
   float displayPct = 0.0f;
   float targetPct = 0.0f;
@@ -712,38 +716,34 @@ void DrawProgressBar(HWND hwnd, HDC hdc, ProgData* pd) {
   DeleteObject(hbrCanvas);
 
   Gdiplus::Graphics g(memDc);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
   g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 
   const UINT d = g_ui.dpi;
-  int pctW = ScaleDpi(44, d);
-  float trackH = ScaleDpiF(9.0f, d);
+  int pctW = ScaleDpi(40, d);
+  float trackH = ScaleDpiF(6.0f, d);
   float trackY = (static_cast<float>(h) - trackH) * 0.5f;
   float trackW = static_cast<float>(w - pctW - ScaleDpi(10, d));
   if (trackW < 20.0f) trackW = static_cast<float>(w);
   float radius = trackH * 0.5f;
 
-  // Track background
   Gdiplus::RectF trackRect(0.0f, trackY, trackW, trackH);
-  COLORREF trackBg = g_ui.pal.dark ? g_ui.pal.hoverBg : g_ui.pal.divider;
-  FillRoundRect(g, trackRect, radius, ToGdip(trackBg));
+  FillRoundRect(g, trackRect, radius, ToGdip(g_ui.pal.divider));
 
-  // Progress fill
   float pct = pd->displayPct;
   bool done = (pd->targetPct >= 0.999f && pd->displayPct >= 0.995f);
   if (pct > 0.002f) {
     float fillW = trackW * pct;
     if (fillW < trackH) fillW = trackH;
     Gdiplus::RectF fillRect(0.0f, trackY, fillW, trackH);
-    COLORREF fillCol = done ? g_ui.pal.success : g_ui.pal.primary;
+    COLORREF fillCol = done ? g_ui.pal.success : g_ui.pal.accent;
     FillRoundRect(g, fillRect, radius, ToGdip(fillCol));
 
-    // Subtle moving highlight sheen while actively installing
-    if (!done && pct > 0.03f && pct < 0.999f) {
+    if (!done && pct > 0.04f && pct < 0.999f) {
       Gdiplus::GraphicsPath clipPath;
       AddRoundRectPath(clipPath, fillRect, radius);
       g.SetClip(&clipPath);
-      float sheenW = ScaleDpiF(90.0f, d);
+      float sheenW = ScaleDpiF(76.0f, d);
       float sheenX = -sheenW + (fillW + sheenW * 2.0f) * pd->shimmer;
       Gdiplus::RectF sheenRc(sheenX, trackY, sheenW, trackH);
       Gdiplus::LinearGradientBrush sheenBr(
@@ -753,7 +753,7 @@ void DrawProgressBar(HWND hwnd, HDC hdc, ProgData* pd) {
           Gdiplus::Color(0, 255, 255, 255));
       Gdiplus::Color colors[3] = {
           Gdiplus::Color(0, 255, 255, 255),
-          Gdiplus::Color(g_ui.pal.dark ? 70 : 55, 255, 255, 255),
+          Gdiplus::Color(55, 255, 255, 255),
           Gdiplus::Color(0, 255, 255, 255),
       };
       Gdiplus::REAL pos[3] = {0.0f, 0.5f, 1.0f};
@@ -763,7 +763,6 @@ void DrawProgressBar(HWND hwnd, HDC hdc, ProgData* pd) {
     }
   }
 
-  // Right-aligned tabular percentage text
   int pctNum = static_cast<int>(pd->targetPct * 100.0f + 0.5f);
   if (pctNum < 0) pctNum = 0;
   if (pctNum > 100) pctNum = 100;
@@ -771,8 +770,8 @@ void DrawProgressBar(HWND hwnd, HDC hdc, ProgData* pd) {
   swprintf_s(pctBuf, L"%d%%", pctNum);
 
   SetBkMode(memDc, TRANSPARENT);
-  SetTextColor(memDc, done ? g_ui.pal.success : g_ui.pal.textPrimary);
-  HGDIOBJ oldF = SelectObject(memDc, g_ui.fonts.bodyMedium);
+  SetTextColor(memDc, done ? g_ui.pal.success : g_ui.pal.textSecondary);
+  HGDIOBJ oldF = SelectObject(memDc, g_ui.Fonts().bodyMedium);
   RECT rcPct{w - pctW, 0, w, h};
   DrawTextW(memDc, pctBuf, -1, &rcPct, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
   SelectObject(memDc, oldF);
@@ -821,7 +820,6 @@ LRESULT CALLBACK ModernProgressProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         pd->lastTick = now;
 
         pd->targetPct = ReadProgressPct(hwnd);
-        // Smoothly chase targetPct
         float diff = pd->targetPct - pd->displayPct;
         if (std::fabs(diff) < 0.003f) {
           pd->displayPct = pd->targetPct;
@@ -829,13 +827,11 @@ LRESULT CALLBACK ModernProgressProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
           pd->displayPct += diff * (std::min)(1.0f, dt * 12.0f);
         }
 
-        // Advance gentle shimmer cycle (1.6s loop, matching --ds-loop in app.css!)
-        pd->shimmer += dt / 1.6f;
+        pd->shimmer += dt / 1.5f;
         if (pd->shimmer >= 1.0f) pd->shimmer -= 1.0f;
 
         InvalidateRect(hwnd, nullptr, FALSE);
 
-        // Stop timer once settled at 0% or 100% -> 0% idle CPU
         if ((pd->targetPct >= 0.999f && pd->displayPct >= 0.998f) ||
             (pd->targetPct <= 0.001f && pd->displayPct <= 0.001f)) {
           pd->displayPct = pd->targetPct;
@@ -872,52 +868,38 @@ void SubclassModernButton(HWND hwnd, ButtonVariant variant) {
   InvalidateRect(hwnd, nullptr, FALSE);
 }
 
-void SubclassModernRadioCard(HWND hwnd, const std::wstring& desc, const std::wstring& badge) {
+void SubclassModernRadioRow(HWND hwnd, const std::wstring& desc, const std::wstring& badge) {
   if (!hwnd || !IsWindow(hwnd)) return;
   DWORD_PTR existing = 0;
-  if (GetWindowSubclass(hwnd, ModernRadioCardProc, 2, &existing)) {
-    auto* rd = reinterpret_cast<RadioCardData*>(existing);
+  if (GetWindowSubclass(hwnd, ModernRadioRowProc, 2, &existing)) {
+    auto* rd = reinterpret_cast<RadioRowData*>(existing);
     if (rd) { rd->desc = desc; rd->badge = badge; }
     InvalidateRect(hwnd, nullptr, FALSE);
     return;
   }
-  auto* rd = new RadioCardData();
+  auto* rd = new RadioRowData();
   rd->desc = desc;
   rd->badge = badge;
   SetWindowTheme(hwnd, L"", L"");
-  SetWindowSubclass(hwnd, ModernRadioCardProc, 2, reinterpret_cast<DWORD_PTR>(rd));
+  SetWindowSubclass(hwnd, ModernRadioRowProc, 2, reinterpret_cast<DWORD_PTR>(rd));
   InvalidateRect(hwnd, nullptr, FALSE);
 }
 
-void UpdateRadioCardMeta(HWND hwnd, const std::wstring& desc, const std::wstring& badge) {
-  SubclassModernRadioCard(hwnd, desc, badge);
-}
-
-void SubclassModernCheckboxCard(HWND hwnd, const std::wstring& subtitle, bool dangerWhenChecked) {
+void SubclassModernCheckbox(HWND hwnd, const std::wstring& subtitle, bool dangerWhenChecked) {
   if (!hwnd || !IsWindow(hwnd)) return;
   DWORD_PTR existing = 0;
-  if (GetWindowSubclass(hwnd, ModernCheckboxCardProc, 3, &existing)) {
-    auto* cd = reinterpret_cast<CheckCardData*>(existing);
+  if (GetWindowSubclass(hwnd, ModernCheckboxProc, 3, &existing)) {
+    auto* cd = reinterpret_cast<CheckData*>(existing);
     if (cd) { cd->subtitle = subtitle; cd->dangerWhenChecked = dangerWhenChecked; }
     InvalidateRect(hwnd, nullptr, FALSE);
     return;
   }
-  auto* cd = new CheckCardData();
+  auto* cd = new CheckData();
   cd->subtitle = subtitle;
   cd->dangerWhenChecked = dangerWhenChecked;
   SetWindowTheme(hwnd, L"", L"");
-  SetWindowSubclass(hwnd, ModernCheckboxCardProc, 3, reinterpret_cast<DWORD_PTR>(cd));
+  SetWindowSubclass(hwnd, ModernCheckboxProc, 3, reinterpret_cast<DWORD_PTR>(cd));
   InvalidateRect(hwnd, nullptr, FALSE);
-}
-
-void UpdateCheckboxCardMeta(HWND hwnd, const std::wstring& subtitle) {
-  if (!hwnd || !IsWindow(hwnd)) return;
-  DWORD_PTR existing = 0;
-  if (GetWindowSubclass(hwnd, ModernCheckboxCardProc, 3, &existing)) {
-    auto* cd = reinterpret_cast<CheckCardData*>(existing);
-    if (cd) cd->subtitle = subtitle;
-    InvalidateRect(hwnd, nullptr, FALSE);
-  }
 }
 
 void SubclassModernEdit(HWND hwnd, bool /*readOnly*/) {
@@ -932,7 +914,7 @@ void SubclassModernEdit(HWND hwnd, bool /*readOnly*/) {
   SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
-  SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.fonts.body), TRUE);
+  SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.Fonts().body), TRUE);
 
   DWORD_PTR existing = 0;
   if (!GetWindowSubclass(hwnd, ModernEditProc, 4, &existing)) {
