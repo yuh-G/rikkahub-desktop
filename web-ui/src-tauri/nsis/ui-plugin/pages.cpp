@@ -37,6 +37,22 @@ LRESULT CALLBACK SpaceLabelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+LRESULT CALLBACK StatusLabelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                 UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
+  if (msg == WM_SETTEXT && lp) {
+    const WCHAR* raw = reinterpret_cast<const WCHAR*>(lp);
+    if (g_ui.langId != 2052 && lstrcmpW(raw, L"已完成") == 0) {
+      return DefSubclassProc(hwnd, msg, wp, reinterpret_cast<LPARAM>(L"Completed"));
+    }
+    if (g_ui.langId == 2052 && lstrcmpiW(raw, L"Completed") == 0) {
+      return DefSubclassProc(hwnd, msg, wp, reinterpret_cast<LPARAM>(L"已完成"));
+    }
+  } else if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, StatusLabelProc, 10);
+  }
+  return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 void AttachSpaceLabel(HWND hwnd, bool isRequired) {
   if (!hwnd || !IsWindow(hwnd)) return;
   DWORD_PTR existing = 0;
@@ -463,12 +479,15 @@ void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
   const int contentW = W - padX * 2;
 
   if (desc) ShowWindow(desc, SW_HIDE);
-  g_ui.hasLeadText = true;
-  g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(48, d)};
-  g_ui.leadText = descStr;
+  int cardY = ScaleDpi(14, d);
+  if (!descStr.empty()) {
+    g_ui.hasLeadText = true;
+    g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(44, d)};
+    g_ui.leadText = descStr;
+    cardY = ScaleDpi(52, d);
+  }
 
-  int cardY = ScaleDpi(56, d);
-  int cardH = ScaleDpi(58, d);
+  int cardH = ScaleDpi(60, d);
   int cardGap = ScaleDpi(10, d);
 
   if (r1) {
@@ -499,17 +518,21 @@ void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
   if (box)  ShowWindow(box, SW_HIDE);
   if (text) ShowWindow(text, SW_HIDE);
 
-  g_ui.hasLeadText = true;
-  g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(44, d)};
-  g_ui.leadText = descStr;
+  int baseTop = ScaleDpi(18, d);
+  if (!descStr.empty()) {
+    g_ui.hasLeadText = true;
+    g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(42, d)};
+    g_ui.leadText = descStr;
+    baseTop = ScaleDpi(50, d);
+  }
 
   g_ui.hasFieldLabel = true;
-  g_ui.rcFieldLabel = {padX, ScaleDpi(54, d), padX + contentW, ScaleDpi(74, d)};
+  g_ui.rcFieldLabel = {padX, baseTop, padX + contentW, baseTop + ScaleDpi(20, d)};
   g_ui.fieldLabelText = labelStr;
 
   int btnW = ScaleDpi(82, d);
   int gap = ScaleDpi(8, d);
-  int inputY = ScaleDpi(78, d);
+  int inputY = baseTop + ScaleDpi(26, d);
   int inputH = ScaleDpi(34, d);
   int editW = contentW - btnW - gap;
 
@@ -523,7 +546,7 @@ void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
   // Quiet inline space metrics right beneath the input (zero clutter box!)
   g_ui.hwndSpaceReq = spaceReq;
   g_ui.hwndSpaceAvail = spaceAvail;
-  int metY = ScaleDpi(124, d);
+  int metY = inputY + inputH + ScaleDpi(14, d);
   int halfW = contentW / 2;
   if (spaceReq) {
     SetControlFont(spaceReq, g_ui.Fonts().caption);
@@ -557,17 +580,21 @@ void SetupDataDirPage(HWND inner, HWND desc, HWND label, HWND edit, HWND browse,
   if (label) ShowWindow(label, SW_HIDE);
   if (tip)   ShowWindow(tip, SW_HIDE);
 
-  g_ui.hasLeadText = true;
-  g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(46, d)};
-  g_ui.leadText = descStr;
+  int baseTop = ScaleDpi(18, d);
+  if (!descStr.empty()) {
+    g_ui.hasLeadText = true;
+    g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(42, d)};
+    g_ui.leadText = descStr;
+    baseTop = ScaleDpi(52, d);
+  }
 
   g_ui.hasFieldLabel = true;
-  g_ui.rcFieldLabel = {padX, ScaleDpi(56, d), padX + contentW, ScaleDpi(76, d)};
+  g_ui.rcFieldLabel = {padX, baseTop, padX + contentW, baseTop + ScaleDpi(20, d)};
   g_ui.fieldLabelText = labelStr;
 
   int btnW = ScaleDpi(82, d);
   int gap = ScaleDpi(8, d);
-  int inputY = ScaleDpi(80, d);
+  int inputY = baseTop + ScaleDpi(26, d);
   int inputH = ScaleDpi(34, d);
   int editW = contentW - btnW - gap;
 
@@ -579,7 +606,7 @@ void SetupDataDirPage(HWND inner, HWND desc, HWND label, HWND edit, HWND browse,
   }
 
   g_ui.hasFootnote = true;
-  g_ui.rcFootnote = {padX, ScaleDpi(126, d), padX + contentW, ScaleDpi(176, d)};
+  g_ui.rcFootnote = {padX, inputY + inputH + ScaleDpi(14, d), padX + contentW, inputY + inputH + ScaleDpi(64, d)};
   g_ui.footnoteText = tipStr;
 
   InvalidateRect(inner, nullptr, FALSE);
@@ -606,15 +633,19 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
 
   if (status) {
     SetControlFont(status, g_ui.Fonts().body);
-    MoveWindow(status, padX, ScaleDpi(10, d), contentW, ScaleDpi(20, d), TRUE);
+    DWORD_PTR existing = 0;
+    if (!GetWindowSubclass(status, StatusLabelProc, 10, &existing)) {
+      SetWindowSubclass(status, StatusLabelProc, 10, 0);
+    }
+    MoveWindow(status, padX, ScaleDpi(14, d), contentW, ScaleDpi(20, d), TRUE);
   }
   if (prog) {
-    MoveWindow(prog, padX, ScaleDpi(36, d), contentW, ScaleDpi(22, d), TRUE);
+    MoveWindow(prog, padX, ScaleDpi(40, d), contentW, ScaleDpi(22, d), TRUE);
     SubclassModernProgressBar(prog);
   }
   if (detailsBtn) {
     if (!showText.empty()) SetWindowTextW(detailsBtn, showText.c_str());
-    MoveWindow(detailsBtn, padX - ScaleDpi(6, d), ScaleDpi(68, d), ScaleDpi(118, d), ScaleDpi(26, d), TRUE);
+    MoveWindow(detailsBtn, padX - ScaleDpi(6, d), ScaleDpi(72, d), ScaleDpi(118, d), ScaleDpi(26, d), TRUE);
     SubclassModernButton(detailsBtn, ButtonVariant::TextLink);
   }
   if (log) {
@@ -694,18 +725,23 @@ void SetupUnConfirmPage(HWND inner, HWND text, HWND locLabel, HWND dirEdit, HWND
   if (text)     ShowWindow(text, SW_HIDE);
   if (locLabel) ShowWindow(locLabel, SW_HIDE);
 
-  g_ui.hasLeadText = true;
-  g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(44, d)};
-  g_ui.leadText = descStr;
+  int baseTop = ScaleDpi(18, d);
+  if (!descStr.empty()) {
+    g_ui.hasLeadText = true;
+    g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(42, d)};
+    g_ui.leadText = descStr;
+    baseTop = ScaleDpi(50, d);
+  }
 
   g_ui.hasFieldLabel = true;
-  g_ui.rcFieldLabel = {padX, ScaleDpi(54, d), padX + contentW, ScaleDpi(74, d)};
+  g_ui.rcFieldLabel = {padX, baseTop, padX + contentW, baseTop + ScaleDpi(20, d)};
   g_ui.fieldLabelText = locStr;
 
-  RegisterEditBox(dirEdit, padX, ScaleDpi(78, d), contentW, ScaleDpi(34, d), true);
+  int inputY = baseTop + ScaleDpi(26, d);
+  RegisterEditBox(dirEdit, padX, inputY, contentW, ScaleDpi(34, d), true);
 
   if (delChk) {
-    MoveWindow(delChk, padX - ScaleDpi(4, d), ScaleDpi(128, d), contentW + ScaleDpi(8, d), ScaleDpi(52, d), TRUE);
+    MoveWindow(delChk, padX - ScaleDpi(4, d), inputY + ScaleDpi(50, d), contentW + ScaleDpi(8, d), ScaleDpi(52, d), TRUE);
     SubclassModernCheckbox(delChk, delHint, true);
   }
 

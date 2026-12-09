@@ -248,21 +248,21 @@ Function PageReinstall
   Pop $R0
   ; Reinstalling the same version
   ${If} $R0 = 0
-    StrCpy $R1 "$(RK_SAMEVER_DESC)"
+    StrCpy $R1 ""
     StrCpy $R2 "$(RK_SAMEVER_OPT1_TITLE)"
     StrCpy $R3 "$(RK_SAMEVER_OPT2_TITLE)"
     !insertmacro MUI_HEADER_TEXT "$(RK_SAMEVER_HEADER_TITLE)" "$(RK_SAMEVER_HEADER_SUB)"
   ; Upgrading
   ${ElseIf} $R0 = 1
     ; Override Tauri's default localized strings so the first (recommended) option is
-    ; cover install (preserving all data and config) in both Simplified Chinese and English.
-    StrCpy $R1 "$(RK_UPGRADE_DESC)"
+    ; in-place update (preserving all data and config) in both Simplified Chinese and English.
+    StrCpy $R1 ""
     StrCpy $R2 "$(RK_UPGRADE_OPT1_TITLE)"
     StrCpy $R3 "$(RK_UPGRADE_OPT2_TITLE)"
     !insertmacro MUI_HEADER_TEXT "$(RK_UPGRADE_HEADER_TITLE)" "$(RK_UPGRADE_HEADER_SUB)"
   ; Downgrading
   ${ElseIf} $R0 = -1
-    StrCpy $R1 "$(RK_DOWNGRADE_DESC)"
+    StrCpy $R1 ""
     StrCpy $R2 "$(RK_DOWNGRADE_OPT1_TITLE)"
     !if "${ALLOWDOWNGRADES}" == "true"
       StrCpy $R3 "$(RK_DOWNGRADE_OPT2_TITLE)"
@@ -422,7 +422,7 @@ FunctionEnd
 ; 5. Choose install directory page
 !define MUI_PAGE_HEADER_TEXT "$(RK_DIR_HEADER_TITLE)"
 !define MUI_PAGE_HEADER_SUBTEXT "$(RK_DIR_HEADER_SUB)"
-!define MUI_DIRECTORYPAGE_TEXT_TOP "$(RK_DIR_TOP_TEXT)"
+!define MUI_DIRECTORYPAGE_TEXT_TOP " "
 !define MUI_DIRECTORYPAGE_TEXT_DESTINATION "$(RK_DIR_LABEL)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnDirectoryShow
@@ -520,7 +520,7 @@ Function un.ConfirmLeave
 FunctionEnd
 !define MUI_PAGE_HEADER_TEXT "$(RK_UNCONFIRM_TITLE)"
 !define MUI_PAGE_HEADER_SUBTEXT "$(RK_UNCONFIRM_SUB)"
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(RK_UNCONFIRM_TEXT)"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP " "
 !define MUI_UNCONFIRMPAGE_TEXT_LOCATION "$(RK_UNCONFIRM_LOC)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM

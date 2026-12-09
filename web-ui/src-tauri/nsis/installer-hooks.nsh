@@ -66,7 +66,7 @@ Function RikkahubDataDirPageCreate
 
   ; 8-1:应用内没有更换数据目录的入口(升级安装也会跳过本页复用旧目录),文案不得承诺
   ; "应用内随时换位置"。待前端补齐迁移 UI(复制数据→校验→切指针→重启)后再恢复表述。
-  ${NSD_CreateLabel} 0u 0u 100% 30u "$(RK_DATA_DESC)"
+  ${NSD_CreateLabel} 0u 0u 100% 30u ""
   Pop $RIKKAHUB_DATA_DESC_CTL
 
   ${NSD_CreateLabel} 0u 36u 100% 10u "$(RK_DATA_LABEL)"

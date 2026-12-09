@@ -163,11 +163,8 @@ void DrawHeaderBand(HDC hdc, Gdiplus::Graphics& g, int W) {
   DrawTextW(hdc, title.c_str(), -1, &rcT,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-  SelectObject(hdc, g_ui.Fonts().body);
-  SetTextColor(hdc, g_ui.pal.textSecondary);
-  RECT rcS{padX, topH + ScaleDpi(45, d), W - padX, topH + ScaleDpi(68, d)};
-  DrawTextW(hdc, sub.c_str(), -1, &rcS,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+  RECT rcS{padX, topH + ScaleDpi(46, d), W - padX, topH + ScaleDpi(72, d)};
+  DrawParagraph(hdc, g_ui.Fonts().body, g_ui.pal.textSecondary, sub, rcS, DT_LEFT, 1.4f);
   SelectObject(hdc, oldF);
 }
 
