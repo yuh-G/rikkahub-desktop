@@ -382,7 +382,7 @@ function ChatInputInner({
     });
   }, [attachments, parsingFileIds]);
 
-  // ── 斜杠指令(方案 tmp_doc/指令体系方案-2026-09-05.md §4/§5) ──────────────
+  // ── 斜杠指令 ──────────────────────────────────────────────────────────
   // 指令面开关:带附件不拦截(附件+文本=用户想发消息);编辑历史消息不触发;
   // 生成中禁用(与压缩互斥同语义)。清单为空 = 指令在此环境不存在(禁用不可见)。
   const [imeComposing, setImeComposing] = React.useState(false);
