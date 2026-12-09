@@ -201,4 +201,22 @@ describe("B 完整性:全局 fetch 壳只有登记在册的两层", () => {
     expect(GLOBAL_FETCH_ASSIGNMENT.test("globalThis.fetch === inner")).toBe(false);
     expect(GLOBAL_FETCH_ASSIGNMENT.test(stripComments("// globalThis.fetch = x"))).toBe(false);
   });
+
+  test("引擎目录生产代码不传数字 timeout(计时权归应用层看门狗,底层 net.ts 统一设 timeout:0)", () => {
+    const ENGINE_DIRS = ["engines", "inference-engine", "pi-engine"];
+    const NUMERIC_TIMEOUT = /\btimeout\s*:\s*\d+/;
+    const violations: string[] = [];
+    for (const sub of ENGINE_DIRS) {
+      for (const file of productionFiles(join(SERVER_ROOT, sub))) {
+        const code = stripComments(readFileSync(file, "utf8"));
+        if (NUMERIC_TIMEOUT.test(code)) {
+          violations.push(relative(SERVER_ROOT, file).replaceAll("\\", "/"));
+        }
+      }
+    }
+    expect(
+      violations,
+      "引擎代码不得自带数字 timeout(会与 net.ts 的 timeout:0 及应用层看门狗抢时钟),超时走 AbortSignal。",
+    ).toEqual([]);
+  });
 });

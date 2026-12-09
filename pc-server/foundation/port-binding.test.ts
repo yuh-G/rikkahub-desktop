@@ -1,8 +1,8 @@
 // foundation/port-binding.test.ts — issue #62 回环整组占有的行为锁:纯函数、假监听器编排、
 // 真实套接字共存语义,以及「界面拨号主机 ⊆ 我们占住的地址」与壳(lib.rs)的契约。
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 
 import {
   CONTAINER_PORT,
@@ -382,5 +382,37 @@ describe("界面拨号契约", () => {
     // ⑤ 错误页(无旗标)与旧 origin 活页面(APP 在但 origin 不对):一律直达最终 origin
     expect(run({ origin: "http://localhost:17456" }).replaces).toEqual([FINAL]);
     expect(run({ app: true, origin: "http://localhost:8080" }).replaces).toEqual([FINAL]);
+  });
+
+  test("生产代码里调用 Bun.serve 的文件只允许登记在册的两处(新增监听必须走 bindFirstUsable)", () => {
+    const SERVER_ROOT = join(import.meta.dir, "..");
+    const SKIP_DIRS = new Set(["node_modules", "dist", "scripts", "test-utils"]);
+    const REGISTERED_SERVE_FILES = ["api/origin-relay.ts", "server-main.ts"];
+
+    function walk(dir: string): string[] {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir)) {
+        if (SKIP_DIRS.has(entry)) continue;
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) out.push(...walk(full));
+        else if (entry.endsWith(".ts") && !entry.endsWith(".test.ts")) out.push(full);
+      }
+      return out;
+    }
+
+    const found = walk(SERVER_ROOT)
+      .filter((file) => {
+        const code = readFileSync(file, "utf8")
+          .replace(/\/\*[\s\S]*?\*\//g, "")
+          .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
+        return /\bBun\.serve\s*\(/.test(code);
+      })
+      .map((file) => relative(SERVER_ROOT, file).replaceAll("\\", "/"))
+      .sort();
+
+    expect(
+      found,
+      "禁止在其它生产文件里单独调 Bun.serve(回环地址须整组绑定 127.0.0.1 + ::1,统一走 bindFirstUsable)。",
+    ).toEqual(REGISTERED_SERVE_FILES);
   });
 });
