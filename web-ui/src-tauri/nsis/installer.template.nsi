@@ -148,9 +148,11 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_HEADERIMAGE_UNBITMAP "${UNINSTALLERHEADERIMAGE}"
 !endif
 
-; Uninstaller icon
+; Uninstaller icon (fall back to installer icon so uninstaller matches app branding)
 !if "${UNINSTALLERICON}" != ""
   !define MUI_UNICON "${UNINSTALLERICON}"
+!else if "${INSTALLERICON}" != ""
+  !define MUI_UNICON "${INSTALLERICON}"
 !endif
 
 ; Define registry key to store installer language
@@ -160,6 +162,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
+!define MUI_WELCOMEPAGE_TITLE "$(RK_WELCOME_TITLE)"
+!define MUI_WELCOMEPAGE_TEXT "$(RK_WELCOME_TEXT)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
 
@@ -228,31 +232,28 @@ Function PageReinstall
   Pop $R0
   ; Reinstalling the same version
   ${If} $R0 = 0
-    StrCpy $R1 "$(alreadyInstalledLong)"
-    StrCpy $R2 "$(addOrReinstall)"
-    StrCpy $R3 "$(uninstallApp)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
+    StrCpy $R1 "$(RK_SAMEVER_DESC)"
+    StrCpy $R2 "$(RK_SAMEVER_OPT1_TITLE)"
+    StrCpy $R3 "$(RK_SAMEVER_OPT2_TITLE)"
+    !insertmacro MUI_HEADER_TEXT "$(RK_SAMEVER_HEADER_TITLE)" "$(RK_SAMEVER_HEADER_SUB)"
   ; Upgrading
   ${ElseIf} $R0 = 1
-    ; Override Tauri's default localized strings here. The upstream defaults read like
-    ; "推荐先卸载当前版本后再进行安装" / "请勿卸载" which actively pushes users away from
-    ; cover install — exactly the opposite of what we want. We hard-code Chinese here
-    ; because Rikkahub is Chinese-first; English users will still understand the layout
-    ; (first option is highlighted as recommended).
-    StrCpy $R1 "系统中已安装旧版本的 ${PRODUCTNAME}。两种方式都不会动你的对话记录、模型配置和上传文件，推荐使用「覆盖安装」直接升级。"
-    StrCpy $R2 "覆盖安装（保留全部数据和配置，推荐）"
-    StrCpy $R3 "先卸载再安装（数据和配置仍会保留，仅清理程序文件）"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "选择升级方式"
+    ; Override Tauri's default localized strings so the first (recommended) option is
+    ; cover install (preserving all data and config) in both Simplified Chinese and English.
+    StrCpy $R1 "$(RK_UPGRADE_DESC)"
+    StrCpy $R2 "$(RK_UPGRADE_OPT1_TITLE)"
+    StrCpy $R3 "$(RK_UPGRADE_OPT2_TITLE)"
+    !insertmacro MUI_HEADER_TEXT "$(RK_UPGRADE_HEADER_TITLE)" "$(RK_UPGRADE_HEADER_SUB)"
   ; Downgrading
   ${ElseIf} $R0 = -1
-    StrCpy $R1 "$(newerVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
+    StrCpy $R1 "$(RK_DOWNGRADE_DESC)"
+    StrCpy $R2 "$(RK_DOWNGRADE_OPT1_TITLE)"
     !if "${ALLOWDOWNGRADES}" == "true"
-      StrCpy $R3 "$(dontUninstall)"
+      StrCpy $R3 "$(RK_DOWNGRADE_OPT2_TITLE)"
     !else
-      StrCpy $R3 "$(dontUninstallDowngrade)"
+      StrCpy $R3 "$(RK_DOWNGRADE_OPT2_DISABLED)"
     !endif
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
+    !insertmacro MUI_HEADER_TEXT "$(RK_DOWNGRADE_HEADER_TITLE)" "$(RK_DOWNGRADE_HEADER_SUB)"
   ${Else}
     Abort
   ${EndIf}
@@ -395,6 +396,10 @@ Function PageLeaveReinstall
 FunctionEnd
 
 ; 5. Choose install directory page
+!define MUI_PAGE_HEADER_TEXT "$(RK_DIR_HEADER_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(RK_DIR_HEADER_SUB)"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "$(RK_DIR_TOP_TEXT)"
+!define MUI_DIRECTORYPAGE_TEXT_DESTINATION "$(RK_DIR_LABEL)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
@@ -414,6 +419,12 @@ Var AppStartMenuFolder
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
 ; 7. Installation page
+!define MUI_PAGE_HEADER_TEXT "$(RK_INST_HEADER_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(RK_INST_HEADER_SUB)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(RK_INST_DONE_TITLE)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(RK_INST_DONE_SUB)"
+!define MUI_INSTFILESPAGE_ABORTHEADER_TEXT "$(RK_INST_ABORT_TITLE)"
+!define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "$(RK_INST_ABORT_SUB)"
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 8. Finish page
@@ -421,12 +432,16 @@ Var AppStartMenuFolder
 ; Don't auto jump to finish page after installation page,
 ; because the installation page has useful info that can be used debug any issues with the installer.
 !define MUI_FINISHPAGE_NOAUTOCLOSE
+!define MUI_FINISHPAGE_TITLE "$(RK_FINISH_TITLE)"
+!define MUI_FINISHPAGE_TEXT "$(RK_FINISH_TEXT)"
+!define MUI_FINISHPAGE_BUTTON "$(RK_FINISH_BTN)"
 ; Use show readme button in the finish page as a button create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(RK_FINISH_DESKTOP)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "$(RK_FINISH_RUN)"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_FINISH
@@ -465,7 +480,7 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   IntOp $5 $5 / 96
   IntOp $6 $6 / 96
   IntOp $7 $7 / 96
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(RK_UNCONFIRM_DEL_DATA)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
@@ -474,10 +489,18 @@ FunctionEnd
 Function un.ConfirmLeave
   SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
 FunctionEnd
+!define MUI_PAGE_HEADER_TEXT "$(RK_UNCONFIRM_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(RK_UNCONFIRM_SUB)"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(RK_UNCONFIRM_TEXT)"
+!define MUI_UNCONFIRMPAGE_TEXT_LOCATION "$(RK_UNCONFIRM_LOC)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM
 
 ; 2. Uninstalling Page
+!define MUI_PAGE_HEADER_TEXT "$(RK_UNINST_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(RK_UNINST_SUB)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(RK_UNINST_DONE_TITLE)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(RK_UNINST_DONE_SUB)"
 !insertmacro MUI_UNPAGE_INSTFILES
 
 ;Languages
@@ -488,6 +511,7 @@ FunctionEnd
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+!include "i18n.nsh"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode

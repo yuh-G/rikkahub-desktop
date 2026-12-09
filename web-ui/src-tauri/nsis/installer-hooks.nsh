@@ -26,6 +26,7 @@
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
+!addincludedir "${__FILEDIR__}"
 
 Var RIKKAHUB_DATA_DIR
 Var RIKKAHUB_DATA_TEXT
@@ -50,7 +51,7 @@ Function RikkahubDataDirPageCreate
     StrCpy $RIKKAHUB_DATA_DIR "$INSTDIR\pc-data"
   ${EndIf}
 
-  !insertmacro MUI_HEADER_TEXT "选择数据保存位置" "对话记录、设置和上传的文件都会放在这里。"
+  !insertmacro MUI_HEADER_TEXT "$(RK_DATA_HEADER_TITLE)" "$(RK_DATA_HEADER_SUB)"
 
   nsDialogs::Create 1018
   Pop $0
@@ -60,18 +61,18 @@ Function RikkahubDataDirPageCreate
 
   ; 8-1:应用内没有更换数据目录的入口(升级安装也会跳过本页复用旧目录),文案不得承诺
   ; "应用内随时换位置"。待前端补齐迁移 UI(复制数据→校验→切指针→重启)后再恢复表述。
-  ${NSD_CreateLabel} 0u 0u 100% 30u "Rikkahub 会把所有的对话历史、应用设置、上传的文件和导出的备份保存到下面的目录。$\r$\n请谨慎选择：安装后暂不支持在应用内更换位置。"
+  ${NSD_CreateLabel} 0u 0u 100% 30u "$(RK_DATA_DESC)"
 
-  ${NSD_CreateLabel} 0u 36u 100% 10u "数据保存目录："
+  ${NSD_CreateLabel} 0u 36u 100% 10u "$(RK_DATA_LABEL)"
 
   ${NSD_CreateText} 0u 50u 80% 14u "$RIKKAHUB_DATA_DIR"
   Pop $RIKKAHUB_DATA_TEXT
 
-  ${NSD_CreateBrowseButton} 82% 50u 18% 14u "浏览..."
+  ${NSD_CreateBrowseButton} 82% 50u 18% 14u "$(RK_DATA_BROWSE)"
   Pop $RIKKAHUB_DATA_BROWSE
   ${NSD_OnClick} $RIKKAHUB_DATA_BROWSE RikkahubDataDirBrowse
 
-  ${NSD_CreateLabel} 0u 72u 100% 30u "提示：放到 D 盘等大容量分区可以避免占用系统盘空间，但路径里最好不要包含中文字符。"
+  ${NSD_CreateLabel} 0u 72u 100% 30u "$(RK_DATA_TIP)"
 
   nsDialogs::Show
 FunctionEnd
@@ -85,7 +86,7 @@ Function RikkahubDataDirPageLeave
 FunctionEnd
 
 Function RikkahubDataDirBrowse
-  nsDialogs::SelectFolderDialog "选择数据保存位置" "$RIKKAHUB_DATA_DIR"
+  nsDialogs::SelectFolderDialog "$(RK_DATA_BROWSE_TITLE)" "$RIKKAHUB_DATA_DIR"
   Pop $0
   ${If} $0 != error
     ${NSD_SetText} $RIKKAHUB_DATA_TEXT "$0"
