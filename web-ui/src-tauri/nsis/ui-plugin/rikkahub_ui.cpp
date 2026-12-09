@@ -170,7 +170,7 @@ void DrawHeaderBand(HDC hdc, Gdiplus::Graphics& g, int W) {
     float totalW = pillW + static_cast<float>(g_ui.stepTotal - 1) * (dotR * 2.0f) +
                    static_cast<float>(g_ui.stepTotal - 1) * gap;
     float sx = static_cast<float>(W - padX) - totalW;
-    float sy = static_cast<float>(topH + ScaleDpi(16, d));
+    float sy = static_cast<float>(topH + ScaleDpi(21, d));
     stepperLeft = static_cast<int>(sx) - ScaleDpi(12, d);
 
     for (int i = 1; i <= g_ui.stepTotal; ++i) {
@@ -210,13 +210,13 @@ void DrawHeaderBand(HDC hdc, Gdiplus::Graphics& g, int W) {
   SetBkMode(hdc, TRANSPARENT);
   HGDIOBJ oldF = SelectObject(hdc, g_ui.fonts.pageTitle);
   SetTextColor(hdc, g_ui.pal.textPrimary);
-  RECT rcT{padX, topH + ScaleDpi(4, d), stepperLeft, topH + ScaleDpi(32, d)};
-  DrawTextW(hdc, title.c_str(), -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  RECT rcT{padX, topH + ScaleDpi(8, d), stepperLeft, topH + ScaleDpi(36, d)};
+  DrawTextW(hdc, title.c_str(), -1, &rcT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
   SelectObject(hdc, g_ui.fonts.body);
   SetTextColor(hdc, g_ui.pal.textSecondary);
-  RECT rcS{padX, topH + ScaleDpi(33, d), W - padX, topH + ScaleDpi(56, d)};
-  DrawTextW(hdc, sub.c_str(), -1, &rcS, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  RECT rcS{padX, topH + ScaleDpi(38, d), W - padX, topH + ScaleDpi(60, d)};
+  DrawTextW(hdc, sub.c_str(), -1, &rcS, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
   SelectObject(hdc, oldF);
 
   // Subtle hairline divider below header band

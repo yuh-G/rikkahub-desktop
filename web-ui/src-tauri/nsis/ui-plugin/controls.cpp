@@ -88,11 +88,12 @@ void DrawButton(HWND hwnd, HDC hdc, ButtonData* bd) {
     FillRoundRect(g, box, radius, ToGdip(fill));
     StrokeRoundRect(g, box, radius, ToGdip(border), 1.0f);
   } else {
-    if (enabled && (hE > 0.01f || pE > 0.01f)) {
-      COLORREF bg = LerpColor(parentBg, g_ui.pal.hoverBg, hE);
-      bg = LerpColor(bg, g_ui.pal.activeBg, pE);
-      FillRoundRect(g, box, ScaleDpiF(6.0f, g_ui.dpi), ToGdip(bg));
-    }
+    // Subtle pill button (e.g. Show details)
+    COLORREF bg = enabled ? LerpColor(g_ui.pal.surfaceSubtle, g_ui.pal.hoverBg, hE) : parentBg;
+    if (enabled && pE > 0.01f) bg = LerpColor(bg, g_ui.pal.activeBg, pE);
+    FillRoundRect(g, box, ScaleDpiF(6.0f, g_ui.dpi), ToGdip(bg));
+    COLORREF brd = enabled ? LerpColor(g_ui.pal.border, g_ui.pal.borderHover, hE) : g_ui.pal.divider;
+    StrokeRoundRect(g, box, ScaleDpiF(6.0f, g_ui.dpi), ToGdip(brd), 1.0f);
     textCol = enabled ? LerpColor(g_ui.pal.textSecondary, g_ui.pal.textPrimary, hE)
                       : g_ui.pal.textTertiary;
   }
@@ -117,6 +118,26 @@ void DrawButton(HWND hwnd, HDC hdc, ButtonData* bd) {
   }
   while (!clean.empty() && clean.back() == L' ') clean.pop_back();
   while (!clean.empty() && clean.front() == L' ') clean.erase(clean.begin());
+
+  // Keep built-in NSIS nav button captions aligned with live language toggle even after
+  // NSIS resets button text at InstFiles completion.
+  if (parent == g_ui.hwndParent) {
+    struct NavPair { const WCHAR* zh; const WCHAR* en; };
+    static const NavPair kPairs[] = {
+        {L"下一步", L"Next"},       {L"上一步", L"Back"},
+        {L"取消",   L"Cancel"},     {L"安装",   L"Install"},
+        {L"完成",   L"Finish"},     {L"关闭",   L"Close"},
+        {L"卸载",   L"Uninstall"},
+    };
+    std::wstring stripped;
+    for (WCHAR ch : clean) { if (ch != L'&') stripped.push_back(ch); }
+    for (const auto& pair : kPairs) {
+      if (stripped == pair.zh || lstrcmpiW(stripped.c_str(), pair.en) == 0) {
+        clean = (g_ui.langId == 2052) ? pair.zh : pair.en;
+        break;
+      }
+    }
+  }
 
   SetBkMode(memDc, TRANSPARENT);
   SetTextColor(memDc, textCol);
@@ -351,7 +372,7 @@ void DrawRadioCard(HWND hwnd, HDC hdc, RadioCardData* rd) {
     SetTextColor(memDc, enabled ? g_ui.pal.textSecondary : g_ui.pal.textTertiary);
     RECT rcDesc{textLeft, ScaleDpi(36, d), textRight, h - ScaleDpi(10, d)};
     DrawTextW(memDc, rd->desc.c_str(), -1, &rcDesc,
-              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
   }
   SelectObject(memDc, oldF);
 
@@ -530,7 +551,7 @@ void DrawCheckboxCard(HWND hwnd, HDC hdc, CheckCardData* cd) {
     SetTextColor(memDc, g_ui.pal.textSecondary);
     RECT rcS{textLeft, ScaleDpi(30, d), textRight, h - ScaleDpi(8, d)};
     DrawTextW(memDc, cd->subtitle.c_str(), -1, &rcS,
-              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
   } else {
     RECT rcT{textLeft, 0, textRight, h};
     DrawTextW(memDc, labelBuf, -1, &rcT,

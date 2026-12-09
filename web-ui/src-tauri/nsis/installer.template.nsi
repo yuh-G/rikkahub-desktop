@@ -802,6 +802,8 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
+  Call RikkahubOnInstallDoneUi
+
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
@@ -954,6 +956,8 @@ Section Uninstall
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
     !insertmacro NSIS_HOOK_POSTUNINSTALL
   !endif
+
+  Call un.RikkahubOnUninstallDoneUi
 
   ; Auto close if passive mode or updating
   ${If} $PassiveMode = 1

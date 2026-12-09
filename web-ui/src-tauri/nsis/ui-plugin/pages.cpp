@@ -110,13 +110,13 @@ void DrawWelcomeFeatures(HDC hdc, Gdiplus::Graphics& g, int W) {
     SetTextColor(hdc, g_ui.pal.textPrimary);
     RECT rcT{tx, rowY, right, rowY + ScaleDpi(20, d)};
     DrawTextW(hdc, g_ui.features[i].title.c_str(), -1, &rcT,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
     SelectObject(hdc, g_ui.fonts.caption);
     SetTextColor(hdc, g_ui.pal.textSecondary);
     RECT rcD{tx, rowY + ScaleDpi(20, d), right, rowY + ScaleDpi(42, d)};
     DrawTextW(hdc, g_ui.features[i].desc.c_str(), -1, &rcD,
-              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(hdc, oldF);
 
     rowY += rowH;
@@ -159,6 +159,13 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           SetTextColor(hdc, g_ui.pal.textPrimary);
           return reinterpret_cast<LRESULT>(g_ui.hbrSurface);
         }
+      }
+      // Space metrics labels sit inside the subtle metrics pill card
+      if (ctrl == g_ui.hwndSpaceReq || ctrl == g_ui.hwndSpaceAvail) {
+        SetBkMode(hdc, OPAQUE);
+        SetBkColor(hdc, g_ui.pal.surfaceSubtle);
+        SetTextColor(hdc, g_ui.pal.textSecondary);
+        return reinterpret_cast<LRESULT>(g_ui.hbrSurfaceSubtle);
       }
       SetBkMode(hdc, OPAQUE);
       SetBkColor(hdc, g_ui.pal.canvas);
@@ -225,6 +232,45 @@ void SetControlFont(HWND hwnd, HFONT font) {
   }
 }
 
+std::wstring TranslateSpaceText(const WCHAR* raw, bool isRequired) {
+  std::wstring s(raw ? raw : L"");
+  size_t colon = s.find(L':');
+  if (colon == std::wstring::npos) colon = s.find(L'：');
+  if (colon == std::wstring::npos) return s;
+  std::wstring val = s.substr(colon + 1);
+  while (!val.empty() && val.front() == L' ') val.erase(val.begin());
+  std::wstring prefix = (g_ui.langId == 2052)
+                            ? (isRequired ? L"所需空间: " : L"可用空间: ")
+                            : (isRequired ? L"Space required: " : L"Space available: ");
+  return prefix + val;
+}
+
+LRESULT CALLBACK SpaceLabelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                UINT_PTR /*id*/, DWORD_PTR refData) {
+  if (msg == WM_SETTEXT && lp) {
+    bool isReq = (refData != 0);
+    std::wstring translated = TranslateSpaceText(reinterpret_cast<const WCHAR*>(lp), isReq);
+    return DefSubclassProc(hwnd, msg, wp, reinterpret_cast<LPARAM>(translated.c_str()));
+  } else if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, SpaceLabelProc, 8);
+  }
+  return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+void AttachSpaceLabel(HWND hwnd, bool isRequired) {
+  if (!hwnd || !IsWindow(hwnd)) return;
+  DWORD_PTR existing = 0;
+  if (!GetWindowSubclass(hwnd, SpaceLabelProc, 8, &existing)) {
+    SetWindowSubclass(hwnd, SpaceLabelProc, 8, isRequired ? 1 : 0);
+  }
+  WCHAR buf[128] = {};
+  GetWindowTextW(hwnd, buf, 128);
+  std::wstring next = TranslateSpaceText(buf, isRequired);
+  if (next != buf) {
+    SetWindowTextW(hwnd, next.c_str());
+  }
+}
+
 void RegisterEditCard(HWND edit, int cardX, int cardY, int cardW, int cardH, bool readOnly) {
   if (!edit || !IsWindow(edit)) return;
   const UINT d = g_ui.dpi;
@@ -258,6 +304,8 @@ void DetachInnerSubclass() {
   g_ui.hasTipCard = false;
   g_ui.hasFieldLabel = false;
   g_ui.hasMetricsRow = false;
+  g_ui.hwndSpaceReq = nullptr;
+  g_ui.hwndSpaceAvail = nullptr;
 }
 
 void PaintInnerPageBackground(HWND hwnd, HDC hdc) {
@@ -301,9 +349,14 @@ void PaintInnerPageBackground(HWND hwnd, HDC hdc) {
       SetBkMode(memDc, TRANSPARENT);
       SetTextColor(memDc, g_ui.pal.textSecondary);
       HGDIOBJ oldF = SelectObject(memDc, g_ui.fonts.body);
-      RECT tr = g_ui.rcInfoBanner;
-      InflateRect(&tr, -ScaleDpi(14, d), -ScaleDpi(10, d));
-      DrawTextW(memDc, g_ui.infoBannerText.c_str(), -1, &tr, DT_LEFT | DT_WORDBREAK);
+      int padH = ScaleDpi(14, d);
+      RECT calc{g_ui.rcInfoBanner.left + padH, 0, g_ui.rcInfoBanner.right - padH, 0};
+      DrawTextW(memDc, g_ui.infoBannerText.c_str(), -1, &calc, DT_LEFT | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+      int textH = calc.bottom - calc.top;
+      int boxH = g_ui.rcInfoBanner.bottom - g_ui.rcInfoBanner.top;
+      int topY = g_ui.rcInfoBanner.top + (boxH - textH) / 2;
+      RECT tr{g_ui.rcInfoBanner.left + padH, topY, g_ui.rcInfoBanner.right - padH, topY + textH + 2};
+      DrawTextW(memDc, g_ui.infoBannerText.c_str(), -1, &tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
       SelectObject(memDc, oldF);
     }
   }
@@ -314,7 +367,7 @@ void PaintInnerPageBackground(HWND hwnd, HDC hdc) {
     SetTextColor(memDc, g_ui.pal.textPrimary);
     HGDIOBJ oldF = SelectObject(memDc, g_ui.fonts.bodyMedium);
     RECT lr = g_ui.rcFieldLabel;
-    DrawTextW(memDc, g_ui.fieldLabelText.c_str(), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(memDc, g_ui.fieldLabelText.c_str(), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(memDc, oldF);
   }
 
@@ -354,19 +407,23 @@ void PaintInnerPageBackground(HWND hwnd, HDC hdc) {
     StrokeRoundRect(g, tr, ScaleDpiF(10.0f, d), ToGdip(g_ui.pal.infoBorder), 1.0f);
 
     float iconR = ScaleDpiF(7.0f, d);
-    DrawInfoIcon(g, tr.X + ScaleDpiF(20.0f, d), tr.Y + ScaleDpiF(21.0f, d),
+    float iconCy = tr.Y + tr.Height * 0.5f;
+    DrawInfoIcon(g, tr.X + ScaleDpiF(20.0f, d), iconCy,
                  iconR, ToGdip(g_ui.pal.infoText));
 
     if (!g_ui.tipCardText.empty()) {
       SetBkMode(memDc, TRANSPARENT);
       SetTextColor(memDc, g_ui.pal.infoText);
       HGDIOBJ oldF = SelectObject(memDc, g_ui.fonts.caption);
-      RECT tx = g_ui.rcTipCard;
-      tx.left += ScaleDpi(36, d);
-      tx.right -= ScaleDpi(14, d);
-      tx.top += ScaleDpi(11, d);
-      tx.bottom -= ScaleDpi(10, d);
-      DrawTextW(memDc, g_ui.tipCardText.c_str(), -1, &tx, DT_LEFT | DT_WORDBREAK);
+      int leftX = g_ui.rcTipCard.left + ScaleDpi(36, d);
+      int rightX = g_ui.rcTipCard.right - ScaleDpi(14, d);
+      RECT calc{leftX, 0, rightX, 0};
+      DrawTextW(memDc, g_ui.tipCardText.c_str(), -1, &calc, DT_LEFT | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX);
+      int textH = calc.bottom - calc.top;
+      int boxH = g_ui.rcTipCard.bottom - g_ui.rcTipCard.top;
+      int topY = g_ui.rcTipCard.top + (boxH - textH) / 2;
+      RECT tx{leftX, topY, rightX, topY + textH + 2};
+      DrawTextW(memDc, g_ui.tipCardText.c_str(), -1, &tx, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
       SelectObject(memDc, oldF);
     }
   }
@@ -407,10 +464,24 @@ void LayoutOuterChrome() {
   const int footH = ScaleDpi(kFooterBarDip, d);
   const int padX = ScaleDpi(kContentPadXDip, d);
 
-  const int legacyIds[] = {1028, 1256, 1034, 1035, 1037, 1038, 1039, 1045, 1046};
+  // Hide ALL legacy MUI2 static chrome controls (including 1036 header etched line!)
+  const int legacyIds[] = {1028, 1256, 1034, 1035, 1036, 1037, 1038, 1039, 1045, 1046};
   for (int id : legacyIds) {
     HWND ctrl = GetDlgItem(g_ui.hwndParent, id);
     if (ctrl) ShowWindow(ctrl, SW_HIDE);
+  }
+  // Safety sweep: hide any other direct Static children on outer dialog (e.g. unnamed etched lines)
+  HWND child = GetWindow(g_ui.hwndParent, GW_CHILD);
+  while (child) {
+    int cid = GetDlgCtrlID(child);
+    if (cid != 1 && cid != 2 && cid != 3 && cid != 1018 && cid != 1044 && child != g_ui.hwndInner) {
+      WCHAR cls[32] = {};
+      GetClassNameW(child, cls, 32);
+      if (lstrcmpiW(cls, L"Static") == 0) {
+        ShowWindow(child, SW_HIDE);
+      }
+    }
+    child = GetWindow(child, GW_HWNDNEXT);
   }
 
   HWND h1018 = GetDlgItem(g_ui.hwndParent, 1018);
@@ -430,6 +501,10 @@ void LayoutOuterChrome() {
   HWND btnCancel = GetDlgItem(g_ui.hwndParent, 2);
   HWND btnBack   = GetDlgItem(g_ui.hwndParent, 3);
 
+  auto hasVisibleStyle = [](HWND h) -> bool {
+    return h && ((GetWindowLongPtrW(h, GWL_STYLE) & WS_VISIBLE) != 0);
+  };
+
   const int btnH = ScaleDpi(34, d);
   const int btnWNext = ScaleDpi(102, d);
   const int btnWStd  = ScaleDpi(86, d);
@@ -441,7 +516,7 @@ void LayoutOuterChrome() {
   if (btnCancel) {
     if (hideCancelOnFinish) {
       ShowWindow(btnCancel, SW_HIDE);
-    } else if (IsWindowVisible(btnCancel)) {
+    } else if (hasVisibleStyle(btnCancel)) {
       rightX -= btnWStd;
       MoveWindow(btnCancel, rightX, btnY, btnWStd, btnH, TRUE);
       SubclassModernButton(btnCancel, ButtonVariant::Secondary);
@@ -463,7 +538,7 @@ void LayoutOuterChrome() {
                      g_ui.page == PageKind::InstFiles || g_ui.page == PageKind::UnInstFiles);
     if (hideBack) {
       ShowWindow(btnBack, SW_HIDE);
-    } else if (IsWindowVisible(btnBack)) {
+    } else if (hasVisibleStyle(btnBack)) {
       rightX -= btnWStd;
       MoveWindow(btnBack, rightX, btnY, btnWStd, btnH, TRUE);
       SubclassModernButton(btnBack, ButtonVariant::Secondary);
@@ -534,10 +609,10 @@ void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
     ShowWindow(desc, SW_HIDE);
   }
   g_ui.hasInfoBanner = true;
-  g_ui.rcInfoBanner = {padX, ScaleDpi(16, d), padX + contentW, ScaleDpi(76, d)};
+  g_ui.rcInfoBanner = {padX, ScaleDpi(16, d), padX + contentW, ScaleDpi(70, d)};
   g_ui.infoBannerText = descBuf;
 
-  int cardY = ScaleDpi(92, d);
+  int cardY = ScaleDpi(86, d);
   int cardH = ScaleDpi(68, d);
   int cardGap = ScaleDpi(12, d);
 
@@ -594,16 +669,20 @@ void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
   int metH = ScaleDpi(42, d);
   g_ui.hasMetricsRow = true;
   g_ui.rcMetricsRow = {padX, metY, padX + contentW, metY + metH};
+  g_ui.hwndSpaceReq = spaceReq;
+  g_ui.hwndSpaceAvail = spaceAvail;
 
   int halfW = (contentW - ScaleDpi(36, d)) / 2;
   int labelH = ScaleDpi(20, d);
   int labelY = metY + (metH - labelH) / 2;
   if (spaceReq) {
     SetControlFont(spaceReq, g_ui.fonts.caption);
+    AttachSpaceLabel(spaceReq, true);
     MoveWindow(spaceReq, padX + ScaleDpi(14, d), labelY, halfW, labelH, TRUE);
   }
   if (spaceAvail) {
     SetControlFont(spaceAvail, g_ui.fonts.caption);
+    AttachSpaceLabel(spaceAvail, false);
     MoveWindow(spaceAvail, padX + ScaleDpi(22, d) + halfW, labelY, halfW, labelH, TRUE);
   }
 
@@ -692,7 +771,7 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
   }
   if (detailsBtn) {
     if (!showText.empty()) SetWindowTextW(detailsBtn, showText.c_str());
-    MoveWindow(detailsBtn, padX, ScaleDpi(88, d), ScaleDpi(120, d), ScaleDpi(28, d), TRUE);
+    MoveWindow(detailsBtn, padX, ScaleDpi(88, d), ScaleDpi(114, d), ScaleDpi(28, d), TRUE);
     SubclassModernButton(detailsBtn, ButtonVariant::Ghost);
   }
   if (log) {

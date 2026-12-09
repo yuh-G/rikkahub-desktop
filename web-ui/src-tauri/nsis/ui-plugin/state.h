@@ -8,9 +8,9 @@ namespace rk {
 
 // Logical DIP window geometry (640 x 440 balanced modern proportion)
 constexpr int kWinWidthDip     = 640;
-constexpr int kWinHeightDip    = 440;
+constexpr int kWinHeightDip    = 444;
 constexpr int kTopBarDip       = 44;
-constexpr int kHeaderBandDip   = 66;
+constexpr int kHeaderBandDip   = 70;
 constexpr int kFooterBarDip    = 62;
 constexpr int kBrandPaneDip    = 216;
 constexpr int kContentPadXDip  = 28;
@@ -58,6 +58,7 @@ struct UiState {
   // Cached solid brushes for WM_CTLCOLOR*
   HBRUSH hbrCanvas = nullptr;
   HBRUSH hbrSurface = nullptr;
+  HBRUSH hbrSurfaceSubtle = nullptr;
   HBRUSH hbrFooter = nullptr;
   HBRUSH hbrInfo = nullptr;
 
@@ -102,6 +103,8 @@ struct UiState {
 
   bool hasMetricsRow = false;
   RECT rcMetricsRow{};
+  HWND hwndSpaceReq = nullptr;
+  HWND hwndSpaceAvail = nullptr;
 
   std::vector<EditFrameSlot> editFrames;
 
@@ -114,23 +117,26 @@ struct UiState {
   std::wstring hideDetailsText;
 
   void RebuildBrushes() {
-    if (hbrCanvas)  DeleteObject(hbrCanvas);
-    if (hbrSurface) DeleteObject(hbrSurface);
-    if (hbrFooter)  DeleteObject(hbrFooter);
-    if (hbrInfo)    DeleteObject(hbrInfo);
-    hbrCanvas  = CreateSolidBrush(pal.canvas);
-    hbrSurface = CreateSolidBrush(pal.surface);
-    hbrFooter  = CreateSolidBrush(pal.footerBg);
-    hbrInfo    = CreateSolidBrush(pal.infoBg);
+    if (hbrCanvas)        DeleteObject(hbrCanvas);
+    if (hbrSurface)       DeleteObject(hbrSurface);
+    if (hbrSurfaceSubtle) DeleteObject(hbrSurfaceSubtle);
+    if (hbrFooter)        DeleteObject(hbrFooter);
+    if (hbrInfo)          DeleteObject(hbrInfo);
+    hbrCanvas        = CreateSolidBrush(pal.canvas);
+    hbrSurface       = CreateSolidBrush(pal.surface);
+    hbrSurfaceSubtle = CreateSolidBrush(pal.surfaceSubtle);
+    hbrFooter        = CreateSolidBrush(pal.footerBg);
+    hbrInfo          = CreateSolidBrush(pal.infoBg);
   }
 
   void Cleanup() {
     fonts.Destroy();
-    if (hbrCanvas)  { DeleteObject(hbrCanvas);  hbrCanvas  = nullptr; }
-    if (hbrSurface) { DeleteObject(hbrSurface); hbrSurface = nullptr; }
-    if (hbrFooter)  { DeleteObject(hbrFooter);  hbrFooter  = nullptr; }
-    if (hbrInfo)    { DeleteObject(hbrInfo);    hbrInfo    = nullptr; }
-    if (gdipToken)  { Gdiplus::GdiplusShutdown(gdipToken); gdipToken = 0; }
+    if (hbrCanvas)        { DeleteObject(hbrCanvas);        hbrCanvas        = nullptr; }
+    if (hbrSurface)       { DeleteObject(hbrSurface);       hbrSurface       = nullptr; }
+    if (hbrSurfaceSubtle) { DeleteObject(hbrSurfaceSubtle); hbrSurfaceSubtle = nullptr; }
+    if (hbrFooter)        { DeleteObject(hbrFooter);        hbrFooter        = nullptr; }
+    if (hbrInfo)          { DeleteObject(hbrInfo);          hbrInfo          = nullptr; }
+    if (gdipToken)        { Gdiplus::GdiplusShutdown(gdipToken); gdipToken = 0; }
     initialized = false;
   }
 
