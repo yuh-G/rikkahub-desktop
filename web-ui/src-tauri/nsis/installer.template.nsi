@@ -69,6 +69,14 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var RikkahubCurPage
+Var RikkahubStepTotal
+Var RikkahubHasReinstall
+Var RikkahubReinstKind
+Var RikkahubReinstDlg
+Var RikkahubReinstDesc
+Var RikkahubReinstR1
+Var RikkahubReinstR2
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -160,11 +168,16 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
+; Modern RikkaHub UI chrome initialization (skipped automatically in /S silent mode)
+!define MUI_CUSTOMFUNCTION_GUIINIT RikkahubGuiInit
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.RikkahubGuiInit
+
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
 !define MUI_WELCOMEPAGE_TITLE "$(RK_WELCOME_TITLE)"
 !define MUI_WELCOMEPAGE_TEXT "$(RK_WELCOME_TEXT)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnWelcomeShow
 !insertmacro MUI_PAGE_WELCOME
 
 ; 2. License Page (if defined)
@@ -295,6 +308,14 @@ Function PageReinstall
       SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
     ${EndIf}
 
+    StrCpy $RikkahubHasReinstall "1"
+    StrCpy $RikkahubReinstKind "$R0"
+    StrCpy $RikkahubReinstDlg "$R4"
+    StrCpy $RikkahubReinstDesc "$R1"
+    StrCpy $RikkahubReinstR1 "$R2"
+    StrCpy $RikkahubReinstR2 "$R3"
+    Call RikkahubApplyReinstallUi
+
     ${NSD_SetFocus} $R2
     nsDialogs::Show
   ${EndIf}
@@ -401,6 +422,7 @@ FunctionEnd
 !define MUI_DIRECTORYPAGE_TEXT_TOP "$(RK_DIR_TOP_TEXT)"
 !define MUI_DIRECTORYPAGE_TEXT_DESTINATION "$(RK_DIR_LABEL)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnDirectoryShow
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 5b. Rikkahub data-directory page — comes right after the install directory choice so the
@@ -425,6 +447,8 @@ Var AppStartMenuFolder
 !define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(RK_INST_DONE_SUB)"
 !define MUI_INSTFILESPAGE_ABORTHEADER_TEXT "$(RK_INST_ABORT_TITLE)"
 !define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "$(RK_INST_ABORT_SUB)"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnInstFilesShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE RikkahubOnInstFilesLeave
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 8. Finish page
@@ -444,6 +468,7 @@ Var AppStartMenuFolder
 !define MUI_FINISHPAGE_RUN_TEXT "$(RK_FINISH_RUN)"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnFinishShow
 !insertmacro MUI_PAGE_FINISH
 
 Function RunMainBinary
@@ -484,6 +509,7 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   Pop $DeleteAppDataCheckbox
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
+  Call un.RikkahubOnConfirmShow
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
@@ -501,6 +527,8 @@ FunctionEnd
 !define MUI_PAGE_HEADER_SUBTEXT "$(RK_UNINST_SUB)"
 !define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(RK_UNINST_DONE_TITLE)"
 !define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(RK_UNINST_DONE_SUB)"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.RikkahubOnInstFilesShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.RikkahubOnInstFilesLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 
 ;Languages
@@ -512,6 +540,7 @@ FunctionEnd
   !include "{{this}}"
 {{/each}}
 !include "i18n.nsh"
+!include "ui-glue.nsh"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
