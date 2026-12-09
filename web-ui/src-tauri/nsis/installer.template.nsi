@@ -73,6 +73,7 @@ Var RikkahubCurPage
 Var RikkahubStepTotal
 Var RikkahubHasReinstall
 Var RikkahubReinstKind
+Var RikkahubInstalledVer
 Var RikkahubReinstDlg
 Var RikkahubReinstDesc
 Var RikkahubReinstR1
@@ -239,7 +240,9 @@ Function PageReinstall
   ${Else}
     ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
   ${EndIf}
+  StrCpy $RikkahubInstalledVer $R0
   ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
+  ${IfThen} $RikkahubInstalledVer == "" ${|} StrCpy $RikkahubInstalledVer "$(unknown)" ${|}
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
