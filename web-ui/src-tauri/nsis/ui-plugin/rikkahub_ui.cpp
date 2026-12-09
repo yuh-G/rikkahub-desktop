@@ -1,5 +1,6 @@
 #include "nsis_api.h"
 #include "state.h"
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <windowsx.h>
 
@@ -188,7 +189,7 @@ void DrawHeaderBand(HDC hdc, Gdiplus::Graphics& g, int W) {
     }
   }
 
-  // Page Title & Subtitle (fall back to NSIS 1037/1038 if not explicitly set)
+  // Page Title & Subtitle: use explicit headerTitle if set, otherwise track live NSIS 1037/1038
   std::wstring title = g_ui.headerTitle;
   std::wstring sub = g_ui.headerSubtitle;
   if (title.empty()) {
@@ -410,6 +411,21 @@ UINT_PTR __cdecl PluginCallback(enum NSPIM msg) {
   return 0;
 }
 
+LRESULT CALLBACK HeaderMirrorProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                  UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
+  LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+  if (msg == WM_SETTEXT && g_ui.hwndParent && IsWindow(g_ui.hwndParent)) {
+    // Repaint the custom header band whenever NSIS updates 1037/1038 via MUI_HEADER_TEXT.
+    RECT rcH{0, ScaleDpi(kTopBarDip, g_ui.dpi),
+             ScaleDpi(kWinWidthDip, g_ui.dpi),
+             ScaleDpi(kTopBarDip + kHeaderBandDip, g_ui.dpi)};
+    InvalidateRect(g_ui.hwndParent, &rcH, FALSE);
+  } else if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, HeaderMirrorProc, 9);
+  }
+  return r;
+}
+
 void CenterWindowOnMonitor(HWND hwnd, int w, int h) {
   HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
   MONITORINFO mi{sizeof(mi)};
@@ -487,6 +503,14 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
   int w = rk::ScaleDpi(rk::kWinWidthDip, rk::g_ui.dpi);
   int h = rk::ScaleDpi(rk::kWinHeightDip, rk::g_ui.dpi);
   rk::CenterWindowOnMonitor(hwndParent, w, h);
+
+  // Watch hidden MUI2 header text controls (1037/1038) so MUI_HEADER_TEXT repaints our header band.
+  if (HWND h1037 = GetDlgItem(hwndParent, 1037)) {
+    SetWindowSubclass(h1037, rk::HeaderMirrorProc, 9, 0);
+  }
+  if (HWND h1038 = GetDlgItem(hwndParent, 1038)) {
+    SetWindowSubclass(h1038, rk::HeaderMirrorProc, 9, 0);
+  }
 
   rk::g_ui.initialized = true;
   rk::LayoutOuterChrome();
