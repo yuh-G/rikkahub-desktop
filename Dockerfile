@@ -49,7 +49,7 @@ RUN bun run build
 
 # pi/ 是 gitignore 的本地浅克隆(vendored 源码),不进构建上下文。pc-server 直接
 # import 其 TS 源码,缺它 bun build --compile 第一步解析 import 即失败。
-# 按 CLAUDE.md「pi vendor 维护手册」重建:浅克隆上游基线 + 应用 pi-patches/*.patch。
+# 按 README.md「Maintaining Pi」重建:浅克隆上游基线 + 应用 pi-patches/*.patch。
 # --no-install-recommends 防止 bookworm-slim 带 ca-certificates 缺失导致 https clone 失败。
 # 装 pi 自己的依赖(proper-lockfile/typebox/openai 等,bun build 会把它们一并打包)。
 #
@@ -57,7 +57,7 @@ RUN bun run build
 # 严格配对),不跑 generate-models:它按 models.dev【当天】实时状态生成,不可复现
 # (实测 2026-09:kimi-for-coding 被摘除让发版构建直接失败)。快照在升级时按 nix
 # pin(pi/nix/model-catalog.json 的 revision)从 pi.dev API 离线 hydrate 生成,
-# 逐字节可复现,流程见 CLAUDE.md 维护手册第 3 步。
+# 逐字节可复现,流程见 README.md「Maintaining Pi」第 3 步。
 # check-model-data 守卫(builder 镜像只有 bun,该脚本 bun 可直接跑,已验证):
 # 分片/manifest 不一致会让内建目录静默变空,粘贴后立即校验。
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && \
