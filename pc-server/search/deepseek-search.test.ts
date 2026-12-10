@@ -59,10 +59,8 @@ const apiError = (message: string) => JSON.stringify({ error: { message, type: "
 
 function selectDeepSeek(fields: Record<string, JsonValue> = {}) {
   const next = defaultState() as State;
-  const index = next.settings.searchServices.findIndex((service) => (service as Record<string, JsonValue>).type === "deepseek");
-  expect(index).toBeGreaterThanOrEqual(0);
-  next.settings.searchServices[index] = { type: "deepseek", id: "ds", name: "DeepSeek", apiKey: "k1", url: base, ...fields };
-  next.settings.searchServiceSelected = index;
+  next.settings.searchServices.push({ type: "deepseek", id: "ds", name: "DeepSeek", apiKey: "k1", url: base, ...fields });
+  next.settings.searchServiceSelected = next.settings.searchServices.length - 1;
   next.settings.enableWebSearch = true;
   jsonStore.setState(next);
 }

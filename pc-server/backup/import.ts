@@ -8,6 +8,8 @@ import { dirname, extname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { AssistantMemory, Conversation, JsonValue, Message, MessageNode, MessagePart, PcWorkspaceRow, State, StoredFile } from "../foundation/types";
 import { guessMimeFromExt, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
+import { insertListItem } from "../foundation/list-insert";
+import { ANDROID_EXTRA_PRESET_PROVIDER_IDS, CORE_PROVIDER_IDS, catalogEntryById, presetIdOfProvider } from "../model-providers/catalog";
 import { dataDir, filesDir, skillsDir, statePath } from "../foundation/paths";
 import { tempDir } from "../foundation/platform";
 import { CONVERSATIONS_SQLITE_MIGRATION, MEMORY_FILE_SPLIT_MIGRATION, saveState, setState, state } from "../persistence/json-store";
@@ -23,7 +25,7 @@ import { importSkills } from "../tools";
 import { ANDROID_AVATAR_TYPE_TO_PC, copyDirRecursive, rewriteAvatarsInSettings } from "./export";
 import { broadcastList, broadcastSettings } from "../api/sse";
 import { defaultSettings } from "../app-config/defaults";
-import { FILE_DEDUP_MIGRATION, normalizeState, PROVIDER_REORDER_MIGRATION, PROVIDER_REORDER_MIGRATION_V2 } from "../persistence/state-load";
+import { FILE_DEDUP_MIGRATION, isSearchServiceConfigured, normalizeState, PROVIDER_REORDER_MIGRATION, PROVIDER_REORDER_MIGRATION_V2 } from "../persistence/state-load";
 import { generating } from "../conversations/generation-state";
 import { listAllConversationMetas } from "../conversations/read-queries";
 import { readSelectionPatch } from "../assistants/extension-selection";
@@ -105,7 +107,7 @@ export function withPcEnginePluginBindings<T extends { id: string }>(merged: T[]
  *  (providers/asrProviders/ttsProviders)同 id 时并非无条件保 PC——PC 的默认供应商与
  *  安卓共享同一批固定 UUID(互导契约刻意对齐),全新安装的 PC 条目全是无 key 出厂默认,
  *  裸 mergeById(PC, APP) 会把手机上配好的 key/模型列表/启用状态整条挡在门外。
- *  与 mergeSearchByType 同规则:同 id 且 APP 配了 apiKey 而 PC 没配 → 采用 APP 条目
+ *  与 mergeAppSearchServicesIntoPc 同规则:同 id 且 APP 配了 apiKey 而 PC 没配 → 采用 APP 条目
  *  (key 与模型定义一起进来);PC 已配 key → 保 PC(层3原意:保护 PC 端已验证的 key 与
  *  定义);两端都无 key(如系统 TTS)→ 保 PC,不让安卓端的本机化配置串台;APP 独有追加。 */
 export function mergeKeyedCollectionById<T extends { id: string; apiKey?: unknown }>(pcList: T[], appList: T[]): T[] {
@@ -119,6 +121,104 @@ export function mergeKeyedCollectionById<T extends { id: string; apiKey?: unknow
     } else if (String(appItem.apiKey ?? "").trim() && !String(result[idx].apiKey ?? "").trim()) {
       result[idx] = appItem; // APP 有 key、PC 没有 → 用 APP
     }
+  }
+  return result;
+}
+
+const ANDROID_UNSUPPORTED_ACCOUNT_PROVIDER_TYPES = new Set(["chatgpt", "grok"]);
+
+/**
+ * APP → PC 的供应商合并（瘦身目录后的跨端防污染）：
+ * 1) 过滤 APP 独有的 Account 密封子类（type: "chatgpt" | "grok"，无 baseUrl/apiKey，PC 协议层不认）；
+ * 2) 同 id 已在 PC：PC 无 key 而 APP 有 key 时采用 APP，否则保 PC；
+ * 3) PC 不存在该 id：若属于两端已知预置目录（PC 目录 + APP DEFAULT/RECOMMENDED）但未配置（无 key 且无模型），
+ *    直接跳过不污染 PC 左栏；真正配置过或自定义供应商按统一四态规则合入（插在 MiniMax 后或同族末尾）。
+ */
+export function mergeAppProvidersIntoPc<T extends { id: string; type?: unknown; apiKey?: unknown; models?: unknown; presetId?: string; oauthFlow?: unknown }>(
+  pcList: T[],
+  appList: T[],
+): T[] {
+  let result = [...pcList];
+  for (const appItem of appList) {
+    if (!appItem || typeof appItem.id !== "string" || !appItem.id) continue;
+    const rawType = String(appItem.type ?? "").toLowerCase();
+    if (ANDROID_UNSUPPORTED_ACCOUNT_PROVIDER_TYPES.has(rawType)) continue;
+    const idx = result.findIndex((item) => item.id === appItem.id);
+    if (idx >= 0) {
+      if (String(appItem.apiKey ?? "").trim() && !String(result[idx]!.apiKey ?? "").trim()) {
+        result[idx] = appItem;
+      }
+      continue;
+    }
+    const isKnownPreset = Boolean(catalogEntryById(appItem.id)) || ANDROID_EXTRA_PRESET_PROVIDER_IDS.has(appItem.id);
+    const hasKey = String(appItem.apiKey ?? "").trim() !== "";
+    const hasModels = Array.isArray(appItem.models) && appItem.models.length > 0;
+    if (isKnownPreset && !hasKey && !hasModels) continue;
+    result = insertListItem(result, appItem, {
+      getId: (item) => item.id,
+      getFamilyKey: (item) => presetIdOfProvider(item as any),
+      anchorIds: CORE_PROVIDER_IDS,
+    });
+  }
+  return result;
+}
+
+/**
+ * APP → PC 的搜索引擎合并（支持多开副本 + 防空壳污染）：
+ * 1) 先按 id 精确匹配（同 id 时 APP 有 key 且 PC 无 key 则用 APP）；
+ * 2) id 不同时：
+ *    - 未配置的非免测空壳直接跳过不污染 PC 左栏；
+ *    - 内置免测类型（bing_local / rikkahub）按 type 去重不翻倍；
+ *    - 已配置的非免测服务：若 PC 已有同 type 且无 key 空壳则替换，否则作为独立多开副本保留并按统一规则落位。
+ */
+export function mergeAppSearchServicesIntoPc<T extends { type?: string; apiKey?: JsonValue; id: string }>(
+  pcList: T[],
+  appList: T[],
+): T[] {
+  let result = [...pcList];
+  const isBuiltinType = (t: string) => t === "bing_local" || t === "rikkahub";
+  for (const appSvc of appList) {
+    if (!appSvc) continue;
+    const appId = String(appSvc.id ?? "");
+    const t = String(appSvc.type ?? "").trim().toLowerCase();
+    if (!t) {
+      result.push(appSvc);
+      continue;
+    }
+    if (appId) {
+      const byId = result.findIndex((s) => String(s.id ?? "") === appId);
+      if (byId >= 0) {
+        if (String(appSvc.apiKey ?? "").trim() && !String(result[byId]!.apiKey ?? "").trim()) {
+          result[byId] = appSvc;
+        }
+        continue;
+      }
+    }
+    if (!isBuiltinType(t) && !isSearchServiceConfigured(appSvc)) {
+      continue;
+    }
+    if (isBuiltinType(t)) {
+      const sameIdx = result.findIndex((s) => String(s.type ?? "").trim().toLowerCase() === t);
+      if (sameIdx >= 0) {
+        if (String(appSvc.apiKey ?? "").trim() && !String(result[sameIdx]!.apiKey ?? "").trim()) {
+          result[sameIdx] = appSvc;
+        }
+        continue;
+      }
+    } else {
+      const emptySameIdx = result.findIndex(
+        (s) => String(s.type ?? "").trim().toLowerCase() === t && !isSearchServiceConfigured(s),
+      );
+      if (emptySameIdx >= 0) {
+        result[emptySameIdx] = appSvc;
+        continue;
+      }
+    }
+    result = insertListItem(result, appSvc, {
+      getId: (item) => String(item.id ?? ""),
+      getFamilyKey: (item) => String(item.type ?? "").trim().toLowerCase() || null,
+      isAnchor: (item) => isBuiltinType(String(item.type ?? "").trim().toLowerCase()),
+    });
   }
   return result;
 }
@@ -537,7 +637,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
       //      PC 无 key 而 APP 有 → 采用 APP 条目(默认供应商两端共享固定 UUID,全新安装若无条件保 PC
       //      会把手机配好的 key/模型挡在门外,Linux 用户实测“覆盖不完全”),APP 独有条目追加。
       //      searchServices 单独处理——两端 id 都是随机生成(defaultSettings 用 id()、
-      //      Android 用 Uuid.random()),mergeById 按 id 去重会翻倍,改按 type 去重(见 mergeSearchByType)。
+      //      Android 用 Uuid.random()),mergeById 按 id 去重会翻倍,改由 mergeAppSearchServicesIntoPc 合并。
       //   4) 用户内容集合(assistants/mcpServers/lorebooks/quickMessages/modeInjections/assistantTags):
       //      mergeById(APP, PC) APP 优先(改名/配置进来),PC 独有追加。id 是 UUID 且两端默认空,撞 id
       //      极罕见——MCP 凭证在 commonOptions.headers,撞 id 时可能丢 PC token,可接受。
@@ -560,44 +660,32 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         const defVal = (defaults as unknown as Record<string, unknown>)[key];
         return pcVal == null || pcVal === defVal ? app[key] : pcVal;
       };
-      // searchServices 两端 id 都是随机生成(defaultSettings 用 id()、Android 用 Uuid.random()),mergeById
-      // 按 id 去重会把 APP 的全部追加 → 搜索服务翻倍。改按 type 去重:同 type 时 APP 配了 apiKey 而 PC
-      // 对应项没有 → 用 APP(把 key 带过来);否则保 PC;APP 独有 type 追加。无 type 的脏数据当独有项追加。
-      const mergeSearchByType = (
-        pcList: { type?: string; apiKey?: JsonValue; id: string }[],
-        appList: { type?: string; apiKey?: JsonValue; id: string }[],
-      ) => {
-        const result = [...pcList];
-        const typeToIdx = new Map<string, number>();
-        result.forEach((s, i) => {
-          const t = String(s.type ?? "");
-          if (t && !typeToIdx.has(t)) typeToIdx.set(t, i);
-        });
-        for (const appSvc of appList) {
-          const t = String(appSvc.type ?? "");
-          if (!t) { result.push(appSvc); continue; }
-          const idx = typeToIdx.get(t);
-          if (idx === undefined) {
-            typeToIdx.set(t, result.length);
-            result.push(appSvc);
-          } else if (String(appSvc.apiKey ?? "").trim() && !String(result[idx].apiKey ?? "").trim()) {
-            result[idx] = appSvc; // APP 有 key、PC 没有 → 用 APP
-          }
-        }
-        return result;
-      };
-      const mergedSearchServices = mergeSearchByType(
+      const mergedSearchServices = mergeAppSearchServicesIntoPc(
         (Array.isArray(pc.searchServices) ? pc.searchServices : []) as { type?: string; apiKey?: JsonValue; id: string }[],
         (Array.isArray(app.searchServices) ? app.searchServices : []) as { type?: string; apiKey?: JsonValue; id: string }[],
       );
-      // searchServiceSelected 存的是数组下标,合并后顺序变了。PC 段在合并列表前部、顺序不变,故 PC 非默认
-      // 时其索引仍有效直接保;PC=默认(0)= 用户没在 PC 选过 → 采用 APP 选中意图:取 APP 选中服务的 type
-      // 在合并列表重新定位,找不到回退 0(脏数据 / APP 列表为空时兜底)。
+      // searchServiceSelected 存的是数组下标,合并后新项可能插在内置免测项之后导致原选中项右移。
+      // PC 非默认时按原选中项 id 在合并列表里重新定位;PC=默认(0)时采用 APP 选中服务的 id/type 定位。
       const resolveSearchSelected = (): number => {
-        if (pc.searchServiceSelected !== defaults.searchServiceSelected) return pc.searchServiceSelected;
+        const pcServices = (Array.isArray(pc.searchServices) ? pc.searchServices : []) as { id?: string; type?: string }[];
+        if (pc.searchServiceSelected !== defaults.searchServiceSelected) {
+          const pcSelId = String(pcServices[pc.searchServiceSelected]?.id ?? "");
+          if (pcSelId) {
+            const relocated = mergedSearchServices.findIndex((s) => String(s.id ?? "") === pcSelId);
+            if (relocated >= 0) return relocated;
+          }
+          return Math.min(Math.max(0, pc.searchServiceSelected), Math.max(0, mergedSearchServices.length - 1));
+        }
         const appIdx = Number(app.searchServiceSelected);
-        const appList = (Array.isArray(app.searchServices) ? app.searchServices : []) as { type?: string }[];
-        const targetType = String(appList[appIdx]?.type ?? "");
+        const appList = (Array.isArray(app.searchServices) ? app.searchServices : []) as { id?: string; type?: string }[];
+        const target = appList[appIdx];
+        if (!target) return 0;
+        const targetId = String(target.id ?? "");
+        if (targetId) {
+          const byId = mergedSearchServices.findIndex((s) => String(s.id ?? "") === targetId);
+          if (byId >= 0) return byId;
+        }
+        const targetType = String(target.type ?? "");
         if (!targetType) return 0;
         const found = mergedSearchServices.findIndex((s) => String(s.type ?? "") === targetType);
         return found >= 0 ? found : 0;
@@ -660,9 +748,13 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         selectedASRProviderId: pick("selectedASRProviderId"),
         selectedTTSProviderId: pick("selectedTTSProviderId"),
         assistantId: pick("assistantId"),
-        providers: mergeKeyedCollectionById(pc.providers ?? [], (Array.isArray(app.providers) ? app.providers : []) as { id: string }[]),
+        providers: mergeAppProvidersIntoPc(pc.providers ?? [], (Array.isArray(app.providers) ? app.providers : []) as { id: string }[]),
         searchServices: mergedSearchServices,
         searchServiceSelected: resolveSearchSelected(),
+        dismissedProviderIds: pc.dismissedProviderIds,
+        dismissedAssistantIds: pc.dismissedAssistantIds,
+        dismissedSearchServiceTypes: pc.dismissedSearchServiceTypes,
+        deletedProviderPositions: pc.deletedProviderPositions,
         asrProviders: mergeKeyedCollectionById(pc.asrProviders ?? [], (Array.isArray(app.asrProviders) ? app.asrProviders : []) as { id: string }[]),
         ttsProviders: mergeKeyedCollectionById(pc.ttsProviders ?? [], (Array.isArray(app.ttsProviders) ? app.ttsProviders : []) as { id: string }[]),
         assistants: withPcEnginePluginBindings(

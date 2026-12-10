@@ -24,7 +24,8 @@ import {
 import { state } from "../../persistence/json-store";
 import { defaultAssistant } from "../../assistants/index";
 import { selectionOf, withMcpServerSelected, withMcpToolOverride, type McpSelection } from "../../assistants/extension-selection";
-import { firstProviderModel } from "../../model-providers/index";
+import { firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, presetIdOfProvider } from "../../model-providers/index";
+import { oauthFlowFor } from "../../model-providers/auth/flows";
 import { loadModelsDev, modelsDevCache } from "../../inference-engine/providers";
 import { backfillModelDisplayNames } from "../../model-providers/display-names";
 import { syncMcpServerTools } from "../../tools/mcp";
@@ -40,8 +41,10 @@ import { addLog } from "../logs";
 import { error, json, readJson, sseHeaders } from "../request";
 import { broadcastMemoryUpdate, sseFrame } from "../sse";
 import { deleteById, reorderByIds, uniqueStrings, upsertById, validateKnownJsonIds } from "../../foundation/utils";
+import { captureDeletedPosition, insertListItem, upsertOrderedById } from "../../foundation/list-insert";
 import { normalizePreferredPort, normalizeProxyConfig } from "../../foundation/net";
-import { defaultSettings } from "../../app-config/defaults";
+import { DEFAULT_LEARNING_MODE_ID, defaultSettings } from "../../app-config/defaults";
+import { DEFAULT_ASSISTANT_ID } from "../../conversations";
 import { DEFAULT_COMPRESS_PROMPT, DEFAULT_OCR_PROMPT, DEFAULT_PROMPT_OPTIMIZE_PROMPT, DEFAULT_SUGGESTION_PROMPT, DEFAULT_TITLE_PROMPT, DEFAULT_TRANSLATION_PROMPT } from "../../app-config/prompts";
 import { PI_COMPACTION_PROMPT } from "../../pi-engine/compaction-prompt-text";
 import { updateSettings } from "../../app-config";
@@ -147,19 +150,22 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
   if (path === "settings/assistant/detail" && request.method === "POST") {
     const body = await readJson<Assistant>(request);
     const assistant = { ...defaultAssistant(), ...body, id: body.id || id() };
+    const defaultAssistantIds = [DEFAULT_ASSISTANT_ID, "3d47790c-c415-4b90-9388-751128adb0a0"];
+    const { items: assistants } = upsertOrderedById(state.settings.assistants, assistant, {
+      getId: (item) => item.id,
+      anchorIds: defaultAssistantIds,
+    });
     updateSettings({
       ...state.settings,
       assistantId: assistant.id,
-      assistants: state.settings.assistants.some((item) => item.id === assistant.id)
-        ? state.settings.assistants.map((item) => (item.id === assistant.id ? assistant : item))
-        : [...state.settings.assistants, assistant],
+      assistants,
       // 保存/重加预置助手 id → 撤销其删除墓碑(同供应商保存语义)。
       dismissedAssistantIds: state.settings.dismissedAssistantIds.filter((item) => item !== assistant.id),
     });
     // 助手改名后刷新 assistant_memory.json 里的 assistantName 快照(§12.4-22),推前端同步。
     memoryStore.refreshAssistantNames(state.settings.assistants);
     broadcastMemoryUpdate();
-    return json({ status: "ok", assistant });
+    return json({ status: "ok", assistant, assistants });
   }
   // 复制助手:克隆配置(新 id、名字由前端算好序号后缀传入)+ 可选一并复制独立记忆。
   // 一条端点做完两件事是刻意的原子性——拆两条会让"助手落库成功、记忆复制失败"留下
@@ -177,12 +183,16 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
       // 删文件会让另一份头像裂图(对齐 APP copyAssistant 同款处理)。
       avatar: source.avatar?.type === "image" ? { type: "dummy" } : source.avatar,
     };
+    const assistants = insertListItem(state.settings.assistants, copied, {
+      getId: (item) => item.id,
+      duplicateAfterId: source.id,
+    });
     updateSettings({
       ...state.settings,
-      assistants: [...state.settings.assistants, copied],
+      assistants,
     });
     if (body.copyMemories) memoryStore.copyAssistantMemories(source.id, copied.id);
-    return json({ status: "ok", assistant: copied });
+    return json({ status: "ok", assistant: copied, assistants });
   }
   const assistantDelete = path.match(/^settings\/assistant\/([^/]+)$/);
   if (assistantDelete && request.method === "DELETE") {
@@ -358,7 +368,9 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
     return json({ status: "ok" });
   }
   if (path === "settings/mcp-server/detail" && request.method === "POST") {
-    const body = await readJson<Record<string, JsonValue>>(request);
+    const rawBody = await readJson<Record<string, JsonValue> & { insertAfterId?: unknown }>(request);
+    const insertAfterId = typeof rawBody.insertAfterId === "string" && rawBody.insertAfterId ? rawBody.insertAfterId : undefined;
+    const { insertAfterId: _ignoreInsertAfter, ...body } = rawBody;
     const serverId = String(body.id ?? id());
     return withMcpServerWriteLock(serverId, async () => {
       const common = isRecord(body.commonOptions) ? body.commonOptions : {};
@@ -454,9 +466,12 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
       const liveSource = (state.settings.mcpServers as Array<Record<string, JsonValue>>).find((item) => String(item.id) === serverId)?.source;
       delete server.source;
       if (liveSource !== undefined) server.source = liveSource;
-      const result = upsertById(state.settings.mcpServers as JsonValue[], server);
+      const result = upsertOrderedById(state.settings.mcpServers as JsonValue[], server as JsonValue, {
+        getId: (entry) => (isRecord(entry) ? String(entry.id ?? "") : ""),
+        duplicateAfterId: insertAfterId,
+      });
       updateSettings({ ...state.settings, mcpServers: result.items });
-      return json({ status: "ok", server: result.item });
+      return json({ status: "ok", server: result.item, mcpServers: result.items });
     });
   }
   const mcpDelete = path.match(/^settings\/mcp-server\/([^/]+)$/);
@@ -561,7 +576,9 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
   if (path === "settings/mode-injection/detail" && request.method === "POST") {
-    const body = await readJson<Record<string, JsonValue>>(request);
+    const rawBody = await readJson<Record<string, JsonValue> & { insertAfterId?: unknown }>(request);
+    const insertAfterId = typeof rawBody.insertAfterId === "string" && rawBody.insertAfterId ? rawBody.insertAfterId : undefined;
+    const { insertAfterId: _ignoreInsertAfter, ...body } = rawBody;
     const item = {
       type: "mode",
       enabled: true,
@@ -574,9 +591,13 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       id: String(body.id ?? id()),
       name: String(body.name ?? "Mode Injection"),
     };
-    const result = upsertById(state.settings.modeInjections as JsonValue[], item);
+    const result = upsertOrderedById(state.settings.modeInjections as JsonValue[], item as JsonValue, {
+      getId: (entry) => (isRecord(entry) ? String(entry.id ?? "") : ""),
+      duplicateAfterId: insertAfterId,
+      anchorIds: [DEFAULT_LEARNING_MODE_ID],
+    });
     updateSettings({ ...state.settings, modeInjections: result.items });
-    return json({ status: "ok", item: result.item });
+    return json({ status: "ok", item: result.item, modeInjections: result.items });
   }
   const modeDelete = path.match(/^settings\/mode-injection\/([^/]+)$/);
   if (modeDelete && request.method === "DELETE") {
@@ -597,7 +618,9 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     return json({ status: "ok" });
   }
   if (path === "settings/lorebook/detail" && request.method === "POST") {
-    const body = await readJson<Record<string, JsonValue>>(request);
+    const rawBody = await readJson<Record<string, JsonValue> & { insertAfterId?: unknown }>(request);
+    const insertAfterId = typeof rawBody.insertAfterId === "string" && rawBody.insertAfterId ? rawBody.insertAfterId : undefined;
+    const { insertAfterId: _ignoreInsertAfter, ...body } = rawBody;
     const item = {
       enabled: true,
       description: "",
@@ -606,9 +629,12 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       id: String(body.id ?? id()),
       name: String(body.name ?? "Lorebook"),
     };
-    const result = upsertById(state.settings.lorebooks as JsonValue[], item);
+    const result = upsertOrderedById(state.settings.lorebooks as JsonValue[], item as JsonValue, {
+      getId: (entry) => (isRecord(entry) ? String(entry.id ?? "") : ""),
+      duplicateAfterId: insertAfterId,
+    });
     updateSettings({ ...state.settings, lorebooks: result.items });
-    return json({ status: "ok", item: result.item });
+    return json({ status: "ok", item: result.item, lorebooks: result.items });
   }
   const lorebookDelete = path.match(/^settings\/lorebook\/([^/]+)$/);
   if (lorebookDelete && request.method === "DELETE") {
@@ -629,11 +655,16 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     return json({ status: "ok" });
   }
   if (path === "settings/quick-message/detail" && request.method === "POST") {
-    const body = await readJson<Record<string, JsonValue>>(request);
+    const rawBody = await readJson<Record<string, JsonValue> & { insertAfterId?: unknown }>(request);
+    const insertAfterId = typeof rawBody.insertAfterId === "string" && rawBody.insertAfterId ? rawBody.insertAfterId : undefined;
+    const { insertAfterId: _ignoreInsertAfter, ...body } = rawBody;
     const item = { title: "", content: "", ...body, id: String(body.id ?? id()) };
-    const result = upsertById(state.settings.quickMessages as JsonValue[], item);
+    const result = upsertOrderedById(state.settings.quickMessages as JsonValue[], item as JsonValue, {
+      getId: (entry) => (isRecord(entry) ? String(entry.id ?? "") : ""),
+      duplicateAfterId: insertAfterId,
+    });
     updateSettings({ ...state.settings, quickMessages: result.items });
-    return json({ status: "ok", item: result.item });
+    return json({ status: "ok", item: result.item, quickMessages: result.items });
   }
   const quickMessageDelete = path.match(/^settings\/quick-message\/([^/]+)$/);
   if (quickMessageDelete && request.method === "DELETE") {
@@ -676,7 +707,9 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     return json({ status: "ok" });
   }
   if (path === "settings/search/service/detail" && request.method === "POST") {
-    const body = await readJson<SearchService>(request);
+    const rawBody = await readJson<SearchService & { insertAfterId?: unknown }>(request);
+    const insertAfterId = typeof rawBody.insertAfterId === "string" && rawBody.insertAfterId ? rawBody.insertAfterId : undefined;
+    const { insertAfterId: _ignoreInsertAfter, ...body } = rawBody;
     const service: SearchService = { ...body, id: String(body.id ?? id()) };
     const services = state.settings.searchServices as SearchService[];
     const existing = services.find((item) => String(item.id) === String(service.id));
@@ -692,15 +725,29 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
         service.testPassedAt = existing.testPassedAt;
       }
     }
+    const prevSelectedId = String(services[state.settings.searchServiceSelected]?.id ?? "");
+    const { items: nextServices } = upsertOrderedById(services, service, {
+      getId: (item) => String(item.id ?? ""),
+      getFamilyKey: (item) => String(item.type ?? "").trim().toLowerCase() || null,
+      duplicateAfterId: insertAfterId,
+      isAnchor: (item) => {
+        const t = String(item.type ?? "").trim().toLowerCase();
+        return t === "bing_local" || t === "rikkahub";
+      },
+    });
+    // 插入在原选中项之前会导致其下标右移：按原选中项 id 重算下标，确保对话正在用的搜索服务绝不漂移。
+    const nextSelectedIdx = prevSelectedId
+      ? Math.max(0, nextServices.findIndex((item) => String(item.id ?? "") === prevSelectedId))
+      : state.settings.searchServiceSelected;
     updateSettings({
       ...state.settings,
-      // 新建只追加,不改对话正在用的搜索服务:当前服务只在主界面搜索选择器里切换。
-      searchServices: existing ? services.map((item) => (String(item.id) === String(service.id) ? service : item)) : [...services, service],
+      searchServices: nextServices,
+      searchServiceSelected: nextSelectedIdx,
       // R1-12:手动保存/重加某 type → 撤销其删除墓碑(之后再删会重新记录)。
       dismissedSearchServiceTypes: state.settings.dismissedSearchServiceTypes
         .filter((t) => t !== String(service.type ?? "").toLowerCase()),
     });
-    return json({ status: "ok", service });
+    return json({ status: "ok", service, searchServices: nextServices, searchServiceSelected: nextSelectedIdx });
   }
   if (path === "settings/search/service/test" && request.method === "POST") {
     const body = await readJson<SearchService>(request);
@@ -799,51 +846,123 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
   }
   if (path === "settings/provider" && request.method === "POST") {
     // oauthStatus 是 stripAuthSecrets 下发给前端的派生视图,前端 draft 整对象回传时会带上它;
-    // 落进 state 就成了不随 oauth 同步的僵尸字段(登出后仍 signedIn:true)。入口即剥。
-    const { oauthStatus: _view, ...body } = await readJson<Provider & { oauthStatus?: unknown }>(request);
-    updateSettings({
-      ...state.settings,
-      providers: state.settings.providers.some((item) => item.id === body.id)
-        ? state.settings.providers.map((item) => {
-          if (item.id !== body.id) return item;
-          // 订阅供应商(方案 §3):前端只见 oauthStatus 安全视图,绝不会回传 credential;
-          // 若直接 {...item, ...body},body 缺 oauth 会把服务端凭证清空。这里强制保留现凭证,
-          // 登录/注销只能走 oauth/start|logout 端点(它们才是凭证写路径)。
-          const preservedOAuth = item.oauth;
-          // 订阅供应商的 authMode 由服务端唯一写路径(登录/注销端点)管理,前端 draft 的
-          // authMode 可能滞后于 SSE 同步(如登录成功后 draft 仍是旧值),直接采信会丢登录态。
-          const preservedAuthMode = item.authMode === "oauth" ? item.authMode : body.authMode;
-          // 全面审查 R5-3:凭据/端点字段变更即撤销"已验证"(对齐 search/service/detail 的
-          // 失效规则)——apiKey/baseUrl 都换了,旧测试结论不再成立,徽章不能继续绿着。
-          // 未变更时保持既有语义:测过一次即保留,防止无关字段编辑抖掉测试状态。
-          if (providerAuthChanged(item, body)) return { ...item, ...body, oauth: preservedOAuth, authMode: preservedAuthMode, testPassed: false, testPassedAt: 0 };
+    // insertAfterId 是本次插入意图元数据(右键复制);两者入口即剥,绝不落进 state。
+    const { oauthStatus: _view, insertAfterId: rawInsertAfterId, ...body } = await readJson<
+      Provider & { oauthStatus?: unknown; insertAfterId?: unknown }
+    >(request);
+    const insertAfterId = typeof rawInsertAfterId === "string" && rawInsertAfterId ? rawInsertAfterId : undefined;
+    const exists = state.settings.providers.some((item) => item.id === body.id);
+    let nextProviders: Provider[];
+    let nextDeletedPositions = state.settings.deletedProviderPositions ?? {};
+    let savedId = body.id;
+
+    if (exists) {
+      nextProviders = state.settings.providers.map((item) => {
+        if (item.id !== body.id) return item;
+        // 订阅供应商(方案 §3):前端只见 oauthStatus 安全视图,绝不会回传 credential;
+        // 若直接 {...item, ...body},body 缺 oauth 会把服务端凭证清空。这里强制保留现凭证,
+        // 登录/注销只能走 oauth/start|logout 端点(它们才是凭证写路径)。
+        const preservedOAuth = item.oauth;
+        // 订阅供应商的 authMode / oauthFlow 由服务端唯一写路径管理,前端 draft 可能滞后于 SSE 同步。
+        const preservedAuthMode = item.authMode === "oauth" ? item.authMode : body.authMode;
+        const preservedOAuthFlow = item.oauthFlow ?? body.oauthFlow;
+        const preservedPresetId = item.presetId ?? body.presetId;
+        // 全面审查 R5-3:凭据/端点字段变更即撤销"已验证"(对齐 search/service/detail 的
+        // 失效规则)——apiKey/baseUrl 都换了,旧测试结论不再成立,徽章不能继续绿着。
+        if (providerAuthChanged(item, body)) {
           return {
             ...item,
             ...body,
             oauth: preservedOAuth,
             authMode: preservedAuthMode,
-            testPassed: item.testPassed === true ? true : body.testPassed,
-            testPassedAt: item.testPassed === true ? item.testPassedAt : body.testPassedAt,
+            ...(preservedOAuthFlow ? { oauthFlow: preservedOAuthFlow } : {}),
+            ...(preservedPresetId ? { presetId: preservedPresetId } : {}),
+            testPassed: false,
+            testPassedAt: 0,
           };
-        })
-        : [...state.settings.providers, { ...body, id: body.id || id(), builtIn: false }],
+        }
+        return {
+          ...item,
+          ...body,
+          oauth: preservedOAuth,
+          authMode: preservedAuthMode,
+          ...(preservedOAuthFlow ? { oauthFlow: preservedOAuthFlow } : {}),
+          ...(preservedPresetId ? { presetId: preservedPresetId } : {}),
+          testPassed: item.testPassed === true ? true : body.testPassed,
+          testPassedAt: item.testPassed === true ? item.testPassedAt : body.testPassedAt,
+        };
+      });
+    } else {
+      savedId = body.id || id();
+      const inferredPresetId = presetIdOfProvider({ ...body, id: savedId });
+      const inferredFlow = body.oauthFlow ?? oauthFlowFor({ id: savedId, oauth: body.oauth, oauthFlow: body.oauthFlow })?.id;
+      const created: Provider = {
+        ...body,
+        id: savedId,
+        builtIn: inferredPresetId ? (body.builtIn ?? true) : false,
+        ...(inferredPresetId ? { presetId: inferredPresetId } : {}),
+        ...(inferredFlow ? { oauthFlow: inferredFlow } : {}),
+      };
+      const hasSameFamily = inferredPresetId
+        ? state.settings.providers.some((p) => presetIdOfProvider(p) === inferredPresetId)
+        : false;
+      const restoredPosition =
+        !insertAfterId && inferredPresetId && !hasSameFamily
+          ? nextDeletedPositions[inferredPresetId] ?? null
+          : null;
+      nextProviders = insertListItem(state.settings.providers, created, {
+        getId: (item) => item.id,
+        getFamilyKey: (item) => presetIdOfProvider(item),
+        getCompanionParentKey: (item) => companionParentIdOfProvider(item),
+        duplicateAfterId: insertAfterId,
+        restoredPosition,
+        anchorIds: CORE_PROVIDER_IDS,
+      });
+      // 删后重加归位后消费掉位置快照(后续再删会重新记录最新位置)。
+      if (restoredPosition && inferredPresetId) {
+        const { [inferredPresetId]: _consumed, ...restPositions } = nextDeletedPositions;
+        nextDeletedPositions = restPositions;
+      }
+    }
+
+    updateSettings({
+      ...state.settings,
+      providers: nextProviders,
+      deletedProviderPositions: nextDeletedPositions,
       // 保存/重加预置 id → 撤销其删除墓碑(同搜索服务 detail 的 R1-12 语义;新增的自定义
       // id 从未进过墓碑,filter 为天然 no-op)。
-      dismissedProviderIds: state.settings.dismissedProviderIds.filter((item) => item !== body.id),
+      dismissedProviderIds: state.settings.dismissedProviderIds.filter((item) => item !== savedId),
     });
-    return json({ status: "ok" });
+    const sanitizedProviders = stripAuthSecrets(state.settings).providers;
+    return json({
+      status: "ok",
+      provider: sanitizedProviders.find((p) => p.id === savedId),
+      providers: sanitizedProviders,
+    });
   }
   const providerDelete = path.match(/^settings\/provider\/([^/]+)$/);
   if (providerDelete && request.method === "DELETE") {
     const idValue = decodeURIComponent(providerDelete[1]);
     if (state.settings.providers.length <= 1) return error("At least one provider is required", 400);
-    // 删的是预置供应商 → 记墓碑,防 state-load 的缺省补齐在下次启动复活它(同 R1-12
-    // 搜索服务)。自定义供应商 id 不在默认清单,不产生墓碑。
-    const isPresetProvider = defaultSettings().providers.some((item) => item.id === idValue);
+    const target = state.settings.providers.find((item) => item.id === idValue);
+    const remaining = state.settings.providers.filter((item) => item.id !== idValue);
+    // 删的是预置供应商且删后列表不再有该预置族的存活实例 → 记录相对位置快照,重加时精准归位。
+    let nextDeletedPositions = state.settings.deletedProviderPositions ?? {};
+    if (target) {
+      const presetKey = presetIdOfProvider(target);
+      const stillHasFamily = presetKey ? remaining.some((item) => presetIdOfProvider(item) === presetKey) : false;
+      if (presetKey && !stillHasFamily) {
+        const pos = captureDeletedPosition(state.settings.providers, idValue, (item) => item.id);
+        if (pos) nextDeletedPositions = { ...nextDeletedPositions, [presetKey]: pos };
+      }
+    }
+    // 删的是核心常驻预置 → 记墓碑,防 state-load 的缺省补齐在下次启动复活它。
+    const isCorePreset = isCoreProviderId(idValue);
     updateSettings({
       ...state.settings,
-      providers: state.settings.providers.filter((item) => item.id !== idValue),
-      dismissedProviderIds: isPresetProvider
+      providers: remaining,
+      deletedProviderPositions: nextDeletedPositions,
+      dismissedProviderIds: isCorePreset
         ? uniqueStrings([...state.settings.dismissedProviderIds, idValue])
         : state.settings.dismissedProviderIds,
     });

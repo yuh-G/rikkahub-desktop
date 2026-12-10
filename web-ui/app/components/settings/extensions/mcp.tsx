@@ -16,6 +16,7 @@ import { openExternal } from "~/lib/external-link";
 import { cn } from "~/lib/utils";
 import { copyItemName } from "~/lib/copy-name";
 import { createId } from "~/lib/id";
+import { patchSettingsLocal } from "~/lib/settings-patch";
 import api from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import { openPluginDetail } from "~/stores/plugins-view-store";
@@ -39,6 +40,7 @@ import {
   SettingsKeyValueList,
   SettingsStack,
   textValue,
+  useListReveal,
 } from "~/components/settings/shared";
 import {
   EditorShell,
@@ -109,6 +111,7 @@ function McpServerEditor({
     const wanted = getSettingsParam("serverId");
     return wanted && servers.some((item) => String(item.id) === wanted) ? wanted : textValue(servers[0]?.id);
   });
+  const { flashId, reveal, clearFlash } = useListReveal();
   const selected =
     servers.find((item) => String(item.id) === selectedId) ?? servers[0] ?? createMcpServer();
   const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
@@ -140,13 +143,14 @@ function McpServerEditor({
           headers: toMcpHeaderPairs(headersRef.current.map((item) => ({ name: item.key, value: item.value }))),
         },
       };
-      const result = await api.post<{ server: Record<string, unknown> }>(
+      const result = await api.post<{ server: Record<string, unknown>; mcpServers?: Settings["mcpServers"] }>(
         "settings/mcp-server/detail",
         payload,
       );
       setSelectedId(String(result.server.id));
       applyServerResult(result.server);
-      await pullSettings(onSettings);
+      if (result.mcpServers) patchSettingsLocal({ mcpServers: result.mcpServers });
+      else await pullSettings(onSettings);
     },
     { delayMs: 800, errorLabel: t("settings:subnav.extensions.mcp") },
   );
@@ -310,7 +314,7 @@ function McpServerEditor({
     }
     toast.success(t("settings:mcp.server.deleted"));
   };
-  // 复制 MCP 服务器:克隆配置(新 id、「原名 (N)」)。oauth 凭据/令牌在服务端且按
+  // 复制 MCP 服务器:克隆配置(新 id、「原名-N」)。oauth 凭据/令牌在服务端且按
   // 服务器 id 绑定,克隆后必须清空——副本连不上时重新授权即可;连接/工具同步状态
   // (connected/lastSyncAt/lastSyncError)是运行时派生,不带走,让副本自己同步。
   const copyServerById = async (targetId: string) => {
@@ -321,7 +325,7 @@ function McpServerEditor({
       ...clone(target),
       id: createId(),
       commonOptions: {
-        ...(sourceCommon ?? {}),
+        ...sourceCommon,
         name: copyItemName(mcpName(target, t("settings:mcp.server.default_name")), new Set(servers.map((item) => mcpName(item, t("settings:mcp.server.default_name"))))),
         oauth: null,
         connected: false,
@@ -330,11 +334,17 @@ function McpServerEditor({
       },
     } as Record<string, unknown>;
     try {
-      const result = await api.post<{ server: Record<string, unknown> }>("settings/mcp-server/detail", next);
-      await pullSettings(onSettings);
-      setSelectedId(String(result.server.id));
+      const result = await api.post<{ server: Record<string, unknown>; mcpServers?: Settings["mcpServers"] }>(
+        "settings/mcp-server/detail",
+        { ...next, insertAfterId: targetId },
+      );
+      if (result.mcpServers) patchSettingsLocal({ mcpServers: result.mcpServers });
+      else await pullSettings(onSettings);
+      const createdId = String(result.server.id);
+      setSelectedId(createdId);
       setDraft(clone(result.server));
       setHeaders(headersOf(result.server.commonOptions));
+      reveal(createdId);
       toast.success(t("settings:mcp.server.copied", { name: textValue((result.server.commonOptions as Record<string, unknown> | undefined)?.name) }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("settings:mcp.server.copy_failed"));
@@ -351,6 +361,8 @@ function McpServerEditor({
     <EditorShell
       items={servers}
       selectedId={selectedId}
+      flashId={flashId}
+      onFlashEnd={() => clearFlash()}
       emptyLabel={t("settings:mcp.server.empty")}
       onSelect={setSelectedId}
       onMove={reorder}
@@ -401,12 +413,18 @@ function McpServerEditor({
         // before the realignment effect runs, so it finds and keeps the just-created id.
         const next = createMcpServer();
         try {
-          await api.post("settings/mcp-server/detail", next);
-          await pullSettings(onSettings);
-          setSelectedId(String(next.id));
-          setDraft(clone(next));
+          const result = await api.post<{ server: Record<string, unknown>; mcpServers?: Settings["mcpServers"] }>(
+            "settings/mcp-server/detail",
+            next,
+          );
+          if (result.mcpServers) patchSettingsLocal({ mcpServers: result.mcpServers });
+          else await pullSettings(onSettings);
+          const createdId = String(result.server?.id ?? next.id);
+          setSelectedId(createdId);
+          setDraft(clone(result.server ?? next));
           setHeaders([]);
           autosave.reset();
+          reveal(createdId);
         } catch (error) {
           toast.error(error instanceof Error ? error.message : t("settings:mcp.server.create_failed"));
         }

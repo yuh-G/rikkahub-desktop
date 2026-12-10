@@ -4,7 +4,8 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { AssistantMemoryFile, Conversation, GlobalMemoryFile, JsonValue, Provider, State, StoredFile, WriteStrategy } from "../foundation/types";
-import { getStringArray, id, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
+import { getStringArray, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
+import { normalizeDeletedPositions } from "../foundation/list-insert";
 import { assistantMemoryPath, dataDir, filesDir, globalMemoryPath, pendingMemoryPath, skillsDir, statePath } from "../foundation/paths";
 import { normalizeProxyConfig, normalizePreferredPort } from "../foundation/net";
 import { reconcilePluginMcpServers } from "../engines/plugin-mcp";
@@ -25,7 +26,7 @@ import { getConversationsDb, migrateConversationsIntoDbBatched, openConversation
 import { setStartupPhase } from "../foundation/startup-gate";
 import { countConversations } from "../conversations/read-queries";
 import { GLOBAL_MEMORY_ID, memoryStore } from "../memory";
-import { DEFAULT_AUTO_MODEL_ID, NA_API_PRESET_MODELS, NA_API_PROVIDER_ID, OAUTH_PROVIDER_IDS, SUNSET_PROVIDER_IDS, TENCENT_PROVIDER_ID, builtinProviderRank, enrichModel, inferModelAbilities, model, placeOAuthProvidersAfterAnchors } from "../model-providers";
+import { DEFAULT_AUTO_MODEL_ID, NA_API_PRESET_MODELS, NA_API_PROVIDER_ID, OAUTH_PROVIDER_IDS, SUNSET_PROVIDER_IDS, TENCENT_PROVIDER_ID, builtinProviderRank, catalogEntryById, enrichModel, inferModelAbilities, isCoreProviderId, isPresetProviderConfigured, model } from "../model-providers";
 import { isPresetOAuthProviderId } from "../model-providers/auth/flows";
 import { claudePromptCachingDefault } from "../model-providers/prompt-cache-defaults";
 import { normalizeTtsProviders } from "../media/tts";
@@ -35,7 +36,16 @@ import { hashFileSha256, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } fro
 import { writeExtractedTextSidecar } from "../files/index";
 import { rebuildFtsFromNodeTable } from "../conversations/fts";
 import { normalizeRequestStats } from "../api/logs";
-import { DEFAULT_ASSISTANT_SYSTEM_PROMPT, SUNSET_TTS_PROVIDER_IDS, defaultSettings, defaultState } from "../app-config/defaults";
+import {
+  DEFAULT_ASSISTANT_SYSTEM_PROMPT,
+  PROVIDER_CATALOG_SLIM_MIGRATION,
+  SEARCH_CATALOG_SLIM_MIGRATION,
+  SUNSET_TTS_PROVIDER_IDS,
+  defaultSettings,
+  defaultState,
+} from "../app-config/defaults";
+
+export { PROVIDER_CATALOG_SLIM_MIGRATION, SEARCH_CATALOG_SLIM_MIGRATION };
 import {
   DEFAULT_COMPRESS_PROMPT,
   DEFAULT_OCR_PROMPT,
@@ -61,7 +71,32 @@ export const PROVIDER_REORDER_MIGRATION_V2 = "provider-reorder-2.0.0-preview-v4"
 export const PROMPT_CACHE_OFFICIAL_DEFAULT_MIGRATION = "prompt-cache-official-default-2.0.0-preview-v6";
 
 // 描述设置数据形状(而非本机安装史)的迁移标记:写进 pc-backup.json,恢复时随设置一起回来(backup/export.ts)。
-export const BACKUP_CARRIED_MIGRATIONS: readonly string[] = [PROMPT_CACHE_OFFICIAL_DEFAULT_MIGRATION];
+// 含供应商/搜索引擎预置目录收纳标记:新备份带走后不会误收用户手动添加的空供应商/搜索项;旧备份不带标记,恢复时自动收纳。
+export const BACKUP_CARRIED_MIGRATIONS: readonly string[] = [
+  PROMPT_CACHE_OFFICIAL_DEFAULT_MIGRATION,
+  PROVIDER_CATALOG_SLIM_MIGRATION,
+  SEARCH_CATALOG_SLIM_MIGRATION,
+];
+
+/** 判定搜索引擎条目是否已被用户配置过（用于老用户一次性收纳迁移与 APP→PC 导入防污染）。 */
+export function isSearchServiceConfigured(service: unknown): boolean {
+  if (!isRecord(service)) return false;
+  const type = String(service.type ?? "").trim().toLowerCase();
+  if (!type) return false;
+  if (type === "bing_local" || type === "rikkahub") return true;
+  if (type === "custom_js") return true;
+  if (service.testPassed === true) return true;
+  if (String(service.apiKey ?? "").trim() !== "") return true;
+  if (String(service.url ?? "").trim() !== "") return true;
+  if (String(service.engines ?? "").trim() !== "") return true;
+  if (String(service.username ?? "").trim() !== "") return true;
+  if (String(service.password ?? "").trim() !== "") return true;
+  const customUrl = String(service.customUrl ?? "").trim();
+  if (customUrl && !(type === "grok" && customUrl === "https://api.x.ai/v1/responses")) {
+    return true;
+  }
+  return false;
+}
 
 // 2026-09-26 预置供应商改名(显示名精简)。仅当存量行的 name 与旧默认逐字相等才替换
 // (D7/R1-11 纪律:用户改过一个字都不动)。不走迁移标记——幂等(改名后旧名不再相等),
@@ -122,15 +157,13 @@ export function normalizeState(input: Partial<State>): State {
   // 条目永远保留(备份恢复带回的旧列表以在场为准)。老数据无该字段 → 空墓碑,行为不变。
   normalized.settings.dismissedProviderIds = uniqueStrings(getStringArray(normalized.settings.dismissedProviderIds));
   normalized.settings.dismissedAssistantIds = uniqueStrings(getStringArray(normalized.settings.dismissedAssistantIds));
+  normalized.settings.deletedProviderPositions = normalizeDeletedPositions(normalized.settings.deletedProviderPositions);
   const dismissedProviderIds = new Set(normalized.settings.dismissedProviderIds);
   const dismissedAssistantIds = new Set(normalized.settings.dismissedAssistantIds);
   normalized.settings.providers = mergeById(
     normalized.settings.providers ?? [],
     defaults.providers.filter((item) => !dismissedProviderIds.has(item.id)),
   );
-  // 订阅供应商「贴同家 API」邻接归位(方案 §6.1):新补插的 OAuth 预置被 mergeById 追加到
-  // 尾部,这里把它们移到同家 API 锚点之后。幂等——只在不在正确邻位时动,不推翻用户手动排序。
-  normalized.settings.providers = placeOAuthProvidersAfterAnchors(normalized.settings.providers);
   normalized.settings.providers = normalized.settings.providers.map(({ promptCaching, promptCacheWarming, ...providerItem }) => ({
     ...providerItem,
     // 「Claude 提示缓存」「缓存预热」都是三态,不填 = 按端点取默认(model-providers/prompt-cache-defaults.ts),这里只丢掉非布尔的脏值。
@@ -260,7 +293,7 @@ export function normalizeState(input: Partial<State>): State {
   //    冲成 apiKey——前端认不出订阅卡片、startLogin 拒绝再登录。
   normalized.settings.providers = normalized.settings.providers.map((providerItem) => {
     const { oauthStatus: _view, ...rest } = providerItem as Provider & { oauthStatus?: unknown };
-    const authMode = isPresetOAuthProviderId(rest.id) ? ("oauth" as const) : rest.authMode;
+    const authMode = (isPresetOAuthProviderId(rest.id) || Boolean(rest.oauthFlow)) ? ("oauth" as const) : rest.authMode;
     if (!("oauthStatus" in providerItem) && authMode === rest.authMode) return providerItem;
     return authMode === undefined ? rest : { ...rest, authMode };
   });
@@ -298,10 +331,21 @@ export function normalizeState(input: Partial<State>): State {
   // appliedMigrations 此处须现读:上一块可能已追加旧标记,复用捕获值会把它冲掉。
   const migrationsBeforeV2Reorder = Array.isArray(normalized.appliedMigrations) ? normalized.appliedMigrations : [];
   if (!migrationsBeforeV2Reorder.includes(PROVIDER_REORDER_MIGRATION_V2)) {
-    normalized.settings.providers = placeOAuthProvidersAfterAnchors(
-      [...normalized.settings.providers].sort((a, b) => builtinProviderRank(a) - builtinProviderRank(b)),
+    normalized.settings.providers = [...normalized.settings.providers].sort(
+      (a, b) => builtinProviderRank(a) - builtinProviderRank(b),
     );
     normalized.appliedMigrations = [...migrationsBeforeV2Reorder, PROVIDER_REORDER_MIGRATION_V2];
+  }
+  // 2.0.0-preview-v8 供应商目录收纳（一次性）：老用户未配置过的非核心预置（6 订阅 + 7 预置）
+  // 移出左栏收进「添加供应商 / 订阅」目录；已配置过的原位保留不动。标记随桌面备份带走。
+  const migrationsBeforeProviderSlim = Array.isArray(normalized.appliedMigrations) ? normalized.appliedMigrations : [];
+  if (!migrationsBeforeProviderSlim.includes(PROVIDER_CATALOG_SLIM_MIGRATION)) {
+    normalized.settings.providers = normalized.settings.providers.filter((providerItem) => {
+      if (isCoreProviderId(providerItem.id)) return true;
+      if (!catalogEntryById(providerItem.id)) return true;
+      return isPresetProviderConfigured(providerItem);
+    });
+    normalized.appliedMigrations = [...migrationsBeforeProviderSlim, PROVIDER_CATALOG_SLIM_MIGRATION];
   }
   // 「Claude 提示缓存」改成按端点取默认(常量头注):官方端点上存着的 false 分不出是用户关的还是旧默认值,一律改成不填(= 开)。
   const migrationsBeforePromptCache = Array.isArray(normalized.appliedMigrations) ? normalized.appliedMigrations : [];
@@ -347,26 +391,28 @@ export function normalizeState(input: Partial<State>): State {
   normalized.settings.searchServices = normalized.settings.searchServices?.length
     ? normalized.settings.searchServices
     : defaults.searchServices.filter((service) => !dismissedSearchTypes.has(searchTypeOf(service)));
+  // 2.0.0-preview-v8 搜索引擎目录收纳（一次性）：老用户未配置过的非免测引擎收进「添加」下拉；
+  // 保留内置免测 Bing / RikkaHub 及全部已配置服务，并按原选中项 id 重算 searchServiceSelected 下标防漂移。
+  const migrationsBeforeSearchSlim = Array.isArray(normalized.appliedMigrations) ? normalized.appliedMigrations : [];
+  if (!migrationsBeforeSearchSlim.includes(SEARCH_CATALOG_SLIM_MIGRATION)) {
+    const prevServices = normalized.settings.searchServices as Array<Record<string, JsonValue>>;
+    const prevSelectedIdx = Number(normalized.settings.searchServiceSelected ?? 0);
+    const prevSelectedId = String(prevServices[prevSelectedIdx]?.id ?? "");
+    let kept = prevServices.filter((service) => isSearchServiceConfigured(service));
+    if (kept.length === 0) {
+      kept = defaults.searchServices.filter((service) => !dismissedSearchTypes.has(searchTypeOf(service))) as Array<Record<string, JsonValue>>;
+    }
+    const nextSelectedIdx = prevSelectedId
+      ? Math.max(0, kept.findIndex((service) => String(service.id ?? "") === prevSelectedId))
+      : 0;
+    normalized.settings.searchServices = kept;
+    normalized.settings.searchServiceSelected = Math.min(Math.max(0, nextSelectedIdx), Math.max(0, kept.length - 1));
+    normalized.appliedMigrations = [...migrationsBeforeSearchSlim, SEARCH_CATALOG_SLIM_MIGRATION];
+  }
   normalized.settings.webDavConfig = normalizeWebDavConfig(normalized.settings.webDavConfig);
   normalized.settings.s3Config = normalizeS3Config(normalized.settings.s3Config);
   normalized.settings.proxyConfig = normalizeProxyConfig(normalized.settings.proxyConfig);
   normalized.settings.preferredPort = normalizePreferredPort(normalized.settings.preferredPort);
-  // 内置搜索服务补齐(带墓碑豁免):type 不存在且用户没删过 → 补。新增内置服务时在
-  // 此登记即可,墓碑机制天然防复活,无需迁移标记。
-  const backfillSearchPresets: Array<Record<string, JsonValue>> = [
-    { type: "doubao", id: id(), name: "豆包", apiKey: "", mode: "custom" },
-    { type: "serper", id: id(), name: "Serper", apiKey: "" },
-    { type: "deepseek", id: id(), name: "DeepSeek", apiKey: "" },
-    { type: "tinyfish", id: id(), name: "Tinyfish", apiKey: "" },
-    { type: "firecrawl", id: id(), name: "Firecrawl", apiKey: "" },
-    { type: "grok", id: id(), name: "Grok", apiKey: "", customUrl: "https://api.x.ai/v1/responses", model: "grok-4-fast" },
-  ];
-  for (const preset of backfillSearchPresets) {
-    const presetType = String(preset.type);
-    if (dismissedSearchTypes.has(presetType)) continue;
-    if (normalized.settings.searchServices.some((service) => searchTypeOf(service) === presetType)) continue;
-    normalized.settings.searchServices = [...normalized.settings.searchServices, preset];
-  }
   normalized.settings.asrProviders = normalizeAsrProviders(normalized.settings.asrProviders);
   normalized.settings.selectedASRProviderId = normalized.settings.asrProviders.some((provider) => provider.id === normalized.settings.selectedASRProviderId)
     ? normalized.settings.selectedASRProviderId

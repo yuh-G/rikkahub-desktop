@@ -4,6 +4,7 @@
 //④幂等:重跑不再变序;⑤备份恢复形态(双标记已种,import.ts R4-1)不重排 builtin 顺序。
 
 import { describe, expect, test } from "bun:test";
+import { PROVIDER_CATALOG_SLIM_MIGRATION } from "../app-config/defaults";
 import { normalizeState, PROVIDER_REORDER_MIGRATION, PROVIDER_REORDER_MIGRATION_V2 } from "./state-load";
 
 const DEEPSEEK = "f099ad5b-ef03-446d-8e78-7e36787f780b";
@@ -44,29 +45,38 @@ function legacyState() {
 }
 
 describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
-  test("老用户启动即得新顺序+新名,双标记齐全,硅基流动(未配 key)移除", () => {
-    const state = normalizeState(legacyState());
+  test("老用户启动即得新顺序+新名,未配非核心收进目录,已配非核心原位保留,硅基流动(未配 key)移除", () => {
+    const input = legacyState();
+    // 模拟用户配置过 Vercel（填了 apiKey）与 Copilot（已启用），其余非核心均未配置。
+    input.settings.providers = input.settings.providers.map((p: any) =>
+      p.id === VERCEL ? { ...p, apiKey: "sk-vercel" }
+        : p.id === COPILOT ? { ...p, enabled: true }
+          : p,
+    );
+    const state = normalizeState(input);
     const ids = state.settings.providers.map((p) => p.id);
     const idx = (id: string) => ids.indexOf(id);
 
     expect(idx(NA_API)).toBeLessThan(idx(DEEPSEEK));
     expect(idx(DEEPSEEK)).toBeLessThan(idx(ZHIPU));
     expect(idx(ZHIPU)).toBeLessThan(idx(MOONSHOT));
-    // Kimi Code 订阅贴月之暗面(锚点归位,排序沉尾后须拉回)。
-    expect(idx(KIMI_CODE)).toBe(idx(MOONSHOT) + 1);
-    expect(idx(HUNYUAN)).toBeLessThan(idx(MINIMAX));
-    expect(idx(MINIMAX)).toBeLessThan(idx(MIMO));
-    // Copilot 订阅贴 Vercel(新锚点)。
-    expect(state.settings.providers[idx(VERCEL) + 1]?.id).toBe(COPILOT);
+    expect(idx(MOONSHOT)).toBeLessThan(idx(MINIMAX));
+    // 未配置的非核心预置（Kimi Code / 腾讯混元 / MIMO）收进目录；已配置的 Vercel / Copilot 保留。
+    expect(ids).not.toContain(KIMI_CODE);
+    expect(ids).not.toContain(HUNYUAN);
+    expect(ids).not.toContain(MIMO);
+    expect(ids).toContain(VERCEL);
+    expect(ids).toContain(COPILOT);
     // 改名生效。
     const nameOf = (id: string) => state.settings.providers.find((p) => p.id === id)?.name;
     expect(nameOf(ZHIPU)).toBe("智谱");
     expect(nameOf(VERCEL)).toBe("Vercel");
     expect(nameOf(COPILOT)).toBe("Copilot");
-    // 下架清理:未配 key 的硅基流动删除;新标记写入且不冲掉旧标记。
+    // 下架清理:未配 key 的硅基流动删除;全部迁移标记写入且不冲掉旧标记。
     expect(ids).not.toContain(SILICONFLOW);
     expect(state.appliedMigrations).toContain(PROVIDER_REORDER_MIGRATION);
     expect(state.appliedMigrations).toContain(PROVIDER_REORDER_MIGRATION_V2);
+    expect(state.appliedMigrations).toContain(PROVIDER_CATALOG_SLIM_MIGRATION);
   });
 
   test("改名不越权:用户自定义过的名字一字不动", () => {
@@ -116,31 +126,18 @@ describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
     expect(state.settings.providers.find((p) => p.id === ZHIPU)?.name).toBe("智谱");
   });
 
-  test("全新状态:出厂清单即最终顺序(排序+锚点归位收敛到 defaultProviders 序)", () => {
+  test("全新状态:出厂清单即核心 9 家最终顺序", () => {
     const state = normalizeState({ settings: { providers: [], assistants: [] } as any } as any);
     expect(state.settings.providers.map((p) => p.name)).toEqual([
       "OpenAI",
-      "ChatGPT",
-      "ChatGPT (Codex)",
       "Anthropic",
-      "Claude",
       "Gemini",
       "xAI",
-      "Grok",
       "钠API",
       "DeepSeek",
       "智谱",
       "月之暗面",
-      "Kimi Code",
-      "阿里云百炼",
-      "火山引擎",
-      "腾讯混元",
       "MiniMax",
-      "MIMO",
-      "阶跃星辰",
-      "OpenRouter",
-      "Vercel",
-      "Copilot",
     ]);
   });
 });

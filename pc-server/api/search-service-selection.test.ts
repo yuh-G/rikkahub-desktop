@@ -33,11 +33,21 @@ beforeEach(() => {
 });
 
 describe("搜索服务增删与全局当前服务", () => {
-  test("新建服务不改当前服务", async () => {
+  test("新建服务按统一插位落位且不改当前服务（下标随插位重定位）", async () => {
+    // 列表无内置锚点且 exa 无同族，按状态④插在首位（index 0）；原选中的 "c" 从下标 2 后移到 3。
     const res = await call("POST", "settings/search/service/detail", { id: "e", type: "exa", name: "e" });
     expect(res?.status).toBe(200);
     expect(state.settings.searchServices).toHaveLength(5);
-    expect(state.settings.searchServiceSelected).toBe(2);
+    expect((state.settings.searchServices[0] as { id: string }).id).toBe("e");
+    const current = state.settings.searchServices[state.settings.searchServiceSelected] as { id: string };
+    expect(current.id).toBe("c");
+    expect(state.settings.searchServiceSelected).toBe(3);
+
+    // 同族多开（已有 tavily）插在同族末尾之后，当前服务仍指向 "c"。
+    const res2 = await call("POST", "settings/search/service/detail", { id: "t2", type: "tavily", name: "Tavily-2" });
+    expect(res2?.status).toBe(200);
+    expect((state.settings.searchServices[5] as { id: string }).id).toBe("t2");
+    expect((state.settings.searchServices[state.settings.searchServiceSelected] as { id: string }).id).toBe("c");
   });
 
   test("删除当前服务之前的项,当前服务仍是同一个", async () => {

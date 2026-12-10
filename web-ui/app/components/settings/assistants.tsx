@@ -27,7 +27,7 @@ import {
 import { createId } from "~/lib/id";
 import { getModelDisplayName } from "~/lib/display";
 import { copyItemName } from "~/lib/copy-name";
-import { patchSettingsLocal, upsertById } from "~/lib/settings-patch";
+import { patchSettingsLocal } from "~/lib/settings-patch";
 import { cn } from "~/lib/utils";
 import { AutosaveStatusRow } from "~/components/settings/autosave-status";
 import api from "~/services/api";
@@ -55,6 +55,7 @@ import {
   SettingsStack,
   SettingsSwitchRow,
   textValue,
+  useListReveal,
 } from "~/components/settings/shared";
 
 const DEFAULT_MESSAGE_TEMPLATE = "{{ message }}";
@@ -153,6 +154,7 @@ export function AssistantsSection({
 }) {
   const { t } = useTranslation();
   const [assistantId, setAssistantId] = React.useState(settings.assistantId);
+  const { flashId, reveal, clearFlash } = useListReveal();
   const assistant = (settings.assistants.find((item) => item.id === assistantId) ??
     settings.assistants[0]) as AssistantProfile | undefined;
   const [draft, setDraft] = React.useState<AssistantProfile | null>(
@@ -211,20 +213,24 @@ export function AssistantsSection({
       allowConversationSystemPrompt: false,
     } as AssistantProfile;
     try {
-      await api.post("settings/assistant/detail", created);
+      const result = await api.post<{ assistant?: AssistantProfile; assistants?: AssistantProfile[] }>(
+        "settings/assistant/detail",
+        created,
+      );
+      patchSettingsLocal((current) => ({
+        assistantId: created.id,
+        assistants: result.assistants ?? [...current.assistants, created],
+      }));
     } catch (error) {
       toast.error((error as Error).message || t("settings:assistants.autosave_failed"));
       return;
     }
-    patchSettingsLocal((current) => ({
-      assistantId: created.id,
-      assistants: upsertById(current.assistants, created),
-    }));
     setAssistantId(created.id);
+    reveal(created.id);
     toast.success(t("settings:assistants.added"));
   };
   // 复制助手:独立记忆非空时先问「同时复制记忆」(对齐 APP AssistantPage 的 cloneTarget
-  // 确认框);无记忆直接克隆。名字走「原名 (N)」序号后缀(与会话 fork 同款命名纪律)。
+  // 确认框);无记忆直接克隆。名字走「原名-N」序号后缀,紧跟原行下一行。
   const [cloneTarget, setCloneTarget] = React.useState<AssistantProfile | null>(null);
   const [cloneMemoryCount, setCloneMemoryCount] = React.useState(0);
   const [cloneWithMemories, setCloneWithMemories] = React.useState(false);
@@ -236,15 +242,16 @@ export function AssistantsSection({
       new Set(settings.assistants.map((item) => item.name || t("settings:assistants.default_name"))),
     );
     try {
-      const result = await api.post<{ assistant: AssistantProfile }>("settings/assistant/copy", {
+      const result = await api.post<{ assistant: AssistantProfile; assistants?: AssistantProfile[] }>("settings/assistant/copy", {
         id: targetId,
         name,
         copyMemories,
       });
       patchSettingsLocal((current) => ({
-        assistants: upsertById(current.assistants, result.assistant),
+        assistants: result.assistants ?? [...current.assistants, result.assistant],
       }));
       setAssistantId(result.assistant.id);
+      reveal(result.assistant.id);
       toast.success(t("settings:assistants.copied", { name }));
     } catch (error) {
       toast.error((error as Error).message || t("settings:assistants.copy_failed"));
@@ -332,6 +339,8 @@ export function AssistantsSection({
           id={item.id}
           index={index}
           active={item.id === draft?.id}
+          flash={flashId === item.id}
+          onFlashEnd={() => clearFlash(item.id)}
           onSelect={() => setAssistantId(item.id)}
           onMove={moveAssistant}
           actions={[
@@ -565,10 +574,10 @@ function AssistantEditor({
   const saveAvatar = async (avatar: AssistantProfile["avatar"]) => {
     const nextDraft = { ...draft, avatar, useAssistantAvatar: avatar?.type !== "dummy" || draft.useAssistantAvatar };
     setDraft(nextDraft);
-    await api.post("settings/assistant/detail", nextDraft);
+    const result = await api.post<{ assistants?: AssistantProfile[] }>("settings/assistant/detail", nextDraft);
     patchSettingsLocal((current) => ({
       assistantId: nextDraft.id,
-      assistants: upsertById(current.assistants, nextDraft),
+      assistants: result.assistants ?? current.assistants.map((a) => (a.id === nextDraft.id ? nextDraft : a)),
     }));
   };
 

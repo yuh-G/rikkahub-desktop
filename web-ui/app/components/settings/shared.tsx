@@ -8,7 +8,7 @@
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Copy, Eye, EyeOff, GripVertical, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, Copy, Eye, EyeOff, GripVertical, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { Button } from "~/components/ui/button";
 import {
   DropdownMenu,
@@ -19,7 +19,7 @@ import {
 import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { startRowDrag } from "~/components/settings/drag-reorder";
-import { cn } from "~/lib/utils";
+import { cn, scrollBehavior } from "~/lib/utils";
 
 export function textValue(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -931,10 +931,43 @@ export function deleteRowAction(onDelete: () => void | Promise<void>): SettingsR
  * 排序:拖拽把手(GripVertical)经 startRowDrag(drag-reorder.ts)驱动,移动中兄弟行
  * 平滑挤开(预览重排 + transition),松手才提交 onMove——见该文件的交互说明。
  */
+/** 页内子视图左上角统一「← 返回」键（插件页、添加供应商目录页共用）。 */
+export function SettingsSubViewBackButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="-ml-2.5 text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+      onClick={onClick}
+    >
+      <ArrowLeft className="size-4" />
+      {label}
+    </Button>
+  );
+}
+
+/**
+ * 列表新增/复制后的统一视觉反馈 hook：记录最近新建/复制的条目 id，配合 SettingsListRow
+ * 的 flash/onFlashEnd 自动把目标行滚入视野并播一次 data-settings-flash 底色闪动。
+ */
+export function useListReveal() {
+  const [state, setState] = React.useState<{ id: string | null; seq: number }>({ id: null, seq: 0 });
+  const reveal = React.useCallback((id: string) => {
+    setState((prev) => ({ id, seq: prev.seq + 1 }));
+  }, []);
+  const clear = React.useCallback((id?: string) => {
+    setState((prev) => (!id || prev.id === id ? { id: null, seq: prev.seq } : prev));
+  }, []);
+  return { flashId: state.id, flashSeq: state.seq, reveal, clearFlash: clear };
+}
+
 export function SettingsListRow({
   id,
   index,
   active,
+  flash,
+  onFlashEnd,
   children,
   onSelect,
   onMove,
@@ -945,6 +978,9 @@ export function SettingsListRow({
   id: string;
   index: number;
   active?: boolean;
+  /** 为 true 时自动滚入视野并播一次 data-settings-flash 高亮闪动。 */
+  flash?: boolean;
+  onFlashEnd?: () => void;
   children: React.ReactNode;
   onSelect?: () => void;
   onMove?: (from: number, to: number) => void;
@@ -957,10 +993,17 @@ export function SettingsListRow({
 }) {
   const { t } = useTranslation();
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const rowRef = React.useRef<HTMLDivElement>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const canMove = typeof onMove === "function";
   const menuItems = actions?.filter((action) => action != null) ?? [];
   const showTrigger = menuItems.length > 0;
+
+  React.useEffect(() => {
+    if (!flash) return;
+    rowRef.current?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
+  }, [flash]);
+
   const runAction = (action: SettingsRowAction) => {
     // 菜单先关,动作(可能自带确认对话框)再执行,避免菜单与对话框焦点叠压。
     setMenuOpen(false);
@@ -983,6 +1026,11 @@ export function SettingsListRow({
       }}
     >
       <div
+        ref={rowRef}
+        data-settings-flash={flash ? "" : undefined}
+        onAnimationEnd={(event) => {
+          if (flash && event.target === event.currentTarget) onFlashEnd?.();
+        }}
         onContextMenu={(event) => {
           if (!showTrigger) return;
           event.preventDefault();

@@ -87,6 +87,8 @@ export function ExpandChevron({ expanded }: { expanded: boolean }) {
 export function EditorShell({
   items,
   selectedId,
+  flashId,
+  onFlashEnd,
   emptyLabel,
   onSelect,
   onMove,
@@ -99,6 +101,8 @@ export function EditorShell({
 }: {
   items: Array<Record<string, unknown>>;
   selectedId: string;
+  flashId?: string | null;
+  onFlashEnd?: () => void;
   emptyLabel: string;
   onSelect: (id: string) => void;
   onMove?: (from: number, to: number) => void | Promise<void>;
@@ -139,6 +143,8 @@ export function EditorShell({
                 id={rowKey}
                 index={index}
                 active={rowKey === selectedId}
+                flash={flashId != null && rowKey === flashId}
+                onFlashEnd={onFlashEnd}
                 onSelect={() => onSelect(rowKey)}
                 onMove={onMove ? (from, to) => void onMove(from, to) : undefined}
                 actions={rowMenuOf?.(item)}

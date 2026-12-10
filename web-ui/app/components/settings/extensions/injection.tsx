@@ -15,6 +15,7 @@ import { AutosaveStatusRow } from "~/components/settings/autosave-status";
 import { cn } from "~/lib/utils";
 import { copyItemName } from "~/lib/copy-name";
 import { createId } from "~/lib/id";
+import { patchSettingsLocal } from "~/lib/settings-patch";
 import api from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import { getSettingsParam } from "~/stores/settings-dialog-store";
@@ -36,12 +37,12 @@ import {
   SettingsStack,
   SettingsSwitchRow,
   textValue,
+  useListReveal,
 } from "~/components/settings/shared";
 import {
   EditorShell,
   ExpandChevron,
   LabeledSwitch,
-  pullSettings,
   type SectionProps,
 } from "~/components/settings/extensions/common";
 
@@ -460,6 +461,7 @@ function LorebookEditor({
   const { t } = useTranslation();
   const items = (settings.lorebooks ?? []) as Array<Record<string, unknown>>;
   const [selectedId, setSelectedId] = React.useState(textValue(items[0]?.id));
+  const { flashId, reveal, clearFlash } = useListReveal();
   const selected =
     items.find((item) => String(item.id) === selectedId) ?? items[0] ?? createLorebook();
   const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
@@ -468,8 +470,11 @@ function LorebookEditor({
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
   const autosave = useAutosaveDraft(
     async () => {
-      await api.post("settings/lorebook/detail", draft);
-      await pullSettings(onSettings);
+      const result = await api.post<{ lorebooks?: Settings["lorebooks"] }>(
+        "settings/lorebook/detail",
+        draft,
+      );
+      if (result.lorebooks) patchSettingsLocal({ lorebooks: result.lorebooks });
     },
     { delayMs: 800, errorLabel: t("settings:mcp.tab.lorebook") },
   );
@@ -495,7 +500,7 @@ function LorebookEditor({
     autosave.markDirty();
     setDraft({ ...draft, entries: next });
   };
-  // 复制世界书:克隆配置(新 id、「原名 (N)」),落盘后选中新副本。条目 id 全部重分配
+  // 复制世界书:克隆配置(新 id、「原名-N」),落盘后选中新副本。条目 id 全部重分配
   // (createLorebook 的条目有 id,克隆时旧 id 无意义)。
   const copyLorebookById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
@@ -507,11 +512,15 @@ function LorebookEditor({
       next.entries = (next.entries as Array<Record<string, unknown>>).map((entry) => ({ ...entry, id: createId() }));
     }
     try {
-      await api.post("settings/lorebook/detail", next);
-      await pullSettings(onSettings);
+      const result = await api.post<{ lorebooks?: Settings["lorebooks"] }>(
+        "settings/lorebook/detail",
+        { ...next, insertAfterId: targetId },
+      );
+      if (result.lorebooks) patchSettingsLocal({ lorebooks: result.lorebooks });
       setSelectedId(String(next.id));
       setDraft(clone(next));
       autosave.reset();
+      reveal(String(next.id));
       toast.success(t("settings:mcp.copied", { name: textValue(next.name) || t("settings:mcp.tab.lorebook") }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("settings:mcp.copy_failed"));
@@ -527,7 +536,9 @@ function LorebookEditor({
     if (removingActive) await autosave.discard();
     const remaining = items.filter((item) => String(item.id) !== targetId);
     await api.delete(`settings/lorebook/${targetId}`);
-    await pullSettings(onSettings);
+    patchSettingsLocal((current) => ({
+      lorebooks: current.lorebooks.filter((item) => String(item.id) !== targetId),
+    }));
     if (removingActive) {
       if (remaining.length) setSelectedId(String(remaining[0].id));
       else setDraft(clone(createLorebook()));
@@ -537,6 +548,8 @@ function LorebookEditor({
     <EditorShell
       items={items}
       selectedId={selectedId}
+      flashId={flashId}
+      onFlashEnd={() => clearFlash()}
       emptyLabel={t("settings:mcp.lorebook.empty")}
       onSelect={setSelectedId}
       titleOf={(item) => textValue(item.name) || t("settings:mcp.tab.lorebook")}
@@ -563,11 +576,15 @@ function LorebookEditor({
         const next = createLorebook();
         next.name = t("settings:mcp.tab.lorebook");
         try {
-          await api.post("settings/lorebook/detail", next);
-          await pullSettings(onSettings);
+          const result = await api.post<{ lorebooks?: Settings["lorebooks"] }>(
+            "settings/lorebook/detail",
+            next,
+          );
+          if (result.lorebooks) patchSettingsLocal({ lorebooks: result.lorebooks });
           setSelectedId(String(next.id));
           setDraft(next);
           autosave.reset();
+          reveal(String(next.id));
         } catch (error) {
           toast.error(error instanceof Error ? error.message : t("settings:mcp.lorebook.create_failed"));
         }
@@ -711,11 +728,12 @@ function PromptItemEditor({
   title: string;
 }) {
   const { t } = useTranslation();
+  const { flashId, reveal, clearFlash } = useListReveal();
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
   const autosave = useAutosaveDraft(
     async () => {
-      await api.post(savePath, draft);
-      await pullSettings(onSettings);
+      const result = await api.post<{ modeInjections?: Settings["modeInjections"] }>(savePath, draft);
+      if (result.modeInjections) patchSettingsLocal({ modeInjections: result.modeInjections });
     },
     { errorLabel: title },
   );
@@ -735,7 +753,7 @@ function PromptItemEditor({
     const separator = content && !content.endsWith("\n") ? "\n" : "";
     patchDraft({ content: `${content}${separator}${variable}` });
   };
-  // 复制模式注入:克隆配置(新 id、「原名 (N)」),落盘后选中新副本。
+  // 复制模式注入:克隆配置(新 id、「原名-N」),落盘后选中新副本。
   const copyInjectionById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
@@ -743,11 +761,15 @@ function PromptItemEditor({
     next.id = createId();
     next.name = copyItemName(textValue(target.name) || title, new Set(items.map((item) => textValue(item.name))));
     try {
-      await api.post(savePath, next);
-      await pullSettings(onSettings);
+      const result = await api.post<{ modeInjections?: Settings["modeInjections"] }>(
+        savePath,
+        { ...next, insertAfterId: targetId },
+      );
+      if (result.modeInjections) patchSettingsLocal({ modeInjections: result.modeInjections });
       setSelectedId(String(next.id));
       setDraft(clone(next));
       autosave.reset();
+      reveal(String(next.id));
       toast.success(t("settings:mcp.copied", { name: textValue(next.name) || title }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("settings:mcp.copy_failed"));
@@ -763,7 +785,9 @@ function PromptItemEditor({
     if (removingActive) await autosave.discard();
     const remaining = items.filter((item) => String(item.id) !== targetId);
     await api.delete(`${deletePath}/${targetId}`);
-    await pullSettings(onSettings);
+    patchSettingsLocal((current) => ({
+      modeInjections: current.modeInjections.filter((item) => String(item.id) !== targetId),
+    }));
     if (removingActive) {
       if (remaining.length) setSelectedId(String(remaining[0].id));
       else setDraft(clone(createItem()));
@@ -773,6 +797,8 @@ function PromptItemEditor({
     <EditorShell
       items={items}
       selectedId={selectedId}
+      flashId={flashId}
+      onFlashEnd={() => clearFlash()}
       emptyLabel={t("settings:mcp.empty_item", { title })}
       onSelect={setSelectedId}
       titleOf={(item) => textValue(item.name) || title}
@@ -803,11 +829,12 @@ function PromptItemEditor({
         const next = createItem();
         next.name = title;
         try {
-          await api.post(savePath, next);
-          await pullSettings(onSettings);
+          const result = await api.post<{ modeInjections?: Settings["modeInjections"] }>(savePath, next);
+          if (result.modeInjections) patchSettingsLocal({ modeInjections: result.modeInjections });
           setSelectedId(String(next.id));
           setDraft(next);
           autosave.reset();
+          reveal(String(next.id));
         } catch (error) {
           toast.error(error instanceof Error ? error.message : t("settings:mcp.item_create_failed", { title }));
         }

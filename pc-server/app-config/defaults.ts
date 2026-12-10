@@ -19,6 +19,10 @@ import {
 } from "./prompts";
 
 export const DEFAULT_LEARNING_MODE_ID = "b87eaf16-f5cd-4ac1-9e4f-b11ae3a61d74";
+
+/** 2.0.0-preview-v8 供应商/搜索引擎预置目录收纳迁移标记（放此处避免 defaults ↔ state-load 循环依赖）。 */
+export const PROVIDER_CATALOG_SLIM_MIGRATION = "provider-catalog-slim-2.0.0-preview-v8";
+export const SEARCH_CATALOG_SLIM_MIGRATION = "search-catalog-slim-2.0.0-preview-v8";
 // 一次性下架的预置 TTS 供应商。留在 server.ts 是因为 normalizeState 仍需要它;
 // 等 media/ 模块拆分后再迁走。
 export const SUNSET_TTS_PROVIDER_IDS = new Set<string>([
@@ -115,6 +119,7 @@ export function defaultSettings(): Settings {
     // 行为与旧版完全一致。
     dismissedProviderIds: [],
     dismissedAssistantIds: [],
+    deletedProviderPositions: {},
     assistants: [
       assistant,
       {
@@ -124,28 +129,10 @@ export function defaultSettings(): Settings {
       },
     ],
     assistantTags: [],
-    // 默认搜索服务清单,顺序对齐 APP SearchServiceOptions.TYPES("add provider" 选择器顺序)。
-    // bing_local/rikkahub 是免测预置;其余带空 key 待用户配置。custom_js 不进默认(需写脚本,由用户手动添加)。
+    // 默认搜索服务清单：只保留开箱免测内置 2 家（Bing、RikkaHub），其余 18 家收进顶部「添加」下拉按需创建。
     searchServices: [
       { type: "bing_local", id: id(), name: "Bing" },
       { type: "rikkahub", id: id(), name: "RikkaHub", apiKey: "", depth: "standard" },
-      { type: "zhipu", id: id(), name: "智谱", apiKey: "" },
-      { type: "doubao", id: id(), name: "豆包", apiKey: "", mode: "custom" },
-      { type: "tavily", id: id(), name: "Tavily", apiKey: "", depth: "advanced" },
-      { type: "exa", id: id(), name: "Exa", apiKey: "" },
-      { type: "searxng", id: id(), name: "SearXNG", url: "", engines: "", language: "" },
-      { type: "linkup", id: id(), name: "LinkUp", apiKey: "", depth: "standard" },
-      { type: "brave", id: id(), name: "Brave", apiKey: "" },
-      { type: "metaso", id: id(), name: "秘塔", apiKey: "" },
-      { type: "ollama", id: id(), name: "Ollama", apiKey: "" },
-      { type: "perplexity", id: id(), name: "Perplexity", apiKey: "" },
-      { type: "firecrawl", id: id(), name: "Firecrawl", apiKey: "" },
-      { type: "jina", id: id(), name: "Jina", apiKey: "" },
-      { type: "bocha", id: id(), name: "博查", apiKey: "" },
-      { type: "grok", id: id(), name: "Grok", apiKey: "", customUrl: "https://api.x.ai/v1/responses", model: "grok-4-fast" },
-      { type: "tinyfish", id: id(), name: "Tinyfish", apiKey: "" },
-      { type: "serper", id: id(), name: "Serper", apiKey: "" },
-      { type: "deepseek", id: id(), name: "DeepSeek", apiKey: "" },
     ],
     searchCommonOptions: { resultSize: 10 },
     searchServiceSelected: 0,

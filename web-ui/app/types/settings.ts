@@ -267,6 +267,10 @@ export interface ProviderProfile {
   customHeaders?: CustomHeader[];
   /** 订阅制登录:缺省 "apiKey";"oauth" 时凭证在服务端,前端只见 oauthStatus 安全视图。 */
   authMode?: "apiKey" | "oauth";
+  /** 所属预置目录项的固定 UUID(多开同族识别与删后原位恢复)。 */
+  presetId?: string;
+  /** 订阅供应商的 OAuth flow 标识(多开订阅未登录阶段识别)。 */
+  oauthFlow?: string;
   /** 订阅登录状态(stripAuthSecrets 剥 credential 后的安全视图,永不含 token)。
    *  未登录的订阅行也带视图(signedIn:false):登录卡要首登前就能挂「仅工作区/合规」提示。 */
   oauthStatus?: {

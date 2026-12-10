@@ -106,11 +106,13 @@ export const OAUTH_FLOWS: Record<OAuthFlowId, OAuthFlowMeta> = {
   },
 };
 
-/** 宿主 provider 行 → 所属 OAuth flow。已登录的行以 oauth.flow 为准;未登录的预置订阅
- *  供应商(还没有 oauth 行)按固定 UUID 反查。非订阅供应商返回 undefined。 */
-export function oauthFlowFor(provider: Pick<Provider, "id" | "oauth">): OAuthFlowMeta | undefined {
+/** 宿主 provider 行 → 所属 OAuth flow。已登录的行以 oauth.flow 为准;未登录时先读显式
+ *  oauthFlow(支持同 flow 多开订阅副本),再按固定 UUID 反查(兼容历史预置行)。非订阅返回 undefined。 */
+export function oauthFlowFor(provider: Pick<Provider, "id" | "oauth" | "oauthFlow">): OAuthFlowMeta | undefined {
   const byRow = provider.oauth?.flow ? OAUTH_FLOWS[provider.oauth.flow] : undefined;
   if (byRow) return byRow;
+  const byField = provider.oauthFlow ? OAUTH_FLOWS[provider.oauthFlow] : undefined;
+  if (byField) return byField;
   return Object.values(OAUTH_FLOWS).find((flow) => flow.presetProviderId === provider.id);
 }
 

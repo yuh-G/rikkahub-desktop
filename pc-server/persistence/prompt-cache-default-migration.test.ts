@@ -96,7 +96,7 @@ describe("备份口径", () => {
   test("桌面端备份只带描述设置形状的迁移标记;恢复新备份不改用户的选择,旧备份重跑", () => {
     const previous = state;
     try {
-      setState({ ...previous, files: [], generatedImages: [], appliedMigrations: ["conversations-sqlite-1.2.6", PROMPT_CACHE_OFFICIAL_DEFAULT_MIGRATION] } as never);
+      setState({ ...previous, files: [], generatedImages: [], appliedMigrations: ["conversations-sqlite-1.2.6", ...BACKUP_CARRIED_MIGRATIONS] } as never);
       const payload = backupPayloadMetadataOnly({ providers: [], assistants: [] } as never);
       expect(payload.state.appliedMigrations).toEqual([...BACKUP_CARRIED_MIGRATIONS]);
     } finally {

@@ -33,6 +33,7 @@ import {
   SettingsGroup,
   SettingsStack,
   textValue,
+  useListReveal,
 } from "~/components/settings/shared";
 import { EditorShell, pullSettings, type SectionProps } from "~/components/settings/extensions/common";
 
@@ -59,6 +60,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
   const { t } = useTranslation();
   const [skills, setSkills] = React.useState<SkillProfile[]>([]);
   const [selected, setSelected] = React.useState("");
+  const { flashId, reveal, clearFlash } = useListReveal();
   const [content, setContent] = React.useState("");
   const [files, setFiles] = React.useState<SkillFileInfo[]>([]);
   const [githubUrl, setGithubUrl] = React.useState("");
@@ -167,6 +169,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
       await api.post("skills/copy", { name: skillName, targetName });
       await load();
       setSelected(targetName);
+      reveal(targetName);
       toast.success(t("settings:mcp.skill_copied", { name: targetName }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("settings:mcp.skill_copy_failed"));
@@ -188,6 +191,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
       creatingRef.current = false;
       setContent(result.skill.content ?? "");
       autosave.reset();
+      reveal(result.skill.name);
       setGithubUrl("");
       setGithubOpen(false);
       toast.success(t("settings:mcp.skill_imported", { name: result.skill.name }));
@@ -223,6 +227,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
         creatingRef.current = false;
         setContent(first.content ?? "");
         autosave.reset();
+        reveal(first.name);
       }
       const names = (data.imported ?? []).join("、");
       toast.success(t("settings:mcp.skill_imported", { name: names || file.name }));
@@ -238,24 +243,32 @@ export function SkillsSection({ onSettings }: SectionProps) {
     if (!file) return;
     void importFromFile(file);
   };
-  const createBlank = () => {
-    // 取一个不冲突的名字(new-skill、new-skill-1…):再点一次「新建」不会把上一个盖掉。
+  const createBlank = async () => {
+    // 立即落盘（对齐其余全部设置页的 eager save 语义）：新建完立刻出现在左栏并高亮定位。
     const existing = new Set(skills.map((skill) => skill.name));
     const name = existing.has("new-skill") ? copySkillDirName("new-skill", existing) : "new-skill";
-    creatingRef.current = true;
-    loadedNameRef.current = null;
-    setSelected(name);
-    setContent(
-      `---\nname: ${name}\ndescription: ${t("settings:mcp.skill_desc_default")}\n---\n\n${t("settings:mcp.skill_body_default")}\n`,
-    );
-    setFiles([]);
-    autosave.markDirty();
+    const initialContent = `---\nname: ${name}\ndescription: ${t("settings:mcp.skill_desc_default")}\n---\n\n${t("settings:mcp.skill_body_default")}\n`;
+    try {
+      await api.post("skills/detail", { name, content: initialContent, createOnly: true });
+      await load();
+      creatingRef.current = false;
+      loadedNameRef.current = name;
+      setSelected(name);
+      setContent(initialContent);
+      setFiles([]);
+      autosave.reset();
+      reveal(name);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t("settings:mcp.import_failed"));
+    }
   };
 
   return (
     <EditorShell
       items={skills as unknown as Array<Record<string, unknown>>}
       selectedId={selected}
+      flashId={flashId}
+      onFlashEnd={() => clearFlash()}
       emptyLabel={t("settings:mcp.empty_skill")}
       onSelect={(next) => {
         void (async () => {

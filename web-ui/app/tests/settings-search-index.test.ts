@@ -34,6 +34,10 @@ const NOT_SEARCHABLE: Record<string, string> = {
   "settings:plugins.source_url": "「市场源」弹窗里的输入项:弹窗字段,不是设置项",
   "settings:plugins.source_name": "「市场源」弹窗里的输入项(同上)",
   "settings:plugins.source_engine": "「市场源」弹窗里的输入项(同上)",
+  "settings:providers.catalog.tier_custom": "供应商目录子视图的层级标题:在页内视图栈里,搜索定位不到",
+  "settings:providers.catalog.tier_oauth": "供应商目录子视图的层级标题(同上)",
+  "settings:providers.catalog.tier_official": "供应商目录子视图的层级标题(同上)",
+  "settings:providers.catalog.tier_cloud": "供应商目录子视图的层级标题(同上)",
 };
 
 function sourceFiles(dir: string): string[] {

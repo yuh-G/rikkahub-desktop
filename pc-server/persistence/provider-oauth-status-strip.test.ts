@@ -3,6 +3,7 @@
 // 视图落进 state——登出剥掉 oauth 后它还留着 signedIn:true,卡片永远显示「已登录」。
 // 每次加载无条件剥除,天然覆盖备份恢复带回的旧值;oauth 真值与其余字段原样保留。
 import { describe, expect, test } from "bun:test";
+import { PROVIDER_CATALOG_SLIM_MIGRATION } from "../app-config/defaults";
 import { normalizeState } from "./state-load";
 
 const KIMI_ID = "f9622c8b-5037-4540-b875-3d301521367b";
@@ -10,6 +11,7 @@ const KIMI_ID = "f9622c8b-5037-4540-b875-3d301521367b";
 describe("providers[].oauthStatus 残留剥离", () => {
   test("登出后残留的 oauthStatus 被剥除,authMode/oauth 等真值不动", () => {
     const state = normalizeState({
+      appliedMigrations: [PROVIDER_CATALOG_SLIM_MIGRATION],
       settings: {
         providers: [
           {
@@ -47,6 +49,7 @@ describe("providers[].oauthStatus 残留剥离", () => {
 
   test("预置订阅供应商被旧版冲成 apiKey 的 authMode 拨回 oauth;自定义供应商的 authMode 不动", () => {
     const state = normalizeState({
+      appliedMigrations: [PROVIDER_CATALOG_SLIM_MIGRATION],
       settings: {
         providers: [
           { id: KIMI_ID, type: "claude", enabled: false, name: "Kimi Code", baseUrl: "https://api.kimi.com/coding", authMode: "apiKey", models: [] },

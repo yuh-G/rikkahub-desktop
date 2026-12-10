@@ -9,6 +9,7 @@ import { scrollBehavior } from "~/lib/utils";
 import { toast } from "sonner";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { claudePromptCachingDefault, claudePromptCachingEnabled } from "@server/model-providers/prompt-cache-defaults";
+import { presetIdOfProvider, type ProviderCatalogEntry } from "@server/model-providers/catalog";
 import { Button } from "~/components/ui/button";
 import {
   DropdownMenu,
@@ -26,7 +27,7 @@ import { AutosaveStatusRow } from "~/components/settings/autosave-status";
 import { isBalanceResultPathValid } from "~/lib/json-expression";
 import { copyItemName } from "~/lib/copy-name";
 import { createId } from "~/lib/id";
-import { patchSettingsLocal, upsertById } from "~/lib/settings-patch";
+import { patchSettingsLocal } from "~/lib/settings-patch";
 import { openExternal } from "~/lib/external-link";
 import { DEFAULT_BASE_URLS, type ProviderKind } from "~/lib/provider-base-urls";
 import api from "~/services/api";
@@ -52,6 +53,7 @@ import {
   SettingsStack,
   SettingsSwitchRow,
   textValue,
+  useListReveal,
 } from "~/components/settings/shared";
 import {
   applyAutoModelType,
@@ -70,6 +72,7 @@ import {
   providerGetKeyUrl,
   providerKind,
 } from "~/components/settings/providers/common";
+import { ProviderCatalogView } from "~/components/settings/providers/catalog-view";
 import { ProviderLoginPanel } from "~/components/settings/providers/login-panel";
 import { ProviderModelList } from "~/components/settings/providers/model-list";
 import { ProviderTestPanel } from "~/components/settings/providers/test-panel";
@@ -100,6 +103,9 @@ export function ProvidersSection({
     [],
   );
   const [selectedId, setSelectedId] = React.useState(initialProviderId);
+  const [view, setView] = React.useState<"list" | "catalog">("list");
+  const [addingProvider, setAddingProvider] = React.useState(false);
+  const { flashId, reveal, clearFlash } = useListReveal();
   const selected =
     settings.providers.find((provider) => provider.id === selectedId) ?? settings.providers[0];
   const [draft, setDraft] = React.useState<ProviderProfile | null>(
@@ -261,34 +267,109 @@ export function ProvidersSection({
       setCheckingBalance(false);
     }
   };
-  const addProvider = async () => {
-    const next = createProvider();
-    next.name = t("settings:providers.custom_name");
-    next.shortDescription = t("settings:providers.custom_desc");
-    await api.post("settings/provider", next);
-    patchSettingsLocal((current) => ({ providers: upsertById(current.providers, next) }));
-    setSelectedId(next.id);
-    toast.success(t("settings:providers.added"));
+  const addCustomProvider = async () => {
+    setAddingProvider(true);
+    try {
+      const next = createProvider();
+      const baseName = t("settings:providers.custom_name");
+      const existingNames = new Set(settings.providers.map((provider) => provider.name));
+      next.name = existingNames.has(baseName)
+        ? copyItemName(baseName, existingNames, { canonicalBase: baseName })
+        : baseName;
+      next.shortDescription = t("settings:providers.custom_desc");
+      const result = await api.post<{ provider?: ProviderProfile; providers?: ProviderProfile[] }>("settings/provider", next);
+      if (result.providers) patchSettingsLocal({ providers: result.providers });
+      const createdId = result.provider?.id ?? next.id;
+      setView("list");
+      setSelectedId(createdId);
+      reveal(createdId);
+      toast.success(t("settings:providers.added"));
+    } catch (error) {
+      toast.error((error as Error).message || t("settings:providers.autosave_failed"));
+    } finally {
+      setAddingProvider(false);
+    }
   };
-  // 复制供应商:克隆配置(新 id、「原名 (N)」序号后缀)。oauthStatus 是服务端安全视图、
-  // authMode=oauth 行的凭据在服务端(前端不可见也带不走)——副本一律剥成普通 apiKey 形态,
-  // 订阅登录态不克隆(登录是账号绑定,克隆一份"假已登录"只会制造疑难杂症)。
+  const addCatalogProvider = async (entry: ProviderCatalogEntry) => {
+    setAddingProvider(true);
+    try {
+      const hasSameFamily = settings.providers.some(
+        (provider) => presetIdOfProvider(provider as any) === entry.id,
+      );
+      const existingNames = new Set(settings.providers.map((provider) => provider.name));
+      const nextId = hasSameFamily ? createId() : entry.id;
+      const nextName = hasSameFamily
+        ? copyItemName(entry.name, existingNames, { canonicalBase: entry.name })
+        : existingNames.has(entry.name)
+          ? copyItemName(entry.name, existingNames, { canonicalBase: entry.name })
+          : entry.name;
+      const next: ProviderProfile = {
+        ...createProvider(),
+        id: nextId,
+        presetId: entry.id,
+        type: entry.type,
+        name: nextName,
+        baseUrl: entry.baseUrl,
+        enabled: entry.enabledByDefault === true,
+        builtIn: true,
+        shortDescription: entry.shortDescription,
+        description: entry.description ?? "",
+        ...(entry.authMode ? { authMode: entry.authMode } : {}),
+        ...(entry.oauthFlow ? { oauthFlow: entry.oauthFlow } : {}),
+        ...(entry.useResponseApi ? { useResponseApi: true } : {}),
+        ...(entry.balanceOption ? { balanceOption: { ...entry.balanceOption } } : {}),
+        models: (entry.presetModelIds ?? []).map((modelId) => ({
+          id: createId(),
+          modelId,
+          displayName: modelId,
+          type: "CHAT" as const,
+          inputModalities: ["TEXT" as const],
+          outputModalities: ["TEXT" as const],
+          abilities: [],
+          tools: [],
+        })),
+      };
+      const result = await api.post<{ provider?: ProviderProfile; providers?: ProviderProfile[] }>("settings/provider", next);
+      if (result.providers) patchSettingsLocal({ providers: result.providers });
+      const createdId = result.provider?.id ?? next.id;
+      setView("list");
+      setSelectedId(createdId);
+      reveal(createdId);
+      toast.success(t("settings:providers.added"));
+    } catch (error) {
+      toast.error((error as Error).message || t("settings:providers.autosave_failed"));
+    } finally {
+      setAddingProvider(false);
+    }
+  };
+  // 复制供应商：紧跟在被复制项下一行（insertAfterId）。OAuth 订阅行复制为未登录的同 flow
+  // 订阅副本（不克隆原账号凭据与模型），支持多账号切换；普通 API Key 行克隆配置但重置启用与测试态。
   const copyProviderById = async (targetId: string) => {
     const target = settings.providers.find((provider) => provider.id === targetId);
     if (!target) return;
-    const { oauthStatus: _view, authMode: _mode, ...rest } = target;
+    const isSub = target.authMode === "oauth";
+    const presetId = presetIdOfProvider(target as any) ?? undefined;
+    const oauthFlow = target.oauthFlow ?? target.oauthStatus?.flow;
+    const { oauthStatus: _view, ...rest } = target;
     const next: ProviderProfile = {
       ...clone(rest),
       id: createId(),
       name: copyItemName(target.name, new Set(settings.providers.map((provider) => provider.name))),
+      ...(presetId ? { presetId } : {}),
+      ...(isSub ? { authMode: "oauth", ...(oauthFlow ? { oauthFlow } : {}), models: [] } : {}),
       enabled: false,
       testPassed: false,
       testPassedAt: 0,
     };
     try {
-      await api.post("settings/provider", next);
-      patchSettingsLocal((current) => ({ providers: upsertById(current.providers, next) }));
-      setSelectedId(next.id);
+      const result = await api.post<{ provider?: ProviderProfile; providers?: ProviderProfile[] }>(
+        "settings/provider",
+        { ...next, insertAfterId: targetId },
+      );
+      if (result.providers) patchSettingsLocal({ providers: result.providers });
+      const createdId = result.provider?.id ?? next.id;
+      setSelectedId(createdId);
+      reveal(createdId);
       toast.success(t("settings:providers.copied", { name: next.name }));
     } catch (error) {
       toast.error((error as Error).message || t("settings:providers.copy_failed"));
@@ -405,19 +486,34 @@ export function ProvidersSection({
     toast.success(t("settings:providers.deleted"));
   };
 
+  if (view === "catalog") {
+    return (
+      <div className="@container h-full min-h-0">
+        <ProviderCatalogView
+          busy={addingProvider}
+          onBack={() => setView("list")}
+          onPickCustom={() => void addCustomProvider()}
+          onPickCatalog={(entry) => void addCatalogProvider(entry)}
+        />
+      </div>
+    );
+  }
+
   return (
     <SettingsSplit
       scroll
       detailKey={draft.id}
       list={
         <div className="space-y-1">
-          <SettingsListAddButton label={t("settings:providers.add")} onClick={() => void addProvider()} />
+          <SettingsListAddButton label={t("settings:providers.add")} onClick={() => setView("catalog")} />
           {settings.providers.map((provider, index) => (
             <SettingsListRow
               key={provider.id}
               id={provider.id}
               index={index}
               active={provider.id === draft.id}
+              flash={flashId === provider.id}
+              onFlashEnd={() => clearFlash(provider.id)}
               onSelect={() => setSelectedId(provider.id)}
               onMove={moveProvider}
               actions={[

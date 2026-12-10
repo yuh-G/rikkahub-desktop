@@ -63,6 +63,10 @@ export interface Provider {
   // 订阅制登录:缺省 "apiKey"(老数据零感知);"oauth" 时凭证在 oauth、apiKey 恒为空。
   // Provider.type 枚举不变(跨端共享,备份契约),Codex=openai+useResponseApi、Kimi/Claude=claude。
   authMode?: "apiKey" | "oauth";
+  /** PC-only:所属预置目录项的固定 UUID(用于多开同族识别与删后归位;导出给 APP 时剥离)。 */
+  presetId?: string;
+  /** PC-only:订阅供应商的 OAuth flow 标识(支持同 flow 多账号未登录阶段识别;导出给 APP 时剥离)。 */
+  oauthFlow?: OAuthFlowId;
   oauth?: ProviderOAuth;
   baseUrl: string;
   chatCompletionsPath?: string;

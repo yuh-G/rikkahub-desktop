@@ -105,6 +105,7 @@ function commitLogin(providerId: string, flowId: OAuthFlowId, credential: OAuthC
       ? {
           ...p,
           authMode: "oauth" as const,
+          oauthFlow: flowId,
           enabled: autoEnable,
           models: bundled,
           oauth: {
@@ -150,7 +151,8 @@ export function cancelLogin(providerId: string): void {
 }
 
 function flowOf(providerId: string): string {
-  return state.settings.providers.find((p) => p.id === providerId)?.oauth?.flow ?? "";
+  const p = state.settings.providers.find((item) => item.id === providerId);
+  return p?.oauth?.flow ?? p?.oauthFlow ?? "";
 }
 
 /** 登录流程的 AuthInteraction 实现:把 pi 的 prompt/notify 翻译成 SSE 事件。 */

@@ -46,6 +46,7 @@ import {
   SettingsSplit,
   SettingsStack,
   textValue,
+  useListReveal,
 } from "~/components/settings/shared";
 
 // Canonical labels for search services. Used in both the settings dropdown and as the
@@ -281,6 +282,7 @@ export function SearchSection({
         "",
     ),
   );
+  const { flashId, reveal, clearFlash } = useListReveal();
   const selected = (settings.searchServices.find((item) => String(item.id) === selectedId) ??
     settings.searchServices[0]) as Record<string, unknown> | undefined;
   const [draft, setDraft] = React.useState<Record<string, unknown>>(
@@ -299,12 +301,18 @@ export function SearchSection({
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
   const autosave = useAutosaveDraft(
     async () => {
-      const result = await api.post<{ service: Record<string, unknown> }>(
-        "settings/search/service/detail",
-        draft,
-      );
+      const result = await api.post<{
+        service: Record<string, unknown>;
+        searchServices?: SearchServiceOption[];
+        searchServiceSelected?: number;
+      }>("settings/search/service/detail", draft);
       const savedService = toSearchService(result.service);
-      patchSettingsLocal((current) => ({ searchServices: upsertById(current.searchServices, savedService) }));
+      patchSettingsLocal((current) => ({
+        searchServices: result.searchServices ?? upsertById(current.searchServices, savedService),
+        ...(typeof result.searchServiceSelected === "number"
+          ? { searchServiceSelected: result.searchServiceSelected }
+          : {}),
+      }));
     },
     { onSaveError: (error) => toast.error((error as Error).message || t("settings:search.autosave_failed")) },
   );
@@ -343,17 +351,38 @@ export function SearchSection({
   // 现统一为 hook 的 persist 体;原顺带改写全局 searchServiceSelected 的行为是自动保存
   // 之前的遗留(测试一个服务不应劫持全局选中),一并去除。
   const save = () => autosave.saveNow({ force: true });
-  // 与语音、拓展页一致:先选类型再建,不再固定建一个 Tavily 让用户回头改类型。
+  // 与语音、供应商目录一致：已有同 type 实例视为「新建多开副本」（原名-2 紧跟同族末尾）；
+  // 首次添加则插在内置 Bing / RikkaHub 紧后面（最新在前），不劫持对话正在用的搜索服务。
   const addService = (type?: string) => {
     const service = createSearchService(type);
+    const normalizedType = String(service.type ?? "").trim().toLowerCase();
+    const existingNames = new Set(
+      settings.searchServices.map((item) => textValue(item.name) || searchServiceLabelForType(textValue(item.type))),
+    );
+    const hasSameType = settings.searchServices.some(
+      (item) => String(item.type ?? "").trim().toLowerCase() === normalizedType,
+    );
+    const baseName = textValue(service.name) || searchServiceLabelForType(normalizedType);
+    if (hasSameType || existingNames.has(baseName)) {
+      service.name = copyItemName(baseName, existingNames, { canonicalBase: baseName });
+    }
     void api
-      .post<{ service: Record<string, unknown> }>("settings/search/service/detail", service)
+      .post<{
+        service: Record<string, unknown>;
+        searchServices?: SearchServiceOption[];
+        searchServiceSelected?: number;
+      }>("settings/search/service/detail", service)
       .then((result) => {
         const savedService = toSearchService(result.service);
-        // 新建只追加并打开编辑,不改对话正在用的搜索服务(与后端一致)。
-        patchSettingsLocal((current) => ({ searchServices: upsertById(current.searchServices, savedService) }));
+        patchSettingsLocal((current) => ({
+          searchServices: result.searchServices ?? upsertById(current.searchServices, savedService),
+          ...(typeof result.searchServiceSelected === "number"
+            ? { searchServiceSelected: result.searchServiceSelected }
+            : {}),
+        }));
         setDraft(savedService as unknown as Record<string, unknown>);
         setSelectedId(String(savedService.id));
+        reveal(String(savedService.id));
         setTestResult("");
         if (type === "searxng") setAdvancedOpen(true);
         toast.success(t("settings:search.added"));
@@ -429,7 +458,7 @@ export function SearchSection({
       setTesting(false);
     }
   };
-  // 复制搜索服务:克隆配置(新 id、「原名 (N)」);testPassed 不随行——同 key 同端点
+  // 复制搜索服务:克隆配置(新 id、「原名-N」);testPassed 不随行——同 key 同端点
   // 的副本照理也能过测,但测试结论是新条目自己的事,让用户自己点一次测试。
   const copyServiceById = async (targetId: string) => {
     const target = settings.searchServices.find((item) => String(item.id) === targetId);
@@ -444,12 +473,22 @@ export function SearchSection({
       ),
     } as Record<string, unknown>;
     void api
-      .post<{ service: Record<string, unknown> }>("settings/search/service/detail", next)
+      .post<{
+        service: Record<string, unknown>;
+        searchServices?: SearchServiceOption[];
+        searchServiceSelected?: number;
+      }>("settings/search/service/detail", { ...next, insertAfterId: targetId })
       .then((result) => {
-        // 新建只追加并打开编辑,不改对话正在用的搜索服务(与 addService 一致)。
-        patchSettingsLocal((current) => ({ searchServices: upsertById(current.searchServices, toSearchService(result.service)) }));
-        setDraft(toSearchService(result.service) as unknown as Record<string, unknown>);
-        setSelectedId(String(result.service.id));
+        const saved = toSearchService(result.service);
+        patchSettingsLocal((current) => ({
+          searchServices: result.searchServices ?? upsertById(current.searchServices, saved),
+          ...(typeof result.searchServiceSelected === "number"
+            ? { searchServiceSelected: result.searchServiceSelected }
+            : {}),
+        }));
+        setDraft(saved as unknown as Record<string, unknown>);
+        setSelectedId(String(saved.id));
+        reveal(String(saved.id));
         setTestResult("");
         toast.success(t("settings:search.copied", { name: textValue(next.name) }));
       })
@@ -574,6 +613,8 @@ export function SearchSection({
               id={String(service.id ?? index)}
               index={index}
               active={String(service.id) === String(draft.id)}
+              flash={flashId === String(service.id ?? "")}
+              onFlashEnd={() => clearFlash(String(service.id ?? ""))}
               onSelect={() => setSelectedId(String(service.id ?? ""))}
               onMove={moveSearchService}
               actions={[

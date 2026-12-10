@@ -6,7 +6,34 @@ import { id, isRecord, mergeObjects, uniqueStrings } from "../foundation/utils";
 import { hostOfProvider } from "../inference-engine/message-builder";
 import { state } from "../persistence/json-store";
 import { OAUTH_FLOWS } from "./auth/flows";
+import {
+  CORE_PROVIDER_IDS,
+  PROVIDER_CATALOG,
+  catalogEntryById,
+  type ProviderCatalogEntry,
+} from "./catalog";
 import { isKimiK3Model, isKimiReasoningModel } from "./request-dialect";
+
+export {
+  ANDROID_EXTRA_PRESET_PROVIDER_IDS,
+  ANTHROPIC_PROVIDER_ID,
+  CORE_PROVIDER_IDS,
+  CORE_PROVIDER_ID_SET,
+  MOONSHOT_PROVIDER_ID,
+  NA_API_PRESET_MODELS,
+  NA_API_PROVIDER_ID,
+  OPENAI_PROVIDER_ID,
+  PROVIDER_CATALOG,
+  TENCENT_PROVIDER_ID,
+  XAI_PROVIDER_ID,
+  catalogEntryById,
+  companionParentIdOfProvider,
+  isCoreProviderId,
+  isPresetProviderConfigured,
+  presetIdOfProvider,
+  type ProviderCatalogEntry,
+  type ProviderCatalogTier,
+} from "./catalog";
 
 export const DEFAULT_AUTO_MODEL_ID = "b7055fb4-39f9-4042-a88a-0d80ed76cf08";
 
@@ -141,62 +168,18 @@ export const SUNSET_PROVIDER_IDS = new Set<string>([
   "56a94d29-c88b-41c5-8e09-38a7612d6cf8", // 硅基流动(2026-09-26 精简预置清单下架;配过 key 的保留)
 ]);
 
-// 1.1.1 供应商迁移用的固定 id。改名/补模型走 id 匹配,确保老用户 state 也生效。
-export const TENCENT_PROVIDER_ID = "ef5d149b-8e34-404b-818c-6ec242e5c3c5";
-export const NA_API_PROVIDER_ID = "e7a2b5c3-8f4d-4e6a-9b1c-3d5f7e8a2c04";
-// 钠API 预置模型。仅当老用户从未配置过钠API(其 models 为空)时补上,已自定义的不覆盖。
-export const NA_API_PRESET_MODELS = [
-  "claude-opus-4-6",
-  "gpt-5.5",
-  "deepseek-ai/DeepSeek-V4-Flash",
-  "deepseek-ai/DeepSeek-V4-Pro",
-];
-
 // ── 订阅制供应商预置(OAuth,方案 §6)────────────────────────────────────────
 // 固定 UUID 一经发布不可改(老用户 state/备份引用它)。真值只在 auth/flows.ts 的
 // OAUTH_FLOWS[*].presetProviderId 一处(登录起流 / pi 引擎内建身份 / restore 判定同源),
-// 这里只是按 flow id 索引的投影,供预置清单与锚点表引用。
+// 这里只是按 flow id 索引的投影,供迁移与测试引用。
 export const OAUTH_PROVIDER_IDS: Record<string, string> = Object.fromEntries(
   Object.values(OAUTH_FLOWS).map((flow) => [flow.id, flow.presetProviderId]),
 );
 
-// 订阅供应商「贴同家 API」的锚点(用户拍板 2026-09-25;2026-09-26 追加 Copilot→Vercel):
-// 补插/归位时移到锚点之后。锚点 = 同家 API 预置的 id;锚点被用户删除/墓碑时归位跳过
-// (保持补插的尾部默认位)。Copilot 无同家 API 预置,用户指定贴在 Vercel 之后。
-// OpenAI 两行订阅是链式锚定(新版 ChatGPT→OpenAI、Codex→新版 ChatGPT):若两行都直接
-// 锚 OpenAI,归位会互相争同一邻位(后处理的把先处理的挤走),链式保证稳定收敛为
-// OpenAI, ChatGPT(新), ChatGPT(Codex) 的固定序列,幂等不震荡。
-export const OAUTH_PROVIDER_ANCHOR_AFTER: Record<string, string> = {
-  [OAUTH_PROVIDER_IDS["openai-chatgpt"]]: "1eeea727-9ee5-4cae-93e6-6fb01a4d051e", // → OpenAI
-  [OAUTH_PROVIDER_IDS["openai-codex"]]: OAUTH_PROVIDER_IDS["openai-chatgpt"], // → ChatGPT(新版,链式)
-  [OAUTH_PROVIDER_IDS["kimi-coding"]]: "d6c4d8c6-3f62-4ca9-a6f3-7ade6b15ecc3", // → 月之暗面
-  [OAUTH_PROVIDER_IDS["xai"]]: "ff3cde7e-0f65-43d7-8fb2-6475c99f5990", // → xAI(P2)
-  [OAUTH_PROVIDER_IDS["anthropic"]]: "b2c7e1a4-9f3d-4a6e-8c1b-5d7f9e2a3b14", // → Anthropic(P3)
-  [OAUTH_PROVIDER_IDS["github-copilot"]]: "386e0f29-8228-4512-affe-8fd8add82d88", // → Vercel(P2)
-};
-
-// 预置供应商期望顺序(按 id;2026-09-26 用户重排:钠API 前置于 DeepSeek、智谱/月之暗面
-// 紧随其后,MiniMax/MIMO 贴腾讯混元,硅基流动下架)。老用户也按此重排——内置(builtIn)
-// 供应商排到对应位置,用户新增的自定义供应商不受影响,统一保留在内置供应商之后(保持其
-// 相对顺序)。排序是幂等的:重复执行结果一致,不会反复改动已排好的 state。
+// 历史重排迁移（provider-reorder-1.1.1 / v2）使用的内置顺序表：核心 9 家在前，其余预置按旧次序。
 const BUILTIN_PROVIDER_ORDER: readonly string[] = [
-  "1eeea727-9ee5-4cae-93e6-6fb01a4d051e", // OpenAI
-  "b2c7e1a4-9f3d-4a6e-8c1b-5d7f9e2a3b14", // Anthropic
-  "6ab18148-c138-4394-a46f-1cd8c8ceaa6d", // Gemini
-  "ff3cde7e-0f65-43d7-8fb2-6475c99f5990", // xAI
-  "e7a2b5c3-8f4d-4e6a-9b1c-3d5f7e8a2c04", // 钠API
-  "f099ad5b-ef03-446d-8e78-7e36787f780b", // DeepSeek
-  "3bc40dc1-b11a-46fa-863b-6306971223be", // 智谱
-  "d6c4d8c6-3f62-4ca9-a6f3-7ade6b15ecc3", // 月之暗面
-  "f76cae46-069a-4334-ab8e-224e4979e58c", // 阿里云百炼
-  "3dfd6f9b-f9d9-417f-80c1-ff8d77184191", // 火山引擎
-  "ef5d149b-8e34-404b-818c-6ec242e5c3c5", // 腾讯混元
-  // 对齐 APP 新增的 Claude 形 / OpenAI 形预置(APP 顺序追加在末尾,APP 的 MaruCode 赞助商不移植)。
-  "b4deabea-20fb-4101-a74c-65679c7e4754", // MiniMax
-  "a2bafe83-eaf8-47bf-a8c7-3dd82d89f637", // MIMO
-  "f4f8870e-82d3-495b-9b64-d58e508b3b2c", // 阶跃星辰
-  "d5734028-d39b-4d41-9841-fd648d65440e", // OpenRouter
-  "386e0f29-8228-4512-affe-8fd8add82d88", // Vercel
+  ...CORE_PROVIDER_IDS,
+  ...PROVIDER_CATALOG.filter((entry) => !entry.core && entry.authMode !== "oauth").map((entry) => entry.id),
 ];
 
 export function builtinProviderRank(providerItem: Provider): number {
@@ -204,184 +187,33 @@ export function builtinProviderRank(providerItem: Provider): number {
   return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
 }
 
-// 订阅供应商「贴同家 API」邻接归位(方案 §6.1):把列表中每个有锚点的 OAuth 预置移到其
-// 锚点供应商之后。仅当目标当前不在正确邻位时改动 → 幂等,不推翻用户已排好的其它供应商,
-// 也不依赖 appliedMigrations(避免 pc-backup 恢复丢标记后复活重排,R1-12 教训)。
-// 锚点缺失(被用户删除/墓碑)时该订阅供应商保持原位,不强行挪动。
-export function placeOAuthProvidersAfterAnchors(providers: Provider[]): Provider[] {
-  const list = [...providers];
-  // 按锚点在列表中的先后序处理,保证多锚点归位互不覆盖相对位置。
-  const entries = Object.entries(OAUTH_PROVIDER_ANCHOR_AFTER)
-    .map(([oauthId, anchorId]) => ({ oauthId, anchorId, anchorIdx: list.findIndex((p) => p.id === anchorId) }))
-    .filter((entry) => entry.anchorIdx !== -1)
-    .sort((a, b) => a.anchorIdx - b.anchorIdx);
-  for (const { oauthId, anchorId } of entries) {
-    const oauthIdx = list.findIndex((p) => p.id === oauthId);
-    if (oauthIdx === -1) continue; // 未补插(墓碑豁免/用户删除)——不动
-    const anchorIdx = list.findIndex((p) => p.id === anchorId);
-    if (anchorIdx === -1) continue; // 竞态防御(上面已过滤,双检)
-    if (oauthIdx === anchorIdx + 1) continue; // 已在正确邻位——幂等短路
-    const [moved] = list.splice(oauthIdx, 1);
-    // 若 oauth 原本在锚点之前,删除后锚点下标前移一位,需用新下标定位插入点。
-    const newAnchorIdx = list.findIndex((p) => p.id === anchorId);
-    list.splice(newAnchorIdx + 1, 0, moved);
-  }
-  return list;
+/** 从预置目录项构造完整的 Provider 对象（单一事实源，供出厂默认与目录按需添加共用）。 */
+export function providerFromCatalogEntry(
+  entry: ProviderCatalogEntry,
+  overrides?: Partial<Provider>,
+): Provider {
+  return provider({
+    id: entry.id,
+    presetId: entry.id,
+    type: entry.type,
+    name: entry.name,
+    baseUrl: entry.baseUrl,
+    enabled: entry.enabledByDefault === true,
+    builtIn: true,
+    shortDescription: entry.shortDescription,
+    description: entry.description ?? "",
+    ...(entry.authMode ? { authMode: entry.authMode } : {}),
+    ...(entry.oauthFlow ? { oauthFlow: entry.oauthFlow } : {}),
+    ...(entry.useResponseApi ? { useResponseApi: true } : {}),
+    ...(entry.balanceOption ? { balanceOption: { ...entry.balanceOption } } : {}),
+    models: (entry.presetModelIds ?? []).map((mid) => model(mid)),
+    ...overrides,
+  });
 }
 
+/** 出厂左栏常驻核心 9 家供应商（其余预置与订阅收进「添加供应商 / 订阅」目录按需添加）。 */
 export function defaultProviders(): Provider[] {
-  return [
-    provider({
-      id: "1eeea727-9ee5-4cae-93e6-6fb01a4d051e",
-      name: "OpenAI",
-      baseUrl: "https://api.openai.com/v1",
-      shortDescription: "OpenAI 官方 API",
-      models: [model("gpt-4.1"), model("gpt-4.1-mini"), model("gpt-4o-mini")],
-    }),
-    // 订阅制供应商(authMode:"oauth"),紧跟同家 API 预置(用户拍板 2026-09-25:各家贴近各家)。
-    // 出厂 enabled:false、apiKey:""、模型目录随包(catalog.ts 登录时铺入)。凭证只在登录后落 oauth 字段。
-    provider({
-      id: OAUTH_PROVIDER_IDS["openai-chatgpt"],
-      name: "ChatGPT",
-      baseUrl: "https://api.openai.com/v1",
-      shortDescription: "使用 ChatGPT 订阅登录(Sign in with ChatGPT),无需 API Key",
-      authMode: "oauth",
-      useResponseApi: true,
-    }),
-    // 旧版 Codex 订阅轨(pi 上游已标 legacy;上游下线前保留,已登录用户不受影响)。
-    // 目录与请求通道与新版不同(实验通道头+加密 reasoning 回传),不共用预置行。
-    provider({
-      id: OAUTH_PROVIDER_IDS["openai-codex"],
-      name: "ChatGPT (Codex)",
-      baseUrl: "https://chatgpt.com/backend-api/codex",
-      shortDescription: "使用 ChatGPT Plus/Pro 订阅登录(旧版通道),无需 API Key",
-      authMode: "oauth",
-      useResponseApi: true,
-    }),
-    provider({
-      id: "b2c7e1a4-9f3d-4a6e-8c1b-5d7f9e2a3b14",
-      type: "claude",
-      name: "Anthropic",
-      baseUrl: "https://api.anthropic.com/v1",
-      shortDescription: "Anthropic Claude 原生 API",
-      // 2026-10 对齐当前代(官方已将 4.x 归 legacy;5.5 与 4.8 同价降档)。老用户 state 的
-      // models 由 mergeById 保留,不受影响。
-      models: [model("claude-opus-5-5"), model("claude-sonnet-5-5"), model("claude-haiku-4-5-20251001")],
-    }),
-    // Claude 订阅紧跟「Anthropic」(同家)。仅工作区可用(chatCapable:false,方案 §6 决策②):
-    // 凭证要求 Claude Code 全套伪装(pi 内建),宿主聊天引擎不接(resolve 处闸门),模型也
-    // 不进聊天选择器。登录卡须挂法律与合规提示。
-    provider({
-      id: OAUTH_PROVIDER_IDS["anthropic"],
-      type: "claude",
-      name: "Claude",
-      baseUrl: "https://api.anthropic.com/v1",
-      shortDescription: "使用 Claude Pro/Max 订阅登录,仅工作区可用",
-      authMode: "oauth",
-    }),
-    provider({
-      id: "6ab18148-c138-4394-a46f-1cd8c8ceaa6d",
-      type: "google",
-      name: "Gemini",
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-      enabled: true,
-      shortDescription: "谷歌官方 Gemini API",
-      models: [model("gemini-2.5-flash"), model("gemini-2.5-pro")],
-    }),
-    provider({ id: "ff3cde7e-0f65-43d7-8fb2-6475c99f5990", name: "xAI", baseUrl: "https://api.x.ai/v1", useResponseApi: true }),
-    // Grok 订阅紧跟「xAI」(同家)。pi 口径:api.x.ai/v1 responses(scope 含 api:access)。
-    provider({
-      id: OAUTH_PROVIDER_IDS["xai"],
-      name: "Grok",
-      baseUrl: "https://api.x.ai/v1",
-      shortDescription: "使用 SuperGrok / X Premium 订阅登录,无需 API Key",
-      authMode: "oauth",
-      useResponseApi: true,
-    }),
-    provider({
-      id: "e7a2b5c3-8f4d-4e6a-9b1c-3d5f7e8a2c04",
-      name: "钠API",
-      baseUrl: "https://naapi.cc/v1",
-      shortDescription: "钠 API 提供 ChatGPT、Claude、Gemini 等 100+ 全球顶级模型接口",
-      description: "钠 API 提供 ChatGPT、Claude、Gemini 等 100+ 全球顶级模型接口,Focusing on competitive pricing and superior stability.",
-      balanceOption: { enabled: true, apiPath: "/credits", resultPath: "data.total_credits" },
-      models: [
-        model("claude-opus-4-6"),
-        model("gpt-5.5"),
-        model("deepseek-ai/DeepSeek-V4-Flash"),
-        model("deepseek-ai/DeepSeek-V4-Pro"),
-      ],
-    }),
-    provider({
-      id: "f099ad5b-ef03-446d-8e78-7e36787f780b",
-      name: "DeepSeek",
-      baseUrl: "https://api.deepseek.com/v1",
-      shortDescription: "DeepSeek 官方 API",
-      balanceOption: { enabled: true, apiPath: "/user/balance", resultPath: "balance_infos[0].total_balance" },
-    }),
-    provider({ id: "3bc40dc1-b11a-46fa-863b-6306971223be", name: "智谱", baseUrl: "https://open.bigmodel.cn/api/paas/v4" }),
-    provider({
-      id: "d6c4d8c6-3f62-4ca9-a6f3-7ade6b15ecc3",
-      name: "月之暗面",
-      baseUrl: "https://api.moonshot.cn/v1",
-      balanceOption: { enabled: true, apiPath: "/users/me/balance", resultPath: "data.available_balance" },
-    }),
-    // Kimi Code 订阅紧跟「月之暗面」(同家)。
-    provider({
-      id: OAUTH_PROVIDER_IDS["kimi-coding"],
-      type: "claude",
-      name: "Kimi Code",
-      baseUrl: "https://api.kimi.com/coding",
-      shortDescription: "使用 Kimi 订阅登录,无需 API Key",
-      authMode: "oauth",
-    }),
-    provider({ id: "f76cae46-069a-4334-ab8e-224e4979e58c", name: "阿里云百炼", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" }),
-    provider({ id: "3dfd6f9b-f9d9-417f-80c1-ff8d77184191", name: "火山引擎", baseUrl: "https://ark.cn-beijing.volces.com/api/v3" }),
-    // 2026-10 对齐 APP 2.5.5(158f1f68):混元 API 迁腾讯 MaaS 聚合平台 TokenHub,新出厂
-    // 指向 tokenhub(旧 api.hunyuan.cloud.tencent.com 冻结运营——官方公告「不再新增模型
-    // 能力,已购服务可继续使用」)。Anthropic 兼容口=同 base 的 /v1/messages(②类,不在
-    // 前端登记表单列);存量用户 state 里的旧地址不迁移(安卓同语义)。
-    provider({ id: "ef5d149b-8e34-404b-818c-6ec242e5c3c5", name: "腾讯混元", baseUrl: "https://tokenhub.tencentmaas.com/v1" }),
-    // 对齐 APP 新增的两家内置供应商(APP 的 MaruCode 为赞助商位,不移植)。沿用 APP 的稳定
-    // UUID,使未来 merge/reorder 与 APP 对齐;均无出厂预置模型,配 key 后由 /models 拉取。
-    provider({
-      id: "b4deabea-20fb-4101-a74c-65679c7e4754",
-      type: "claude",
-      name: "MiniMax",
-      baseUrl: "https://api.minimaxi.com/anthropic/v1",
-      shortDescription: "MiniMax 官方 Anthropic 兼容端点",
-    }),
-    provider({
-      id: "a2bafe83-eaf8-47bf-a8c7-3dd82d89f637",
-      name: "MIMO",
-      baseUrl: "https://api.xiaomimimo.com/v1",
-      shortDescription: "小米 MiMo 官方 OpenAI 兼容 API",
-    }),
-    provider({ id: "f4f8870e-82d3-495b-9b64-d58e508b3b2c", name: "阶跃星辰", baseUrl: "https://api.stepfun.com/v1" }),
-    provider({
-      id: "d5734028-d39b-4d41-9841-fd648d65440e",
-      name: "OpenRouter",
-      baseUrl: "https://openrouter.ai/api/v1",
-      shortDescription: "OpenRouter 中转站",
-      balanceOption: { enabled: true, apiPath: "/credits", resultPath: "data.total_credits - data.total_usage" },
-    }),
-    provider({
-      id: "386e0f29-8228-4512-affe-8fd8add82d88",
-      name: "Vercel",
-      baseUrl: "https://ai-gateway.vercel.sh/v1",
-      shortDescription: "Vercel AI Gateway",
-      balanceOption: { enabled: true, apiPath: "/credits", resultPath: "balance" },
-    }),
-    // GitHub Copilot 订阅:无同家 API 预置,用户指定贴 Vercel 之后(§6.1 锚点)。chat-completions
-    // 形态;每账号 baseUrl 登录后由 access token 的 proxy-ep 推导(toAuth().baseUrl),此处是默认值。
-    provider({
-      id: OAUTH_PROVIDER_IDS["github-copilot"],
-      name: "Copilot",
-      baseUrl: "https://api.individual.githubcopilot.com",
-      shortDescription: "使用 GitHub Copilot 订阅登录,无需 API Key",
-      authMode: "oauth",
-    }),
-  ];
+  return CORE_PROVIDER_IDS.map((pid) => providerFromCatalogEntry(catalogEntryById(pid)!));
 }
 
 export function findModel(modelId: string | null | undefined) {

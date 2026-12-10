@@ -2,6 +2,7 @@
 // 纪律：纯搬迁自 server.ts routeApi()；TTS/ASR provider 契约冻结。
 
 import type { AsrProvider, TtsProvider } from "../../foundation/types";
+import { upsertOrderedById } from "../../foundation/list-insert";
 import { saveState, state } from "../../persistence/json-store";
 import { friendlyRequestError } from "../../foundation/net";
 import { cancelAllSystemTts } from "../../tools/platform";
@@ -42,7 +43,9 @@ function deleteGeneratedImagesById(ids: string[]): number {
 
 export async function handleMediaRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
   if (path === "settings/asr-provider/detail" && request.method === "POST") {
-    const body = await readJson<Partial<AsrProvider>>(request);
+    const rawBody = await readJson<Partial<AsrProvider> & { insertAfterId?: unknown }>(request);
+    const insertAfterId = typeof rawBody.insertAfterId === "string" && rawBody.insertAfterId ? rawBody.insertAfterId : undefined;
+    const { insertAfterId: _ignoreInsertAfter, ...body } = rawBody;
     // 新增/create 时归一化会套用默认模板,故必须收敛到本端已知类型(前端下拉只给 3 家);
     // 编辑/save 时 body 携带完整对象,未知跨端类型(mimo/step)必须原样透传——
     // 在此重置成 openai_realtime 会把用户在设置页的一次保存变成「配置被没收」(backup C4)。
@@ -50,15 +53,17 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
     const type = isPcKnownAsrType(requested) ? requested : requested || "openai_realtime";
     const base = isPcKnownAsrType(type) ? defaultAsrProvider(type) : ({} as Partial<AsrProvider>);
     const providerItem = normalizeAsrProviders([{ ...base, ...body, type, id: String(body.id ?? (base as AsrProvider).id ?? "") }])[0];
-    const exists = state.settings.asrProviders.some((item) => item.id === providerItem.id);
+    const { items: asrProviders } = upsertOrderedById(state.settings.asrProviders, providerItem, {
+      getId: (item) => item.id,
+      getFamilyKey: (item) => String(item.type ?? "").trim().toLowerCase() || null,
+      duplicateAfterId: insertAfterId,
+    });
     updateSettings({
       ...state.settings,
-      asrProviders: exists
-        ? state.settings.asrProviders.map((item) => item.id === providerItem.id ? providerItem : item)
-        : [providerItem, ...state.settings.asrProviders],
+      asrProviders,
       selectedASRProviderId: state.settings.selectedASRProviderId ?? providerItem.id,
     });
-    return json({ status: "ok", provider: providerItem });
+    return json({ status: "ok", provider: providerItem, asrProviders });
   }
   if (path === "settings/asr-provider/select" && request.method === "POST") {
     const body = await readJson<{ id: string }>(request);
@@ -90,22 +95,27 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
   }
 
   if (path === "settings/tts-provider/detail" && request.method === "POST") {
-    const body = await readJson<Partial<TtsProvider>>(request);
+    const rawBody = await readJson<Partial<TtsProvider> & { insertAfterId?: unknown }>(request);
+    const insertAfterId = typeof rawBody.insertAfterId === "string" && rawBody.insertAfterId ? rawBody.insertAfterId : undefined;
+    const { insertAfterId: _ignoreInsertAfter, ...body } = rawBody;
     // 同 ASR:新增/create 收敛到本端已知类型套默认模板;编辑/save 时未知跨端类型原样透传,
     // 不在此重置成 system(否则设置页一次保存即没收配置,backup C4)。
     const requested = String(body.type ?? "");
     const type = TTS_PROVIDER_TYPES.includes(requested as TtsProvider["type"]) ? requested : requested || "system";
     const base = TTS_PROVIDER_TYPES.includes(type as TtsProvider["type"]) ? defaultTtsProvider(type as TtsProvider["type"]) : ({} as Partial<TtsProvider>);
     const providerItem = normalizeTtsProviders([{ ...base, ...body, type, id: String(body.id ?? (base as TtsProvider).id ?? "") }])[0];
-    const exists = state.settings.ttsProviders.some((item) => item.id === providerItem.id);
+    const { items: ttsProviders } = upsertOrderedById(state.settings.ttsProviders, providerItem, {
+      getId: (item) => item.id,
+      getFamilyKey: (item) => String(item.type ?? "").trim().toLowerCase() || null,
+      duplicateAfterId: insertAfterId,
+      anchorIds: [DEFAULT_SYSTEM_TTS_ID],
+    });
     updateSettings({
       ...state.settings,
-      ttsProviders: exists
-        ? state.settings.ttsProviders.map((item) => item.id === providerItem.id ? providerItem : item)
-        : [providerItem, ...state.settings.ttsProviders],
+      ttsProviders,
       selectedTTSProviderId: state.settings.selectedTTSProviderId ?? providerItem.id,
     });
-    return json({ status: "ok", provider: providerItem });
+    return json({ status: "ok", provider: providerItem, ttsProviders });
   }
   if (path === "settings/tts-provider/select" && request.method === "POST") {
     const body = await readJson<{ id: string }>(request);

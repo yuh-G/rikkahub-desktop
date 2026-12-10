@@ -238,6 +238,11 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
     delete copy.enginePlugins;
     // 用户添加的插件市场源同为桌面端独有(APP 没有插件市场)。
     delete copy.pluginMarketSources;
+    // 桌面端预置删除墓碑与原位快照(APP 无此机制,不写入移动端 settings.json)。
+    delete copy.deletedProviderPositions;
+    delete copy.dismissedProviderIds;
+    delete copy.dismissedAssistantIds;
+    delete copy.dismissedSearchServiceTypes;
     // 专题3 S-1(机制,详见 filterSearchServicesForAndroid):PC-only 搜索服务过滤 +
     // 选中下标修正;全被过滤时删键,让安卓走自身默认值(避免空列表越界)。
     if (Array.isArray(copy.searchServices)) {
@@ -288,10 +293,15 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
         const withCaching = p.type === "claude" && typeof p.promptCaching !== "boolean"
           ? { ...p, promptCaching: claudePromptCachingEnabled(p) }
           : p;
-        if (withCaching.authMode === undefined && withCaching.oauth === undefined) return withCaching;
+        const hadOAuth = withCaching.authMode === "oauth" || withCaching.oauth !== undefined || withCaching.oauthFlow !== undefined;
+        if (!hadOAuth && withCaching.presetId === undefined) return withCaching;
         const stripped = { ...withCaching };
         delete stripped.authMode;
         delete stripped.oauth;
+        delete stripped.oauthFlow;
+        delete stripped.presetId;
+        // 剥掉 OAuth 凭证后同步置 enabled=false:保留行与模型引用防断链,但不在 APP 侧以无 key 启用态误进模型选择器。
+        if (hadOAuth) stripped.enabled = false;
         return stripped;
       });
     }

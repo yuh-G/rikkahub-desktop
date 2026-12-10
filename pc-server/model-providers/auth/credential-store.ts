@@ -93,10 +93,11 @@ function commitCredential(providerId: string, expectRefresh: string | undefined,
     return {
       ...p,
       authMode: "oauth" as const,
+      oauthFlow: p.oauthFlow ?? p.oauth?.flow ?? target.oauth?.flow ?? target.oauthFlow ?? "openai-codex",
       enabled: true,
       oauth: {
         // flow 已在行上(登录时写入),这里只换凭证;理论上 p.oauth 必存在(readCredential 读过)。
-        flow: p.oauth?.flow ?? target.oauth?.flow ?? "openai-codex",
+        flow: p.oauth?.flow ?? p.oauthFlow ?? target.oauth?.flow ?? target.oauthFlow ?? "openai-codex",
         credential: next as unknown as Record<string, import("../../foundation/types").JsonValue>,
         signedInAt: p.oauth?.signedInAt ?? Date.now(),
       },

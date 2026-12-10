@@ -232,7 +232,7 @@
     "avatar": "Avatar"
   },
   "providers": {
-    "add": "Add provider",
+    "add": "Add provider / subscription",
     "name": "Provider name",
     "type": "API format",
     "enabled_label": "Enabled",
@@ -402,7 +402,18 @@
     "clear_search": "Clear search",
     "test_checks_partial": "{{ok}}/{{total}} checks passed",
     "test_checks_failed": "Connection test failed",
-    "models_disabled_undo": "Disabled {{count}} models"
+    "models_disabled_undo": "Disabled {{count}} models",
+    "catalog": {
+      "search_placeholder": "Search provider name or domain…",
+      "no_match": "No matching providers",
+      "tier_custom": "Custom configuration",
+      "custom_title": "Custom configuration",
+      "tier_oauth": "Account subscriptions",
+      "badge_workspace_only": "⚠️Workspace only",
+      "badge_legacy": "Legacy",
+      "tier_official": "More preset providers",
+      "tier_cloud": "Cloud providers"
+    }
   },
   "assistants": {
     "add": "Add assistant",

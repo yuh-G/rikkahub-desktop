@@ -232,7 +232,7 @@
     "avatar": "头像"
   },
   "providers": {
-    "add": "添加供应商",
+    "add": "添加供应商 / 订阅",
     "name": "供应商名称",
     "type": "API 格式",
     "enabled_label": "启用",
@@ -402,7 +402,18 @@
     "clear_search": "清除搜索",
     "test_checks_partial": "{{ok}}/{{total}} 项测试通过",
     "test_checks_failed": "连接测试未通过",
-    "models_disabled_undo": "已取消启用 {{count}} 个模型"
+    "models_disabled_undo": "已取消启用 {{count}} 个模型",
+    "catalog": {
+      "search_placeholder": "搜索供应商名称或域名…",
+      "no_match": "没有匹配的供应商",
+      "tier_custom": "自定义配置",
+      "custom_title": "自定义配置",
+      "tier_oauth": "账号订阅",
+      "badge_workspace_only": "⚠️仅工作区可用",
+      "badge_legacy": "旧版通道",
+      "tier_official": "更多预置供应商",
+      "tier_cloud": "云厂商"
+    }
   },
   "assistants": {
     "add": "添加助手",

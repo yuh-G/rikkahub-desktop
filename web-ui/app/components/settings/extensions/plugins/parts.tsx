@@ -1,11 +1,12 @@
 // 插件页各视图共用的小部件(方案 P6.2 的「通用规则」):图标块、返回、工具栏的图标按钮与原地展开的搜索、
 // 状态徽标、时间、说明块与信息卡的行。只用现有组件与刻度。
 import * as React from "react";
-import { ArrowLeft, Puzzle, Search } from "lucide-react";
+import { Puzzle, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import Markdown from "~/components/markdown/markdown";
+import { SettingsSubViewBackButton } from "~/components/settings/shared";
 import { Button } from "~/components/ui/button";
 import { SearchInput } from "~/components/ui/search-input";
 import { Skeleton } from "~/components/ui/skeleton";
@@ -40,21 +41,8 @@ export function PluginIconTile({ size = "row" }: { size?: keyof typeof TILE_SIZE
   );
 }
 
-/** 左上的「← 上一视图的标题」,图标与内容左缘对齐。 */
-export function BackLink({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className="-ml-2.5 text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-      onClick={onClick}
-    >
-      <ArrowLeft className="size-4" />
-      {label}
-    </Button>
-  );
-}
+/** 左上的「← 上一视图的标题」,复用到通用 SettingsSubViewBackButton。 */
+export { SettingsSubViewBackButton as BackLink };
 
 /** 工具栏的图标按钮:带提示;active = 设了非默认值(底色 + 右上小圆点)。 */
 export function ToolbarIconButton({
