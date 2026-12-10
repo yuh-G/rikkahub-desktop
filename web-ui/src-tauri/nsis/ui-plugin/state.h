@@ -8,13 +8,15 @@ namespace rk {
 
 // Refined, compact Apple/Linear desktop installer proportions (logical DIPs).
 // Single unified stage rect (480 x 244) shared across ALL 7 pages for seamless transitions.
-constexpr float kWinWidthDip   = 480.0f;
-constexpr float kWinHeightDip  = 332.0f;
-constexpr float kTopBarDip     = 36.0f;
-constexpr float kFooterBarDip  = 52.0f;
+constexpr float kWinWidthDip    = 480.0f;
+constexpr float kWinHeightDip   = 332.0f;
+constexpr float kTopBarDip      = 36.0f;
+constexpr float kFooterBarDip   = 52.0f;
 constexpr float kStageHeightDip = kWinHeightDip - kTopBarDip - kFooterBarDip;  // 244.0
-constexpr float kPadXDip       = 28.0f;
-constexpr float kContentWDip   = kWinWidthDip - kPadXDip * 2.0f;               // 424.0
+constexpr float kPadXDip        = 28.0f;
+constexpr float kContentWDip    = kWinWidthDip - kPadXDip * 2.0f;               // 424.0
+
+constexpr UINT kMsgHideParentAfterHandoff = WM_APP + 77;
 
 enum class PageKind {
   None = 0,
@@ -58,17 +60,25 @@ struct CanvasWidget {
 struct EditFrameSlot {
   HWND edit = nullptr;
   D2D1_RECT_F boxDip{};
+  RECT editRectPx{};
+  POINT textOffsetPx{};
   bool focused = false;
   bool readOnly = false;
 };
 
 struct TransitionState {
   bool active = false;
-  int dir = 0;  // +1 next (slide from right), -1 back (slide from left), 0 crossfade only
-  DWORD startTick = 0;
-  DWORD durationMs = 200;
+  int dir = 0;  // +1 next (slide from right), -1 back (slide from left), 0 pure crossfade
+  double startMs = 0.0;
+  double durationMs = 240.0;
+  double curMs = 0.0;
   ID2D1Bitmap* bmpFrom = nullptr;
   ID2D1Bitmap* bmpTo = nullptr;
+
+  float Progress() const {
+    if (durationMs <= 0.1) return 1.0f;
+    return Clamp01(static_cast<float>((curMs - startMs) / durationMs));
+  }
 
   void Stop() {
     active = false;
@@ -97,6 +107,7 @@ struct UiState {
   // Permanent GDI fonts & brushes for native Edit / ListView controls only
   HFONT hfontEdit = nullptr;
   HFONT hfontLog = nullptr;
+  int editFontHeightPx = 16;
   HBRUSH hbrCanvas = nullptr;
   HBRUSH hbrSurface = nullptr;
   HBRUSH hbrSurfaceMuted = nullptr;
@@ -106,7 +117,7 @@ struct UiState {
   DibSurface stageSurf{};
   DibSurface scratchSurf{};
 
-  // Snapshot buffers for zero-flicker transitions across dialog destruction/recreation
+  // Snapshot buffers for zero-flicker transitions across dialog & process boundaries
   std::vector<uint8_t> stageSnapFromBytes;
   int stageSnapW = 0;
   int stageSnapH = 0;
@@ -120,6 +131,16 @@ struct UiState {
   int pendingNavDir = 0;  // +1 Next, -1 Back, 0 Fade
   TransitionState stageAnim{};
   TransitionState chromeAnim{};
+
+  // Unified high-precision 8ms master frame loop (QPC + timeBeginPeriod(1) only while animating)
+  bool masterTimerActive = false;
+  bool highResTimerActive = false;
+  double lastFrameMs = 0.0;
+
+  // Seamless installer <-> uninstaller process handoff state
+  bool fromInstaller = false;
+  HWND handoffParentHwnd = nullptr;
+  int backCallbackAddr = 0;
 
   // Chrome metadata
   std::wstring versionLine;
@@ -140,8 +161,6 @@ struct UiState {
   std::vector<CanvasWidget> footerWidgets;
   int footerHoverIdx = -1;
   int footerPressIdx = -1;
-  DWORD parentLastAnimTick = 0;
-  bool parentAnimTimer = false;
 
   // Active page state
   PageKind page = PageKind::None;
@@ -168,8 +187,6 @@ struct UiState {
   int stageHoverIdx = -1;
   int stagePressIdx = -1;
   bool stageTracking = false;
-  DWORD stageLastAnimTick = 0;
-  bool stageAnimTimer = false;
 
   // Directory space values (mirrored from off-screen native 1023/1024)
   HWND hwndSpaceReq = nullptr;
@@ -189,8 +206,7 @@ struct UiState {
   float progDisplay = 0.0f;
   float progShimmer = 0.0f;
   float progDoneT = 0.0f;
-  DWORD progLastTick = 0;
-  bool progTimerActive = false;
+  bool progAnimActive = false;
 
   void RebuildNativeResources() {
     if (hfontEdit) DeleteObject(hfontEdit);
@@ -204,9 +220,24 @@ struct UiState {
     hbrCanvas       = CreateSolidBrush(pal.canvas);
     hbrSurface      = CreateSolidBrush(pal.surface);
     hbrSurfaceMuted = CreateSolidBrush(pal.surfaceMuted);
+
+    editFontHeightPx = DipToPx(16.0f, dpi);
+    HDC dc = GetDC(nullptr);
+    if (dc && hfontEdit) {
+      HGDIOBJ oldF = SelectObject(dc, hfontEdit);
+      TEXTMETRICW tm{};
+      if (GetTextMetricsW(dc, &tm) && tm.tmHeight > 0) {
+        editFontHeightPx = tm.tmHeight;
+      }
+      SelectObject(dc, oldF);
+      ReleaseDC(nullptr, dc);
+    }
   }
 
+  void ReleaseHighResTimer();
+
   void Cleanup() {
+    ReleaseHighResTimer();
     stageAnim.Stop();
     chromeAnim.Stop();
     parentSurf.Destroy();
@@ -241,25 +272,25 @@ void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg);
 void TriggerCanvasWidgetClick(const CanvasWidget& w);
 bool StepWidgetAnimations(std::vector<CanvasWidget>& widgets, float dtSec);
 
-// --- Outer Chrome & Transitions (rikkahub_ui.cpp) -----------------------------------
+// --- Outer Chrome, Master Frame Loop & Handoff (rikkahub_ui.cpp) --------------------
 void LayoutOuterChrome();
 void CaptureChromeSnapshot();
 void CaptureStageSnapshot();
 void BeginUiTransition(int dir);
 void EndUiTransition();
-void StartChromeCrossfade(DWORD durationMs);
+void StartChromeCrossfade(double durationMs);
 void InvalidateParentSafe();
-void EnsureParentAnimTimer();
+void EnsureMasterTimer();
 
 // --- Inner Stage & Pages (pages.cpp) ------------------------------------------------
 void AttachInnerEarly(HWND inner);
 void DetachInnerSubclass();
+void ShowAllEditControls(bool show);
 void RenderStageToSurface(DibSurface& target, bool forceDrawEditText);
 void PaintStageWindow(HWND hwnd, HDC hdc);
-void StartStageTransition(int dir, DWORD durationMs);
+void StartStageTransition(int dir, double durationMs);
 void SnapStageTransitionNow();
-void EnsureStageAnimTimer();
-void EnsureProgressTimer();
+bool TickStageAnimations(double nowMs, float dtSec, bool& stageDirty);
 
 void SetupWelcomePage(HWND inner, HWND title, HWND text, HWND image,
                       const std::wstring& titleStr, const std::wstring& textStr);

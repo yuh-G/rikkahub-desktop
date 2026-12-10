@@ -2,17 +2,27 @@
 #include "state.h"
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "advapi32.lib")
 
 namespace rk {
 UiState g_ui;
+
+void UiState::ReleaseHighResTimer() {
+  if (highResTimerActive) {
+    timeEndPeriod(1);
+    highResTimerActive = false;
+  }
+}
 
 namespace {
 
@@ -21,10 +31,107 @@ constexpr DWORD kDwmwaWindowCornerPreference = 33;
 constexpr DWORD kDwmwaBorderColor = 34;
 constexpr DWORD kDwmwcpRound = 2;
 
-constexpr UINT_PTR kTimerParentHover  = 301;
-constexpr UINT_PTR kTimerChromeAnim   = 302;
-constexpr UINT_PTR kTimerRedrawGuard  = 303;
+constexpr UINT_PTR kTimerMasterFrame = 301;
+constexpr UINT_PTR kTimerRedrawGuard = 303;
 constexpr float kHoverDurSec = 0.11f;
+
+constexpr uint32_t kMagicForward = 0x57464B52u;  // 'RKFW'
+constexpr uint32_t kMagicBack    = 0x4B424B52u;  // 'RKBK'
+
+struct HandoffHeader {
+  uint32_t magic;
+  int32_t  winX;
+  int32_t  winY;
+  uint32_t dpi;
+  int32_t  langId;
+  uint32_t parentHwnd32;
+  int32_t  stageW;
+  int32_t  stageH;
+  int32_t  chromeW;
+  int32_t  chromeH;
+};
+
+std::wstring GetHandoffPath() {
+  WCHAR tmp[MAX_PATH] = {};
+  DWORD len = GetTempPathW(MAX_PATH, tmp);
+  if (len == 0 || len >= MAX_PATH) return L"";
+  std::wstring p(tmp);
+  if (!p.empty() && p.back() != L'\\') p.push_back(L'\\');
+  p += L"rikkahub_ui_handoff.bin";
+  return p;
+}
+
+bool WriteHandoffFile(uint32_t magic) {
+  std::wstring path = GetHandoffPath();
+  if (path.empty() || !g_ui.hwndParent) return false;
+
+  RECT wr{};
+  GetWindowRect(g_ui.hwndParent, &wr);
+
+  HandoffHeader hdr{};
+  hdr.magic = magic;
+  hdr.winX = wr.left;
+  hdr.winY = wr.top;
+  hdr.dpi = g_ui.dpi;
+  hdr.langId = g_ui.langId;
+  hdr.parentHwnd32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_ui.hwndParent));
+  hdr.stageW = g_ui.stageSnapW;
+  hdr.stageH = g_ui.stageSnapH;
+  hdr.chromeW = g_ui.chromeSnapW;
+  hdr.chromeH = g_ui.chromeSnapH;
+
+  HANDLE hFile = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+  if (hFile == INVALID_HANDLE_VALUE) return false;
+
+  DWORD written = 0;
+  bool ok = (WriteFile(hFile, &hdr, sizeof(hdr), &written, nullptr) != FALSE) &&
+            (written == sizeof(hdr));
+  if (ok && !g_ui.stageSnapFromBytes.empty()) {
+    DWORD sz = static_cast<DWORD>(g_ui.stageSnapFromBytes.size());
+    ok = (WriteFile(hFile, g_ui.stageSnapFromBytes.data(), sz, &written, nullptr) != FALSE) &&
+         (written == sz);
+  }
+  if (ok && !g_ui.chromeSnapFromBytes.empty()) {
+    DWORD sz = static_cast<DWORD>(g_ui.chromeSnapFromBytes.size());
+    ok = (WriteFile(hFile, g_ui.chromeSnapFromBytes.data(), sz, &written, nullptr) != FALSE) &&
+         (written == sz);
+  }
+  CloseHandle(hFile);
+  return ok;
+}
+
+bool ReadAndDeleteHandoffFile(uint32_t expectedMagic, HandoffHeader& outHdr,
+                              std::vector<uint8_t>& outStage,
+                              std::vector<uint8_t>& outChrome) {
+  std::wstring path = GetHandoffPath();
+  if (path.empty()) return false;
+
+  HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (hFile == INVALID_HANDLE_VALUE) return false;
+
+  DWORD rd = 0;
+  bool ok = (ReadFile(hFile, &outHdr, sizeof(outHdr), &rd, nullptr) != FALSE) &&
+            (rd == sizeof(outHdr)) && (outHdr.magic == expectedMagic);
+  if (ok && outHdr.stageW > 0 && outHdr.stageH > 0 &&
+      outHdr.stageW <= 4096 && outHdr.stageH <= 4096) {
+    size_t bytes = static_cast<size_t>(outHdr.stageW) * static_cast<size_t>(outHdr.stageH) * 4u;
+    outStage.resize(bytes);
+    ok = (ReadFile(hFile, outStage.data(), static_cast<DWORD>(bytes), &rd, nullptr) != FALSE) &&
+         (rd == static_cast<DWORD>(bytes));
+  }
+  if (ok && outHdr.chromeW > 0 && outHdr.chromeH > 0 &&
+      outHdr.chromeW <= 4096 && outHdr.chromeH <= 4096) {
+    size_t bytes = static_cast<size_t>(outHdr.chromeW) * static_cast<size_t>(outHdr.chromeH) * 4u;
+    outChrome.resize(bytes);
+    ok = (ReadFile(hFile, outChrome.data(), static_cast<DWORD>(bytes), &rd, nullptr) != FALSE) &&
+         (rd == static_cast<DWORD>(bytes));
+  }
+  CloseHandle(hFile);
+  DeleteFileW(path.c_str());
+  return ok;
+}
 
 bool StepFloat(float& cur, float target, float dtSec) {
   float delta = dtSec / kHoverDurSec;
@@ -68,7 +175,6 @@ void DrawTopBarDirect2D() {
 
   d2d.FillRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kTopBarDip), ToD2D(p.canvas));
 
-  // Quiet brand indicator on structured inner pages only (Welcome & Finish stay serene)
   if (!g_ui.IsCenteredPage()) {
     float logoH = 14.0f;
     float logoY = (kTopBarDip - logoH) * 0.5f;
@@ -80,7 +186,6 @@ void DrawTopBarDirect2D() {
                  -0.1f, false, true);
   }
 
-  // Borderless subtle language switcher (quiet hover pill)
   if (g_ui.showLangToggle && !g_ui.langBtnText.empty()) {
     float hE = EaseOutCubic(g_ui.topHoverT[1]);
     float pE = EaseOutCubic(g_ui.topPressT[1]);
@@ -95,7 +200,6 @@ void DrawTopBarDirect2D() {
                  0.0f, false, true);
   }
 
-  // Minimize button
   {
     float hE = EaseOutCubic(g_ui.topHoverT[2]);
     float pE = EaseOutCubic(g_ui.topPressT[2]);
@@ -112,7 +216,6 @@ void DrawTopBarDirect2D() {
     d2d.DrawLine(cx - 4.2f, cy, cx + 4.2f, cy, ToD2D(ic), 1.15f, true);
   }
 
-  // Close button
   {
     float hE = EaseOutCubic(g_ui.topHoverT[3]);
     float pE = EaseOutCubic(g_ui.topPressT[3]);
@@ -154,8 +257,6 @@ void RenderParentToSurface(DibSurface& target) {
 
   g_ui.d2d.FillRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kWinHeightDip), ToD2D(p.canvas));
 
-  // During the 3-5ms gap when NSIS destroys the old inner #32770 and constructs the next one,
-  // blit our captured stage snapshot right into the stage rect so ZERO blank frames ever appear!
   if (g_ui.holdingSnapshot && !g_ui.stageSnapFromBytes.empty() &&
       g_ui.stageSnapW > 0 && g_ui.stageSnapH > 0) {
     ID2D1Bitmap* snap = g_ui.d2d.CreateSnapshotBitmap(
@@ -171,7 +272,6 @@ void RenderParentToSurface(DibSurface& target) {
   DrawTopBarDirect2D();
   DrawFooterDirect2D();
 
-  // Crisp 1px outer frame border
   g_ui.d2d.StrokeRoundRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kWinHeightDip),
                            0.0f, ToD2D(p.windowBorder), px1);
 
@@ -188,18 +288,15 @@ void PaintParentWindow(HWND hwnd, HDC hdc) {
   if (!g_ui.parentSurf.Ensure(pxW, pxH)) return;
 
   if (g_ui.chromeAnim.active && g_ui.chromeAnim.bmpFrom && g_ui.chromeAnim.bmpTo) {
-    float rawT = static_cast<float>(GetTickCount() - g_ui.chromeAnim.startTick) /
-                 static_cast<float>(g_ui.chromeAnim.durationMs);
-    float e = EaseOutQuint(Clamp01(rawT));
+    // Exact zero-dip Porter-Duff linear crossfade: e * To + (1 - e) * From.
+    // Keeps solid obsidian CTA & window icons 100% solid while smoothly dissolving labels!
+    float e = EaseOutCubic(g_ui.chromeAnim.Progress());
     if (g_ui.d2d.BeginFrame(g_ui.parentSurf, g_ui.dpi)) {
       ID2D1DCRenderTarget* rt = g_ui.d2d.RT();
       D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kWinHeightDip);
-      g_ui.d2d.FillRect(full, ToD2D(g_ui.pal.canvas));
-      if (1.0f - e > 0.005f) {
-        rt->DrawBitmap(g_ui.chromeAnim.bmpFrom, full, 1.0f - e,
-                       D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-      }
-      if (e > 0.005f) {
+      rt->DrawBitmap(g_ui.chromeAnim.bmpFrom, full, 1.0f,
+                     D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+      if (e > 0.002f) {
         rt->DrawBitmap(g_ui.chromeAnim.bmpTo, full, e,
                        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
       }
@@ -231,6 +328,62 @@ int HitTestFooterWidgets(float dx, float dy) {
   return -1;
 }
 
+void TickMasterFrame(HWND hwndParent) {
+  double now = NowMs();
+  float dtSec = static_cast<float>((now - g_ui.lastFrameMs) / 1000.0);
+  if (dtSec < 0.001f) dtSec = 0.008f;
+  if (dtSec > 0.05f) dtSec = 0.05f;
+  g_ui.lastFrameMs = now;
+
+  bool parentDirty = false;
+  bool stageDirty = false;
+  bool keepRunning = false;
+
+  if (g_ui.chromeAnim.active) {
+    g_ui.chromeAnim.curMs = now;
+    if (now - g_ui.chromeAnim.startMs >= g_ui.chromeAnim.durationMs) {
+      g_ui.chromeAnim.Stop();
+      parentDirty = true;
+    } else {
+      keepRunning = true;
+      parentDirty = true;
+    }
+  }
+
+  if (StepWidgetAnimations(g_ui.footerWidgets, dtSec)) {
+    keepRunning = true;
+    parentDirty = true;
+  }
+  for (int i = 1; i <= 3; ++i) {
+    if (StepFloat(g_ui.topHoverT[i], (g_ui.topHover == i) ? 1.0f : 0.0f, dtSec)) {
+      keepRunning = true;
+      parentDirty = true;
+    }
+    if (StepFloat(g_ui.topPressT[i], (g_ui.topPressed == i) ? 1.0f : 0.0f, dtSec)) {
+      keepRunning = true;
+      parentDirty = true;
+    }
+  }
+
+  if (TickStageAnimations(now, dtSec, stageDirty)) {
+    keepRunning = true;
+  }
+
+  // Synchronous lockstep presentation of both chrome & stage on the exact same VSync frame
+  if (stageDirty && g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+    RedrawWindow(g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+  }
+  if (parentDirty && hwndParent && IsWindow(hwndParent)) {
+    RedrawWindow(hwndParent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+  }
+
+  if (!keepRunning) {
+    KillTimer(hwndParent, kTimerMasterFrame);
+    g_ui.masterTimerActive = false;
+    g_ui.ReleaseHighResTimer();
+  }
+}
+
 LRESULT CALLBACK HeaderMirrorProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                   UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
   LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
@@ -253,15 +406,18 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       EndPaint(hwnd, &ps);
       return 0;
     }
+    case kMsgHideParentAfterHandoff: {
+      ShowWindow(hwnd, SW_HIDE);
+      return 0;
+    }
     case WM_PARENTNOTIFY: {
       if (LOWORD(wp) == WM_CREATE) {
         HWND child = reinterpret_cast<HWND>(lp);
         WCHAR cls[32] = {};
         if (child && GetClassNameW(child, cls, 32) > 0 && lstrcmpiW(cls, L"#32770") == 0) {
-          // Suppress redraw before the incoming NSIS page dialog can paint a single raw frame.
           SendMessageW(child, WM_SETREDRAW, FALSE, 0);
           AttachInnerEarly(child);
-          SetTimer(hwnd, kTimerRedrawGuard, 120, nullptr);
+          SetTimer(hwnd, kTimerRedrawGuard, 150, nullptr);
         }
       }
       break;
@@ -271,8 +427,6 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       WORD code = HIWORD(wp);
       if (code == BN_CLICKED && (id == 1 || id == 3) &&
           g_ui.page != PageKind::Finish && g_ui.page != PageKind::None) {
-        // Snapshot the current stage & chrome BEFORE NSIS destroys the current page.
-        // Works identically for mouse clicks, Enter key, and automated messages.
         HWND prevInner = g_ui.hwndInner;
         CaptureStageSnapshot();
         CaptureChromeSnapshot();
@@ -281,10 +435,10 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         LRESULT res = CallWindowProcW(g_ui.origParentProc, hwnd, msg, wp, lp);
 
-        // If validation aborted (e.g. invalid path MessageBox) and we remained on the same dialog,
-        // cleanly discard the unused snapshot and keep the page responsive.
-        if (g_ui.holdingSnapshot && g_ui.hwndInner == prevInner &&
-            prevInner && IsWindow(prevInner)) {
+        // If PageLeave aborted (e.g., invalid path or seamless Back handoff) on the same page:
+        // only clear snapshot if no active transition was launched during the callback!
+        if (g_ui.holdingSnapshot && !g_ui.stageAnim.active &&
+            g_ui.hwndInner == prevInner && prevInner && IsWindow(prevInner)) {
           g_ui.holdingSnapshot = false;
           g_ui.stageSnapFromBytes.clear();
           g_ui.chromeSnapFromBytes.clear();
@@ -336,7 +490,7 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         for (size_t i = 0; i < g_ui.footerWidgets.size(); ++i) {
           g_ui.footerWidgets[i].hovered = (static_cast<int>(i) == footHit);
         }
-        EnsureParentAnimTimer();
+        EnsureMasterTimer();
       }
       break;
     }
@@ -346,7 +500,7 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       g_ui.topHover = 0;
       g_ui.footerHoverIdx = -1;
       for (auto& w : g_ui.footerWidgets) w.hovered = false;
-      if (changed) EnsureParentAnimTimer();
+      if (changed) EnsureMasterTimer();
       break;
     }
     case WM_UPDATEUISTATE: {
@@ -376,7 +530,7 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (topHit != 0) {
         g_ui.topPressed = topHit;
         SetCapture(hwnd);
-        EnsureParentAnimTimer();
+        EnsureMasterTimer();
         InvalidateParentSafe();
         return 0;
       }
@@ -385,7 +539,7 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_ui.footerPressIdx = footHit;
         g_ui.footerWidgets[static_cast<size_t>(footHit)].pressed = true;
         SetCapture(hwnd);
-        EnsureParentAnimTimer();
+        EnsureMasterTimer();
         InvalidateParentSafe();
         return 0;
       }
@@ -399,16 +553,20 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_ui.topPressed = 0;
         ReleaseCapture();
         int hit = HitTestTopButtons(dx, dy);
-        EnsureParentAnimTimer();
+        if (hit == pressed && hit == 1 && g_ui.langCallbackAddr > 0 && nsis::g_extra &&
+            nsis::g_extra->ExecuteCodeSegment) {
+          // Avoid queuing an extra pre-transition repaint right before BeginTransition("fade")
+          g_ui.topPressT[1] = 0.0f;
+          nsis::g_extra->ExecuteCodeSegment(g_ui.langCallbackAddr - 1, hwnd);
+          return 0;
+        }
+        EnsureMasterTimer();
         InvalidateParentSafe();
         if (hit == pressed) {
           if (hit == 2) {
             ShowWindow(hwnd, SW_MINIMIZE);
           } else if (hit == 3) {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
-          } else if (hit == 1 && g_ui.langCallbackAddr > 0 && nsis::g_extra &&
-                     nsis::g_extra->ExecuteCodeSegment) {
-            nsis::g_extra->ExecuteCodeSegment(g_ui.langCallbackAddr - 1, hwnd);
           }
         }
         return 0;
@@ -421,46 +579,29 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         ReleaseCapture();
         int hit = HitTestFooterWidgets(dx, dy);
-        EnsureParentAnimTimer();
-        InvalidateParentSafe();
         if (hit == pressed && static_cast<size_t>(pressed) < g_ui.footerWidgets.size()) {
-          TriggerCanvasWidgetClick(g_ui.footerWidgets[static_cast<size_t>(pressed)]);
+          const CanvasWidget w = g_ui.footerWidgets[static_cast<size_t>(pressed)];
+          // Handle synthetic Back button on UnConfirm when launched from Installer Reinstall page
+          if (w.id == 3 && g_ui.backCallbackAddr > 0 && nsis::g_extra &&
+              nsis::g_extra->ExecuteCodeSegment) {
+            CaptureStageSnapshot();
+            CaptureChromeSnapshot();
+            WriteHandoffFile(kMagicBack);
+            nsis::g_extra->ExecuteCodeSegment(g_ui.backCallbackAddr - 1, hwnd);
+            return 0;
+          }
+          TriggerCanvasWidgetClick(w);
+          return 0;
         }
+        EnsureMasterTimer();
+        InvalidateParentSafe();
         return 0;
       }
       break;
     }
     case WM_TIMER: {
-      if (wp == kTimerParentHover) {
-        DWORD now = GetTickCount();
-        float dt = static_cast<float>(now - g_ui.parentLastAnimTick) / 1000.0f;
-        if (dt < 0.001f) dt = 0.016f;
-        if (dt > 0.1f) dt = 0.1f;
-        g_ui.parentLastAnimTick = now;
-
-        bool active = StepWidgetAnimations(g_ui.footerWidgets, dt);
-        for (int i = 1; i <= 3; ++i) {
-          if (StepFloat(g_ui.topHoverT[i], (g_ui.topHover == i) ? 1.0f : 0.0f, dt)) active = true;
-          if (StepFloat(g_ui.topPressT[i], (g_ui.topPressed == i) ? 1.0f : 0.0f, dt)) active = true;
-        }
-        InvalidateParentSafe();
-        if (!active) {
-          KillTimer(hwnd, kTimerParentHover);
-          g_ui.parentAnimTimer = false;
-        }
-        return 0;
-      }
-      if (wp == kTimerChromeAnim) {
-        if (!g_ui.chromeAnim.active) {
-          KillTimer(hwnd, kTimerChromeAnim);
-          return 0;
-        }
-        DWORD elapsed = GetTickCount() - g_ui.chromeAnim.startTick;
-        if (elapsed >= g_ui.chromeAnim.durationMs) {
-          KillTimer(hwnd, kTimerChromeAnim);
-          g_ui.chromeAnim.Stop();
-        }
-        InvalidateParentSafe();
+      if (wp == kTimerMasterFrame) {
+        TickMasterFrame(hwnd);
         return 0;
       }
       if (wp == kTimerRedrawGuard) {
@@ -498,9 +639,10 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_DESTROY:
-      KillTimer(hwnd, kTimerParentHover);
-      KillTimer(hwnd, kTimerChromeAnim);
+      KillTimer(hwnd, kTimerMasterFrame);
       KillTimer(hwnd, kTimerRedrawGuard);
+      g_ui.masterTimerActive = false;
+      g_ui.ReleaseHighResTimer();
       DetachInnerSubclass();
       break;
   }
@@ -512,6 +654,29 @@ UINT_PTR __cdecl PluginCallback(enum NSPIM msg) {
   return 0;
 }
 
+DWORD WaitProcessPumpingMessages(HANDLE hProcess) {
+  for (;;) {
+    DWORD wait = MsgWaitForMultipleObjects(1, &hProcess, FALSE, INFINITE, QS_ALLINPUT);
+    if (wait == WAIT_OBJECT_0) break;
+    if (wait == WAIT_OBJECT_0 + 1) {
+      MSG msg{};
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+          PostQuitMessage(static_cast<int>(msg.wParam));
+          break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+    } else {
+      break;
+    }
+  }
+  DWORD code = 0;
+  GetExitCodeProcess(hProcess, &code);
+  return code;
+}
+
 }  // namespace
 
 void InvalidateParentSafe() {
@@ -520,12 +685,18 @@ void InvalidateParentSafe() {
   }
 }
 
-void EnsureParentAnimTimer() {
+void EnsureMasterTimer() {
   if (!g_ui.hwndParent || !IsWindow(g_ui.hwndParent)) return;
-  if (!g_ui.parentAnimTimer) {
-    g_ui.parentAnimTimer = true;
-    g_ui.parentLastAnimTick = GetTickCount();
-    SetTimer(g_ui.hwndParent, kTimerParentHover, 16, nullptr);
+  if (!g_ui.highResTimerActive) {
+    timeBeginPeriod(1);
+    g_ui.highResTimerActive = true;
+  }
+  if (!g_ui.masterTimerActive) {
+    g_ui.masterTimerActive = true;
+    g_ui.lastFrameMs = NowMs();
+    // 8ms interval (125Hz capable) with timeBeginPeriod(1) delivers buttery 60-120fps motion
+    // and is released the exact millisecond animations finish (0% idle CPU).
+    SetTimer(g_ui.hwndParent, kTimerMasterFrame, 8, nullptr);
   }
 }
 
@@ -549,7 +720,7 @@ void CaptureChromeSnapshot() {
   g_ui.parentSurf.CopyPixelsTo(g_ui.chromeSnapFromBytes, g_ui.chromeSnapW, g_ui.chromeSnapH);
 }
 
-void StartChromeCrossfade(DWORD durationMs) {
+void StartChromeCrossfade(double durationMs) {
   if (!g_ui.hwndParent || !IsWindow(g_ui.hwndParent)) return;
   g_ui.chromeAnim.Stop();
 
@@ -589,18 +760,22 @@ void StartChromeCrossfade(DWORD durationMs) {
     return;
   }
 
+  double now = NowMs();
   g_ui.chromeAnim.active = true;
   g_ui.chromeAnim.dir = 0;
-  g_ui.chromeAnim.startTick = GetTickCount();
+  g_ui.chromeAnim.startMs = now;
+  g_ui.chromeAnim.curMs = now;
   g_ui.chromeAnim.durationMs = durationMs;
-  SetTimer(g_ui.hwndParent, kTimerChromeAnim, 16, nullptr);
-  InvalidateParentSafe();
+  EnsureMasterTimer();
 }
 
 void BeginUiTransition(int dir) {
   if (!g_ui.initialized) return;
   CaptureStageSnapshot();
   CaptureChromeSnapshot();
+  // Hide native Edit controls BEFORE batched Setup*Page runs so they cannot flash
+  // during live language switching.
+  ShowAllEditControls(false);
   g_ui.pendingNavDir = dir;
   g_ui.inBatch = true;
 }
@@ -615,8 +790,15 @@ void EndUiTransition() {
   LayoutOuterChrome();
   int dir = g_ui.pendingNavDir;
   g_ui.pendingNavDir = 0;
-  StartStageTransition(dir, (dir == 0) ? 150 : 220);
-  StartChromeCrossfade(150);
+  double dur = (dir == 0) ? 175.0 : 240.0;
+  StartStageTransition(dir, dur);
+  StartChromeCrossfade(175.0);
+  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+    RedrawWindow(g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+  }
+  if (g_ui.hwndParent && IsWindow(g_ui.hwndParent)) {
+    RedrawWindow(g_ui.hwndParent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+  }
 }
 
 void LayoutOuterChrome() {
@@ -627,7 +809,6 @@ void LayoutOuterChrome() {
   const int pxTopH = DipToPx(kTopBarDip, d);
   const int pxStageH = DipToPx(kStageHeightDip, d);
 
-  // Hide ALL legacy MUI2 static chrome controls on outer dialog
   const int legacyIds[] = {1028, 1256, 1034, 1035, 1036, 1037, 1038, 1039, 1045, 1046};
   for (int id : legacyIds) {
     if (HWND ctrl = GetDlgItem(g_ui.hwndParent, id)) ShowWindow(ctrl, SW_HIDE);
@@ -643,7 +824,6 @@ void LayoutOuterChrome() {
     child = GetWindow(child, GW_HWNDNEXT);
   }
 
-  // Both 1018 (standard pages) and 1044 (Welcome/Finish) map to the exact unified stage rect!
   if (HWND h1018 = GetDlgItem(g_ui.hwndParent, 1018)) {
     MoveWindow(h1018, 0, pxTopH, pxW, pxStageH, FALSE);
   }
@@ -655,7 +835,6 @@ void LayoutOuterChrome() {
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
   }
 
-  // Park native outer buttons offscreen & rebuild Direct2D footer buttons with intrinsic widths
   HWND btnNext   = GetDlgItem(g_ui.hwndParent, 1);
   HWND btnCancel = GetDlgItem(g_ui.hwndParent, 2);
   HWND btnBack   = GetDlgItem(g_ui.hwndParent, 3);
@@ -664,7 +843,6 @@ void LayoutOuterChrome() {
     return h && IsWindow(h) && ((GetWindowLongPtrW(h, GWL_STYLE) & WS_VISIBLE) != 0);
   };
 
-  // Preserve current hover/press state across Chrome rebuilds
   auto findPrev = [&](int id) -> CanvasWidget {
     for (const auto& old : g_ui.footerWidgets) {
       if (old.id == id) return old;
@@ -678,8 +856,7 @@ void LayoutOuterChrome() {
   const float btnY = footY + (kFooterBarDip - btnH) * 0.5f;
   const float gap = 8.0f;
 
-  auto measureBtnW = [&](HWND h, bool primary) -> float {
-    std::wstring txt = ReadCleanButtonText(h, true);
+  auto measureTextBtnW = [&](const std::wstring& txt, bool primary) -> float {
     IDWriteTextFormat* fmt = primary ? g_ui.d2d.fmtBodyMedium : g_ui.d2d.fmtBody;
     float tw = g_ui.d2d.MeasureTextWidth(txt, fmt);
     float minW = primary ? 82.0f : 72.0f;
@@ -691,12 +868,13 @@ void LayoutOuterChrome() {
     ParkNativeOffscreen(btnNext);
     AttachStateObserver(btnNext, true);
     if (hasVisStyle(btnNext)) {
-      float w = measureBtnW(btnNext, true);
+      float w = measureTextBtnW(ReadCleanButtonText(btnNext, true), true);
       rightX -= w;
       CanvasWidget cw = findPrev(1);
       cw.id = 1;
       cw.kind = WidgetKind::ButtonPrimary;
       cw.nativeHwnd = btnNext;
+      cw.title.clear();
       cw.rect = D2D1::RectF(rightX, btnY, rightX + w, btnY + btnH);
       cw.visible = true;
       nextFooter.push_back(std::move(cw));
@@ -709,19 +887,34 @@ void LayoutOuterChrome() {
     AttachStateObserver(btnCancel, true);
     bool hideCancel = (g_ui.page == PageKind::Finish && !IsWindowEnabled(btnCancel));
     if (!hideCancel && hasVisStyle(btnCancel)) {
-      float w = measureBtnW(btnCancel, false);
+      float w = measureTextBtnW(ReadCleanButtonText(btnCancel, true), false);
       rightX -= w;
       CanvasWidget cw = findPrev(2);
       cw.id = 2;
       cw.kind = WidgetKind::ButtonSecondary;
       cw.nativeHwnd = btnCancel;
+      cw.title.clear();
       cw.rect = D2D1::RectF(rightX, btnY, rightX + w, btnY + btnH);
       cw.visible = true;
       nextFooter.push_back(std::move(cw));
     }
   }
 
-  if (btnBack && IsWindow(btnBack)) {
+  // Left-aligned Back button: either native btnBack, OR synthetic Back on UnConfirm
+  // when entered from the installer's Maintenance/Reinstall page.
+  if (g_ui.backCallbackAddr > 0 && g_ui.page == PageKind::UnConfirm) {
+    if (btnBack && IsWindow(btnBack)) ParkNativeOffscreen(btnBack);
+    std::wstring backLbl = (g_ui.langId == 2052) ? L"上一步" : L"Back";
+    float w = measureTextBtnW(backLbl, false);
+    CanvasWidget cw = findPrev(3);
+    cw.id = 3;
+    cw.kind = WidgetKind::ButtonSecondary;
+    cw.nativeHwnd = nullptr;  // Always enabled synthetic Back button
+    cw.title = backLbl;
+    cw.rect = D2D1::RectF(kPadXDip, btnY, kPadXDip + w, btnY + btnH);
+    cw.visible = true;
+    nextFooter.push_back(std::move(cw));
+  } else if (btnBack && IsWindow(btnBack)) {
     ParkNativeOffscreen(btnBack);
     AttachStateObserver(btnBack, true);
     bool hideBack = (!IsWindowEnabled(btnBack)) &&
@@ -729,11 +922,12 @@ void LayoutOuterChrome() {
                      g_ui.page == PageKind::UnConfirm ||
                      g_ui.page == PageKind::InstFiles || g_ui.page == PageKind::UnInstFiles);
     if (!hideBack && hasVisStyle(btnBack)) {
-      float w = measureBtnW(btnBack, false);
+      float w = measureTextBtnW(ReadCleanButtonText(btnBack, true), false);
       CanvasWidget cw = findPrev(3);
       cw.id = 3;
       cw.kind = WidgetKind::ButtonSecondary;
       cw.nativeHwnd = btnBack;
+      cw.title.clear();
       cw.rect = D2D1::RectF(kPadXDip, btnY, kPadXDip + w, btnY + btnH);
       cw.visible = true;
       nextFooter.push_back(std::move(cw));
@@ -742,7 +936,6 @@ void LayoutOuterChrome() {
 
   g_ui.footerWidgets = std::move(nextFooter);
 
-  // Topbar hit rects (logical DIPs)
   const float winBtnW = 34.0f;
   const float winBtnH = 26.0f;
   const float winBtnY = (kTopBarDip - winBtnH) * 0.5f;
@@ -766,7 +959,6 @@ void LayoutOuterChrome() {
 
 // --- NSIS Plugin Exports ------------------------------------------------------------
 
-// GetSystemLang() -> pushes "zh" (any Chinese Windows UI locale) or "en" (all other locales)
 NSIS_EXPORT GetSystemLang(HWND, int string_size, WCHAR* variables,
                           stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -822,7 +1014,32 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
 
   int w = rk::DipToPx(rk::kWinWidthDip, rk::g_ui.dpi);
   int h = rk::DipToPx(rk::kWinHeightDip, rk::g_ui.dpi);
-  rk::CenterWindowOnMonitor(hwndParent, w, h);
+
+  // If uninstaller was launched seamlessly from the installer's Maintenance page,
+  // adopt the exact screen coordinates and outgoing frame snapshot for a 240ms slide-in!
+  bool positionedByHandoff = false;
+  if (rk::g_ui.isUninstaller) {
+    rk::HandoffHeader hdr{};
+    std::vector<uint8_t> stBytes, chBytes;
+    if (rk::ReadAndDeleteHandoffFile(rk::kMagicForward, hdr, stBytes, chBytes) &&
+        hdr.dpi == rk::g_ui.dpi) {
+      rk::g_ui.fromInstaller = true;
+      rk::g_ui.handoffParentHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hdr.parentHwnd32));
+      rk::g_ui.stageSnapFromBytes = std::move(stBytes);
+      rk::g_ui.stageSnapW = hdr.stageW;
+      rk::g_ui.stageSnapH = hdr.stageH;
+      rk::g_ui.chromeSnapFromBytes = std::move(chBytes);
+      rk::g_ui.chromeSnapW = hdr.chromeW;
+      rk::g_ui.chromeSnapH = hdr.chromeH;
+      rk::g_ui.pendingNavDir = +1;
+      rk::g_ui.holdingSnapshot = true;
+      SetWindowPos(hwndParent, HWND_TOP, hdr.winX, hdr.winY, w, h, SWP_FRAMECHANGED);
+      positionedByHandoff = true;
+    }
+  }
+  if (!positionedByHandoff) {
+    rk::CenterWindowOnMonitor(hwndParent, w, h);
+  }
 
   if (HWND h1037 = GetDlgItem(hwndParent, 1037)) {
     SetWindowSubclass(h1037, rk::HeaderMirrorProc, 9, 0);
@@ -835,7 +1052,140 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
   rk::LayoutOuterChrome();
 }
 
-// BeginTransition(mode: "fade" | "next" | "back")
+// SetBackCallback(funcAddr) — enables synthetic Back button on UnConfirm when launched from installer
+NSIS_EXPORT SetBackCallback(HWND, int string_size, WCHAR* variables,
+                            stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  int cb = nsis::PopInt();
+  if (!rk::g_ui.initialized) return;
+  rk::g_ui.backCallbackAddr = cb;
+}
+
+// RunSilentExec(cmdLine) -> pushes numeric exit code ("0", "1", ... or "-1" if spawn failed)
+// Keeps the parent window alive and message-pumped (zero Not-Responding, zero legacy popup).
+NSIS_EXPORT RunSilentExec(HWND, int string_size, WCHAR* variables,
+                          stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  WCHAR cmd[2048] = {};
+  nsis::PopString(cmd, 2048);
+
+  STARTUPINFOW si{sizeof(si)};
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    nsis::PushString(L"-1");
+    return;
+  }
+
+  HCURSOR prevCur = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+  DWORD exitCode = rk::WaitProcessPumpingMessages(pi.hProcess);
+  SetCursor(prevCur);
+
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+
+  WCHAR buf[32] = {};
+  swprintf_s(buf, L"%lu", exitCode);
+  nsis::PushString(buf);
+}
+
+// RunUninstallerHandoff(uninstallExeQuoted, installDir, langTag)
+// Launches uninstall.exe seamlessly at exact (x, y) with animated slide handoff.
+// Pushes: "back_zh" | "back_en" | "done" | "cancel" | "error"
+NSIS_EXPORT RunUninstallerHandoff(HWND, int string_size, WCHAR* variables,
+                                  stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  WCHAR uninstStr[1024] = {}, instDir[1024] = {}, langTag[16] = {};
+  nsis::PopString(uninstStr, 1024);
+  nsis::PopString(instDir, 1024);
+  nsis::PopString(langTag, 16);
+
+  if (rk::g_ui.initialized) {
+    if (rk::g_ui.stageSnapFromBytes.empty()) rk::CaptureStageSnapshot();
+    if (rk::g_ui.chromeSnapFromBytes.empty()) rk::CaptureChromeSnapshot();
+    rk::WriteHandoffFile(rk::kMagicForward);
+  }
+
+  std::wstring cmd = uninstStr;
+  cmd += L" /FROM_INSTALLER /LANG=";
+  cmd += (langTag[0] ? langTag : L"zh");
+  cmd += L" _?=";
+  cmd += instDir;
+
+  std::vector<WCHAR> cmdBuf(cmd.begin(), cmd.end());
+  cmdBuf.push_back(L'\0');
+
+  STARTUPINFOW si{sizeof(si)};
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, FALSE, 0,
+                      nullptr, nullptr, &si, &pi)) {
+    DeleteFileW(rk::GetHandoffPath().c_str());
+    nsis::PushString(L"error");
+    return;
+  }
+
+  DWORD exitCode = rk::WaitProcessPumpingMessages(pi.hProcess);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+
+  // Check if user clicked our synthetic Back button on UnConfirm!
+  rk::HandoffHeader hdr{};
+  std::vector<uint8_t> stBytes, chBytes;
+  if (rk::g_ui.initialized &&
+      rk::ReadAndDeleteHandoffFile(rk::kMagicBack, hdr, stBytes, chBytes)) {
+    rk::g_ui.stageSnapFromBytes = std::move(stBytes);
+    rk::g_ui.stageSnapW = hdr.stageW;
+    rk::g_ui.stageSnapH = hdr.stageH;
+    rk::g_ui.chromeSnapFromBytes = std::move(chBytes);
+    rk::g_ui.chromeSnapW = hdr.chromeW;
+    rk::g_ui.chromeSnapH = hdr.chromeH;
+    rk::g_ui.pendingNavDir = -1;
+    rk::g_ui.holdingSnapshot = true;
+
+    int w = rk::DipToPx(rk::kWinWidthDip, rk::g_ui.dpi);
+    int h = rk::DipToPx(rk::kWinHeightDip, rk::g_ui.dpi);
+    SetWindowPos(rk::g_ui.hwndParent, HWND_TOP, hdr.winX, hdr.winY, w, h, SWP_NOACTIVATE);
+
+    bool langChanged = (hdr.langId != 0 && hdr.langId != rk::g_ui.langId);
+    if (!langChanged) {
+      // Same language -> start the reverse slide right here immediately!
+      rk::StartStageTransition(-1, 240.0);
+      rk::StartChromeCrossfade(175.0);
+      ShowWindow(rk::g_ui.hwndParent, SW_SHOW);
+      SetForegroundWindow(rk::g_ui.hwndParent);
+      if (rk::g_ui.hwndInner && IsWindow(rk::g_ui.hwndInner)) {
+        RedrawWindow(rk::g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+      }
+      rk::g_ui.holdingSnapshot = false;
+      RedrawWindow(rk::g_ui.hwndParent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+      nsis::PushString(L"back");
+    } else {
+      // Language toggled while inside UnConfirm -> let NSIS re-apply Reinstall UI in the new
+      // language, which will then launch the reverse slide via EndTransition!
+      rk::g_ui.inBatch = true;
+      ShowWindow(rk::g_ui.hwndParent, SW_SHOW);
+      SetForegroundWindow(rk::g_ui.hwndParent);
+      nsis::PushString((hdr.langId == 2052) ? L"back_zh" : L"back_en");
+    }
+    return;
+  }
+
+  // Clean up any unconsumed forward snapshot
+  DeleteFileW(rk::GetHandoffPath().c_str());
+
+  if (exitCode == 0) {
+    nsis::PushString(L"done");
+  } else if (exitCode == 1 || exitCode == 2) {
+    nsis::PushString(L"cancel");
+  } else {
+    if (rk::g_ui.hwndParent && IsWindow(rk::g_ui.hwndParent)) {
+      rk::g_ui.holdingSnapshot = false;
+      ShowWindow(rk::g_ui.hwndParent, SW_SHOW);
+      SetForegroundWindow(rk::g_ui.hwndParent);
+    }
+    nsis::PushString(L"error");
+  }
+}
+
 NSIS_EXPORT BeginTransition(HWND, int string_size, WCHAR* variables,
                             stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -847,14 +1197,12 @@ NSIS_EXPORT BeginTransition(HWND, int string_size, WCHAR* variables,
   rk::BeginUiTransition(dir);
 }
 
-// EndTransition()
 NSIS_EXPORT EndTransition(HWND, int string_size, WCHAR* variables,
                           stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
   rk::EndUiTransition();
 }
 
-// UpdateChrome(versionLine, langBtnText, langId)
 NSIS_EXPORT UpdateChrome(HWND, int string_size, WCHAR* variables,
                          stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -875,7 +1223,6 @@ NSIS_EXPORT UpdateChrome(HWND, int string_size, WCHAR* variables,
   }
 }
 
-// SetHeader(title, subtitle, stepIndex, stepTotal, showLangToggle)
 NSIS_EXPORT SetHeader(HWND, int string_size, WCHAR* variables,
                       stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -900,7 +1247,6 @@ NSIS_EXPORT SetHeader(HWND, int string_size, WCHAR* variables,
   }
 }
 
-// SetupWelcome(inner, title, text, img, titleStr, textStr)
 NSIS_EXPORT SetupWelcome(HWND, int string_size, WCHAR* variables,
                          stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -915,7 +1261,6 @@ NSIS_EXPORT SetupWelcome(HWND, int string_size, WCHAR* variables,
   rk::SetupWelcomePage(inner, title, text, img, tStr, bStr);
 }
 
-// SetupReinstall(inner, desc, r1, r2, descStr, r1Desc, r2Desc, r1Badge, r2Badge)
 NSIS_EXPORT SetupReinstall(HWND, int string_size, WCHAR* variables,
                            stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -933,7 +1278,6 @@ NSIS_EXPORT SetupReinstall(HWND, int string_size, WCHAR* variables,
   rk::SetupReinstallPage(inner, desc, r1, r2, dStr, d1, d2, b1, b2);
 }
 
-// SetupDirectory(inner, text, box, edit, browse, spaceReq, spaceAvail, descStr, labelStr)
 NSIS_EXPORT SetupDirectory(HWND, int string_size, WCHAR* variables,
                            stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -951,7 +1295,6 @@ NSIS_EXPORT SetupDirectory(HWND, int string_size, WCHAR* variables,
   rk::SetupDirectoryPage(inner, text, box, edit, browse, sReq, sAvail, dStr, lStr);
 }
 
-// SetupDataDir(inner, desc, label, edit, browse, tip, descStr, labelStr, tipStr)
 NSIS_EXPORT SetupDataDir(HWND, int string_size, WCHAR* variables,
                          stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -969,7 +1312,6 @@ NSIS_EXPORT SetupDataDir(HWND, int string_size, WCHAR* variables,
   rk::SetupDataDirPage(inner, desc, label, edit, browse, tip, dStr, lStr, tStr);
 }
 
-// SetupInstFiles(inner, status, prog, detailsBtn, log, showText, isUninst)
 NSIS_EXPORT SetupInstFiles(HWND, int string_size, WCHAR* variables,
                            stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -985,7 +1327,6 @@ NSIS_EXPORT SetupInstFiles(HWND, int string_size, WCHAR* variables,
   rk::SetupInstFilesPage(inner, status, prog, btn, log, showTxt, isUninst != 0);
 }
 
-// SetupFinish(inner, title, text, img, runChk, desktopChk, titleStr, textStr)
 NSIS_EXPORT SetupFinish(HWND, int string_size, WCHAR* variables,
                         stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -1002,7 +1343,6 @@ NSIS_EXPORT SetupFinish(HWND, int string_size, WCHAR* variables,
   rk::SetupFinishPage(inner, title, text, img, runC, deskC, tStr, bStr);
 }
 
-// SetupUnConfirm(inner, text, locLabel, dirEdit, delChk, descStr, locStr, delHint)
 NSIS_EXPORT SetupUnConfirm(HWND, int string_size, WCHAR* variables,
                            stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -1019,7 +1359,6 @@ NSIS_EXPORT SetupUnConfirm(HWND, int string_size, WCHAR* variables,
   rk::SetupUnConfirmPage(inner, text, loc, edit, chk, dStr, lStr, hint);
 }
 
-// RefreshChrome()
 NSIS_EXPORT RefreshChrome(HWND, int string_size, WCHAR* variables,
                           stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);

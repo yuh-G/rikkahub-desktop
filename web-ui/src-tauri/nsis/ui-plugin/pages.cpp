@@ -10,10 +10,6 @@ namespace rk {
 
 namespace {
 
-constexpr UINT_PTR kTimerStageAnim  = 201;  // Page/language crossfade + slide
-constexpr UINT_PTR kTimerStageHover = 202;  // Interactive widget hover/press
-constexpr UINT_PTR kTimerProg       = 203;  // Smooth progress easing & shimmer
-
 void ClearStageState() {
   g_ui.stageAnim.Stop();
   g_ui.editFrames.clear();
@@ -21,8 +17,7 @@ void ClearStageState() {
   g_ui.stageHoverIdx = -1;
   g_ui.stagePressIdx = -1;
   g_ui.stageTracking = false;
-  g_ui.stageAnimTimer = false;
-  g_ui.progTimerActive = false;
+  g_ui.progAnimActive = false;
 
   g_ui.heroTitle.clear();
   g_ui.heroBody.clear();
@@ -39,15 +34,6 @@ void ClearStageState() {
   g_ui.hwndDetailsBtn = nullptr;
 }
 
-void ShowAllEditControls(bool show) {
-  for (const auto& slot : g_ui.editFrames) {
-    if (slot.edit && IsWindow(slot.edit)) {
-      ShowWindow(slot.edit, show ? SW_SHOWNOACTIVATE : SW_HIDE);
-      if (show) InvalidateRect(slot.edit, nullptr, TRUE);
-    }
-  }
-}
-
 void PositionEditControl(HWND edit, D2D1_RECT_F boxDip, bool readOnly) {
   if (!edit || !IsWindow(edit)) return;
   AttachEditObserver(edit, readOnly);
@@ -57,17 +43,61 @@ void PositionEditControl(HWND edit, D2D1_RECT_F boxDip, bool readOnly) {
   int by = DipToPx(boxDip.top, d);
   int bw = DipToPx(boxDip.right - boxDip.left, d);
   int bh = DipToPx(boxDip.bottom - boxDip.top, d);
-  int editH = DipToPx(17.5f, d);
-  int editY = by + (bh - editH) / 2 + DipToPx(0.5f, d);
-  SetWindowPos(edit, nullptr, bx + padX, editY, bw - padX * 2, editH,
+  int fontH = g_ui.editFontHeightPx > 0 ? g_ui.editFontHeightPx : DipToPx(16.0f, d);
+  int editH = fontH + 2;
+  int editY = by + (bh - fontH) / 2;
+
+  RECT editRc{bx + padX, editY, bx + bw - padX, editY + editH};
+  SetWindowPos(edit, nullptr, editRc.left, editRc.top,
+               editRc.right - editRc.left, editRc.bottom - editRc.top,
                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+
+  // Query the Edit control's exact internal formatting rect so our transition preview
+  // draws with the EXACT same GDI font & exact (x, y) pixel offset (0.0px handoff shift!).
+  RECT fmtRc{};
+  SendMessageW(edit, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&fmtRc));
 
   EditFrameSlot slot{};
   slot.edit = edit;
   slot.boxDip = boxDip;
+  slot.editRectPx = editRc;
+  slot.textOffsetPx = {fmtRc.left, fmtRc.top};
   slot.focused = (GetFocus() == edit);
   slot.readOnly = readOnly;
   g_ui.editFrames.push_back(slot);
+}
+
+// Paint pixel-identical GDI Edit text into the offscreen DIB during transitions so revealing
+// the live Win32 Edit control at t = 1.0 causes literally 0.0px font/baseline jump!
+void DrawEditPreviewsGdi(DibSurface& target, bool forceDrawEditText) {
+  if (!target.hdc || !g_ui.hfontEdit) return;
+  const Palette& p = g_ui.pal;
+
+  for (const auto& slot : g_ui.editFrames) {
+    if (!slot.edit || !IsWindow(slot.edit)) continue;
+    if (!forceDrawEditText && IsWindowVisible(slot.edit)) continue;
+
+    WCHAR buf[1024] = {};
+    int len = GetWindowTextW(slot.edit, buf, 1024);
+    if (len <= 0) continue;
+
+    COLORREF bg = slot.readOnly ? p.surfaceMuted : p.surface;
+    COLORREF fg = slot.readOnly ? p.textSecondary : p.textPrimary;
+
+    HGDIOBJ oldF = SelectObject(target.hdc, g_ui.hfontEdit);
+    SetBkMode(target.hdc, OPAQUE);
+    SetBkColor(target.hdc, bg);
+    SetTextColor(target.hdc, fg);
+
+    int drawX = slot.editRectPx.left + slot.textOffsetPx.x;
+    int drawY = slot.editRectPx.top + slot.textOffsetPx.y;
+    ExtTextOutW(target.hdc, drawX, drawY, ETO_CLIPPED | ETO_OPAQUE,
+                &slot.editRectPx, buf, static_cast<UINT>(len), nullptr);
+    SelectObject(target.hdc, oldF);
+
+    // GDI text clears the 4th byte (alpha=0) in 32-bit DIBs; restore 0xFF for premultiplied D2D.
+    target.ForceOpaqueRect(slot.editRectPx);
+  }
 }
 
 int HitTestStageWidgets(float dipX, float dipY) {
@@ -85,20 +115,16 @@ void DrawWelcomeContent() {
   D2DEngine& d2d = g_ui.d2d;
   const float cx = kWinWidthDip * 0.5f;
 
-  // Iconic monochrome RikkaHub bunny mark
   float logoH = 50.0f;
   float logoW = logoH * (680.0f / 976.0f);
   d2d.DrawRikkaLogo(cx - logoW * 0.5f, 44.0f, logoH, ToD2D(p.textPrimary));
 
-  // Hero wordmark ("RikkaHub")
   d2d.DrawText(g_ui.heroTitle, d2d.fmtHero,
                D2D1::RectF(32.0f, 108.0f, kWinWidthDip - 32.0f, 138.0f),
                ToD2D(p.textPrimary),
                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                -0.35f, false, true);
 
-  // Clean version line (dynamically synced from tauri.conf.json ${VERSION};
-  // keep proportional Inter hyphens by disabling tabular figures here)
   if (!g_ui.versionLine.empty()) {
     d2d.DrawText(g_ui.versionLine, d2d.fmtCaption,
                  D2D1::RectF(32.0f, 139.0f, kWinWidthDip - 32.0f, 158.0f),
@@ -107,7 +133,6 @@ void DrawWelcomeContent() {
                  0.0f, false, true);
   }
 
-  // Single concise subtitle
   if (!g_ui.heroBody.empty()) {
     d2d.DrawText(g_ui.heroBody, d2d.fmtBody,
                  D2D1::RectF(48.0f, 166.0f, kWinWidthDip - 48.0f, 212.0f),
@@ -122,7 +147,6 @@ void DrawFinishContent() {
   D2DEngine& d2d = g_ui.d2d;
   const float cx = kWinWidthDip * 0.5f;
 
-  // Serene green completion checkmark badge (semantic green reserved strictly for completion)
   float badgeR = 21.0f;
   float cy = 48.0f;
   d2d.FillCircle(cx, cy, badgeR, ToD2D(p.successSoft));
@@ -190,7 +214,6 @@ void DrawInstFilesContent() {
   D2DEngine& d2d = g_ui.d2d;
   const float px1 = 96.0f / static_cast<float>(g_ui.dpi);
 
-  // Current file / status label on left + tabular percentage on right
   float pctX = kWinWidthDip - kPadXDip - 44.0f;
   d2d.DrawText(g_ui.statusText, d2d.fmtBody,
                D2D1::RectF(kPadXDip, 80.0f, pctX - 8.0f, 100.0f),
@@ -210,7 +233,6 @@ void DrawInstFilesContent() {
                DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                0.0f, true, true);
 
-  // Sleek 5 DIP pill progress bar
   float barY = 108.0f;
   float barH = 5.0f;
   float barR = barH * 0.5f;
@@ -224,7 +246,6 @@ void DrawInstFilesContent() {
     COLORREF barCol = LerpColor(p.ink, p.success, EaseOutCubic(g_ui.progDoneT));
     d2d.FillRoundRect(fillRc, barR, ToD2D(barCol));
 
-    // Delicate moving sheen while actively installing
     if (g_ui.progDoneT < 0.05f && g_ui.progDisplay > 0.04f && g_ui.progDisplay < 0.999f) {
       ID2D1DCRenderTarget* rt = d2d.RT();
       rt->PushAxisAlignedClip(fillRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -252,7 +273,6 @@ void DrawInstFilesContent() {
     }
   }
 
-  // Sync Show Details link visibility vs expanded log visibility
   bool logVisible = (g_ui.hwndLog && IsWindowVisible(g_ui.hwndLog));
   for (auto& w : g_ui.stageWidgets) {
     if (w.kind == WidgetKind::TextLink) {
@@ -261,7 +281,6 @@ void DrawInstFilesContent() {
     }
   }
 
-  // Recessed frame around expanded log
   if (logVisible) {
     D2D1_RECT_F logFrame = D2D1::RectF(kPadXDip, 124.0f, kWinWidthDip - kPadXDip, 232.0f);
     d2d.FillRoundRect(logFrame, 7.0f, ToD2D(p.surfaceMuted));
@@ -271,11 +290,9 @@ void DrawInstFilesContent() {
 
 void FinishPageSetup() {
   if (g_ui.inBatch) {
-    // EndUiTransition will render the atomic incoming frame & start the crossfade.
     return;
   }
 
-  // Normal page arrival (either initial startup or Next/Back navigation)
   if (g_ui.hwndInner && IsWindow(g_ui.hwndInner) && g_ui.innerRedrawSuppressed) {
     SendMessageW(g_ui.hwndInner, WM_SETREDRAW, TRUE, 0);
     g_ui.innerRedrawSuppressed = false;
@@ -287,16 +304,39 @@ void FinishPageSetup() {
   if (hasPrevSnap) {
     int dir = g_ui.pendingNavDir;
     g_ui.pendingNavDir = 0;
-    g_ui.holdingSnapshot = false;
-    StartStageTransition(dir, (dir == 0) ? 150 : 220);
+
+    // Arm transition BEFORE revealing hwndInner so frame t=0 is pixel-identical to outgoing page.
+    double dur = (dir == 0) ? 175.0 : 240.0;
+    StartStageTransition(dir, dur);
     if (!g_ui.chromeSnapFromBytes.empty()) {
-      StartChromeCrossfade(150);
+      StartChromeCrossfade(175.0);
+    }
+
+    // Show & synchronously flush frame t=0 BEFORE clearing holdingSnapshot -> ZERO gap frame!
+    if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+      ShowWindow(g_ui.hwndInner, SW_SHOWNOACTIVATE);
+      RedrawWindow(g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    g_ui.holdingSnapshot = false;
+    if (g_ui.hwndParent && IsWindow(g_ui.hwndParent)) {
+      if (!IsWindowVisible(g_ui.hwndParent)) {
+        ShowWindow(g_ui.hwndParent, SW_SHOW);
+      }
+      RedrawWindow(g_ui.hwndParent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+
+    // If launched via seamless process handoff from parent installer, tell parent to hide now
+    // that our t=0 frame is painted seamlessly on top of it at the exact same (x, y)!
+    if (g_ui.handoffParentHwnd) {
+      PostMessageW(g_ui.handoffParentHwnd, kMsgHideParentAfterHandoff, 0, 0);
+      g_ui.handoffParentHwnd = nullptr;
     }
   } else {
     g_ui.holdingSnapshot = false;
     ShowAllEditControls(true);
     if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
-      InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+      ShowWindow(g_ui.hwndInner, SW_SHOWNOACTIVATE);
+      RedrawWindow(g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     }
     InvalidateParentSafe();
   }
@@ -366,7 +406,7 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         for (size_t i = 0; i < g_ui.stageWidgets.size(); ++i) {
           g_ui.stageWidgets[i].hovered = (static_cast<int>(i) == hit);
         }
-        EnsureStageAnimTimer();
+        EnsureMasterTimer();
       }
       break;
     }
@@ -375,7 +415,7 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       bool changed = (g_ui.stageHoverIdx != -1 || g_ui.stagePressIdx != -1);
       g_ui.stageHoverIdx = -1;
       for (auto& w : g_ui.stageWidgets) w.hovered = false;
-      if (changed) EnsureStageAnimTimer();
+      if (changed) EnsureMasterTimer();
       break;
     }
     case WM_LBUTTONDOWN: {
@@ -391,11 +431,10 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_ui.stagePressIdx = hit;
         g_ui.stageWidgets[static_cast<size_t>(hit)].pressed = true;
         SetCapture(hwnd);
-        EnsureStageAnimTimer();
+        EnsureMasterTimer();
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
       }
-      // Clicking padding area inside a rounded Edit box focuses the Edit seamlessly
       for (const auto& slot : g_ui.editFrames) {
         if (PtInRectF(slot.boxDip, dx, dy) && slot.edit && IsWindow(slot.edit)) {
           SetFocus(slot.edit);
@@ -412,7 +451,7 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           g_ui.stageWidgets[static_cast<size_t>(pressed)].pressed = false;
         }
         ReleaseCapture();
-        EnsureStageAnimTimer();
+        EnsureMasterTimer();
 
         float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
         float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
@@ -420,68 +459,6 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(hwnd, nullptr, FALSE);
         if (hit == pressed && static_cast<size_t>(pressed) < g_ui.stageWidgets.size()) {
           TriggerCanvasWidgetClick(g_ui.stageWidgets[static_cast<size_t>(pressed)]);
-        }
-        return 0;
-      }
-      break;
-    }
-    case WM_TIMER: {
-      if (wp == kTimerStageAnim) {
-        if (!g_ui.stageAnim.active) {
-          KillTimer(hwnd, kTimerStageAnim);
-          return 0;
-        }
-        DWORD elapsed = GetTickCount() - g_ui.stageAnim.startTick;
-        if (elapsed >= g_ui.stageAnim.durationMs) {
-          SnapStageTransitionNow();
-        } else {
-          InvalidateRect(hwnd, nullptr, FALSE);
-        }
-        return 0;
-      }
-      if (wp == kTimerStageHover) {
-        DWORD now = GetTickCount();
-        float dt = static_cast<float>(now - g_ui.stageLastAnimTick) / 1000.0f;
-        if (dt < 0.001f) dt = 0.016f;
-        if (dt > 0.1f) dt = 0.1f;
-        g_ui.stageLastAnimTick = now;
-        bool active = StepWidgetAnimations(g_ui.stageWidgets, dt);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        if (!active) {
-          KillTimer(hwnd, kTimerStageHover);
-          g_ui.stageAnimTimer = false;
-        }
-        return 0;
-      }
-      if (wp == kTimerProg) {
-        DWORD now = GetTickCount();
-        float dt = static_cast<float>(now - g_ui.progLastTick) / 1000.0f;
-        if (dt < 0.001f) dt = 0.016f;
-        if (dt > 0.1f) dt = 0.1f;
-        g_ui.progLastTick = now;
-
-        SyncProgressFromNative();
-        float diff = g_ui.progTarget - g_ui.progDisplay;
-        if (std::fabs(diff) < 0.0015f) {
-          g_ui.progDisplay = g_ui.progTarget;
-        } else {
-          g_ui.progDisplay += diff * (std::min)(1.0f, dt * 14.0f);
-        }
-
-        if (g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.995f) {
-          g_ui.progDoneT = Clamp01(g_ui.progDoneT + dt / 0.24f);
-        } else {
-          g_ui.progDoneT = 0.0f;
-          if (g_ui.progTarget > 0.0f) {
-            g_ui.progShimmer += dt * 0.62f;
-            if (g_ui.progShimmer > 1.0f) g_ui.progShimmer -= 1.0f;
-          }
-        }
-
-        InvalidateRect(hwnd, nullptr, FALSE);
-        if (g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.999f && g_ui.progDoneT >= 0.999f) {
-          KillTimer(hwnd, kTimerProg);
-          g_ui.progTimerActive = false;
         }
         return 0;
       }
@@ -496,9 +473,6 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return res;
     }
     case WM_DESTROY: {
-      KillTimer(hwnd, kTimerStageAnim);
-      KillTimer(hwnd, kTimerStageHover);
-      KillTimer(hwnd, kTimerProg);
       WNDPROC orig = g_ui.origInnerProc;
       DetachInnerSubclass();
       if (orig) return CallWindowProcW(orig, hwnd, msg, wp, lp);
@@ -513,8 +487,9 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void EnsureInnerAttached(HWND inner) {
   if (!inner || !IsWindow(inner)) return;
+  bool sameInner = (g_ui.hwndInner == inner);
   ClearStageState();
-  if (g_ui.hwndInner != inner) {
+  if (!sameInner) {
     DetachInnerSubclass();
     g_ui.hwndInner = inner;
     LONG_PTR st = GetWindowLongPtrW(inner, GWL_STYLE);
@@ -523,7 +498,6 @@ void EnsureInnerAttached(HWND inner) {
     g_ui.origInnerProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(inner, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(InnerDialogProc)));
   }
-  // Always keep inner stage locked to the exact unified stage rect (0, topH, W, stageH)
   int W = DipToPx(kWinWidthDip, g_ui.dpi);
   int topH = DipToPx(kTopBarDip, g_ui.dpi);
   int stageH = DipToPx(kStageHeightDip, g_ui.dpi);
@@ -531,6 +505,17 @@ void EnsureInnerAttached(HWND inner) {
 }
 
 }  // namespace
+
+void ShowAllEditControls(bool show) {
+  for (const auto& slot : g_ui.editFrames) {
+    if (slot.edit && IsWindow(slot.edit)) {
+      bool curVis = (IsWindowVisible(slot.edit) != FALSE);
+      if (curVis != show) {
+        ShowWindow(slot.edit, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+      }
+    }
+  }
+}
 
 void AttachInnerEarly(HWND inner) {
   if (!inner || !IsWindow(inner) || g_ui.hwndInner == inner) return;
@@ -559,36 +544,16 @@ void DetachInnerSubclass() {
   ClearStageState();
 }
 
-void EnsureStageAnimTimer() {
-  if (!g_ui.hwndInner || !IsWindow(g_ui.hwndInner)) return;
-  if (!g_ui.stageAnimTimer) {
-    g_ui.stageAnimTimer = true;
-    g_ui.stageLastAnimTick = GetTickCount();
-    SetTimer(g_ui.hwndInner, kTimerStageHover, 16, nullptr);
-  }
-}
-
-void EnsureProgressTimer() {
-  if (!g_ui.hwndInner || !IsWindow(g_ui.hwndInner)) return;
-  if (!g_ui.progTimerActive) {
-    g_ui.progTimerActive = true;
-    g_ui.progLastTick = GetTickCount();
-    SetTimer(g_ui.hwndInner, kTimerProg, 16, nullptr);
-  }
-}
-
 void SnapStageTransitionNow() {
-  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
-    KillTimer(g_ui.hwndInner, kTimerStageAnim);
-  }
+  bool wasActive = g_ui.stageAnim.active;
   g_ui.stageAnim.Stop();
   ShowAllEditControls(true);
-  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
-    InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+  if (wasActive && g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+    RedrawWindow(g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
   }
 }
 
-void StartStageTransition(int dir, DWORD durationMs) {
+void StartStageTransition(int dir, double durationMs) {
   if (!g_ui.hwndInner || !IsWindow(g_ui.hwndInner)) return;
   g_ui.stageAnim.Stop();
 
@@ -601,8 +566,6 @@ void StartStageTransition(int dir, DWORD durationMs) {
     return;
   }
 
-  // Hide real native Edit boxes for the brief 150-220ms transition and draw their exact text
-  // into bmpTo so even input-bearing pages glide at locked 60fps with zero white-box lag!
   ShowAllEditControls(false);
 
   if (!g_ui.scratchSurf.Ensure(pxW, pxH)) {
@@ -634,12 +597,64 @@ void StartStageTransition(int dir, DWORD durationMs) {
     return;
   }
 
+  double now = NowMs();
   g_ui.stageAnim.active = true;
   g_ui.stageAnim.dir = dir;
-  g_ui.stageAnim.startTick = GetTickCount();
+  g_ui.stageAnim.startMs = now;
+  g_ui.stageAnim.curMs = now;
   g_ui.stageAnim.durationMs = durationMs;
-  SetTimer(g_ui.hwndInner, kTimerStageAnim, 16, nullptr);
-  InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+  EnsureMasterTimer();
+}
+
+bool TickStageAnimations(double nowMs, float dtSec, bool& stageDirty) {
+  bool keepRunning = false;
+  if (!g_ui.hwndInner || !IsWindow(g_ui.hwndInner)) return false;
+
+  if (g_ui.stageAnim.active) {
+    g_ui.stageAnim.curMs = nowMs;
+    if (nowMs - g_ui.stageAnim.startMs >= g_ui.stageAnim.durationMs) {
+      g_ui.stageAnim.Stop();
+      ShowAllEditControls(true);
+      stageDirty = true;
+    } else {
+      keepRunning = true;
+      stageDirty = true;
+    }
+  }
+
+  if (StepWidgetAnimations(g_ui.stageWidgets, dtSec)) {
+    keepRunning = true;
+    stageDirty = true;
+  }
+
+  if (g_ui.progAnimActive) {
+    SyncProgressFromNative();
+    float diff = g_ui.progTarget - g_ui.progDisplay;
+    if (std::fabs(diff) < 0.0015f) {
+      g_ui.progDisplay = g_ui.progTarget;
+    } else {
+      g_ui.progDisplay += diff * (std::min)(1.0f, dtSec * 14.0f);
+    }
+
+    if (g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.995f) {
+      g_ui.progDoneT = Clamp01(g_ui.progDoneT + dtSec / 0.24f);
+    } else {
+      g_ui.progDoneT = 0.0f;
+      if (g_ui.progTarget > 0.0f) {
+        g_ui.progShimmer += dtSec * 0.62f;
+        if (g_ui.progShimmer > 1.0f) g_ui.progShimmer -= 1.0f;
+      }
+    }
+
+    stageDirty = true;
+    if (g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.999f && g_ui.progDoneT >= 0.999f) {
+      g_ui.progAnimActive = false;
+    } else {
+      keepRunning = true;
+    }
+  }
+
+  return keepRunning;
 }
 
 void RenderStageToSurface(DibSurface& target, bool forceDrawEditText) {
@@ -669,7 +684,7 @@ void RenderStageToSurface(DibSurface& target, bool forceDrawEditText) {
                  0.0f, false, true);
   }
 
-  // Crisp 7 DIP input frames (plus seamless preview text during 200ms page/lang transitions)
+  // Crisp 7 DIP input frames
   for (const auto& slot : g_ui.editFrames) {
     COLORREF fill = slot.readOnly ? p.surfaceMuted : p.surface;
     d2d.FillRoundRect(slot.boxDip, 7.0f, ToD2D(fill));
@@ -680,19 +695,6 @@ void RenderStageToSurface(DibSurface& target, bool forceDrawEditText) {
       d2d.StrokeRoundRect(slot.boxDip, 7.0f, ToD2D(p.borderSelected), 1.25f);
     } else {
       d2d.StrokeRoundRect(slot.boxDip, 7.0f, ToD2D(p.border), px1);
-    }
-
-    if (slot.edit && IsWindow(slot.edit) && (forceDrawEditText || !IsWindowVisible(slot.edit))) {
-      WCHAR buf[1024] = {};
-      GetWindowTextW(slot.edit, buf, 1024);
-      if (buf[0]) {
-        D2D1_RECT_F tr = D2D1::RectF(slot.boxDip.left + 11.0f, slot.boxDip.top,
-                                     slot.boxDip.right - 11.0f, slot.boxDip.bottom);
-        d2d.DrawText(buf, d2d.fmtBody, tr,
-                     ToD2D(slot.readOnly ? p.textSecondary : p.textPrimary),
-                     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                     0.0f, false, true);
-      }
     }
   }
 
@@ -726,17 +728,18 @@ void RenderStageToSurface(DibSurface& target, bool forceDrawEditText) {
                  0.0f, false, false, 16.5f);
   }
 
-  // All interactive Direct2D canvas widgets
   for (const auto& w : g_ui.stageWidgets) {
     DrawCanvasWidget(w, p.canvas);
   }
 
-  // 1px left/right border continuity with outer parent window frame
   d2d.DrawLine(px1 * 0.5f, 0.0f, px1 * 0.5f, kStageHeightDip, ToD2D(p.windowBorder), px1);
   d2d.DrawLine(kWinWidthDip - px1 * 0.5f, 0.0f, kWinWidthDip - px1 * 0.5f, kStageHeightDip,
                ToD2D(p.windowBorder), px1);
 
   d2d.EndFrame();
+
+  // Draw pixel-identical GDI Edit text previews after D2D EndFrame -> 0.0px handoff shift!
+  DrawEditPreviewsGdi(target, forceDrawEditText);
 }
 
 void PaintStageWindow(HWND hwnd, HDC hdc) {
@@ -749,38 +752,51 @@ void PaintStageWindow(HWND hwnd, HDC hdc) {
   if (!g_ui.stageSurf.Ensure(pxW, pxH)) return;
 
   if (g_ui.stageAnim.active && g_ui.stageAnim.bmpFrom && g_ui.stageAnim.bmpTo) {
-    float rawT = static_cast<float>(GetTickCount() - g_ui.stageAnim.startTick) /
-                 static_cast<float>(g_ui.stageAnim.durationMs);
-    float e = EaseOutQuint(Clamp01(rawT));
-    float slide = (g_ui.stageAnim.dir != 0) ? 8.0f : 0.0f;
-    float dir = static_cast<float>(g_ui.stageAnim.dir);
-
-    float alphaOut = (g_ui.stageAnim.dir != 0) ? Clamp01(1.0f - e * 1.40f) : Clamp01(1.0f - e);
-    float alphaIn  = (g_ui.stageAnim.dir != 0) ? Clamp01((e - 0.06f) / 0.94f) : e;
-    float dxOut = -dir * slide * 0.55f * e;
-    float dxIn  =  dir * slide * (1.0f - e);
-
+    float rawT = g_ui.stageAnim.Progress();
     if (g_ui.d2d.BeginFrame(g_ui.stageSurf, g_ui.dpi)) {
       const Palette& p = g_ui.pal;
       const float px1 = 96.0f / static_cast<float>(g_ui.dpi);
       g_ui.d2d.FillRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kStageHeightDip), ToD2D(p.canvas));
 
       ID2D1DCRenderTarget* rt = g_ui.d2d.RT();
-      // Clip interior to preserve crisp static outer left/right border
       rt->PushAxisAlignedClip(D2D1::RectF(px1, 0.0f, kWinWidthDip - px1, kStageHeightDip),
                               D2D1_ANTIALIAS_MODE_ALIASED);
-      if (alphaOut > 0.005f) {
-        rt->DrawBitmap(g_ui.stageAnim.bmpFrom,
-                       D2D1::RectF(dxOut, 0.0f, kWinWidthDip + dxOut, kStageHeightDip),
-                       alphaOut, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-      }
-      if (alphaIn > 0.005f) {
-        rt->DrawBitmap(g_ui.stageAnim.bmpTo,
-                       D2D1::RectF(dxIn, 0.0f, kWinWidthDip + dxIn, kStageHeightDip),
-                       alphaIn, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-      }
-      rt->PopAxisAlignedClip();
 
+      if (g_ui.stageAnim.dir == 0) {
+        // Mathematically exact zero-dip cross-dissolve: e * To + (1 - e) * From.
+        // Unchanged pixels (bunny mark, borders, path text, cards) stay 100.0% rock solid!
+        float e = EaseOutCubic(rawT);
+        D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kStageHeightDip);
+        rt->DrawBitmap(g_ui.stageAnim.bmpFrom, full, 1.0f,
+                       D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        if (e > 0.002f) {
+          rt->DrawBitmap(g_ui.stageAnim.bmpTo, full, e,
+                         D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        }
+      } else {
+        // Silky Apple-grade directional glide (240ms EaseOutQuint, +-14 DIP)
+        float e = EaseOutQuint(rawT);
+        float dir = static_cast<float>(g_ui.stageAnim.dir);
+        float slide = 14.0f;
+
+        float alphaOut = 1.0f - EaseOutCubic(Clamp01(rawT * 1.35f));
+        float alphaIn  = EaseOutCubic(Clamp01(rawT * 1.15f));
+        float dxOut = -dir * slide * 0.45f * e;
+        float dxIn  =  dir * slide * (1.0f - e);
+
+        if (alphaOut > 0.004f) {
+          rt->DrawBitmap(g_ui.stageAnim.bmpFrom,
+                         D2D1::RectF(dxOut, 0.0f, kWinWidthDip + dxOut, kStageHeightDip),
+                         alphaOut, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+        if (alphaIn > 0.004f) {
+          rt->DrawBitmap(g_ui.stageAnim.bmpTo,
+                         D2D1::RectF(dxIn, 0.0f, kWinWidthDip + dxIn, kStageHeightDip),
+                         alphaIn, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        }
+      }
+
+      rt->PopAxisAlignedClip();
       g_ui.d2d.DrawLine(px1 * 0.5f, 0.0f, px1 * 0.5f, kStageHeightDip,
                         ToD2D(p.windowBorder), px1);
       g_ui.d2d.DrawLine(kWinWidthDip - px1 * 0.5f, 0.0f,
@@ -948,6 +964,7 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
                         const std::wstring& showText, bool isUninst) {
   g_ui.page = isUninst ? PageKind::UnInstFiles : PageKind::InstFiles;
   g_ui.showLangToggle = false;
+  g_ui.backCallbackAddr = 0;  // Disable synthetic back once actual uninstall begins
   EnsureInnerAttached(inner);
 
   g_ui.hwndStatus = status;
@@ -958,6 +975,7 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
   g_ui.progTarget = 0.0f;
   g_ui.progShimmer = 0.0f;
   g_ui.progDoneT = 0.0f;
+  g_ui.progAnimActive = true;
 
   AttachStatusObserver(status);
   AttachProgressObserver(prog);
@@ -1003,7 +1021,7 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
   }
 
   FinishPageSetup();
-  EnsureProgressTimer();
+  EnsureMasterTimer();
 }
 
 // --- 6. Finish Page -----------------------------------------------------------------
@@ -1020,7 +1038,6 @@ void SetupFinishPage(HWND inner, HWND title, HWND text, HWND image, HWND runChk,
   g_ui.heroTitle = titleStr;
   g_ui.heroBody = textStr;
 
-  // Compute balanced centered width across both checkboxes
   float w1 = runChk ? g_ui.d2d.MeasureTextWidth(ReadCleanButtonText(runChk, false), g_ui.d2d.fmtBody) : 0.0f;
   float w2 = desktopChk ? g_ui.d2d.MeasureTextWidth(ReadCleanButtonText(desktopChk, false), g_ui.d2d.fmtBody) : 0.0f;
   float rowW = (std::max)((std::max)(w1, w2) + 46.0f, 188.0f);
@@ -1078,7 +1095,6 @@ void SetupUnConfirmPage(HWND inner, HWND text, HWND locLabel, HWND dirEdit, HWND
     w.id = 30;
     w.kind = WidgetKind::Checkbox;
     w.nativeHwnd = delChk;
-    // Align checkbox square exactly to kPadXDip while giving danger/hover card clean 10 DIP padding
     w.rect = D2D1::RectF(kPadXDip - 10.0f, 144.0f, kPadXDip + kContentWDip + 10.0f, 198.0f);
     w.desc = delHint;
     w.dangerWhenChecked = true;

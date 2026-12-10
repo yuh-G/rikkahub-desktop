@@ -223,4 +223,17 @@ inline bool PtInRectF(D2D1_RECT_F r, float x, float y) {
   return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
+// High-resolution monotonic clock in milliseconds (sub-microsecond precision,
+// eliminates Windows GetTickCount 15.6ms stutter during 60/120fps animations).
+inline double NowMs() {
+  static LARGE_INTEGER freq = [] {
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    return f;
+  }();
+  LARGE_INTEGER cur{};
+  QueryPerformanceCounter(&cur);
+  return static_cast<double>(cur.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+}
+
 }  // namespace rk

@@ -20,6 +20,7 @@ struct DibSurface {
   void Destroy();
   void Present(HDC targetDc, int dstX = 0, int dstY = 0) const;
   bool CopyPixelsTo(std::vector<uint8_t>& out, int& outW, int& outH) const;
+  void ForceOpaqueRect(RECT rc);
 };
 
 class D2DEngine {

@@ -114,9 +114,9 @@ LRESULT CALLBACK StatusObserverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     std::wstring next = NormalizeStatusText(reinterpret_cast<const WCHAR*>(lp));
     if (next != g_ui.statusText) {
       g_ui.statusText = std::move(next);
-      // Avoid flooding repaints during rapid extraction: if progress timer is running,
-      // the next 60fps tick draws it atomically with zero flicker.
-      if (!g_ui.progTimerActive && g_ui.hwndInner && IsWindow(g_ui.hwndInner) && !g_ui.inBatch) {
+      // Avoid flooding repaints during rapid extraction: if progress anim is running,
+      // the next unified frame tick draws it atomically with zero flicker.
+      if (!g_ui.progAnimActive && g_ui.hwndInner && IsWindow(g_ui.hwndInner) && !g_ui.inBatch) {
         InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
       }
     }
@@ -132,7 +132,8 @@ LRESULT CALLBACK ProgressObserverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
   if (msg == PBM_SETPOS || msg == PBM_DELTAPOS || msg == PBM_STEPIT ||
       msg == PBM_SETRANGE || msg == PBM_SETRANGE32) {
     SyncProgressFromNative();
-    EnsureProgressTimer();
+    g_ui.progAnimActive = true;
+    EnsureMasterTimer();
   } else if (msg == WM_NCDESTROY) {
     RemoveWindowSubclass(hwnd, ProgressObserverProc, 25);
   }
@@ -195,21 +196,24 @@ void AttachStateObserver(HWND hwnd, bool isOuterFooter) {
 
 void AttachEditObserver(HWND hwnd, bool readOnly) {
   if (!hwnd || !IsWindow(hwnd)) return;
-  LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-  ex &= ~(WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE);
-  SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+  DWORD_PTR existing = 0;
+  if (!GetWindowSubclass(hwnd, EditObserverProc, 22, &existing)) {
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    ex &= ~(WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
 
-  LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
-  st &= ~WS_BORDER;
-  if (readOnly) st |= ES_READONLY;
-  SetWindowLongPtrW(hwnd, GWL_STYLE, st);
+    LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    st &= ~WS_BORDER;
+    if (readOnly) st |= ES_READONLY;
+    SetWindowLongPtrW(hwnd, GWL_STYLE, st);
 
-  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-  SetWindowTheme(hwnd, L"", L"");
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    SetWindowTheme(hwnd, L"", L"");
+    SetWindowSubclass(hwnd, EditObserverProc, 22, 0);
+  }
   SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.hfontEdit), FALSE);
   SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(0, 0));
-  SetWindowSubclass(hwnd, EditObserverProc, 22, 0);
 }
 
 void AttachSpaceObserver(HWND hwnd, bool isRequired) {

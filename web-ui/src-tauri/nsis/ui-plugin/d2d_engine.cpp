@@ -198,6 +198,21 @@ bool DibSurface::CopyPixelsTo(std::vector<uint8_t>& out, int& outW, int& outH) c
   return true;
 }
 
+void DibSurface::ForceOpaqueRect(RECT rc) {
+  if (!bits || pxW <= 0 || pxH <= 0) return;
+  int x0 = (std::max)(0, static_cast<int>(rc.left));
+  int y0 = (std::max)(0, static_cast<int>(rc.top));
+  int x1 = (std::min)(pxW, static_cast<int>(rc.right));
+  int y1 = (std::min)(pxH, static_cast<int>(rc.bottom));
+  auto* base = static_cast<uint8_t*>(bits);
+  for (int y = y0; y < y1; ++y) {
+    uint8_t* row = base + static_cast<size_t>(y) * static_cast<size_t>(pxW) * 4u;
+    for (int x = x0; x < x1; ++x) {
+      row[static_cast<size_t>(x) * 4u + 3u] = 0xFF;
+    }
+  }
+}
+
 // --- D2DEngine ----------------------------------------------------------------------
 
 bool D2DEngine::Init(HMODULE hModule) {
