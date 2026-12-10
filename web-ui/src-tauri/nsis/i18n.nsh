@@ -42,7 +42,7 @@
 
 ; --- 2. Update / Reinstall / Downgrade Page -----------------------------------------
 !insertmacro RK_DEF_STR RK_UPGRADE_HEADER_TITLE "更新 RikkaHub" "Update RikkaHub"
-!insertmacro RK_DEF_STR RK_UPGRADE_HEADER_SUB "$RikkahubInstalledVer → ${VERSION}，对话与配置完整保留" "$RikkahubInstalledVer → ${VERSION} · Your data and settings stay intact"
+!insertmacro RK_DEF_STR RK_UPGRADE_HEADER_SUB "$RikkahubInstalledVer → ${VERSION}，对话与配置完整保留" "$RikkahubInstalledVer → ${VERSION} · Data and settings stay intact"
 !insertmacro RK_DEF_STR RK_UPGRADE_DESC "" ""
 !insertmacro RK_DEF_STR RK_UPGRADE_OPT1_TITLE "直接更新" "Update in place"
 !insertmacro RK_DEF_STR RK_UPGRADE_OPT1_DESC "仅更新程序文件，保留全部数据与快捷方式" "Update app files while keeping all data and shortcuts"
@@ -58,7 +58,7 @@
 !insertmacro RK_DEF_STR RK_SAMEVER_OPT2_DESC "启动卸载程序以移除当前安装" "Launch the uninstaller to remove RikkaHub"
 
 !insertmacro RK_DEF_STR RK_DOWNGRADE_HEADER_TITLE "已安装更高版本" "Newer Version Installed"
-!insertmacro RK_DEF_STR RK_DOWNGRADE_HEADER_SUB "当前为 $RikkahubInstalledVer，通常不建议降级至 ${VERSION}" "$RikkahubInstalledVer is installed. Downgrading to ${VERSION} is not recommended."
+!insertmacro RK_DEF_STR RK_DOWNGRADE_HEADER_SUB "当前为 $RikkahubInstalledVer，通常不建议降级至 ${VERSION}" "$RikkahubInstalledVer is installed · Downgrading is not recommended"
 !insertmacro RK_DEF_STR RK_DOWNGRADE_DESC "" ""
 !insertmacro RK_DEF_STR RK_DOWNGRADE_OPT1_TITLE "先卸载当前版本再安装" "Uninstall current version first"
 !insertmacro RK_DEF_STR RK_DOWNGRADE_OPT1_DESC "移除现有版本后再安装 ${VERSION}" "Remove the newer version before installing ${VERSION}"

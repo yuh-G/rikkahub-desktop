@@ -1,5 +1,6 @@
 #include "state.h"
 #include <commctrl.h>
+#include <uxtheme.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -96,13 +97,14 @@ void DrawWelcomeContent() {
                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                -0.35f, false, true);
 
-  // Clean tabular version line (dynamically synced from tauri.conf.json ${VERSION})
+  // Clean version line (dynamically synced from tauri.conf.json ${VERSION};
+  // keep proportional Inter hyphens by disabling tabular figures here)
   if (!g_ui.versionLine.empty()) {
     d2d.DrawText(g_ui.versionLine, d2d.fmtCaption,
                  D2D1::RectF(32.0f, 139.0f, kWinWidthDip - 32.0f, 158.0f),
                  ToD2D(p.textTertiary),
                  DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                 0.0f, true, true);
+                 0.0f, false, true);
   }
 
   // Single concise subtitle
@@ -137,7 +139,7 @@ void DrawFinishContent() {
                  D2D1::RectF(44.0f, 111.0f, kWinWidthDip - 44.0f, 134.0f),
                  ToD2D(p.textSecondary),
                  DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-                 0.0f, true, true);
+                 0.0f, false, true);
   }
 }
 
@@ -176,10 +178,10 @@ void DrawStageHeader() {
 
   if (!sub.empty()) {
     d2d.DrawText(sub, d2d.fmtBody,
-                 D2D1::RectF(kPadXDip, 35.0f, kWinWidthDip - kPadXDip, 64.0f),
+                 D2D1::RectF(kPadXDip, 35.0f, kWinWidthDip - kPadXDip, 71.0f),
                  ToD2D(p.textSecondary),
                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-                 0.0f, true, false, 17.5f);
+                 0.0f, false, false, 17.5f);
   }
 }
 
@@ -377,6 +379,10 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     }
     case WM_LBUTTONDOWN: {
+      if (g_ui.keyboardFocusVisible) {
+        g_ui.keyboardFocusVisible = false;
+        InvalidateParentSafe();
+      }
       if (g_ui.stageAnim.active) SnapStageTransitionNow();
       float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
       float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
@@ -981,6 +987,7 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
     SetWindowPos(log, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
+    SetWindowTheme(log, g_ui.pal.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
     SendMessageW(log, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.hfontLog), FALSE);
     SendMessageW(log, LVM_SETBKCOLOR, 0, static_cast<LPARAM>(g_ui.pal.surfaceMuted));
     SendMessageW(log, LVM_SETTEXTBKCOLOR, 0, static_cast<LPARAM>(g_ui.pal.surfaceMuted));
@@ -1071,7 +1078,8 @@ void SetupUnConfirmPage(HWND inner, HWND text, HWND locLabel, HWND dirEdit, HWND
     w.id = 30;
     w.kind = WidgetKind::Checkbox;
     w.nativeHwnd = delChk;
-    w.rect = D2D1::RectF(kPadXDip, 144.0f, kPadXDip + kContentWDip, 198.0f);
+    // Align checkbox square exactly to kPadXDip while giving danger/hover card clean 10 DIP padding
+    w.rect = D2D1::RectF(kPadXDip - 10.0f, 144.0f, kPadXDip + kContentWDip + 10.0f, 198.0f);
     w.desc = delHint;
     w.dangerWhenChecked = true;
     g_ui.stageWidgets.push_back(std::move(w));

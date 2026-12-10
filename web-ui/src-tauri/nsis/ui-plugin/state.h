@@ -116,6 +116,7 @@ struct UiState {
 
   bool holdingSnapshot = false;
   bool inBatch = false;
+  bool keyboardFocusVisible = false;
   int pendingNavDir = 0;  // +1 Next, -1 Back, 0 Fade
   TransitionState stageAnim{};
   TransitionState chromeAnim{};
@@ -198,7 +199,7 @@ struct UiState {
     if (hbrSurface)      DeleteObject(hbrSurface);
     if (hbrSurfaceMuted) DeleteObject(hbrSurfaceMuted);
 
-    hfontEdit       = d2d.MakeControlFont(12.5f, dpi, FW_NORMAL);
+    hfontEdit       = d2d.MakeControlFont(12.0f, dpi, FW_NORMAL);
     hfontLog        = d2d.MakeControlFont(11.5f, dpi, FW_NORMAL);
     hbrCanvas       = CreateSolidBrush(pal.canvas);
     hbrSurface      = CreateSolidBrush(pal.surface);

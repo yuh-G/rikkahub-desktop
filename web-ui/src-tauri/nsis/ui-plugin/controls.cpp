@@ -291,7 +291,7 @@ void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg) {
       txt = p.inkText;
     }
     d2d.FillRoundRect(r, 7.0f, ToD2D(fill));
-    if (w.focused && enabled) {
+    if (w.focused && g_ui.keyboardFocusVisible && enabled) {
       D2D1_RECT_F fr = D2D1::RectF(r.left - 2.0f, r.top - 2.0f, r.right + 2.0f, r.bottom + 2.0f);
       d2d.StrokeRoundRect(fr, 9.0f, ToD2D(p.ink, 0.30f), 1.5f);
     }
@@ -317,7 +317,7 @@ void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg) {
     }
     d2d.FillRoundRect(r, 7.0f, ToD2D(fill));
     d2d.StrokeRoundRect(r, 7.0f, ToD2D(border), px1);
-    if (w.focused && enabled) {
+    if (w.focused && g_ui.keyboardFocusVisible && enabled) {
       D2D1_RECT_F fr = D2D1::RectF(r.left - 2.0f, r.top - 2.0f, r.right + 2.0f, r.bottom + 2.0f);
       d2d.StrokeRoundRect(fr, 9.0f, ToD2D(p.ink, 0.25f), 1.5f);
     }
@@ -358,7 +358,7 @@ void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg) {
     d2d.FillRoundRect(r, 9.0f, ToD2D(fill));
     d2d.StrokeRoundRect(r, 9.0f, ToD2D(borderCol), strokeW);
 
-    if (w.focused && enabled) {
+    if (w.focused && g_ui.keyboardFocusVisible && enabled) {
       D2D1_RECT_F fr = D2D1::RectF(r.left - 2.0f, r.top - 2.0f, r.right + 2.0f, r.bottom + 2.0f);
       d2d.StrokeRoundRect(fr, 11.0f, ToD2D(p.ink, 0.22f), 1.5f);
     }
@@ -427,7 +427,7 @@ void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg) {
     }
 
     float chkSz = 15.0f;
-    float chkX = r.left + (hasDesc ? 12.0f : 8.0f);
+    float chkX = r.left + (hasDesc ? 10.0f : 8.0f);
     float chkY = hasDesc ? (r.top + 11.5f) : ((r.top + r.bottom - chkSz) * 0.5f);
     D2D1_RECT_F chkRc = D2D1::RectF(chkX, chkY, chkX + chkSz, chkY + chkSz);
 
@@ -461,7 +461,7 @@ void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg) {
                    0.0f, false, true);
     }
 
-    if (w.focused && enabled) {
+    if (w.focused && g_ui.keyboardFocusVisible && enabled) {
       d2d.StrokeRoundRect(r, 7.0f, ToD2D(dangerActive ? p.danger : p.ink, 0.25f), 1.25f);
     }
   }

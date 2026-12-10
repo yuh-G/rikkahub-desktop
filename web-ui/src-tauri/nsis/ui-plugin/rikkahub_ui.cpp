@@ -349,7 +349,27 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (changed) EnsureParentAnimTimer();
       break;
     }
+    case WM_UPDATEUISTATE: {
+      if ((HIWORD(wp) & UISF_HIDEFOCUS) != 0) {
+        bool nextVis = (LOWORD(wp) == UIS_CLEAR);
+        if (nextVis != g_ui.keyboardFocusVisible) {
+          g_ui.keyboardFocusVisible = nextVis;
+          InvalidateParentSafe();
+          if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+            InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+          }
+        }
+      }
+      break;
+    }
     case WM_LBUTTONDOWN: {
+      if (g_ui.keyboardFocusVisible) {
+        g_ui.keyboardFocusVisible = false;
+        InvalidateParentSafe();
+        if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+          InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+        }
+      }
       float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
       float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
       int topHit = HitTestTopButtons(dx, dy);
