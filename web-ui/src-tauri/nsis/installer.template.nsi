@@ -70,6 +70,7 @@ Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
 Var RikkahubCurPage
+Var RikkahubLang
 Var RikkahubStepTotal
 Var RikkahubHasReinstall
 Var RikkahubReinstKind
@@ -78,6 +79,7 @@ Var RikkahubReinstDlg
 Var RikkahubReinstDesc
 Var RikkahubReinstR1
 Var RikkahubReinstR2
+Var RikkahubFromInstaller
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -371,48 +373,102 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
-    HideWindow
     ClearErrors
 
     ${If} $WixMode = 1
+      HideWindow
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
-    ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-      ; Always pass /UPDATE here, not just when $UpdateMode=1. This is the "uninstall first
-      ; then install" branch reached from PageReinstall, and the user-facing semantic must
-      ; be: "preserve all data and config." /UPDATE makes the uninstaller skip the "delete
-      ; app data" code path even if the user accidentally checks that box on the uninstall
-      ; confirmation page — protecting %APPDATA%\com.rikkahub.pc\user-config.json so the
-      ; new install's data-dir page can read it back and preserve the user's chosen path.
-      ; The user-data pc-data folder itself was never deleted by the uninstaller anyway
-      ; (it only `Delete`s the specific files the installer dropped), so combined with
-      ; this fix, "uninstall first" is now functionally as safe as cover-install.
-      StrCpy $R1 "$R1 /UPDATE"
-      ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
-      StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
-      ExecWait '$R1' $0
+      BringToFront
+      ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+      ${If} $0 <> 0
+      ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+        ${If} $0 = 1602
+          Abort
+        ${EndIf}
+        MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+        Abort
+      ${EndIf}
+      Goto reinst_done
     ${EndIf}
 
-    BringToFront
+    ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+    ${IfThen} $4 == "" ${|} StrCpy $4 "$INSTDIR" ${|}
+    ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
 
-    ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
+    ; Case A: Same version ($R0 = 0) & user explicitly chose "Uninstall RikkaHub".
+    ; Hand off seamlessly to uninstall.exe WITHOUT /UPDATE so shortcuts and optional
+    ; config/cache deletion work faithfully, with animated transition + real Back button
+    ; and true Cancel semantics.
+    ${If} $R0 = 0
+      ${If} ${Silent}
+        ExecWait '$R1 /S _?=$4' $0
+        ${If} $0 = 0
+          Quit
+        ${EndIf}
+        Abort
+      ${ElseIf} $PassiveMode = 1
+        HideWindow
+        ExecWait '$R1 /P _?=$4' $0
+        ${If} $0 = 0
+          Quit
+        ${EndIf}
+        BringToFront
+        Abort
+      ${Else}
+        rikkahub_ui::RunUninstallerHandoff /NOUNLOAD '$R1' '$4' '$RikkahubLang'
+        Pop $0
+        ${If} $0 == "back"
+          Abort
+        ${ElseIf} $0 == "back_zh"
+          StrCpy $RikkahubLang "zh"
+          Call RikkahubSyncAfterHandoffBack
+          Abort
+        ${ElseIf} $0 == "back_en"
+          StrCpy $RikkahubLang "en"
+          Call RikkahubSyncAfterHandoffBack
+          Abort
+        ${ElseIf} $0 == "done"
+        ${OrIf} $0 == "cancel"
+          Quit
+        ${Else}
+          MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+          Abort
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+
+    ; Case B: Upgrade ($R0 = 1) or Downgrade ($R0 = -1) -> "Uninstall first, then install".
+    ; Run previous version's uninstaller silently with /S /UPDATE so older pre-modern
+    ; uninstallers (e.g. v6) never pop up a legacy Windows default UI, while still
+    ; removing old binaries/resources and preserving user data, config, and shortcuts.
+    Push $R0
+    Push $R1
+    Push $R2
+    Push $R3
+    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Pop $R0
+
+    StrCpy $R1 '$R1 /S /UPDATE _?=$4'
+    ${If} ${Silent}
+    ${OrIf} $PassiveMode = 1
+      ExecWait '$R1' $0
+      ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+    ${Else}
+      rikkahub_ui::RunSilentExec /NOUNLOAD '$R1'
+      Pop $0
+      ${If} $0 == "-1"
+        ClearErrors
+        ExecWait '$R1' $0
+        ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+      ${EndIf}
+    ${EndIf}
 
     ${If} $0 <> 0
     ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-      ; User cancelled wix uninstaller? return to select un/reinstall page
-      ${If} $WixMode = 1
-      ${AndIf} $0 = 1602
-        Abort
-      ${EndIf}
-
-      ; User cancelled NSIS uninstaller? return to select un/reinstall page
-      ${If} $0 = 1
-        Abort
-      ${EndIf}
-
-      ; Other erros? show generic error message and return to select un/reinstall page
       MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
       Abort
     ${EndIf}
@@ -805,6 +861,13 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  ; Persist chosen installer language so standalone uninstaller opens in the same language
+  ${If} $RikkahubLang == "en"
+    WriteRegStr HKCU "${MANUPRODUCTKEY}" "Installer Language" "${LANG_ENGLISH}"
+  ${Else}
+    WriteRegStr HKCU "${MANUPRODUCTKEY}" "Installer Language" "${LANG_SIMPCHINESE}"
+  ${EndIf}
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
@@ -837,14 +900,35 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  !insertmacro MUI_UNGETLANGUAGE
-  ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
-  ${If} $0 == ""
-    Call un.RikkahubDetectSystemLang
-  ${ElseIf} $LANGUAGE == ${LANG_SIMPCHINESE}
-    StrCpy $RikkahubLang "zh"
+  ${GetOptions} $CMDLINE "/FROM_INSTALLER" $0
+  ${IfNot} ${Errors}
+    StrCpy $RikkahubFromInstaller "1"
+  ${EndIf}
+
+  ; Resolve uninstaller language without ever popping up legacy MUI LangDLL dialog:
+  ; 1. /LANG= passed during seamless installer handoff
+  ; 2. Saved HKCU Installer Language from installation
+  ; 3. Windows system UI language auto-detect
+  ${GetOptions} $CMDLINE "/LANG=" $0
+  ${IfNot} ${Errors}
+    ${If} $0 == "zh"
+      StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+      StrCpy $RikkahubLang "zh"
+    ${ElseIf} $0 == "en"
+      StrCpy $LANGUAGE ${LANG_ENGLISH}
+      StrCpy $RikkahubLang "en"
+    ${EndIf}
   ${Else}
-    StrCpy $RikkahubLang "en"
+    ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
+    ${If} $0 == "${LANG_SIMPCHINESE}"
+      StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+      StrCpy $RikkahubLang "zh"
+    ${ElseIf} $0 == "${LANG_ENGLISH}"
+      StrCpy $LANGUAGE ${LANG_ENGLISH}
+      StrCpy $RikkahubLang "en"
+    ${Else}
+      Call un.RikkahubDetectSystemLang
+    ${EndIf}
   ${EndIf}
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode

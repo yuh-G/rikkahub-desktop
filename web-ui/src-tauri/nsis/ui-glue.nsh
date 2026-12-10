@@ -2,8 +2,6 @@
 ; auto-detects Windows system UI language (Chinese vs English), and drives flicker-free
 ; live Chinese <-> English crossfade switching via $RikkahubLang.
 
-Var RikkahubLang
-
 ; Called inside .onInit BEFORE NSIS locks its active LangString table so both custom UI
 ; and built-in NSIS dialogs strictly follow the Windows system UI language:
 ; any Chinese locale (zh-CN/zh-TW/zh-HK/zh-SG) -> Simplified Chinese, all others -> English.
@@ -319,6 +317,25 @@ Function RikkahubOnFinishShow
   Pop $0
 FunctionEnd
 
+Function RikkahubSyncAfterHandoffBack
+  Push $0
+  Push $1
+  Push $2
+  ${If} $RikkahubLang == "en"
+    StrCpy $2 "1033"
+  ${Else}
+    StrCpy $2 "2052"
+  ${EndIf}
+  !insertmacro RK_PICK $0 RK_VERSION_LINE
+  !insertmacro RK_PICK $1 RK_LANG_BTN
+  rikkahub_ui::UpdateChrome /NOUNLOAD "$0" "$1" "$2"
+  Call RikkahubApplyReinstallUi
+  rikkahub_ui::EndTransition /NOUNLOAD
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Function RikkahubToggleLanguage
   Push $0
   Push $1
@@ -391,6 +408,10 @@ Function un.RikkahubGuiInit
   rikkahub_ui::Init /NOUNLOAD "$1" "$2" "$0" "1"
 FunctionEnd
 
+Function un.RikkahubOnBackToInstaller
+  Quit
+FunctionEnd
+
 Function un.RikkahubOnConfirmShow
   ${If} ${Silent}
     Return
@@ -401,6 +422,8 @@ Function un.RikkahubOnConfirmShow
   Push $2
   Push $3
   Push $4
+  Push $5
+  Push $6
 
   !insertmacro RK_PICK $0 RK_UNCONFIRM_TITLE
   !insertmacro RK_PICK $1 RK_UNCONFIRM_SUB
@@ -418,11 +441,24 @@ Function un.RikkahubOnConfirmShow
   SendMessage $mui.Button.Cancel ${WM_SETTEXT} 0 "STR:$0"
   Pop $0
 
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "1" "2" "1"
+  ${If} $RikkahubFromInstaller == "1"
+    GetFunctionAddress $5 un.RikkahubOnBackToInstaller
+    rikkahub_ui::SetBackCallback /NOUNLOAD "$5"
+    StrCpy $5 "2"
+    StrCpy $6 "3"
+  ${Else}
+    rikkahub_ui::SetBackCallback /NOUNLOAD "0"
+    StrCpy $5 "1"
+    StrCpy $6 "2"
+  ${EndIf}
+
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$5" "$6" "1"
   rikkahub_ui::SetupUnConfirm /NOUNLOAD $mui.UnConfirmPage $mui.UnConfirmPage.Text \
     $mui.UnConfirmPage.DirectoryText $mui.UnConfirmPage.Directory \
     $DeleteAppDataCheckbox "$2" "$3" "$4"
 
+  Pop $6
+  Pop $5
   Pop $4
   Pop $3
   Pop $2
@@ -438,16 +474,23 @@ Function un.RikkahubOnInstFilesShow
   Push $0
   Push $1
   Push $2
+  Push $3
 
   !insertmacro RK_PICK $0 RK_UNINST_TITLE
   !insertmacro RK_PICK $1 RK_UNINST_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
   !insertmacro RK_PICK $2 RK_SHOW_DETAILS
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "2" "0"
+  ${If} $RikkahubFromInstaller == "1"
+    StrCpy $3 "3"
+  ${Else}
+    StrCpy $3 "2"
+  ${EndIf}
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$3" "$3" "0"
   rikkahub_ui::SetupInstFiles /NOUNLOAD $mui.InstFilesPage $mui.InstFilesPage.Text \
     $mui.InstFilesPage.ProgressBar $mui.InstFilesPage.ShowLogButton $mui.InstFilesPage.Log \
     "$2" "1"
 
+  Pop $3
   Pop $2
   Pop $1
   Pop $0
@@ -461,13 +504,20 @@ Function un.RikkahubOnUninstallDoneUi
   ${EndIf}
   Push $0
   Push $1
+  Push $2
   !insertmacro RK_PICK $0 RK_UNINST_DONE_TITLE
   !insertmacro RK_PICK $1 RK_UNINST_DONE_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "2" "0"
+  ${If} $RikkahubFromInstaller == "1"
+    StrCpy $2 "3"
+  ${Else}
+    StrCpy $2 "2"
+  ${EndIf}
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$2" "$2" "0"
   !insertmacro RK_PICK $0 RK_BTN_CLOSE
   SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$0"
   rikkahub_ui::RefreshChrome /NOUNLOAD
+  Pop $2
   Pop $1
   Pop $0
 FunctionEnd
@@ -478,13 +528,20 @@ Function un.RikkahubOnInstFilesLeave
   ${EndIf}
   Push $0
   Push $1
+  Push $2
   !insertmacro RK_PICK $0 RK_UNINST_DONE_TITLE
   !insertmacro RK_PICK $1 RK_UNINST_DONE_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "2" "0"
+  ${If} $RikkahubFromInstaller == "1"
+    StrCpy $2 "3"
+  ${Else}
+    StrCpy $2 "2"
+  ${EndIf}
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$2" "$2" "0"
   !insertmacro RK_PICK $0 RK_BTN_CLOSE
   SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$0"
   rikkahub_ui::RefreshChrome /NOUNLOAD
+  Pop $2
   Pop $1
   Pop $0
 FunctionEnd
