@@ -16,8 +16,6 @@ constexpr float kStageHeightDip = kWinHeightDip - kTopBarDip - kFooterBarDip;  /
 constexpr float kPadXDip        = 28.0f;
 constexpr float kContentWDip    = kWinWidthDip - kPadXDip * 2.0f;               // 424.0
 
-constexpr UINT kMsgHideParentAfterHandoff = WM_APP + 77;
-
 enum class PageKind {
   None = 0,
   Welcome,
@@ -136,11 +134,6 @@ struct UiState {
   bool masterTimerActive = false;
   bool highResTimerActive = false;
   double lastFrameMs = 0.0;
-
-  // Seamless installer <-> uninstaller process handoff state
-  bool fromInstaller = false;
-  HWND handoffParentHwnd = nullptr;
-  int backCallbackAddr = 0;
 
   // Chrome metadata
   std::wstring versionLine;

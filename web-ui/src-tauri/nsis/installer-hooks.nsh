@@ -42,8 +42,10 @@ Var RIKKAHUB_EXISTING_DATA_DIR
 ; 会乱码),而那条路径下交接文件本就是纯冗余(同值幂等重写)——不写即可彻底断开
 ; "乱码预填 → 写回交接 → 壳层合并污染好配置"的链条。
 Var RIKKAHUB_DATA_DIR_FROM_PAGE
+Var RikkahubUninstallMode
 
 Function RikkahubDataDirPageCreate
+  ${IfThen} $RikkahubUninstallMode = 1 ${|} Abort ${|}
   ${If} $RIKKAHUB_DATA_DIR == ""
     ; Upgrade path: try to recover the user's previously chosen data_dir. If found, skip the
     ; page entirely so cover-install never loses track of their data.

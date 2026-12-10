@@ -55,7 +55,7 @@
 !insertmacro RK_DEF_STR RK_SAMEVER_OPT1_TITLE "修复 / 重新安装" "Repair or Reinstall"
 !insertmacro RK_DEF_STR RK_SAMEVER_OPT1_DESC "重新写入程序文件，保留本地对话与配置" "Refresh app files while keeping local data and settings"
 !insertmacro RK_DEF_STR RK_SAMEVER_OPT2_TITLE "卸载 RikkaHub" "Uninstall RikkaHub"
-!insertmacro RK_DEF_STR RK_SAMEVER_OPT2_DESC "启动卸载程序以移除当前安装" "Launch the uninstaller to remove RikkaHub"
+!insertmacro RK_DEF_STR RK_SAMEVER_OPT2_DESC "移除当前安装的 RikkaHub 程序文件" "Remove the installed RikkaHub application files"
 
 !insertmacro RK_DEF_STR RK_DOWNGRADE_HEADER_TITLE "已安装更高版本" "Newer Version Installed"
 !insertmacro RK_DEF_STR RK_DOWNGRADE_HEADER_SUB "当前为 $RikkahubInstalledVer，通常不建议降级至 ${VERSION}" "$RikkahubInstalledVer is installed · Downgrading is not recommended"

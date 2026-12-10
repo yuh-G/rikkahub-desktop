@@ -79,7 +79,10 @@ Var RikkahubReinstDlg
 Var RikkahubReinstDesc
 Var RikkahubReinstR1
 Var RikkahubReinstR2
-Var RikkahubFromInstaller
+Var RikkahubInAppUnDlg
+Var RikkahubInAppUnEdit
+Var RikkahubInAppUnChk
+Var RikkahubInAppDelState
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -334,6 +337,7 @@ Function PageReinstallUpdateSelection
   ${EndIf}
 FunctionEnd
 Function PageLeaveReinstall
+  StrCpy $RikkahubUninstallMode "0"
   ${NSD_GetState} $R2 $R1
 
   ; If migrating from Wix, always uninstall
@@ -397,9 +401,8 @@ Function PageLeaveReinstall
     ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
 
     ; Case A: Same version ($R0 = 0) & user explicitly chose "Uninstall RikkaHub".
-    ; Hand off seamlessly to uninstall.exe WITHOUT /UPDATE so shortcuts and optional
-    ; config/cache deletion work faithfully, with animated transition + real Back button
-    ; and true Cancel semantics.
+    ; Handle confirmation and uninstallation directly INSIDE the exact same installer window
+    ; (zero second OS window, zero taskbar blink, native Back / Cancel / Uninstall buttons!).
     ${If} $R0 = 0
       ${If} ${Silent}
         ExecWait '$R1 /S _?=$4' $0
@@ -416,25 +419,9 @@ Function PageLeaveReinstall
         BringToFront
         Abort
       ${Else}
-        rikkahub_ui::RunUninstallerHandoff /NOUNLOAD '$R1' '$4' '$RikkahubLang'
-        Pop $0
-        ${If} $0 == "back"
-          Abort
-        ${ElseIf} $0 == "back_zh"
-          StrCpy $RikkahubLang "zh"
-          Call RikkahubSyncAfterHandoffBack
-          Abort
-        ${ElseIf} $0 == "back_en"
-          StrCpy $RikkahubLang "en"
-          Call RikkahubSyncAfterHandoffBack
-          Abort
-        ${ElseIf} $0 == "done"
-        ${OrIf} $0 == "cancel"
-          Quit
-        ${Else}
-          MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
-          Abort
-        ${EndIf}
+        StrCpy $RikkahubUninstallMode "1"
+        StrCpy $RikkahubStepTotal "3"
+        Goto reinst_done
       ${EndIf}
     ${EndIf}
 
@@ -475,12 +462,38 @@ Function PageLeaveReinstall
   reinst_done:
 FunctionEnd
 
+; 4b. Single-window in-app uninstall confirmation page (shown ONLY when same-version
+;     user selected "Uninstall RikkaHub" on PageReinstall — skipped in 0ms otherwise).
+Page custom PageInAppUnConfirm PageInAppUnConfirmLeave
+Function PageInAppUnConfirm
+  ${IfThen} $RikkahubUninstallMode <> 1 ${|} Abort ${|}
+
+  nsDialogs::Create 1018
+  Pop $RikkahubInAppUnDlg
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateText} 0u 0u 100% 14u "$INSTDIR"
+  Pop $RikkahubInAppUnEdit
+
+  ${NSD_CreateCheckBox} 0u 30u 100% 14u "$(RK_UNCONFIRM_DEL_DATA)"
+  Pop $RikkahubInAppUnChk
+  ${If} $RikkahubInAppDelState = 1
+    SendMessage $RikkahubInAppUnChk ${BM_SETCHECK} ${BST_CHECKED} 0
+  ${EndIf}
+
+  Call RikkahubApplyInAppUnConfirmUi
+  nsDialogs::Show
+FunctionEnd
+Function PageInAppUnConfirmLeave
+  SendMessage $RikkahubInAppUnChk ${BM_GETCHECK} 0 0 $RikkahubInAppDelState
+FunctionEnd
+
 ; 5. Choose install directory page
 !define MUI_PAGE_HEADER_TEXT "$(RK_DIR_HEADER_TITLE)"
 !define MUI_PAGE_HEADER_SUBTEXT "$(RK_DIR_HEADER_SUB)"
 !define MUI_DIRECTORYPAGE_TEXT_TOP " "
 !define MUI_DIRECTORYPAGE_TEXT_DESTINATION "$(RK_DIR_LABEL)"
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUninstall
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnDirectoryShow
 !insertmacro MUI_PAGE_DIRECTORY
 
@@ -526,7 +539,7 @@ Var AppStartMenuFolder
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "$(RK_FINISH_RUN)"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUninstall
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnFinishShow
 !insertmacro MUI_PAGE_FINISH
 
@@ -675,6 +688,8 @@ Section EarlyChecks
 SectionEnd
 
 Section WebView2
+  ${IfThen} $RikkahubUninstallMode = 1 ${|} Goto webview2_skip_all ${|}
+
   ; Check if Webview2 is already installed and skip this section
   ${If} ${RunningX64}
     ReadRegStr $4 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
@@ -764,9 +779,16 @@ Section WebView2
       ${EndIf}
     !endif
   ${EndIf}
+  webview2_skip_all:
 SectionEnd
 
 Section Install
+  ${If} $RikkahubUninstallMode = 1
+    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    Call RikkahubRunInAppUninstall
+    Goto section_install_done
+  ${EndIf}
+
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -878,6 +900,7 @@ Section Install
   ${If} $PassiveMode = 1
     SetAutoClose true
   ${EndIf}
+  section_install_done:
 SectionEnd
 
 Function .onInstSuccess
@@ -900,35 +923,18 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  ${GetOptions} $CMDLINE "/FROM_INSTALLER" $0
-  ${IfNot} ${Errors}
-    StrCpy $RikkahubFromInstaller "1"
-  ${EndIf}
-
   ; Resolve uninstaller language without ever popping up legacy MUI LangDLL dialog:
-  ; 1. /LANG= passed during seamless installer handoff
-  ; 2. Saved HKCU Installer Language from installation
-  ; 3. Windows system UI language auto-detect
-  ${GetOptions} $CMDLINE "/LANG=" $0
-  ${IfNot} ${Errors}
-    ${If} $0 == "zh"
-      StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
-      StrCpy $RikkahubLang "zh"
-    ${ElseIf} $0 == "en"
-      StrCpy $LANGUAGE ${LANG_ENGLISH}
-      StrCpy $RikkahubLang "en"
-    ${EndIf}
+  ; 1. Saved HKCU Installer Language from installation
+  ; 2. Windows system UI language auto-detect
+  ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
+  ${If} $0 == "${LANG_SIMPCHINESE}"
+    StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+    StrCpy $RikkahubLang "zh"
+  ${ElseIf} $0 == "${LANG_ENGLISH}"
+    StrCpy $LANGUAGE ${LANG_ENGLISH}
+    StrCpy $RikkahubLang "en"
   ${Else}
-    ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
-    ${If} $0 == "${LANG_SIMPCHINESE}"
-      StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
-      StrCpy $RikkahubLang "zh"
-    ${ElseIf} $0 == "${LANG_ENGLISH}"
-      StrCpy $LANGUAGE ${LANG_ENGLISH}
-      StrCpy $RikkahubLang "en"
-    ${Else}
-      Call un.RikkahubDetectSystemLang
-    ${EndIf}
+    Call un.RikkahubDetectSystemLang
   ${EndIf}
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -1077,6 +1083,10 @@ FunctionEnd
 
 Function SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+Function SkipIfPassiveOrUninstall
+  ${IfThen} $PassiveMode = 1 ${|} Abort ${|}
+  ${IfThen} $RikkahubUninstallMode = 1 ${|} Abort ${|}
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}

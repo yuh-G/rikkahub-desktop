@@ -35,104 +35,6 @@ constexpr UINT_PTR kTimerMasterFrame = 301;
 constexpr UINT_PTR kTimerRedrawGuard = 303;
 constexpr float kHoverDurSec = 0.11f;
 
-constexpr uint32_t kMagicForward = 0x57464B52u;  // 'RKFW'
-constexpr uint32_t kMagicBack    = 0x4B424B52u;  // 'RKBK'
-
-struct HandoffHeader {
-  uint32_t magic;
-  int32_t  winX;
-  int32_t  winY;
-  uint32_t dpi;
-  int32_t  langId;
-  uint32_t parentHwnd32;
-  int32_t  stageW;
-  int32_t  stageH;
-  int32_t  chromeW;
-  int32_t  chromeH;
-};
-
-std::wstring GetHandoffPath() {
-  WCHAR tmp[MAX_PATH] = {};
-  DWORD len = GetTempPathW(MAX_PATH, tmp);
-  if (len == 0 || len >= MAX_PATH) return L"";
-  std::wstring p(tmp);
-  if (!p.empty() && p.back() != L'\\') p.push_back(L'\\');
-  p += L"rikkahub_ui_handoff.bin";
-  return p;
-}
-
-bool WriteHandoffFile(uint32_t magic) {
-  std::wstring path = GetHandoffPath();
-  if (path.empty() || !g_ui.hwndParent) return false;
-
-  RECT wr{};
-  GetWindowRect(g_ui.hwndParent, &wr);
-
-  HandoffHeader hdr{};
-  hdr.magic = magic;
-  hdr.winX = wr.left;
-  hdr.winY = wr.top;
-  hdr.dpi = g_ui.dpi;
-  hdr.langId = g_ui.langId;
-  hdr.parentHwnd32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_ui.hwndParent));
-  hdr.stageW = g_ui.stageSnapW;
-  hdr.stageH = g_ui.stageSnapH;
-  hdr.chromeW = g_ui.chromeSnapW;
-  hdr.chromeH = g_ui.chromeSnapH;
-
-  HANDLE hFile = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                             CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-  if (hFile == INVALID_HANDLE_VALUE) return false;
-
-  DWORD written = 0;
-  bool ok = (WriteFile(hFile, &hdr, sizeof(hdr), &written, nullptr) != FALSE) &&
-            (written == sizeof(hdr));
-  if (ok && !g_ui.stageSnapFromBytes.empty()) {
-    DWORD sz = static_cast<DWORD>(g_ui.stageSnapFromBytes.size());
-    ok = (WriteFile(hFile, g_ui.stageSnapFromBytes.data(), sz, &written, nullptr) != FALSE) &&
-         (written == sz);
-  }
-  if (ok && !g_ui.chromeSnapFromBytes.empty()) {
-    DWORD sz = static_cast<DWORD>(g_ui.chromeSnapFromBytes.size());
-    ok = (WriteFile(hFile, g_ui.chromeSnapFromBytes.data(), sz, &written, nullptr) != FALSE) &&
-         (written == sz);
-  }
-  CloseHandle(hFile);
-  return ok;
-}
-
-bool ReadAndDeleteHandoffFile(uint32_t expectedMagic, HandoffHeader& outHdr,
-                              std::vector<uint8_t>& outStage,
-                              std::vector<uint8_t>& outChrome) {
-  std::wstring path = GetHandoffPath();
-  if (path.empty()) return false;
-
-  HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (hFile == INVALID_HANDLE_VALUE) return false;
-
-  DWORD rd = 0;
-  bool ok = (ReadFile(hFile, &outHdr, sizeof(outHdr), &rd, nullptr) != FALSE) &&
-            (rd == sizeof(outHdr)) && (outHdr.magic == expectedMagic);
-  if (ok && outHdr.stageW > 0 && outHdr.stageH > 0 &&
-      outHdr.stageW <= 4096 && outHdr.stageH <= 4096) {
-    size_t bytes = static_cast<size_t>(outHdr.stageW) * static_cast<size_t>(outHdr.stageH) * 4u;
-    outStage.resize(bytes);
-    ok = (ReadFile(hFile, outStage.data(), static_cast<DWORD>(bytes), &rd, nullptr) != FALSE) &&
-         (rd == static_cast<DWORD>(bytes));
-  }
-  if (ok && outHdr.chromeW > 0 && outHdr.chromeH > 0 &&
-      outHdr.chromeW <= 4096 && outHdr.chromeH <= 4096) {
-    size_t bytes = static_cast<size_t>(outHdr.chromeW) * static_cast<size_t>(outHdr.chromeH) * 4u;
-    outChrome.resize(bytes);
-    ok = (ReadFile(hFile, outChrome.data(), static_cast<DWORD>(bytes), &rd, nullptr) != FALSE) &&
-         (rd == static_cast<DWORD>(bytes));
-  }
-  CloseHandle(hFile);
-  DeleteFileW(path.c_str());
-  return ok;
-}
-
 bool StepFloat(float& cur, float target, float dtSec) {
   float delta = dtSec / kHoverDurSec;
   if (std::fabs(cur - target) <= delta) {
@@ -406,10 +308,6 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       EndPaint(hwnd, &ps);
       return 0;
     }
-    case kMsgHideParentAfterHandoff: {
-      ShowWindow(hwnd, SW_HIDE);
-      return 0;
-    }
     case WM_PARENTNOTIFY: {
       if (LOWORD(wp) == WM_CREATE) {
         HWND child = reinterpret_cast<HWND>(lp);
@@ -580,17 +478,7 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         ReleaseCapture();
         int hit = HitTestFooterWidgets(dx, dy);
         if (hit == pressed && static_cast<size_t>(pressed) < g_ui.footerWidgets.size()) {
-          const CanvasWidget w = g_ui.footerWidgets[static_cast<size_t>(pressed)];
-          // Handle synthetic Back button on UnConfirm when launched from Installer Reinstall page
-          if (w.id == 3 && g_ui.backCallbackAddr > 0 && nsis::g_extra &&
-              nsis::g_extra->ExecuteCodeSegment) {
-            CaptureStageSnapshot();
-            CaptureChromeSnapshot();
-            WriteHandoffFile(kMagicBack);
-            nsis::g_extra->ExecuteCodeSegment(g_ui.backCallbackAddr - 1, hwnd);
-            return 0;
-          }
-          TriggerCanvasWidgetClick(w);
+          TriggerCanvasWidgetClick(g_ui.footerWidgets[static_cast<size_t>(pressed)]);
           return 0;
         }
         EnsureMasterTimer();
@@ -900,21 +788,9 @@ void LayoutOuterChrome() {
     }
   }
 
-  // Left-aligned Back button: either native btnBack, OR synthetic Back on UnConfirm
-  // when entered from the installer's Maintenance/Reinstall page.
-  if (g_ui.backCallbackAddr > 0 && g_ui.page == PageKind::UnConfirm) {
-    if (btnBack && IsWindow(btnBack)) ParkNativeOffscreen(btnBack);
-    std::wstring backLbl = (g_ui.langId == 2052) ? L"上一步" : L"Back";
-    float w = measureTextBtnW(backLbl, false);
-    CanvasWidget cw = findPrev(3);
-    cw.id = 3;
-    cw.kind = WidgetKind::ButtonSecondary;
-    cw.nativeHwnd = nullptr;  // Always enabled synthetic Back button
-    cw.title = backLbl;
-    cw.rect = D2D1::RectF(kPadXDip, btnY, kPadXDip + w, btnY + btnH);
-    cw.visible = true;
-    nextFooter.push_back(std::move(cw));
-  } else if (btnBack && IsWindow(btnBack)) {
+  // Left-aligned Back button (shown automatically when native Back is enabled, including
+  // in-app UnConfirm; hidden on Welcome, Finish, InstFiles, and standalone UnConfirm).
+  if (btnBack && IsWindow(btnBack)) {
     ParkNativeOffscreen(btnBack);
     AttachStateObserver(btnBack, true);
     bool hideBack = (!IsWindowEnabled(btnBack)) &&
@@ -1014,32 +890,7 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
 
   int w = rk::DipToPx(rk::kWinWidthDip, rk::g_ui.dpi);
   int h = rk::DipToPx(rk::kWinHeightDip, rk::g_ui.dpi);
-
-  // If uninstaller was launched seamlessly from the installer's Maintenance page,
-  // adopt the exact screen coordinates and outgoing frame snapshot for a 240ms slide-in!
-  bool positionedByHandoff = false;
-  if (rk::g_ui.isUninstaller) {
-    rk::HandoffHeader hdr{};
-    std::vector<uint8_t> stBytes, chBytes;
-    if (rk::ReadAndDeleteHandoffFile(rk::kMagicForward, hdr, stBytes, chBytes) &&
-        hdr.dpi == rk::g_ui.dpi) {
-      rk::g_ui.fromInstaller = true;
-      rk::g_ui.handoffParentHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(hdr.parentHwnd32));
-      rk::g_ui.stageSnapFromBytes = std::move(stBytes);
-      rk::g_ui.stageSnapW = hdr.stageW;
-      rk::g_ui.stageSnapH = hdr.stageH;
-      rk::g_ui.chromeSnapFromBytes = std::move(chBytes);
-      rk::g_ui.chromeSnapW = hdr.chromeW;
-      rk::g_ui.chromeSnapH = hdr.chromeH;
-      rk::g_ui.pendingNavDir = +1;
-      rk::g_ui.holdingSnapshot = true;
-      SetWindowPos(hwndParent, HWND_TOP, hdr.winX, hdr.winY, w, h, SWP_FRAMECHANGED);
-      positionedByHandoff = true;
-    }
-  }
-  if (!positionedByHandoff) {
-    rk::CenterWindowOnMonitor(hwndParent, w, h);
-  }
+  rk::CenterWindowOnMonitor(hwndParent, w, h);
 
   if (HWND h1037 = GetDlgItem(hwndParent, 1037)) {
     SetWindowSubclass(h1037, rk::HeaderMirrorProc, 9, 0);
@@ -1052,13 +903,18 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
   rk::LayoutOuterChrome();
 }
 
-// SetBackCallback(funcAddr) — enables synthetic Back button on UnConfirm when launched from installer
-NSIS_EXPORT SetBackCallback(HWND, int string_size, WCHAR* variables,
+// SetProgressHint(percent: 0..100) — smoothly advances progress bar during in-app uninstall
+NSIS_EXPORT SetProgressHint(HWND, int string_size, WCHAR* variables,
                             stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
-  int cb = nsis::PopInt();
+  int pct = nsis::PopInt();
   if (!rk::g_ui.initialized) return;
-  rk::g_ui.backCallbackAddr = cb;
+  float target = rk::Clamp01(static_cast<float>(pct) / 100.0f);
+  if (target > rk::g_ui.progTarget) {
+    rk::g_ui.progTarget = target;
+    rk::g_ui.progAnimActive = true;
+    rk::EnsureMasterTimer();
+  }
 }
 
 // RunSilentExec(cmdLine) -> pushes numeric exit code ("0", "1", ... or "-1" if spawn failed)
@@ -1086,104 +942,6 @@ NSIS_EXPORT RunSilentExec(HWND, int string_size, WCHAR* variables,
   WCHAR buf[32] = {};
   swprintf_s(buf, L"%lu", exitCode);
   nsis::PushString(buf);
-}
-
-// RunUninstallerHandoff(uninstallExeQuoted, installDir, langTag)
-// Launches uninstall.exe seamlessly at exact (x, y) with animated slide handoff.
-// Pushes: "back_zh" | "back_en" | "done" | "cancel" | "error"
-NSIS_EXPORT RunUninstallerHandoff(HWND, int string_size, WCHAR* variables,
-                                  stack_t** stacktop, extra_parameters* extra) {
-  nsis::InitCall(string_size, variables, stacktop, extra);
-  WCHAR uninstStr[1024] = {}, instDir[1024] = {}, langTag[16] = {};
-  nsis::PopString(uninstStr, 1024);
-  nsis::PopString(instDir, 1024);
-  nsis::PopString(langTag, 16);
-
-  if (rk::g_ui.initialized) {
-    if (rk::g_ui.stageSnapFromBytes.empty()) rk::CaptureStageSnapshot();
-    if (rk::g_ui.chromeSnapFromBytes.empty()) rk::CaptureChromeSnapshot();
-    rk::WriteHandoffFile(rk::kMagicForward);
-  }
-
-  std::wstring cmd = uninstStr;
-  cmd += L" /FROM_INSTALLER /LANG=";
-  cmd += (langTag[0] ? langTag : L"zh");
-  cmd += L" _?=";
-  cmd += instDir;
-
-  std::vector<WCHAR> cmdBuf(cmd.begin(), cmd.end());
-  cmdBuf.push_back(L'\0');
-
-  STARTUPINFOW si{sizeof(si)};
-  PROCESS_INFORMATION pi{};
-  if (!CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, FALSE, 0,
-                      nullptr, nullptr, &si, &pi)) {
-    DeleteFileW(rk::GetHandoffPath().c_str());
-    nsis::PushString(L"error");
-    return;
-  }
-
-  DWORD exitCode = rk::WaitProcessPumpingMessages(pi.hProcess);
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
-
-  // Check if user clicked our synthetic Back button on UnConfirm!
-  rk::HandoffHeader hdr{};
-  std::vector<uint8_t> stBytes, chBytes;
-  if (rk::g_ui.initialized &&
-      rk::ReadAndDeleteHandoffFile(rk::kMagicBack, hdr, stBytes, chBytes)) {
-    rk::g_ui.stageSnapFromBytes = std::move(stBytes);
-    rk::g_ui.stageSnapW = hdr.stageW;
-    rk::g_ui.stageSnapH = hdr.stageH;
-    rk::g_ui.chromeSnapFromBytes = std::move(chBytes);
-    rk::g_ui.chromeSnapW = hdr.chromeW;
-    rk::g_ui.chromeSnapH = hdr.chromeH;
-    rk::g_ui.pendingNavDir = -1;
-    rk::g_ui.holdingSnapshot = true;
-
-    int w = rk::DipToPx(rk::kWinWidthDip, rk::g_ui.dpi);
-    int h = rk::DipToPx(rk::kWinHeightDip, rk::g_ui.dpi);
-    SetWindowPos(rk::g_ui.hwndParent, HWND_TOP, hdr.winX, hdr.winY, w, h, SWP_NOACTIVATE);
-
-    bool langChanged = (hdr.langId != 0 && hdr.langId != rk::g_ui.langId);
-    if (!langChanged) {
-      // Same language -> start the reverse slide right here immediately!
-      rk::StartStageTransition(-1, 240.0);
-      rk::StartChromeCrossfade(175.0);
-      ShowWindow(rk::g_ui.hwndParent, SW_SHOW);
-      SetForegroundWindow(rk::g_ui.hwndParent);
-      if (rk::g_ui.hwndInner && IsWindow(rk::g_ui.hwndInner)) {
-        RedrawWindow(rk::g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-      }
-      rk::g_ui.holdingSnapshot = false;
-      RedrawWindow(rk::g_ui.hwndParent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-      nsis::PushString(L"back");
-    } else {
-      // Language toggled while inside UnConfirm -> let NSIS re-apply Reinstall UI in the new
-      // language, which will then launch the reverse slide via EndTransition!
-      rk::g_ui.inBatch = true;
-      ShowWindow(rk::g_ui.hwndParent, SW_SHOW);
-      SetForegroundWindow(rk::g_ui.hwndParent);
-      nsis::PushString((hdr.langId == 2052) ? L"back_zh" : L"back_en");
-    }
-    return;
-  }
-
-  // Clean up any unconsumed forward snapshot
-  DeleteFileW(rk::GetHandoffPath().c_str());
-
-  if (exitCode == 0) {
-    nsis::PushString(L"done");
-  } else if (exitCode == 1 || exitCode == 2) {
-    nsis::PushString(L"cancel");
-  } else {
-    if (rk::g_ui.hwndParent && IsWindow(rk::g_ui.hwndParent)) {
-      rk::g_ui.holdingSnapshot = false;
-      ShowWindow(rk::g_ui.hwndParent, SW_SHOW);
-      SetForegroundWindow(rk::g_ui.hwndParent);
-    }
-    nsis::PushString(L"error");
-  }
 }
 
 NSIS_EXPORT BeginTransition(HWND, int string_size, WCHAR* variables,

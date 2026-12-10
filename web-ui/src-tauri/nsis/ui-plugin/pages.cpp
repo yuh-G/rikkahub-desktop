@@ -319,17 +319,7 @@ void FinishPageSetup() {
     }
     g_ui.holdingSnapshot = false;
     if (g_ui.hwndParent && IsWindow(g_ui.hwndParent)) {
-      if (!IsWindowVisible(g_ui.hwndParent)) {
-        ShowWindow(g_ui.hwndParent, SW_SHOW);
-      }
       RedrawWindow(g_ui.hwndParent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-    }
-
-    // If launched via seamless process handoff from parent installer, tell parent to hide now
-    // that our t=0 frame is painted seamlessly on top of it at the exact same (x, y)!
-    if (g_ui.handoffParentHwnd) {
-      PostMessageW(g_ui.handoffParentHwnd, kMsgHideParentAfterHandoff, 0, 0);
-      g_ui.handoffParentHwnd = nullptr;
     }
   } else {
     g_ui.holdingSnapshot = false;
@@ -372,6 +362,14 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CTLCOLOREDIT: {
       HDC hdc = reinterpret_cast<HDC>(wp);
+      HWND ctrl = reinterpret_cast<HWND>(lp);
+      for (const auto& slot : g_ui.editFrames) {
+        if (slot.edit == ctrl && slot.readOnly) {
+          SetBkColor(hdc, g_ui.pal.surfaceMuted);
+          SetTextColor(hdc, g_ui.pal.textSecondary);
+          return reinterpret_cast<LRESULT>(g_ui.hbrSurfaceMuted);
+        }
+      }
       SetBkColor(hdc, g_ui.pal.surface);
       SetTextColor(hdc, g_ui.pal.textPrimary);
       return reinterpret_cast<LRESULT>(g_ui.hbrSurface);
@@ -964,7 +962,6 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
                         const std::wstring& showText, bool isUninst) {
   g_ui.page = isUninst ? PageKind::UnInstFiles : PageKind::InstFiles;
   g_ui.showLangToggle = false;
-  g_ui.backCallbackAddr = 0;  // Disable synthetic back once actual uninstall begins
   EnsureInnerAttached(inner);
 
   g_ui.hwndStatus = status;

@@ -33,6 +33,11 @@ Function RikkahubSyncNavButtons
   SendMessage $mui.Button.Cancel ${WM_SETTEXT} 0 "STR:$0"
   ${If} $RikkahubCurPage == "finish"
     !insertmacro RK_PICK $0 RK_FINISH_BTN
+  ${ElseIf} $RikkahubCurPage == "inapp_unconfirm"
+    !insertmacro RK_PICK $0 RK_BTN_UNINSTALL
+  ${ElseIf} $RikkahubCurPage == "instfiles"
+  ${AndIf} $RikkahubUninstallMode = 1
+    !insertmacro RK_PICK $0 RK_BTN_CLOSE
   ${Else}
     !insertmacro RK_PICK $0 RK_BTN_NEXT
   ${EndIf}
@@ -226,6 +231,98 @@ Function RikkahubOnDataDirShow
   Pop $0
 FunctionEnd
 
+Function RikkahubApplyInAppUnConfirmUi
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  StrCpy $RikkahubCurPage "inapp_unconfirm"
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+
+  !insertmacro RK_PICK $0 RK_UNCONFIRM_TITLE
+  !insertmacro RK_PICK $1 RK_UNCONFIRM_SUB
+  !insertmacro MUI_HEADER_TEXT "$0" "$1"
+  !insertmacro RK_PICK $2 RK_UNCONFIRM_TEXT
+  !insertmacro RK_PICK $3 RK_UNCONFIRM_LOC
+  !insertmacro RK_PICK $4 RK_UNCONFIRM_DEL_HINT
+
+  Push $0
+  !insertmacro RK_PICK $0 RK_UNCONFIRM_DEL_DATA
+  SendMessage $RikkahubInAppUnChk ${WM_SETTEXT} 0 "STR:$0"
+  Pop $0
+
+  Call RikkahubSyncNavButtons
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "3" "1"
+  rikkahub_ui::SetupUnConfirm /NOUNLOAD $RikkahubInAppUnDlg 0 \
+    0 $RikkahubInAppUnEdit $RikkahubInAppUnChk "$2" "$3" "$4"
+
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+Function RikkahubRunInAppUninstall
+  Push $0
+  Push $1
+  Push $4
+
+  !insertmacro RK_PICK $0 RK_UNINST_SUB
+  DetailPrint "$0"
+  rikkahub_ui::SetProgressHint /NOUNLOAD "25"
+
+  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+  ${IfThen} $4 == "" ${|} StrCpy $4 "$INSTDIR" ${|}
+  ReadRegStr $1 SHCTX "${UNINSTKEY}" "UninstallString"
+
+  ${If} $1 != ""
+    StrCpy $1 '$1 /S _?=$4'
+    rikkahub_ui::RunSilentExec /NOUNLOAD '$1'
+    Pop $0
+    ${If} $0 == "-1"
+      ClearErrors
+      ExecWait '$1' $0
+      ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+    ${EndIf}
+    ${If} $0 <> 0
+    ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      Pop $4
+      Pop $1
+      Pop $0
+      Abort "$(unableToUninstall)"
+    ${EndIf}
+  ${EndIf}
+
+  rikkahub_ui::SetProgressHint /NOUNLOAD "85"
+
+  ; Respect the "Also delete app config and local cache" checkbox from PageInAppUnConfirm
+  ${If} $RikkahubInAppDelState = 1
+    !insertmacro RK_PICK $0 RK_UNCONFIRM_DEL_HINT
+    DetailPrint "$0"
+    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+    SetShellVarContext current
+    RmDir /r "$APPDATA\${BUNDLEID}"
+    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+  ${EndIf}
+
+  rikkahub_ui::SetProgressHint /NOUNLOAD "100"
+  !insertmacro RK_PICK $0 RK_UNINST_DONE_SUB
+  DetailPrint "$0"
+  Call RikkahubOnInstallDoneUi
+
+  Pop $4
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Function RikkahubOnInstFilesShow
   ${If} ${Silent}
     Return
@@ -234,9 +331,17 @@ Function RikkahubOnInstFilesShow
   Push $0
   Push $1
   Push $2
+  Push $3
 
-  !insertmacro RK_PICK $0 RK_INST_HEADER_TITLE
-  !insertmacro RK_PICK $1 RK_INST_HEADER_SUB
+  ${If} $RikkahubUninstallMode = 1
+    !insertmacro RK_PICK $0 RK_UNINST_TITLE
+    !insertmacro RK_PICK $1 RK_UNINST_SUB
+    StrCpy $3 "1"
+  ${Else}
+    !insertmacro RK_PICK $0 RK_INST_HEADER_TITLE
+    !insertmacro RK_PICK $1 RK_INST_HEADER_SUB
+    StrCpy $3 "0"
+  ${EndIf}
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
   !insertmacro RK_PICK $2 RK_SHOW_DETAILS
 
@@ -244,8 +349,9 @@ Function RikkahubOnInstFilesShow
   rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$RikkahubStepTotal" "$RikkahubStepTotal" "0"
   rikkahub_ui::SetupInstFiles /NOUNLOAD $mui.InstFilesPage $mui.InstFilesPage.Text \
     $mui.InstFilesPage.ProgressBar $mui.InstFilesPage.ShowLogButton $mui.InstFilesPage.Log \
-    "$2" "0"
+    "$2" "$3"
 
+  Pop $3
   Pop $2
   Pop $1
   Pop $0
@@ -258,8 +364,13 @@ Function RikkahubOnInstallDoneUi
   ${EndIf}
   Push $0
   Push $1
-  !insertmacro RK_PICK $0 RK_INST_DONE_TITLE
-  !insertmacro RK_PICK $1 RK_INST_DONE_SUB
+  ${If} $RikkahubUninstallMode = 1
+    !insertmacro RK_PICK $0 RK_UNINST_DONE_TITLE
+    !insertmacro RK_PICK $1 RK_UNINST_DONE_SUB
+  ${Else}
+    !insertmacro RK_PICK $0 RK_INST_DONE_TITLE
+    !insertmacro RK_PICK $1 RK_INST_DONE_SUB
+  ${EndIf}
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
   rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$RikkahubStepTotal" "$RikkahubStepTotal" "0"
   Call RikkahubSyncNavButtons
@@ -275,8 +386,13 @@ Function RikkahubOnInstFilesLeave
   Push $0
   Push $1
   IfAbort rk_inst_abort
-    !insertmacro RK_PICK $0 RK_INST_DONE_TITLE
-    !insertmacro RK_PICK $1 RK_INST_DONE_SUB
+    ${If} $RikkahubUninstallMode = 1
+      !insertmacro RK_PICK $0 RK_UNINST_DONE_TITLE
+      !insertmacro RK_PICK $1 RK_UNINST_DONE_SUB
+    ${Else}
+      !insertmacro RK_PICK $0 RK_INST_DONE_TITLE
+      !insertmacro RK_PICK $1 RK_INST_DONE_SUB
+    ${EndIf}
     Goto rk_inst_done
   rk_inst_abort:
     !insertmacro RK_PICK $0 RK_INST_ABORT_TITLE
@@ -317,31 +433,12 @@ Function RikkahubOnFinishShow
   Pop $0
 FunctionEnd
 
-Function RikkahubSyncAfterHandoffBack
-  Push $0
-  Push $1
-  Push $2
-  ${If} $RikkahubLang == "en"
-    StrCpy $2 "1033"
-  ${Else}
-    StrCpy $2 "2052"
-  ${EndIf}
-  !insertmacro RK_PICK $0 RK_VERSION_LINE
-  !insertmacro RK_PICK $1 RK_LANG_BTN
-  rikkahub_ui::UpdateChrome /NOUNLOAD "$0" "$1" "$2"
-  Call RikkahubApplyReinstallUi
-  rikkahub_ui::EndTransition /NOUNLOAD
-  Pop $2
-  Pop $1
-  Pop $0
-FunctionEnd
-
 Function RikkahubToggleLanguage
   Push $0
   Push $1
   Push $2
 
-  ; Batch all text & chrome updates behind a single 150ms Direct2D crossfade (zero flicker)
+  ; Batch all text & chrome updates behind a single 175ms Direct2D crossfade (zero flicker)
   rikkahub_ui::BeginTransition /NOUNLOAD "fade"
 
   ${If} $RikkahubLang == "en"
@@ -360,6 +457,8 @@ Function RikkahubToggleLanguage
     Call RikkahubOnWelcomeShow
   ${ElseIf} $RikkahubCurPage == "reinstall"
     Call RikkahubApplyReinstallUi
+  ${ElseIf} $RikkahubCurPage == "inapp_unconfirm"
+    Call RikkahubApplyInAppUnConfirmUi
   ${ElseIf} $RikkahubCurPage == "directory"
     Call RikkahubOnDirectoryShow
   ${ElseIf} $RikkahubCurPage == "datadir"
@@ -408,10 +507,6 @@ Function un.RikkahubGuiInit
   rikkahub_ui::Init /NOUNLOAD "$1" "$2" "$0" "1"
 FunctionEnd
 
-Function un.RikkahubOnBackToInstaller
-  Quit
-FunctionEnd
-
 Function un.RikkahubOnConfirmShow
   ${If} ${Silent}
     Return
@@ -422,8 +517,6 @@ Function un.RikkahubOnConfirmShow
   Push $2
   Push $3
   Push $4
-  Push $5
-  Push $6
 
   !insertmacro RK_PICK $0 RK_UNCONFIRM_TITLE
   !insertmacro RK_PICK $1 RK_UNCONFIRM_SUB
@@ -441,24 +534,11 @@ Function un.RikkahubOnConfirmShow
   SendMessage $mui.Button.Cancel ${WM_SETTEXT} 0 "STR:$0"
   Pop $0
 
-  ${If} $RikkahubFromInstaller == "1"
-    GetFunctionAddress $5 un.RikkahubOnBackToInstaller
-    rikkahub_ui::SetBackCallback /NOUNLOAD "$5"
-    StrCpy $5 "2"
-    StrCpy $6 "3"
-  ${Else}
-    rikkahub_ui::SetBackCallback /NOUNLOAD "0"
-    StrCpy $5 "1"
-    StrCpy $6 "2"
-  ${EndIf}
-
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$5" "$6" "1"
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "1" "2" "1"
   rikkahub_ui::SetupUnConfirm /NOUNLOAD $mui.UnConfirmPage $mui.UnConfirmPage.Text \
     $mui.UnConfirmPage.DirectoryText $mui.UnConfirmPage.Directory \
     $DeleteAppDataCheckbox "$2" "$3" "$4"
 
-  Pop $6
-  Pop $5
   Pop $4
   Pop $3
   Pop $2
@@ -474,23 +554,16 @@ Function un.RikkahubOnInstFilesShow
   Push $0
   Push $1
   Push $2
-  Push $3
 
   !insertmacro RK_PICK $0 RK_UNINST_TITLE
   !insertmacro RK_PICK $1 RK_UNINST_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
   !insertmacro RK_PICK $2 RK_SHOW_DETAILS
-  ${If} $RikkahubFromInstaller == "1"
-    StrCpy $3 "3"
-  ${Else}
-    StrCpy $3 "2"
-  ${EndIf}
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$3" "$3" "0"
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "2" "0"
   rikkahub_ui::SetupInstFiles /NOUNLOAD $mui.InstFilesPage $mui.InstFilesPage.Text \
     $mui.InstFilesPage.ProgressBar $mui.InstFilesPage.ShowLogButton $mui.InstFilesPage.Log \
     "$2" "1"
 
-  Pop $3
   Pop $2
   Pop $1
   Pop $0
@@ -504,20 +577,13 @@ Function un.RikkahubOnUninstallDoneUi
   ${EndIf}
   Push $0
   Push $1
-  Push $2
   !insertmacro RK_PICK $0 RK_UNINST_DONE_TITLE
   !insertmacro RK_PICK $1 RK_UNINST_DONE_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  ${If} $RikkahubFromInstaller == "1"
-    StrCpy $2 "3"
-  ${Else}
-    StrCpy $2 "2"
-  ${EndIf}
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$2" "$2" "0"
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "2" "0"
   !insertmacro RK_PICK $0 RK_BTN_CLOSE
   SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$0"
   rikkahub_ui::RefreshChrome /NOUNLOAD
-  Pop $2
   Pop $1
   Pop $0
 FunctionEnd
@@ -528,20 +594,13 @@ Function un.RikkahubOnInstFilesLeave
   ${EndIf}
   Push $0
   Push $1
-  Push $2
   !insertmacro RK_PICK $0 RK_UNINST_DONE_TITLE
   !insertmacro RK_PICK $1 RK_UNINST_DONE_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  ${If} $RikkahubFromInstaller == "1"
-    StrCpy $2 "3"
-  ${Else}
-    StrCpy $2 "2"
-  ${EndIf}
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$2" "$2" "0"
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "2" "0"
   !insertmacro RK_PICK $0 RK_BTN_CLOSE
   SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$0"
   rikkahub_ui::RefreshChrome /NOUNLOAD
-  Pop $2
   Pop $1
   Pop $0
 FunctionEnd

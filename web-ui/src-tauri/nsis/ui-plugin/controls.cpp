@@ -165,6 +165,12 @@ std::wstring ReadCleanButtonText(HWND hwnd, bool syncNavLang) {
   while (!noAmp.empty() && noAmp.back() == L' ') noAmp.pop_back();
 
   if (syncNavLang) {
+    // On in-app uninstall completion (PageKind::UnInstFiles inside installer),
+    // NSIS re-enables btnNext with "Next"; present it cleanly as "Close" / "关闭".
+    if (g_ui.page == PageKind::UnInstFiles &&
+        (noAmp == L"下一步" || lstrcmpiW(noAmp.c_str(), L"Next") == 0)) {
+      return (g_ui.langId == 2052) ? L"关闭" : L"Close";
+    }
     struct NavPair { const WCHAR* zh; const WCHAR* en; };
     static const NavPair kPairs[] = {
         {L"下一步", L"Next"},       {L"上一步", L"Back"},
@@ -212,6 +218,9 @@ void AttachEditObserver(HWND hwnd, bool readOnly) {
     SetWindowTheme(hwnd, L"", L"");
     SetWindowSubclass(hwnd, EditObserverProc, 22, 0);
   }
+  if (readOnly) {
+    SendMessageW(hwnd, EM_SETREADONLY, TRUE, 0);
+  }
   SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.hfontEdit), FALSE);
   SendMessageW(hwnd, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(0, 0));
 }
@@ -251,7 +260,7 @@ void SyncProgressFromNative() {
   int span = rng.iHigh - rng.iLow;
   if (span <= 0) return;
   float pct = Clamp01(static_cast<float>(pos - rng.iLow) / static_cast<float>(span));
-  g_ui.progTarget = pct;
+  if (pct > g_ui.progTarget) g_ui.progTarget = pct;
 }
 
 bool StepWidgetAnimations(std::vector<CanvasWidget>& widgets, float dtSec) {
