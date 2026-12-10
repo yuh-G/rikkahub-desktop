@@ -563,6 +563,10 @@ Function .onInit
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
+  !else
+    ; Strictly align initial NSIS language table with Windows system UI language
+    ; (any Chinese locale -> SimpChinese, all other locales -> English).
+    Call RikkahubDetectSystemLang
   !endif
 
   !insertmacro SetContext
@@ -834,6 +838,14 @@ Function un.onInit
   !endif
 
   !insertmacro MUI_UNGETLANGUAGE
+  ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
+  ${If} $0 == ""
+    Call un.RikkahubDetectSystemLang
+  ${ElseIf} $LANGUAGE == ${LANG_SIMPCHINESE}
+    StrCpy $RikkahubLang "zh"
+  ${Else}
+    StrCpy $RikkahubLang "en"
+  ${EndIf}
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}

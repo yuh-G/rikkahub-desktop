@@ -1,15 +1,29 @@
-; Rikkahub modern NSIS UI glue: wires MUI2 & custom page callbacks into rikkahub_ui.dll
-; and drives deterministic live Chinese <-> English switching via $RikkahubLang.
+; Rikkahub modern NSIS UI glue: wires MUI2 & custom page callbacks into rikkahub_ui.dll,
+; auto-detects Windows system UI language (Chinese vs English), and drives flicker-free
+; live Chinese <-> English crossfade switching via $RikkahubLang.
 
 Var RikkahubLang
 
+; Called inside .onInit BEFORE NSIS locks its active LangString table so both custom UI
+; and built-in NSIS dialogs strictly follow the Windows system UI language:
+; any Chinese locale (zh-CN/zh-TW/zh-HK/zh-SG) -> Simplified Chinese, all others -> English.
+Function RikkahubDetectSystemLang
+  Push $0
+  rikkahub_ui::GetSystemLang /NOUNLOAD
+  Pop $0
+  ${If} $0 == "zh"
+    StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+    StrCpy $RikkahubLang "zh"
+  ${Else}
+    StrCpy $LANGUAGE ${LANG_ENGLISH}
+    StrCpy $RikkahubLang "en"
+  ${EndIf}
+  Pop $0
+FunctionEnd
+
 Function RikkahubInitLangState
   ${If} $RikkahubLang == ""
-    ${If} $LANGUAGE == ${LANG_SIMPCHINESE}
-      StrCpy $RikkahubLang "zh"
-    ${Else}
-      StrCpy $RikkahubLang "en"
-    ${EndIf}
+    Call RikkahubDetectSystemLang
   ${EndIf}
 FunctionEnd
 
@@ -310,6 +324,9 @@ Function RikkahubToggleLanguage
   Push $1
   Push $2
 
+  ; Batch all text & chrome updates behind a single 150ms Direct2D crossfade (zero flicker)
+  rikkahub_ui::BeginTransition /NOUNLOAD "fade"
+
   ${If} $RikkahubLang == "en"
     StrCpy $RikkahubLang "zh"
     StrCpy $2 "2052"
@@ -334,7 +351,7 @@ Function RikkahubToggleLanguage
     Call RikkahubOnFinishShow
   ${EndIf}
 
-  rikkahub_ui::RefreshChrome /NOUNLOAD
+  rikkahub_ui::EndTransition /NOUNLOAD
 
   Pop $2
   Pop $1
@@ -343,13 +360,23 @@ FunctionEnd
 
 ; --- Uninstaller UI Glue ------------------------------------------------------------
 
+Function un.RikkahubDetectSystemLang
+  Push $0
+  rikkahub_ui::GetSystemLang /NOUNLOAD
+  Pop $0
+  ${If} $0 == "zh"
+    StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+    StrCpy $RikkahubLang "zh"
+  ${Else}
+    StrCpy $LANGUAGE ${LANG_ENGLISH}
+    StrCpy $RikkahubLang "en"
+  ${EndIf}
+  Pop $0
+FunctionEnd
+
 Function un.RikkahubInitLangState
   ${If} $RikkahubLang == ""
-    ${If} $LANGUAGE == ${LANG_SIMPCHINESE}
-      StrCpy $RikkahubLang "zh"
-    ${Else}
-      StrCpy $RikkahubLang "en"
-    ${EndIf}
+    Call un.RikkahubDetectSystemLang
   ${EndIf}
 FunctionEnd
 
@@ -467,6 +494,8 @@ Function un.RikkahubToggleLanguage
   Push $1
   Push $2
 
+  rikkahub_ui::BeginTransition /NOUNLOAD "fade"
+
   ${If} $RikkahubLang == "en"
     StrCpy $RikkahubLang "zh"
     StrCpy $2 "2052"
@@ -483,7 +512,7 @@ Function un.RikkahubToggleLanguage
     Call un.RikkahubOnConfirmShow
   ${EndIf}
 
-  rikkahub_ui::RefreshChrome /NOUNLOAD
+  rikkahub_ui::EndTransition /NOUNLOAD
 
   Pop $2
   Pop $1
