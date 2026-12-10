@@ -11,8 +11,7 @@
 // (每 33ms 一帧的流式 chunk)不再打到侧边栏,列表重建从 30Hz 降到"开始/结束/
 // 标题生成"各一次。广播携带最新 createAt/updateAt,流式结束帧照常修正排序依据。
 //
-// SSE 消息/错误语义逐条继承自原 routes/conversations.tsx 的 useConversationDetail,
-// 行为保真清单见 tmp_doc/专题1-D族-细粒度订阅store方案。
+// SSE 消息/错误语义逐条继承自原 routes/conversations.tsx 的 useConversationDetail。
 import * as React from "react";
 
 import { toast } from "sonner";

@@ -69,6 +69,19 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var RikkahubCurPage
+Var RikkahubLang
+Var RikkahubStepTotal
+Var RikkahubHasReinstall
+Var RikkahubReinstKind
+Var RikkahubInstalledVer
+Var RikkahubReinstDlg
+Var RikkahubReinstR1
+Var RikkahubReinstR2
+Var RikkahubInAppUnDlg
+Var RikkahubInAppUnEdit
+Var RikkahubInAppUnChk
+Var RikkahubInAppDelState
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -148,9 +161,11 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_HEADERIMAGE_UNBITMAP "${UNINSTALLERHEADERIMAGE}"
 !endif
 
-; Uninstaller icon
+; Uninstaller icon (fall back to installer icon so uninstaller matches app branding)
 !if "${UNINSTALLERICON}" != ""
   !define MUI_UNICON "${UNINSTALLERICON}"
+!else if "${INSTALLERICON}" != ""
+  !define MUI_UNICON "${INSTALLERICON}"
 !endif
 
 ; Define registry key to store installer language
@@ -158,9 +173,16 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
+; Modern RikkaHub UI chrome initialization (skipped automatically in /S silent mode)
+!define MUI_CUSTOMFUNCTION_GUIINIT RikkahubGuiInit
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.RikkahubGuiInit
+
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
+!define MUI_WELCOMEPAGE_TITLE "$(RK_WELCOME_TITLE)"
+!define MUI_WELCOMEPAGE_TEXT "$(RK_WELCOME_TEXT)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnWelcomeShow
 !insertmacro MUI_PAGE_WELCOME
 
 ; 2. License Page (if defined)
@@ -222,37 +244,33 @@ Function PageReinstall
   ${Else}
     ReadRegStr $R0 SHCTX "${UNINSTKEY}" "DisplayVersion"
   ${EndIf}
+  StrCpy $RikkahubInstalledVer $R0
   ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
+  ${IfThen} $RikkahubInstalledVer == "" ${|} StrCpy $RikkahubInstalledVer "$(unknown)" ${|}
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
   ; Reinstalling the same version
   ${If} $R0 = 0
-    StrCpy $R1 "$(alreadyInstalledLong)"
-    StrCpy $R2 "$(addOrReinstall)"
-    StrCpy $R3 "$(uninstallApp)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
+    StrCpy $R2 "$(RK_SAMEVER_OPT1_TITLE)"
+    StrCpy $R3 "$(RK_SAMEVER_OPT2_TITLE)"
+    !insertmacro MUI_HEADER_TEXT "$(RK_SAMEVER_HEADER_TITLE)" "$(RK_SAMEVER_HEADER_SUB)"
   ; Upgrading
   ${ElseIf} $R0 = 1
-    ; Override Tauri's default localized strings here. The upstream defaults read like
-    ; "推荐先卸载当前版本后再进行安装" / "请勿卸载" which actively pushes users away from
-    ; cover install — exactly the opposite of what we want. We hard-code Chinese here
-    ; because Rikkahub is Chinese-first; English users will still understand the layout
-    ; (first option is highlighted as recommended).
-    StrCpy $R1 "系统中已安装旧版本的 ${PRODUCTNAME}。两种方式都不会动你的对话记录、模型配置和上传文件，推荐使用「覆盖安装」直接升级。"
-    StrCpy $R2 "覆盖安装（保留全部数据和配置，推荐）"
-    StrCpy $R3 "先卸载再安装（数据和配置仍会保留，仅清理程序文件）"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "选择升级方式"
+    ; Override Tauri's default localized strings so the first (recommended) option is
+    ; in-place update (preserving all data and config) in both Simplified Chinese and English.
+    StrCpy $R2 "$(RK_UPGRADE_OPT1_TITLE)"
+    StrCpy $R3 "$(RK_UPGRADE_OPT2_TITLE)"
+    !insertmacro MUI_HEADER_TEXT "$(RK_UPGRADE_HEADER_TITLE)" "$(RK_UPGRADE_HEADER_SUB)"
   ; Downgrading
   ${ElseIf} $R0 = -1
-    StrCpy $R1 "$(newerVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
+    StrCpy $R2 "$(RK_DOWNGRADE_OPT1_TITLE)"
     !if "${ALLOWDOWNGRADES}" == "true"
-      StrCpy $R3 "$(dontUninstall)"
+      StrCpy $R3 "$(RK_DOWNGRADE_OPT2_TITLE)"
     !else
-      StrCpy $R3 "$(dontUninstallDowngrade)"
+      StrCpy $R3 "$(RK_DOWNGRADE_OPT2_DISABLED)"
     !endif
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
+    !insertmacro MUI_HEADER_TEXT "$(RK_DOWNGRADE_HEADER_TITLE)" "$(RK_DOWNGRADE_HEADER_SUB)"
   ${Else}
     Abort
   ${EndIf}
@@ -269,9 +287,6 @@ Function PageReinstall
     nsDialogs::Create 1018
     Pop $R4
     ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
-
-    ${NSD_CreateLabel} 0 0 100% 24u $R1
-    Pop $R1
 
     ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
     Pop $R2
@@ -294,6 +309,13 @@ Function PageReinstall
       SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
     ${EndIf}
 
+    StrCpy $RikkahubHasReinstall "1"
+    StrCpy $RikkahubReinstKind "$R0"
+    StrCpy $RikkahubReinstDlg "$R4"
+    StrCpy $RikkahubReinstR1 "$R2"
+    StrCpy $RikkahubReinstR2 "$R3"
+    Call RikkahubApplyReinstallUi
+
     ${NSD_SetFocus} $R2
     nsDialogs::Show
   ${EndIf}
@@ -307,6 +329,7 @@ Function PageReinstallUpdateSelection
   ${EndIf}
 FunctionEnd
 Function PageLeaveReinstall
+  StrCpy $RikkahubUninstallMode "0"
   ${NSD_GetState} $R2 $R1
 
   ; If migrating from Wix, always uninstall
@@ -346,56 +369,124 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
-    HideWindow
     ClearErrors
 
     ${If} $WixMode = 1
+      HideWindow
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
-    ${Else}
-      ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-      ; Always pass /UPDATE here, not just when $UpdateMode=1. This is the "uninstall first
-      ; then install" branch reached from PageReinstall, and the user-facing semantic must
-      ; be: "preserve all data and config." /UPDATE makes the uninstaller skip the "delete
-      ; app data" code path even if the user accidentally checks that box on the uninstall
-      ; confirmation page — protecting %APPDATA%\com.rikkahub.pc\user-config.json so the
-      ; new install's data-dir page can read it back and preserve the user's chosen path.
-      ; The user-data pc-data folder itself was never deleted by the uninstaller anyway
-      ; (it only `Delete`s the specific files the installer dropped), so combined with
-      ; this fix, "uninstall first" is now functionally as safe as cover-install.
-      StrCpy $R1 "$R1 /UPDATE"
-      ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
-      StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
-      ExecWait '$R1' $0
+      BringToFront
+      ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+      ${If} $0 <> 0
+      ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+        ${If} $0 = 1602
+          Abort
+        ${EndIf}
+        MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+        Abort
+      ${EndIf}
+      Goto reinst_done
     ${EndIf}
 
-    BringToFront
+    ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+    ${IfThen} $4 == "" ${|} StrCpy $4 "$INSTDIR" ${|}
+    ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
 
-    ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
+    ; Case A: Same version ($R0 = 0) & user explicitly chose "Uninstall RikkaHub".
+    ; Handle confirmation and uninstallation directly INSIDE the exact same installer window
+    ; (zero second OS window, zero taskbar blink, native Back / Cancel / Uninstall buttons!).
+    ${If} $R0 = 0
+      ${If} ${Silent}
+        ExecWait '$R1 /S _?=$4' $0
+        ${If} $0 = 0
+          Quit
+        ${EndIf}
+        Abort
+      ${ElseIf} $PassiveMode = 1
+        HideWindow
+        ExecWait '$R1 /P _?=$4' $0
+        ${If} $0 = 0
+          Quit
+        ${EndIf}
+        BringToFront
+        Abort
+      ${Else}
+        StrCpy $RikkahubUninstallMode "1"
+        StrCpy $RikkahubStepTotal "3"
+        Goto reinst_done
+      ${EndIf}
+    ${EndIf}
+
+    ; Case B: Upgrade ($R0 = 1) or Downgrade ($R0 = -1) -> "Uninstall first, then install".
+    ; Run previous version's uninstaller silently with /S /UPDATE so older pre-modern
+    ; uninstallers (e.g. v6) never pop up a legacy Windows default UI, while still
+    ; removing old binaries/resources and preserving user data, config, and shortcuts.
+    Push $R0
+    Push $R1
+    Push $R2
+    Push $R3
+    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Pop $R0
+
+    StrCpy $R1 '$R1 /S /UPDATE _?=$4'
+    ${If} ${Silent}
+    ${OrIf} $PassiveMode = 1
+      ExecWait '$R1' $0
+      ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+    ${Else}
+      rikkahub_ui::RunSilentExec /NOUNLOAD '$R1'
+      Pop $0
+      ${If} $0 == "-1"
+        ClearErrors
+        ExecWait '$R1' $0
+        ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}
+      ${EndIf}
+    ${EndIf}
 
     ${If} $0 <> 0
     ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-      ; User cancelled wix uninstaller? return to select un/reinstall page
-      ${If} $WixMode = 1
-      ${AndIf} $0 = 1602
-        Abort
-      ${EndIf}
-
-      ; User cancelled NSIS uninstaller? return to select un/reinstall page
-      ${If} $0 = 1
-        Abort
-      ${EndIf}
-
-      ; Other erros? show generic error message and return to select un/reinstall page
       MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
       Abort
     ${EndIf}
   reinst_done:
 FunctionEnd
 
+; 4b. Single-window in-app uninstall confirmation page (shown ONLY when same-version
+;     user selected "Uninstall RikkaHub" on PageReinstall — skipped in 0ms otherwise).
+Page custom PageInAppUnConfirm PageInAppUnConfirmLeave
+Function PageInAppUnConfirm
+  ${IfThen} $RikkahubUninstallMode <> 1 ${|} Abort ${|}
+
+  nsDialogs::Create 1018
+  Pop $RikkahubInAppUnDlg
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateText} 0u 0u 100% 14u "$INSTDIR"
+  Pop $RikkahubInAppUnEdit
+
+  ${NSD_CreateCheckBox} 0u 30u 100% 14u "$(RK_UNCONFIRM_DEL_DATA)"
+  Pop $RikkahubInAppUnChk
+  ${If} $RikkahubInAppDelState = 1
+    SendMessage $RikkahubInAppUnChk ${BM_SETCHECK} ${BST_CHECKED} 0
+  ${EndIf}
+
+  Call RikkahubApplyInAppUnConfirmUi
+  nsDialogs::Show
+FunctionEnd
+Function PageInAppUnConfirmLeave
+  SendMessage $RikkahubInAppUnChk ${BM_GETCHECK} 0 0 $RikkahubInAppDelState
+FunctionEnd
+
 ; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_HEADER_TEXT "$(RK_DIR_HEADER_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(RK_DIR_HEADER_SUB)"
+!define MUI_DIRECTORYPAGE_TEXT_TOP " "
+!define MUI_DIRECTORYPAGE_TEXT_DESTINATION "$(RK_DIR_LABEL)"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUninstall
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnDirectoryShow
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 5b. Rikkahub data-directory page — comes right after the install directory choice so the
@@ -414,6 +505,14 @@ Var AppStartMenuFolder
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
 ; 7. Installation page
+!define MUI_PAGE_HEADER_TEXT "$(RK_INST_HEADER_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(RK_INST_HEADER_SUB)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(RK_INST_DONE_TITLE)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(RK_INST_DONE_SUB)"
+!define MUI_INSTFILESPAGE_ABORTHEADER_TEXT "$(RK_INST_ABORT_TITLE)"
+!define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "$(RK_INST_ABORT_SUB)"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnInstFilesShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE RikkahubOnInstFilesLeave
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 8. Finish page
@@ -421,14 +520,19 @@ Var AppStartMenuFolder
 ; Don't auto jump to finish page after installation page,
 ; because the installation page has useful info that can be used debug any issues with the installer.
 !define MUI_FINISHPAGE_NOAUTOCLOSE
+!define MUI_FINISHPAGE_TITLE "$(RK_FINISH_TITLE)"
+!define MUI_FINISHPAGE_TEXT "$(RK_FINISH_TEXT)"
+!define MUI_FINISHPAGE_BUTTON "$(RK_FINISH_BTN)"
 ; Use show readme button in the finish page as a button create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(RK_FINISH_DESKTOP)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "$(RK_FINISH_RUN)"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUninstall
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW RikkahubOnFinishShow
 !insertmacro MUI_PAGE_FINISH
 
 Function RunMainBinary
@@ -465,19 +569,30 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   IntOp $5 $5 / 96
   IntOp $6 $6 / 96
   IntOp $7 $7 / 96
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(RK_UNCONFIRM_DEL_DATA)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
+  Call un.RikkahubOnConfirmShow
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
   SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
 FunctionEnd
+!define MUI_PAGE_HEADER_TEXT "$(RK_UNCONFIRM_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(RK_UNCONFIRM_SUB)"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP " "
+!define MUI_UNCONFIRMPAGE_TEXT_LOCATION "$(RK_UNCONFIRM_LOC)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM
 
 ; 2. Uninstalling Page
+!define MUI_PAGE_HEADER_TEXT "$(RK_UNINST_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(RK_UNINST_SUB)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(RK_UNINST_DONE_TITLE)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(RK_UNINST_DONE_SUB)"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.RikkahubOnInstFilesShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.RikkahubOnInstFilesLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 
 ;Languages
@@ -488,6 +603,8 @@ FunctionEnd
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+!include "i18n.nsh"
+!include "ui-glue.nsh"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -507,6 +624,10 @@ Function .onInit
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
+  !else
+    ; Strictly align initial NSIS language table with Windows system UI language
+    ; (any Chinese locale -> SimpChinese, all other locales -> English).
+    Call RikkahubDetectSystemLang
   !endif
 
   !insertmacro SetContext
@@ -559,6 +680,8 @@ Section EarlyChecks
 SectionEnd
 
 Section WebView2
+  ${IfThen} $RikkahubUninstallMode = 1 ${|} Goto webview2_skip_all ${|}
+
   ; Check if Webview2 is already installed and skip this section
   ${If} ${RunningX64}
     ReadRegStr $4 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
@@ -648,9 +771,16 @@ Section WebView2
       ${EndIf}
     !endif
   ${EndIf}
+  webview2_skip_all:
 SectionEnd
 
 Section Install
+  ${If} $RikkahubUninstallMode = 1
+    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    Call RikkahubRunInAppUninstall
+    Goto section_install_done
+  ${EndIf}
+
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -745,14 +875,24 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  ; Persist chosen installer language so standalone uninstaller opens in the same language
+  ${If} $RikkahubLang == "en"
+    WriteRegStr HKCU "${MANUPRODUCTKEY}" "Installer Language" "${LANG_ENGLISH}"
+  ${Else}
+    WriteRegStr HKCU "${MANUPRODUCTKEY}" "Installer Language" "${LANG_SIMPCHINESE}"
+  ${EndIf}
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
+
+  Call RikkahubOnInstallDoneUi
 
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
   ${EndIf}
+  section_install_done:
 SectionEnd
 
 Function .onInstSuccess
@@ -775,7 +915,19 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  !insertmacro MUI_UNGETLANGUAGE
+  ; Resolve uninstaller language without ever popping up legacy MUI LangDLL dialog:
+  ; 1. Saved HKCU Installer Language from installation
+  ; 2. Windows system UI language auto-detect
+  ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "Installer Language"
+  ${If} $0 == "${LANG_SIMPCHINESE}"
+    StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+    StrCpy $RikkahubLang "zh"
+  ${ElseIf} $0 == "${LANG_ENGLISH}"
+    StrCpy $LANGUAGE ${LANG_ENGLISH}
+    StrCpy $RikkahubLang "en"
+  ${Else}
+    Call un.RikkahubDetectSystemLang
+  ${EndIf}
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
@@ -902,6 +1054,8 @@ Section Uninstall
     !insertmacro NSIS_HOOK_POSTUNINSTALL
   !endif
 
+  Call un.RikkahubOnUninstallDoneUi
+
   ; Auto close if passive mode or updating
   ${If} $PassiveMode = 1
   ${OrIf} $UpdateMode = 1
@@ -921,6 +1075,10 @@ FunctionEnd
 
 Function SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+Function SkipIfPassiveOrUninstall
+  ${IfThen} $PassiveMode = 1 ${|} Abort ${|}
+  ${IfThen} $RikkahubUninstallMode = 1 ${|} Abort ${|}
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}

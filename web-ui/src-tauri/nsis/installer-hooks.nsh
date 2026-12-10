@@ -26,8 +26,11 @@
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
+!addincludedir "${__FILEDIR__}"
+!addplugindir /x86-unicode "${__FILEDIR__}\plugins\x86-unicode"
 
 Var RIKKAHUB_DATA_DIR
+Var RIKKAHUB_DATA_DLG
 Var RIKKAHUB_DATA_TEXT
 Var RIKKAHUB_DATA_BROWSE
 Var RIKKAHUB_EXISTING_DATA_DIR
@@ -36,8 +39,10 @@ Var RIKKAHUB_EXISTING_DATA_DIR
 ; 会乱码),而那条路径下交接文件本就是纯冗余(同值幂等重写)——不写即可彻底断开
 ; "乱码预填 → 写回交接 → 壳层合并污染好配置"的链条。
 Var RIKKAHUB_DATA_DIR_FROM_PAGE
+Var RikkahubUninstallMode
 
 Function RikkahubDataDirPageCreate
+  ${IfThen} $RikkahubUninstallMode = 1 ${|} Abort ${|}
   ${If} $RIKKAHUB_DATA_DIR == ""
     ; Upgrade path: try to recover the user's previously chosen data_dir. If found, skip the
     ; page entirely so cover-install never loses track of their data.
@@ -50,28 +55,23 @@ Function RikkahubDataDirPageCreate
     StrCpy $RIKKAHUB_DATA_DIR "$INSTDIR\pc-data"
   ${EndIf}
 
-  !insertmacro MUI_HEADER_TEXT "选择数据保存位置" "对话记录、设置和上传的文件都会放在这里。"
+  !insertmacro MUI_HEADER_TEXT "$(RK_DATA_HEADER_TITLE)" "$(RK_DATA_HEADER_SUB)"
 
   nsDialogs::Create 1018
-  Pop $0
-  ${If} $0 == error
+  Pop $RIKKAHUB_DATA_DLG
+  ${If} $RIKKAHUB_DATA_DLG == error
     Abort
   ${EndIf}
 
-  ; 8-1:应用内没有更换数据目录的入口(升级安装也会跳过本页复用旧目录),文案不得承诺
-  ; "应用内随时换位置"。待前端补齐迁移 UI(复制数据→校验→切指针→重启)后再恢复表述。
-  ${NSD_CreateLabel} 0u 0u 100% 30u "Rikkahub 会把所有的对话历史、应用设置、上传的文件和导出的备份保存到下面的目录。$\r$\n请谨慎选择：安装后暂不支持在应用内更换位置。"
-
-  ${NSD_CreateLabel} 0u 36u 100% 10u "数据保存目录："
-
+  ; Direct2D renders the field label & tip footnote directly; only create the interactive controls.
   ${NSD_CreateText} 0u 50u 80% 14u "$RIKKAHUB_DATA_DIR"
   Pop $RIKKAHUB_DATA_TEXT
 
-  ${NSD_CreateBrowseButton} 82% 50u 18% 14u "浏览..."
+  ${NSD_CreateBrowseButton} 82% 50u 18% 14u "$(RK_BTN_BROWSE)"
   Pop $RIKKAHUB_DATA_BROWSE
   ${NSD_OnClick} $RIKKAHUB_DATA_BROWSE RikkahubDataDirBrowse
 
-  ${NSD_CreateLabel} 0u 72u 100% 30u "提示：放到 D 盘等大容量分区可以避免占用系统盘空间，但路径里最好不要包含中文字符。"
+  Call RikkahubOnDataDirShow
 
   nsDialogs::Show
 FunctionEnd
@@ -85,7 +85,7 @@ Function RikkahubDataDirPageLeave
 FunctionEnd
 
 Function RikkahubDataDirBrowse
-  nsDialogs::SelectFolderDialog "选择数据保存位置" "$RIKKAHUB_DATA_DIR"
+  nsDialogs::SelectFolderDialog "$(RK_DATA_BROWSE_TITLE)" "$RIKKAHUB_DATA_DIR"
   Pop $0
   ${If} $0 != error
     ${NSD_SetText} $RIKKAHUB_DATA_TEXT "$0"

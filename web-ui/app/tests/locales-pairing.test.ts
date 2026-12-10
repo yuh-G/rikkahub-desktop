@@ -83,4 +83,19 @@ describe("zh-CN / en-US 成对", () => {
     }
     expect([...new Set(missing)]).toEqual([]);
   });
+
+  test("用户可见文案不含「原版 / Android / PC 版」字样(独立产品称谓约束)", () => {
+    const FORBIDDEN = /原版|Android|PC\s*版/;
+    const hits: string[] = [];
+    for (const lng of LANGUAGES) {
+      for (const ns of NAMESPACES) {
+        for (const [key, value] of Object.entries(flatten(resources[lng][ns]))) {
+          if (FORBIDDEN.test(value)) {
+            hits.push(`${lng}/${ns}.json:${key} => ${value}`);
+          }
+        }
+      }
+    }
+    expect(hits, "独立产品文案禁止出现「原版 / Android / PC 版」,平台称谓用「APP 端 / 桌面端」。").toEqual([]);
+  });
 });

@@ -19,8 +19,8 @@ jobs:
           bun-version: '1.4.5'
 
       # pi/ 是 gitignore 的本地浅克隆(vendored 源码),不进仓库。pc-server 直接
-      # import 其 TS 源码,缺它 tsc 报 57 个找不到模块。按 CLAUDE.md「pi vendor
-      # 维护手册」重建:浅克隆上游基线 + 应用 pi-patches/*.patch。
+      # import 其 TS 源码,缺它 tsc 报 57 个找不到模块。按 README.md「Maintaining Pi」
+      # 重建:浅克隆上游基线 + 应用 pi-patches/*.patch。
       # 装 pi 自己的依赖(proper-lockfile/typebox/openai 等,bun build 会把它们
       # 一并打包;缺了 bun build 报 Could not resolve)。pi 的 bun.lock 是
       # lockfileVersion 1,Bun 1.4.0 会迁移它,故不能用 --frozen-lockfile。
@@ -29,7 +29,7 @@ jobs:
       # 配对)——不跑 generate-models:它按 models.dev 当天实时状态生成,不可复现
       # (2026-09-21 kimi-for-coding 被摘除当日 CI 19 红)。快照在升级时按 nix pin
       # (pi/nix/model-catalog.json 的 revision)从 pi.dev API 离线 hydrate 生成,
-      # 逐字节可复现,流程见 CLAUDE.md 维护手册第 3 步。check-model-data 守卫:
+      # 逐字节可复现,流程见 README.md「Maintaining Pi」第 3 步。check-model-data 守卫:
       # 分片/manifest 不一致会让内建目录静默变空,粘贴后立即校验。
       - name: Restore pi vendor
         run: |
