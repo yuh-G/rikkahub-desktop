@@ -31,7 +31,6 @@
 !insertmacro RK_DEF_STR RK_BTN_NEXT "下一步" "Next"
 !insertmacro RK_DEF_STR RK_BTN_BACK "上一步" "Back"
 !insertmacro RK_DEF_STR RK_BTN_CANCEL "取消" "Cancel"
-!insertmacro RK_DEF_STR RK_BTN_INSTALL "安装" "Install"
 !insertmacro RK_DEF_STR RK_BTN_UNINSTALL "卸载" "Uninstall"
 !insertmacro RK_DEF_STR RK_BTN_CLOSE "关闭" "Close"
 !insertmacro RK_DEF_STR RK_BTN_BROWSE "浏览…" "Browse…"
@@ -43,7 +42,6 @@
 ; --- 2. Update / Reinstall / Downgrade Page -----------------------------------------
 !insertmacro RK_DEF_STR RK_UPGRADE_HEADER_TITLE "更新 RikkaHub" "Update RikkaHub"
 !insertmacro RK_DEF_STR RK_UPGRADE_HEADER_SUB "$RikkahubInstalledVer → ${VERSION}，对话与配置完整保留" "$RikkahubInstalledVer → ${VERSION} · Data and settings stay intact"
-!insertmacro RK_DEF_STR RK_UPGRADE_DESC "" ""
 !insertmacro RK_DEF_STR RK_UPGRADE_OPT1_TITLE "直接更新" "Update in place"
 !insertmacro RK_DEF_STR RK_UPGRADE_OPT1_DESC "仅更新程序文件，保留全部数据与快捷方式" "Update app files while keeping all data and shortcuts"
 !insertmacro RK_DEF_STR RK_UPGRADE_OPT2_TITLE "卸载后重新安装" "Uninstall first, then install"
@@ -51,7 +49,6 @@
 
 !insertmacro RK_DEF_STR RK_SAMEVER_HEADER_TITLE "已安装 ${VERSION}" "${VERSION} Already Installed"
 !insertmacro RK_DEF_STR RK_SAMEVER_HEADER_SUB "当前版本已安装，可重新写入程序文件或卸载" "This version is already installed. Repair or remove it below."
-!insertmacro RK_DEF_STR RK_SAMEVER_DESC "" ""
 !insertmacro RK_DEF_STR RK_SAMEVER_OPT1_TITLE "修复 / 重新安装" "Repair or Reinstall"
 !insertmacro RK_DEF_STR RK_SAMEVER_OPT1_DESC "重新写入程序文件，保留本地对话与配置" "Refresh app files while keeping local data and settings"
 !insertmacro RK_DEF_STR RK_SAMEVER_OPT2_TITLE "卸载 RikkaHub" "Uninstall RikkaHub"
@@ -59,7 +56,6 @@
 
 !insertmacro RK_DEF_STR RK_DOWNGRADE_HEADER_TITLE "已安装更高版本" "Newer Version Installed"
 !insertmacro RK_DEF_STR RK_DOWNGRADE_HEADER_SUB "当前为 $RikkahubInstalledVer，通常不建议降级至 ${VERSION}" "$RikkahubInstalledVer is installed · Downgrading is not recommended"
-!insertmacro RK_DEF_STR RK_DOWNGRADE_DESC "" ""
 !insertmacro RK_DEF_STR RK_DOWNGRADE_OPT1_TITLE "先卸载当前版本再安装" "Uninstall current version first"
 !insertmacro RK_DEF_STR RK_DOWNGRADE_OPT1_DESC "移除现有版本后再安装 ${VERSION}" "Remove the newer version before installing ${VERSION}"
 !insertmacro RK_DEF_STR RK_DOWNGRADE_OPT2_TITLE "不卸载直接降级" "Downgrade without uninstalling"
@@ -69,15 +65,12 @@
 ; --- 3. Install Directory Page ------------------------------------------------------
 !insertmacro RK_DEF_STR RK_DIR_HEADER_TITLE "安装位置" "Install Location"
 !insertmacro RK_DEF_STR RK_DIR_HEADER_SUB "选择 RikkaHub 程序文件的安装目录" "Choose where to install RikkaHub"
-!insertmacro RK_DEF_STR RK_DIR_TOP_TEXT "" ""
 !insertmacro RK_DEF_STR RK_DIR_LABEL "目标文件夹" "Destination"
 
 ; --- 4. Data Directory Page ---------------------------------------------------------
 !insertmacro RK_DEF_STR RK_DATA_HEADER_TITLE "数据目录" "Data Location"
 !insertmacro RK_DEF_STR RK_DATA_HEADER_SUB "存放对话记录、配置与上传文件，安装后暂不支持更改" "Stores conversations, settings, and uploads (fixed after install)"
-!insertmacro RK_DEF_STR RK_DATA_DESC "" ""
 !insertmacro RK_DEF_STR RK_DATA_LABEL "保存位置" "Data folder"
-!insertmacro RK_DEF_STR RK_DATA_BROWSE "浏览…" "Browse…"
 !insertmacro RK_DEF_STR RK_DATA_BROWSE_TITLE "选择数据目录" "Select Data Folder"
 !insertmacro RK_DEF_STR RK_DATA_TIP "建议放在非系统盘（如 D 盘），路径避免特殊字符" "Prefer a non-system drive (e.g. D:) with a plain ASCII path"
 
@@ -89,7 +82,6 @@
 !insertmacro RK_DEF_STR RK_INST_ABORT_TITLE "安装未完成" "Installation Incomplete"
 !insertmacro RK_DEF_STR RK_INST_ABORT_SUB "安装中断或出错，可展开详情查看日志" "Setup was interrupted or failed. View details for the log."
 !insertmacro RK_DEF_STR RK_SHOW_DETAILS "查看详情" "Show details"
-!insertmacro RK_DEF_STR RK_HIDE_DETAILS "收起详情" "Hide details"
 
 ; --- 6. Finish Page -----------------------------------------------------------------
 !insertmacro RK_DEF_STR RK_FINISH_TITLE "安装完成" "Installation Complete"
@@ -101,7 +93,6 @@
 ; --- 7. Uninstaller Pages -----------------------------------------------------------
 !insertmacro RK_DEF_STR RK_UNCONFIRM_TITLE "卸载 RikkaHub" "Uninstall RikkaHub"
 !insertmacro RK_DEF_STR RK_UNCONFIRM_SUB "仅移除程序文件，保留对话记录与自定义数据目录" "Removes app files only; conversations and custom data stay intact"
-!insertmacro RK_DEF_STR RK_UNCONFIRM_TEXT "" ""
 !insertmacro RK_DEF_STR RK_UNCONFIRM_LOC "安装位置" "Install location"
 !insertmacro RK_DEF_STR RK_UNCONFIRM_DEL_DATA "同时删除应用配置与本地缓存" "Also delete app config and local cache"
 !insertmacro RK_DEF_STR RK_UNCONFIRM_DEL_HINT "清除 %APPDATA% 下的配置与 WebView 缓存" "Clears config and WebView cache under %APPDATA%"

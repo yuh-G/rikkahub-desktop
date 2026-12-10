@@ -88,7 +88,6 @@ struct TransitionState {
 struct UiState {
   HMODULE hModule = nullptr;
   bool initialized = false;
-  bool isUninstaller = false;
 
   HWND hwndParent = nullptr;
   WNDPROC origParentProc = nullptr;
@@ -114,7 +113,7 @@ struct UiState {
   DibSurface stageSurf{};
   DibSurface scratchSurf{};
 
-  // Snapshot buffers for zero-flicker transitions across dialog & process boundaries
+  // Snapshot buffers for zero-flicker transitions across page changes
   std::vector<uint8_t> stageSnapFromBytes;
   int stageSnapW = 0;
   int stageSnapH = 0;
@@ -181,15 +180,12 @@ struct UiState {
   bool stageTracking = false;
 
   // Directory space values (mirrored from off-screen native 1023/1024)
-  HWND hwndSpaceReq = nullptr;
-  HWND hwndSpaceAvail = nullptr;
   std::wstring spaceReqVal;
   std::wstring spaceAvailVal;
   D2D1_RECT_F rcSpaceMetrics{};
   bool hasSpaceMetrics = false;
 
   // InstFiles state (status & progress drawn atomically in Direct2D; log stays native ListView)
-  HWND hwndStatus = nullptr;
   HWND hwndProgress = nullptr;
   HWND hwndLog = nullptr;
   HWND hwndDetailsBtn = nullptr;
@@ -264,7 +260,7 @@ void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg);
 void TriggerCanvasWidgetClick(const CanvasWidget& w);
 bool StepWidgetAnimations(std::vector<CanvasWidget>& widgets, float dtSec);
 
-// --- Outer Chrome, Master Frame Loop & Handoff (rikkahub_ui.cpp) --------------------
+// --- Outer Chrome & Master Frame Loop (rikkahub_ui.cpp) -----------------------------
 void LayoutOuterChrome();
 void CaptureChromeSnapshot();
 void CaptureStageSnapshot();
@@ -286,22 +282,18 @@ bool TickStageAnimations(double nowMs, float dtSec, bool& stageDirty);
 
 void SetupWelcomePage(HWND inner, HWND title, HWND text, HWND image,
                       const std::wstring& titleStr, const std::wstring& textStr);
-void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
-                        const std::wstring& descStr,
+void SetupReinstallPage(HWND inner, HWND r1, HWND r2,
                         const std::wstring& r1Desc, const std::wstring& r2Desc,
-                        const std::wstring& r1Badge, const std::wstring& r2Badge);
+                        const std::wstring& r1Badge);
 void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
-                        HWND spaceReq, HWND spaceAvail,
-                        const std::wstring& descStr, const std::wstring& labelStr);
-void SetupDataDirPage(HWND inner, HWND desc, HWND label, HWND edit, HWND browse, HWND tip,
-                      const std::wstring& descStr, const std::wstring& labelStr,
-                      const std::wstring& tipStr);
+                        HWND spaceReq, HWND spaceAvail, const std::wstring& labelStr);
+void SetupDataDirPage(HWND inner, HWND edit, HWND browse,
+                      const std::wstring& labelStr, const std::wstring& tipStr);
 void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWND log,
                         const std::wstring& showText, bool isUninst);
 void SetupFinishPage(HWND inner, HWND title, HWND text, HWND image, HWND runChk, HWND desktopChk,
                      const std::wstring& titleStr, const std::wstring& textStr);
 void SetupUnConfirmPage(HWND inner, HWND text, HWND locLabel, HWND dirEdit, HWND delChk,
-                        const std::wstring& descStr, const std::wstring& locStr,
-                        const std::wstring& delHint);
+                        const std::wstring& locStr, const std::wstring& delHint);
 
 }  // namespace rk

@@ -33,18 +33,6 @@ constexpr DWORD kDwmwcpRound = 2;
 
 constexpr UINT_PTR kTimerMasterFrame = 301;
 constexpr UINT_PTR kTimerRedrawGuard = 303;
-constexpr float kHoverDurSec = 0.11f;
-
-bool StepFloat(float& cur, float target, float dtSec) {
-  float delta = dtSec / kHoverDurSec;
-  if (std::fabs(cur - target) <= delta) {
-    if (cur == target) return false;
-    cur = target;
-    return true;
-  }
-  cur += (cur < target) ? delta : -delta;
-  return true;
-}
 
 void ApplyDwmFrame(HWND hwnd) {
   BOOL dark = g_ui.pal.dark ? TRUE : FALSE;
@@ -257,11 +245,11 @@ void TickMasterFrame(HWND hwndParent) {
     parentDirty = true;
   }
   for (int i = 1; i <= 3; ++i) {
-    if (StepFloat(g_ui.topHoverT[i], (g_ui.topHover == i) ? 1.0f : 0.0f, dtSec)) {
+    if (StepTowards(g_ui.topHoverT[i], (g_ui.topHover == i) ? 1.0f : 0.0f, dtSec)) {
       keepRunning = true;
       parentDirty = true;
     }
-    if (StepFloat(g_ui.topPressT[i], (g_ui.topPressed == i) ? 1.0f : 0.0f, dtSec)) {
+    if (StepTowards(g_ui.topPressT[i], (g_ui.topPressed == i) ? 1.0f : 0.0f, dtSec)) {
       keepRunning = true;
       parentDirty = true;
     }
@@ -333,8 +321,8 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         LRESULT res = CallWindowProcW(g_ui.origParentProc, hwnd, msg, wp, lp);
 
-        // If PageLeave aborted (e.g., invalid path or seamless Back handoff) on the same page:
-        // only clear snapshot if no active transition was launched during the callback!
+        // If PageLeave aborted (e.g. invalid path) on the same page, only clear the
+        // held snapshot if no active transition was launched during the callback.
         if (g_ui.holdingSnapshot && !g_ui.stageAnim.active &&
             g_ui.hwndInner == prevInner && prevInner && IsWindow(prevInner)) {
           g_ui.holdingSnapshot = false;
@@ -620,18 +608,15 @@ void StartChromeCrossfade(double durationMs) {
     return;
   }
 
-  DibSurface toSurf{};
-  if (!toSurf.Ensure(pxW, pxH)) {
+  if (!g_ui.parentSurf.Ensure(pxW, pxH)) {
     g_ui.chromeSnapFromBytes.clear();
     InvalidateParentSafe();
     return;
   }
-  RenderParentToSurface(toSurf);
+  RenderParentToSurface(g_ui.parentSurf);
   std::vector<uint8_t> toBytes;
   int toW = 0, toH = 0;
-  bool copied = toSurf.CopyPixelsTo(toBytes, toW, toH);
-  toSurf.Destroy();
-  if (!copied) {
+  if (!g_ui.parentSurf.CopyPixelsTo(toBytes, toW, toH)) {
     g_ui.chromeSnapFromBytes.clear();
     InvalidateParentSafe();
     return;
@@ -841,7 +826,7 @@ NSIS_EXPORT GetSystemLang(HWND, int string_size, WCHAR* variables,
   nsis::PushString(rk::DetectSystemChinese() ? L"zh" : L"en");
 }
 
-// Init(versionLine, langBtnText, langCallbackAddr, isUninstaller)
+// Init(versionLine, langBtnText, langCallbackAddr)
 NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
                  stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
@@ -850,7 +835,6 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
   nsis::PopString(verLine, 128);
   nsis::PopString(langBtn, 32);
   int langCb = nsis::PopInt();
-  int isUninst = nsis::PopInt();
 
   if (extra && extra->exec_flags && extra->exec_flags->silent) return;
   if (!hwndParent || !IsWindow(hwndParent)) return;
@@ -862,7 +846,6 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
   if (!rk::g_ui.d2d.Init(rk::g_ui.hModule)) return;
 
   rk::g_ui.hwndParent = hwndParent;
-  rk::g_ui.isUninstaller = (isUninst != 0);
   rk::g_ui.versionLine = verLine;
   rk::g_ui.langBtnText = langBtn;
   rk::g_ui.langCallbackAddr = langCb;
@@ -1023,17 +1006,14 @@ NSIS_EXPORT SetupReinstall(HWND, int string_size, WCHAR* variables,
                            stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
   HWND inner = nsis::PopHwnd();
-  HWND desc  = nsis::PopHwnd();
   HWND r1    = nsis::PopHwnd();
   HWND r2    = nsis::PopHwnd();
-  WCHAR dStr[512] = {}, d1[256] = {}, d2[256] = {}, b1[64] = {}, b2[64] = {};
-  nsis::PopString(dStr, 512);
+  WCHAR d1[256] = {}, d2[256] = {}, b1[64] = {};
   nsis::PopString(d1, 256);
   nsis::PopString(d2, 256);
   nsis::PopString(b1, 64);
-  nsis::PopString(b2, 64);
   if (!rk::g_ui.initialized) return;
-  rk::SetupReinstallPage(inner, desc, r1, r2, dStr, d1, d2, b1, b2);
+  rk::SetupReinstallPage(inner, r1, r2, d1, d2, b1);
 }
 
 NSIS_EXPORT SetupDirectory(HWND, int string_size, WCHAR* variables,
@@ -1046,28 +1026,23 @@ NSIS_EXPORT SetupDirectory(HWND, int string_size, WCHAR* variables,
   HWND browse = nsis::PopHwnd();
   HWND sReq   = nsis::PopHwnd();
   HWND sAvail = nsis::PopHwnd();
-  WCHAR dStr[512] = {}, lStr[128] = {};
-  nsis::PopString(dStr, 512);
+  WCHAR lStr[128] = {};
   nsis::PopString(lStr, 128);
   if (!rk::g_ui.initialized) return;
-  rk::SetupDirectoryPage(inner, text, box, edit, browse, sReq, sAvail, dStr, lStr);
+  rk::SetupDirectoryPage(inner, text, box, edit, browse, sReq, sAvail, lStr);
 }
 
 NSIS_EXPORT SetupDataDir(HWND, int string_size, WCHAR* variables,
                          stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
   HWND inner  = nsis::PopHwnd();
-  HWND desc   = nsis::PopHwnd();
-  HWND label  = nsis::PopHwnd();
   HWND edit   = nsis::PopHwnd();
   HWND browse = nsis::PopHwnd();
-  HWND tip    = nsis::PopHwnd();
-  WCHAR dStr[512] = {}, lStr[128] = {}, tStr[512] = {};
-  nsis::PopString(dStr, 512);
+  WCHAR lStr[128] = {}, tStr[512] = {};
   nsis::PopString(lStr, 128);
   nsis::PopString(tStr, 512);
   if (!rk::g_ui.initialized) return;
-  rk::SetupDataDirPage(inner, desc, label, edit, browse, tip, dStr, lStr, tStr);
+  rk::SetupDataDirPage(inner, edit, browse, lStr, tStr);
 }
 
 NSIS_EXPORT SetupInstFiles(HWND, int string_size, WCHAR* variables,
@@ -1109,12 +1084,11 @@ NSIS_EXPORT SetupUnConfirm(HWND, int string_size, WCHAR* variables,
   HWND loc   = nsis::PopHwnd();
   HWND edit  = nsis::PopHwnd();
   HWND chk   = nsis::PopHwnd();
-  WCHAR dStr[512] = {}, lStr[128] = {}, hint[256] = {};
-  nsis::PopString(dStr, 512);
+  WCHAR lStr[128] = {}, hint[256] = {};
   nsis::PopString(lStr, 128);
   nsis::PopString(hint, 256);
   if (!rk::g_ui.initialized) return;
-  rk::SetupUnConfirmPage(inner, text, loc, edit, chk, dStr, lStr, hint);
+  rk::SetupUnConfirmPage(inner, text, loc, edit, chk, lStr, hint);
 }
 
 NSIS_EXPORT RefreshChrome(HWND, int string_size, WCHAR* variables,

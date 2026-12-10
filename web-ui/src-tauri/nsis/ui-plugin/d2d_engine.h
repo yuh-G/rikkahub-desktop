@@ -37,7 +37,6 @@ class D2DEngine {
 
   // Accessors
   ID2D1DCRenderTarget* RT() const { return rt_; }
-  ID2D1StrokeStyle* RoundStroke() const { return roundStroke_; }
   HFONT MakeControlFont(float dipSize, UINT dpi, int weight = FW_NORMAL) const;
 
   // Typography formats (DIP-sized, bound to embedded Inter + Noto Sans SC "RikkaUI" + fallback)

@@ -31,11 +31,8 @@
 
 Var RIKKAHUB_DATA_DIR
 Var RIKKAHUB_DATA_DLG
-Var RIKKAHUB_DATA_DESC_CTL
-Var RIKKAHUB_DATA_LABEL_CTL
 Var RIKKAHUB_DATA_TEXT
 Var RIKKAHUB_DATA_BROWSE
-Var RIKKAHUB_DATA_TIP_CTL
 Var RIKKAHUB_EXISTING_DATA_DIR
 ; B3(专题6复查):"1" = 用户真的在数据目录页上确认过选择(PageLeave 只在页面展示时运行)。
 ; 升级路径里页面被 Abort 跳过时,$RIKKAHUB_DATA_DIR 来自旧配置的 ANSI 回读(中文路径
@@ -66,23 +63,13 @@ Function RikkahubDataDirPageCreate
     Abort
   ${EndIf}
 
-  ; 8-1:应用内没有更换数据目录的入口(升级安装也会跳过本页复用旧目录),文案不得承诺
-  ; "应用内随时换位置"。待前端补齐迁移 UI(复制数据→校验→切指针→重启)后再恢复表述。
-  ${NSD_CreateLabel} 0u 0u 100% 30u ""
-  Pop $RIKKAHUB_DATA_DESC_CTL
-
-  ${NSD_CreateLabel} 0u 36u 100% 10u "$(RK_DATA_LABEL)"
-  Pop $RIKKAHUB_DATA_LABEL_CTL
-
+  ; Direct2D renders the field label & tip footnote directly; only create the interactive controls.
   ${NSD_CreateText} 0u 50u 80% 14u "$RIKKAHUB_DATA_DIR"
   Pop $RIKKAHUB_DATA_TEXT
 
-  ${NSD_CreateBrowseButton} 82% 50u 18% 14u "$(RK_DATA_BROWSE)"
+  ${NSD_CreateBrowseButton} 82% 50u 18% 14u "$(RK_BTN_BROWSE)"
   Pop $RIKKAHUB_DATA_BROWSE
   ${NSD_OnClick} $RIKKAHUB_DATA_BROWSE RikkahubDataDirBrowse
-
-  ${NSD_CreateLabel} 0u 72u 100% 30u "$(RK_DATA_TIP)"
-  Pop $RIKKAHUB_DATA_TIP_CTL
 
   Call RikkahubOnDataDirShow
 

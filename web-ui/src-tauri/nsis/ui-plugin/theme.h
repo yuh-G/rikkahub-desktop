@@ -181,6 +181,17 @@ inline float Clamp01(float v) {
   return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
 }
 
+inline bool StepTowards(float& cur, float target, float dtSec, float durationSec = 0.11f) {
+  float delta = dtSec / durationSec;
+  if (std::fabs(cur - target) <= delta) {
+    if (cur == target) return false;
+    cur = target;
+    return true;
+  }
+  cur += (cur < target) ? delta : -delta;
+  return true;
+}
+
 // Apple-like quintic ease-out (matches --ds-ease-soft: cubic-bezier(0.22, 1, 0.36, 1))
 inline float EaseOutQuint(float t) {
   t = Clamp01(t);

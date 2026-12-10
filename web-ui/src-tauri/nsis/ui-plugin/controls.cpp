@@ -11,19 +11,6 @@ namespace rk {
 
 namespace {
 
-constexpr float kHoverDurationSec = 0.11f;
-
-bool StepFloatTo(float& cur, float target, float dtSec) {
-  float delta = dtSec / kHoverDurationSec;
-  if (std::fabs(cur - target) <= delta) {
-    if (cur == target) return false;
-    cur = target;
-    return true;
-  }
-  cur += (cur < target) ? delta : -delta;
-  return true;
-}
-
 std::wstring ExtractValueAfterColon(const WCHAR* raw) {
   if (!raw) return L"";
   std::wstring s(raw);
@@ -197,7 +184,10 @@ void ParkNativeOffscreen(HWND hwnd) {
 
 void AttachStateObserver(HWND hwnd, bool isOuterFooter) {
   if (!hwnd || !IsWindow(hwnd)) return;
-  SetWindowSubclass(hwnd, StateObserverProc, 21, isOuterFooter ? 1 : 0);
+  DWORD_PTR existing = 0;
+  if (!GetWindowSubclass(hwnd, StateObserverProc, 21, &existing)) {
+    SetWindowSubclass(hwnd, StateObserverProc, 21, isOuterFooter ? 1 : 0);
+  }
 }
 
 void AttachEditObserver(HWND hwnd, bool readOnly) {
@@ -268,8 +258,8 @@ bool StepWidgetAnimations(std::vector<CanvasWidget>& widgets, float dtSec) {
   for (auto& w : widgets) {
     float hTarget = w.hovered ? 1.0f : 0.0f;
     float pTarget = w.pressed ? 1.0f : 0.0f;
-    if (StepFloatTo(w.hoverT, hTarget, dtSec)) anyActive = true;
-    if (StepFloatTo(w.pressT, pTarget, dtSec)) anyActive = true;
+    if (StepTowards(w.hoverT, hTarget, dtSec)) anyActive = true;
+    if (StepTowards(w.pressT, pTarget, dtSec)) anyActive = true;
   }
   return anyActive;
 }

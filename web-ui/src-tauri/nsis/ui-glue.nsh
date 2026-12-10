@@ -54,7 +54,7 @@ Function RikkahubGuiInit
   !insertmacro RK_PICK $1 RK_VERSION_LINE
   !insertmacro RK_PICK $2 RK_LANG_BTN
   GetFunctionAddress $0 RikkahubToggleLanguage
-  rikkahub_ui::Init /NOUNLOAD "$1" "$2" "$0" "0"
+  rikkahub_ui::Init /NOUNLOAD "$1" "$2" "$0"
 FunctionEnd
 
 Function RikkahubOnWelcomeShow
@@ -101,7 +101,6 @@ Function RikkahubApplyReinstallUi
     !insertmacro RK_PICK $0 RK_SAMEVER_OPT1_DESC
     !insertmacro RK_PICK $1 RK_SAMEVER_OPT2_DESC
     !insertmacro RK_PICK $2 RK_RECOMMENDED_BADGE
-    !insertmacro RK_PICK $3 RK_SAMEVER_DESC
   ${ElseIf} $RikkahubReinstKind = 1
     !insertmacro RK_PICK $4 RK_UPGRADE_HEADER_TITLE
     !insertmacro RK_PICK $5 RK_UPGRADE_HEADER_SUB
@@ -113,7 +112,6 @@ Function RikkahubApplyReinstallUi
     !insertmacro RK_PICK $0 RK_UPGRADE_OPT1_DESC
     !insertmacro RK_PICK $1 RK_UPGRADE_OPT2_DESC
     !insertmacro RK_PICK $2 RK_RECOMMENDED_BADGE
-    !insertmacro RK_PICK $3 RK_UPGRADE_DESC
   ${Else}
     !insertmacro RK_PICK $4 RK_DOWNGRADE_HEADER_TITLE
     !insertmacro RK_PICK $5 RK_DOWNGRADE_HEADER_SUB
@@ -130,13 +128,12 @@ Function RikkahubApplyReinstallUi
     SendMessage $RikkahubReinstR2 ${WM_SETTEXT} 0 "STR:$3"
     !insertmacro RK_PICK $0 RK_DOWNGRADE_OPT1_DESC
     !insertmacro RK_PICK $2 RK_RECOMMENDED_BADGE
-    !insertmacro RK_PICK $3 RK_DOWNGRADE_DESC
   ${EndIf}
 
   Call RikkahubSyncNavButtons
   rikkahub_ui::SetHeader /NOUNLOAD "$4" "$5" "1" "$RikkahubStepTotal" "1"
-  rikkahub_ui::SetupReinstall /NOUNLOAD $RikkahubReinstDlg $RikkahubReinstDesc \
-    $RikkahubReinstR1 $RikkahubReinstR2 "$3" "$0" "$1" "$2" ""
+  rikkahub_ui::SetupReinstall /NOUNLOAD $RikkahubReinstDlg \
+    $RikkahubReinstR1 $RikkahubReinstR2 "$0" "$1" "$2"
 
   Pop $5
   Pop $4
@@ -159,28 +156,23 @@ Function RikkahubOnDirectoryShow
   !insertmacro RK_PICK $0 RK_DIR_HEADER_TITLE
   !insertmacro RK_PICK $1 RK_DIR_HEADER_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  !insertmacro RK_PICK $2 RK_DIR_TOP_TEXT
-  !insertmacro RK_PICK $3 RK_DIR_LABEL
+  !insertmacro RK_PICK $2 RK_DIR_LABEL
 
-  Push $0
-  !insertmacro RK_PICK $0 RK_BTN_BROWSE
-  SendMessage $mui.DirectoryPage.BrowseButton ${WM_SETTEXT} 0 "STR:$0"
-  Pop $0
+  !insertmacro RK_PICK $3 RK_BTN_BROWSE
+  SendMessage $mui.DirectoryPage.BrowseButton ${WM_SETTEXT} 0 "STR:$3"
 
-  Push $4
   ${If} $RikkahubHasReinstall == "1"
-    StrCpy $4 "2"
+    StrCpy $3 "2"
   ${Else}
-    StrCpy $4 "1"
+    StrCpy $3 "1"
   ${EndIf}
 
   Call RikkahubSyncNavButtons
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$4" "$RikkahubStepTotal" "1"
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$3" "$RikkahubStepTotal" "1"
   rikkahub_ui::SetupDirectory /NOUNLOAD $mui.DirectoryPage $mui.DirectoryPage.Text \
     $mui.DirectoryPage.DirectoryBox $mui.DirectoryPage.Directory $mui.DirectoryPage.BrowseButton \
-    $mui.DirectoryPage.SpaceRequired $mui.DirectoryPage.SpaceAvailable "$2" "$3"
+    $mui.DirectoryPage.SpaceRequired $mui.DirectoryPage.SpaceAvailable "$2"
 
-  Pop $4
   Pop $3
   Pop $2
   Pop $1
@@ -197,33 +189,29 @@ Function RikkahubOnDataDirShow
   Push $2
   Push $3
   Push $4
-  Push $5
 
   !insertmacro RK_PICK $0 RK_DATA_HEADER_TITLE
   !insertmacro RK_PICK $1 RK_DATA_HEADER_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  !insertmacro RK_PICK $2 RK_DATA_DESC
-  !insertmacro RK_PICK $3 RK_DATA_LABEL
-  !insertmacro RK_PICK $4 RK_DATA_TIP
+  !insertmacro RK_PICK $2 RK_DATA_LABEL
+  !insertmacro RK_PICK $3 RK_DATA_TIP
 
-  !insertmacro RK_PICK $5 RK_DATA_BROWSE
-  SendMessage $RIKKAHUB_DATA_BROWSE ${WM_SETTEXT} 0 "STR:$5"
+  !insertmacro RK_PICK $4 RK_BTN_BROWSE
+  SendMessage $RIKKAHUB_DATA_BROWSE ${WM_SETTEXT} 0 "STR:$4"
 
   ${If} $RikkahubHasReinstall == "1"
     StrCpy $RikkahubStepTotal "4"
-    StrCpy $5 "3"
+    StrCpy $4 "3"
   ${Else}
     StrCpy $RikkahubStepTotal "3"
-    StrCpy $5 "2"
+    StrCpy $4 "2"
   ${EndIf}
 
   Call RikkahubSyncNavButtons
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$5" "$RikkahubStepTotal" "1"
-  rikkahub_ui::SetupDataDir /NOUNLOAD $RIKKAHUB_DATA_DLG $RIKKAHUB_DATA_DESC_CTL \
-    $RIKKAHUB_DATA_LABEL_CTL $RIKKAHUB_DATA_TEXT $RIKKAHUB_DATA_BROWSE $RIKKAHUB_DATA_TIP_CTL \
-    "$2" "$3" "$4"
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$4" "$RikkahubStepTotal" "1"
+  rikkahub_ui::SetupDataDir /NOUNLOAD $RIKKAHUB_DATA_DLG $RIKKAHUB_DATA_TEXT \
+    $RIKKAHUB_DATA_BROWSE "$2" "$3"
 
-  Pop $5
   Pop $4
   Pop $3
   Pop $2
@@ -240,14 +228,12 @@ Function RikkahubApplyInAppUnConfirmUi
   Push $1
   Push $2
   Push $3
-  Push $4
 
   !insertmacro RK_PICK $0 RK_UNCONFIRM_TITLE
   !insertmacro RK_PICK $1 RK_UNCONFIRM_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  !insertmacro RK_PICK $2 RK_UNCONFIRM_TEXT
-  !insertmacro RK_PICK $3 RK_UNCONFIRM_LOC
-  !insertmacro RK_PICK $4 RK_UNCONFIRM_DEL_HINT
+  !insertmacro RK_PICK $2 RK_UNCONFIRM_LOC
+  !insertmacro RK_PICK $3 RK_UNCONFIRM_DEL_HINT
 
   Push $0
   !insertmacro RK_PICK $0 RK_UNCONFIRM_DEL_DATA
@@ -257,9 +243,8 @@ Function RikkahubApplyInAppUnConfirmUi
   Call RikkahubSyncNavButtons
   rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "3" "1"
   rikkahub_ui::SetupUnConfirm /NOUNLOAD $RikkahubInAppUnDlg 0 \
-    0 $RikkahubInAppUnEdit $RikkahubInAppUnChk "$2" "$3" "$4"
+    0 $RikkahubInAppUnEdit $RikkahubInAppUnChk "$2" "$3"
 
-  Pop $4
   Pop $3
   Pop $2
   Pop $1
@@ -362,21 +347,7 @@ Function RikkahubOnInstallDoneUi
   ${OrIf} $PassiveMode = 1
     Return
   ${EndIf}
-  Push $0
-  Push $1
-  ${If} $RikkahubUninstallMode = 1
-    !insertmacro RK_PICK $0 RK_UNINST_DONE_TITLE
-    !insertmacro RK_PICK $1 RK_UNINST_DONE_SUB
-  ${Else}
-    !insertmacro RK_PICK $0 RK_INST_DONE_TITLE
-    !insertmacro RK_PICK $1 RK_INST_DONE_SUB
-  ${EndIf}
-  !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$RikkahubStepTotal" "$RikkahubStepTotal" "0"
-  Call RikkahubSyncNavButtons
-  rikkahub_ui::RefreshChrome /NOUNLOAD
-  Pop $1
-  Pop $0
+  Call RikkahubOnInstFilesLeave
 FunctionEnd
 
 Function RikkahubOnInstFilesLeave
@@ -504,7 +475,7 @@ Function un.RikkahubGuiInit
   !insertmacro RK_PICK $1 RK_VERSION_LINE
   !insertmacro RK_PICK $2 RK_LANG_BTN
   GetFunctionAddress $0 un.RikkahubToggleLanguage
-  rikkahub_ui::Init /NOUNLOAD "$1" "$2" "$0" "1"
+  rikkahub_ui::Init /NOUNLOAD "$1" "$2" "$0"
 FunctionEnd
 
 Function un.RikkahubOnConfirmShow
@@ -516,14 +487,12 @@ Function un.RikkahubOnConfirmShow
   Push $1
   Push $2
   Push $3
-  Push $4
 
   !insertmacro RK_PICK $0 RK_UNCONFIRM_TITLE
   !insertmacro RK_PICK $1 RK_UNCONFIRM_SUB
   !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  !insertmacro RK_PICK $2 RK_UNCONFIRM_TEXT
-  !insertmacro RK_PICK $3 RK_UNCONFIRM_LOC
-  !insertmacro RK_PICK $4 RK_UNCONFIRM_DEL_HINT
+  !insertmacro RK_PICK $2 RK_UNCONFIRM_LOC
+  !insertmacro RK_PICK $3 RK_UNCONFIRM_DEL_HINT
 
   Push $0
   !insertmacro RK_PICK $0 RK_UNCONFIRM_DEL_DATA
@@ -537,9 +506,8 @@ Function un.RikkahubOnConfirmShow
   rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "1" "2" "1"
   rikkahub_ui::SetupUnConfirm /NOUNLOAD $mui.UnConfirmPage $mui.UnConfirmPage.Text \
     $mui.UnConfirmPage.DirectoryText $mui.UnConfirmPage.Directory \
-    $DeleteAppDataCheckbox "$2" "$3" "$4"
+    $DeleteAppDataCheckbox "$2" "$3"
 
-  Pop $4
   Pop $3
   Pop $2
   Pop $1
@@ -575,17 +543,7 @@ Function un.RikkahubOnUninstallDoneUi
   ${OrIf} $UpdateMode = 1
     Return
   ${EndIf}
-  Push $0
-  Push $1
-  !insertmacro RK_PICK $0 RK_UNINST_DONE_TITLE
-  !insertmacro RK_PICK $1 RK_UNINST_DONE_SUB
-  !insertmacro MUI_HEADER_TEXT "$0" "$1"
-  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "2" "2" "0"
-  !insertmacro RK_PICK $0 RK_BTN_CLOSE
-  SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$0"
-  rikkahub_ui::RefreshChrome /NOUNLOAD
-  Pop $1
-  Pop $0
+  Call un.RikkahubOnInstFilesLeave
 FunctionEnd
 
 Function un.RikkahubOnInstFilesLeave

@@ -26,9 +26,6 @@ void ClearStageState() {
   g_ui.hasFootnote = false;
   g_ui.footnoteText.clear();
   g_ui.hasSpaceMetrics = false;
-  g_ui.hwndSpaceReq = nullptr;
-  g_ui.hwndSpaceAvail = nullptr;
-  g_ui.hwndStatus = nullptr;
   g_ui.hwndProgress = nullptr;
   g_ui.hwndLog = nullptr;
   g_ui.hwndDetailsBtn = nullptr;
@@ -814,15 +811,12 @@ void SetupWelcomePage(HWND inner, HWND title, HWND text, HWND image,
 }
 
 // --- 2. Update / Reinstall / Downgrade Page -----------------------------------------
-void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
-                        const std::wstring& /*descStr*/,
+void SetupReinstallPage(HWND inner, HWND r1, HWND r2,
                         const std::wstring& r1Desc, const std::wstring& r2Desc,
-                        const std::wstring& r1Badge, const std::wstring& r2Badge) {
+                        const std::wstring& r1Badge) {
   g_ui.page = PageKind::Reinstall;
   g_ui.showLangToggle = true;
   EnsureInnerAttached(inner);
-
-  if (desc) ShowWindow(desc, SW_HIDE);
 
   const float rowY = 74.0f;
   const float rowH = 62.0f;
@@ -850,7 +844,6 @@ void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
     w.rect = D2D1::RectF(kPadXDip, rowY + rowH + gap,
                          kPadXDip + kContentWDip, rowY + rowH * 2.0f + gap);
     w.desc = r2Desc;
-    w.badge = r2Badge;
     g_ui.stageWidgets.push_back(std::move(w));
   }
 
@@ -859,8 +852,7 @@ void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
 
 // --- 3. Install Directory Page ------------------------------------------------------
 void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
-                        HWND spaceReq, HWND spaceAvail,
-                        const std::wstring& /*descStr*/, const std::wstring& labelStr) {
+                        HWND spaceReq, HWND spaceAvail, const std::wstring& labelStr) {
   g_ui.page = PageKind::Directory;
   g_ui.showLangToggle = true;
   EnsureInnerAttached(inner);
@@ -892,8 +884,6 @@ void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
     g_ui.stageWidgets.push_back(std::move(w));
   }
 
-  g_ui.hwndSpaceReq = spaceReq;
-  g_ui.hwndSpaceAvail = spaceAvail;
   g_ui.hasSpaceMetrics = true;
   g_ui.rcSpaceMetrics = D2D1::RectF(kPadXDip, 148.0f, kPadXDip + kContentWDip, 168.0f);
   AttachSpaceObserver(spaceReq, true);
@@ -903,16 +893,11 @@ void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
 }
 
 // --- 4. Data Directory Page ---------------------------------------------------------
-void SetupDataDirPage(HWND inner, HWND desc, HWND label, HWND edit, HWND browse, HWND tip,
-                      const std::wstring& /*descStr*/, const std::wstring& labelStr,
-                      const std::wstring& tipStr) {
+void SetupDataDirPage(HWND inner, HWND edit, HWND browse,
+                      const std::wstring& labelStr, const std::wstring& tipStr) {
   g_ui.page = PageKind::DataDir;
   g_ui.showLangToggle = true;
   EnsureInnerAttached(inner);
-
-  if (desc)  ShowWindow(desc, SW_HIDE);
-  if (label) ShowWindow(label, SW_HIDE);
-  if (tip)   ShowWindow(tip, SW_HIDE);
 
   g_ui.hasFieldLabel = true;
   g_ui.rcFieldLabel = D2D1::RectF(kPadXDip, 76.0f, kPadXDip + kContentWDip, 94.0f);
@@ -952,7 +937,6 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
   g_ui.showLangToggle = false;
   EnsureInnerAttached(inner);
 
-  g_ui.hwndStatus = status;
   g_ui.hwndProgress = prog;
   g_ui.hwndDetailsBtn = detailsBtn;
   g_ui.hwndLog = log;
@@ -1058,8 +1042,7 @@ void SetupFinishPage(HWND inner, HWND title, HWND text, HWND image, HWND runChk,
 
 // --- 7. Uninstaller Confirm Page ----------------------------------------------------
 void SetupUnConfirmPage(HWND inner, HWND text, HWND locLabel, HWND dirEdit, HWND delChk,
-                        const std::wstring& /*descStr*/, const std::wstring& locStr,
-                        const std::wstring& delHint) {
+                        const std::wstring& locStr, const std::wstring& delHint) {
   g_ui.page = PageKind::UnConfirm;
   g_ui.showLangToggle = true;
   EnsureInnerAttached(inner);

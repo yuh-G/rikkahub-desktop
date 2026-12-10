@@ -101,7 +101,6 @@ def set_metadata(font: TTFont, family: str, subfam: str, weight: int) -> None:
     }
     name_table = font["name"]
     # Keep Windows Unicode BMP records clean so DirectWrite maps weights accurately
-    new_records = []
     for nid, val in name_map.items():
         name_table.setName(val, nid, 3, 1, 0x0409)
     # Remove any conflicting non-matching records for those IDs
@@ -198,6 +197,12 @@ def build_weight(weight: int, subfam: str, latin_cps: set[int], cjk_cps: set[int
         merged["OS/2"].fsSelection |= 0x80  # USE_TYPO_METRICS
 
     set_metadata(merged, "RikkaUI", subfam, weight)
+    # Pin deterministic TTF timestamps so repeated builds with identical glyphs produce
+    # byte-identical output and never dirty git status.
+    if "head" in merged:
+        merged["head"].created = 3786825600   # 2024-01-01T00:00:00Z (Mac epoch)
+        merged["head"].modified = 3786825600
+    merged.recalcTimestamp = False
     out_path = OUT_DIR / f"rikka_ui_{weight}.ttf"
     merged.save(str(out_path))
     merged.close()

@@ -76,7 +76,6 @@ Var RikkahubHasReinstall
 Var RikkahubReinstKind
 Var RikkahubInstalledVer
 Var RikkahubReinstDlg
-Var RikkahubReinstDesc
 Var RikkahubReinstR1
 Var RikkahubReinstR2
 Var RikkahubInAppUnDlg
@@ -253,7 +252,6 @@ Function PageReinstall
   Pop $R0
   ; Reinstalling the same version
   ${If} $R0 = 0
-    StrCpy $R1 ""
     StrCpy $R2 "$(RK_SAMEVER_OPT1_TITLE)"
     StrCpy $R3 "$(RK_SAMEVER_OPT2_TITLE)"
     !insertmacro MUI_HEADER_TEXT "$(RK_SAMEVER_HEADER_TITLE)" "$(RK_SAMEVER_HEADER_SUB)"
@@ -261,13 +259,11 @@ Function PageReinstall
   ${ElseIf} $R0 = 1
     ; Override Tauri's default localized strings so the first (recommended) option is
     ; in-place update (preserving all data and config) in both Simplified Chinese and English.
-    StrCpy $R1 ""
     StrCpy $R2 "$(RK_UPGRADE_OPT1_TITLE)"
     StrCpy $R3 "$(RK_UPGRADE_OPT2_TITLE)"
     !insertmacro MUI_HEADER_TEXT "$(RK_UPGRADE_HEADER_TITLE)" "$(RK_UPGRADE_HEADER_SUB)"
   ; Downgrading
   ${ElseIf} $R0 = -1
-    StrCpy $R1 ""
     StrCpy $R2 "$(RK_DOWNGRADE_OPT1_TITLE)"
     !if "${ALLOWDOWNGRADES}" == "true"
       StrCpy $R3 "$(RK_DOWNGRADE_OPT2_TITLE)"
@@ -291,9 +287,6 @@ Function PageReinstall
     nsDialogs::Create 1018
     Pop $R4
     ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
-
-    ${NSD_CreateLabel} 0 0 100% 24u $R1
-    Pop $R1
 
     ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
     Pop $R2
@@ -319,7 +312,6 @@ Function PageReinstall
     StrCpy $RikkahubHasReinstall "1"
     StrCpy $RikkahubReinstKind "$R0"
     StrCpy $RikkahubReinstDlg "$R4"
-    StrCpy $RikkahubReinstDesc "$R1"
     StrCpy $RikkahubReinstR1 "$R2"
     StrCpy $RikkahubReinstR2 "$R3"
     Call RikkahubApplyReinstallUi
