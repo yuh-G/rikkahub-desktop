@@ -1,69 +1,303 @@
 #include "state.h"
 #include <commctrl.h>
-#include <uxtheme.h>
+#include <windowsx.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 
 namespace rk {
 
 namespace {
 
-void SetControlFont(HWND hwnd, HFONT font) {
-  if (hwnd && IsWindow(hwnd) && font) {
-    SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-  }
+constexpr UINT_PTR kTimerStageAnim  = 201;  // Page/language crossfade + slide
+constexpr UINT_PTR kTimerStageHover = 202;  // Interactive widget hover/press
+constexpr UINT_PTR kTimerProg       = 203;  // Smooth progress easing & shimmer
+
+void ClearStageState() {
+  g_ui.stageAnim.Stop();
+  g_ui.editFrames.clear();
+  g_ui.stageWidgets.clear();
+  g_ui.stageHoverIdx = -1;
+  g_ui.stagePressIdx = -1;
+  g_ui.stageTracking = false;
+  g_ui.stageAnimTimer = false;
+  g_ui.progTimerActive = false;
+
+  g_ui.heroTitle.clear();
+  g_ui.heroBody.clear();
+  g_ui.hasFieldLabel = false;
+  g_ui.fieldLabelText.clear();
+  g_ui.hasFootnote = false;
+  g_ui.footnoteText.clear();
+  g_ui.hasSpaceMetrics = false;
+  g_ui.hwndSpaceReq = nullptr;
+  g_ui.hwndSpaceAvail = nullptr;
+  g_ui.hwndStatus = nullptr;
+  g_ui.hwndProgress = nullptr;
+  g_ui.hwndLog = nullptr;
+  g_ui.hwndDetailsBtn = nullptr;
 }
 
-std::wstring TranslateSpaceText(const WCHAR* raw, bool isRequired) {
-  std::wstring s(raw ? raw : L"");
-  size_t colon = s.find(L':');
-  if (colon == std::wstring::npos) colon = s.find(L'：');
-  if (colon == std::wstring::npos) return s;
-  std::wstring val = s.substr(colon + 1);
-  while (!val.empty() && val.front() == L' ') val.erase(val.begin());
-  std::wstring prefix = (g_ui.langId == 2052)
-                            ? (isRequired ? L"所需空间: " : L"可用空间: ")
-                            : (isRequired ? L"Space required: " : L"Space available: ");
-  return prefix + val;
-}
-
-LRESULT CALLBACK SpaceLabelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-                                UINT_PTR /*id*/, DWORD_PTR refData) {
-  if (msg == WM_SETTEXT && lp) {
-    bool isReq = (refData != 0);
-    std::wstring translated = TranslateSpaceText(reinterpret_cast<const WCHAR*>(lp), isReq);
-    return DefSubclassProc(hwnd, msg, wp, reinterpret_cast<LPARAM>(translated.c_str()));
-  } else if (msg == WM_NCDESTROY) {
-    RemoveWindowSubclass(hwnd, SpaceLabelProc, 8);
-  }
-  return DefSubclassProc(hwnd, msg, wp, lp);
-}
-
-LRESULT CALLBACK StatusLabelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-                                 UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
-  if (msg == WM_SETTEXT && lp) {
-    const WCHAR* raw = reinterpret_cast<const WCHAR*>(lp);
-    if (g_ui.langId != 2052 && lstrcmpW(raw, L"已完成") == 0) {
-      return DefSubclassProc(hwnd, msg, wp, reinterpret_cast<LPARAM>(L"Completed"));
+void ShowAllEditControls(bool show) {
+  for (const auto& slot : g_ui.editFrames) {
+    if (slot.edit && IsWindow(slot.edit)) {
+      ShowWindow(slot.edit, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+      if (show) InvalidateRect(slot.edit, nullptr, TRUE);
     }
-    if (g_ui.langId == 2052 && lstrcmpiW(raw, L"Completed") == 0) {
-      return DefSubclassProc(hwnd, msg, wp, reinterpret_cast<LPARAM>(L"已完成"));
-    }
-  } else if (msg == WM_NCDESTROY) {
-    RemoveWindowSubclass(hwnd, StatusLabelProc, 10);
   }
-  return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-void AttachSpaceLabel(HWND hwnd, bool isRequired) {
-  if (!hwnd || !IsWindow(hwnd)) return;
-  DWORD_PTR existing = 0;
-  if (!GetWindowSubclass(hwnd, SpaceLabelProc, 8, &existing)) {
-    SetWindowSubclass(hwnd, SpaceLabelProc, 8, isRequired ? 1 : 0);
+void PositionEditControl(HWND edit, D2D1_RECT_F boxDip, bool readOnly) {
+  if (!edit || !IsWindow(edit)) return;
+  AttachEditObserver(edit, readOnly);
+  const UINT d = g_ui.dpi;
+  int padX = DipToPx(11.0f, d);
+  int bx = DipToPx(boxDip.left, d);
+  int by = DipToPx(boxDip.top, d);
+  int bw = DipToPx(boxDip.right - boxDip.left, d);
+  int bh = DipToPx(boxDip.bottom - boxDip.top, d);
+  int editH = DipToPx(17.5f, d);
+  int editY = by + (bh - editH) / 2 + DipToPx(0.5f, d);
+  SetWindowPos(edit, nullptr, bx + padX, editY, bw - padX * 2, editH,
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+
+  EditFrameSlot slot{};
+  slot.edit = edit;
+  slot.boxDip = boxDip;
+  slot.focused = (GetFocus() == edit);
+  slot.readOnly = readOnly;
+  g_ui.editFrames.push_back(slot);
+}
+
+int HitTestStageWidgets(float dipX, float dipY) {
+  for (size_t i = 0; i < g_ui.stageWidgets.size(); ++i) {
+    const auto& w = g_ui.stageWidgets[i];
+    if (!w.visible) continue;
+    if (w.nativeHwnd && (!IsWindow(w.nativeHwnd) || !IsWindowEnabled(w.nativeHwnd))) continue;
+    if (PtInRectF(w.rect, dipX, dipY)) return static_cast<int>(i);
   }
-  WCHAR buf[128] = {};
-  GetWindowTextW(hwnd, buf, 128);
-  std::wstring next = TranslateSpaceText(buf, isRequired);
-  SetWindowTextW(hwnd, next.c_str());
-  InvalidateRect(hwnd, nullptr, TRUE);
+  return -1;
+}
+
+void DrawWelcomeContent() {
+  const Palette& p = g_ui.pal;
+  D2DEngine& d2d = g_ui.d2d;
+  const float cx = kWinWidthDip * 0.5f;
+
+  // Iconic monochrome RikkaHub bunny mark
+  float logoH = 50.0f;
+  float logoW = logoH * (680.0f / 976.0f);
+  d2d.DrawRikkaLogo(cx - logoW * 0.5f, 44.0f, logoH, ToD2D(p.textPrimary));
+
+  // Hero wordmark ("RikkaHub")
+  d2d.DrawText(g_ui.heroTitle, d2d.fmtHero,
+               D2D1::RectF(32.0f, 108.0f, kWinWidthDip - 32.0f, 138.0f),
+               ToD2D(p.textPrimary),
+               DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+               -0.35f, false, true);
+
+  // Clean tabular version line (dynamically synced from tauri.conf.json ${VERSION})
+  if (!g_ui.versionLine.empty()) {
+    d2d.DrawText(g_ui.versionLine, d2d.fmtCaption,
+                 D2D1::RectF(32.0f, 139.0f, kWinWidthDip - 32.0f, 158.0f),
+                 ToD2D(p.textTertiary),
+                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 0.0f, true, true);
+  }
+
+  // Single concise subtitle
+  if (!g_ui.heroBody.empty()) {
+    d2d.DrawText(g_ui.heroBody, d2d.fmtBody,
+                 D2D1::RectF(48.0f, 166.0f, kWinWidthDip - 48.0f, 212.0f),
+                 ToD2D(p.textSecondary),
+                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                 0.0f, false, false, 19.0f);
+  }
+}
+
+void DrawFinishContent() {
+  const Palette& p = g_ui.pal;
+  D2DEngine& d2d = g_ui.d2d;
+  const float cx = kWinWidthDip * 0.5f;
+
+  // Serene green completion checkmark badge (semantic green reserved strictly for completion)
+  float badgeR = 21.0f;
+  float cy = 48.0f;
+  d2d.FillCircle(cx, cy, badgeR, ToD2D(p.successSoft));
+  d2d.DrawCheckmark(cx, cy, 18.0f, ToD2D(p.success), 2.1f);
+
+  d2d.DrawText(g_ui.heroTitle, d2d.fmtHero,
+               D2D1::RectF(32.0f, 80.0f, kWinWidthDip - 32.0f, 108.0f),
+               ToD2D(p.textPrimary),
+               DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+               -0.30f, false, true);
+
+  if (!g_ui.heroBody.empty()) {
+    d2d.DrawText(g_ui.heroBody, d2d.fmtBody,
+                 D2D1::RectF(44.0f, 111.0f, kWinWidthDip - 44.0f, 134.0f),
+                 ToD2D(p.textSecondary),
+                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                 0.0f, true, true);
+  }
+}
+
+void DrawStageHeader() {
+  if (g_ui.IsCenteredPage()) return;
+  const Palette& p = g_ui.pal;
+  D2DEngine& d2d = g_ui.d2d;
+
+  std::wstring title = g_ui.headerTitle;
+  std::wstring sub = g_ui.headerSubtitle;
+  if (title.empty() && g_ui.hwndParent) {
+    WCHAR buf[256] = {};
+    if (HWND h = GetDlgItem(g_ui.hwndParent, 1037)) { GetWindowTextW(h, buf, 256); title = buf; }
+  }
+  if (sub.empty() && g_ui.hwndParent) {
+    WCHAR buf[512] = {};
+    if (HWND h = GetDlgItem(g_ui.hwndParent, 1038)) { GetWindowTextW(h, buf, 512); sub = buf; }
+  }
+
+  float stepReserve = (g_ui.stepTotal > 1 && g_ui.stepIndex >= 1) ? 46.0f : 0.0f;
+  d2d.DrawText(title, d2d.fmtPageTitle,
+               D2D1::RectF(kPadXDip, 6.0f, kWinWidthDip - kPadXDip - stepReserve, 32.0f),
+               ToD2D(p.textPrimary),
+               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+               -0.20f, false, true);
+
+  if (g_ui.stepTotal > 1 && g_ui.stepIndex >= 1) {
+    WCHAR stepBuf[32] = {};
+    swprintf_s(stepBuf, L"%d / %d", g_ui.stepIndex, g_ui.stepTotal);
+    d2d.DrawText(stepBuf, d2d.fmtMicro,
+                 D2D1::RectF(kWinWidthDip - kPadXDip - 44.0f, 8.0f, kWinWidthDip - kPadXDip, 31.0f),
+                 ToD2D(p.textTertiary),
+                 DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 0.0f, true, true);
+  }
+
+  if (!sub.empty()) {
+    d2d.DrawText(sub, d2d.fmtBody,
+                 D2D1::RectF(kPadXDip, 35.0f, kWinWidthDip - kPadXDip, 64.0f),
+                 ToD2D(p.textSecondary),
+                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                 0.0f, true, false, 17.5f);
+  }
+}
+
+void DrawInstFilesContent() {
+  const Palette& p = g_ui.pal;
+  D2DEngine& d2d = g_ui.d2d;
+  const float px1 = 96.0f / static_cast<float>(g_ui.dpi);
+
+  // Current file / status label on left + tabular percentage on right
+  float pctX = kWinWidthDip - kPadXDip - 44.0f;
+  d2d.DrawText(g_ui.statusText, d2d.fmtBody,
+               D2D1::RectF(kPadXDip, 80.0f, pctX - 8.0f, 100.0f),
+               ToD2D(p.textSecondary),
+               DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+               0.0f, false, true);
+
+  int pctNum = static_cast<int>(g_ui.progTarget * 100.0f + 0.5f);
+  if (pctNum < 0) pctNum = 0;
+  if (pctNum > 100) pctNum = 100;
+  WCHAR pctBuf[16] = {};
+  swprintf_s(pctBuf, L"%d%%", pctNum);
+  COLORREF pctCol = LerpColor(p.textPrimary, p.success, EaseOutCubic(g_ui.progDoneT));
+  d2d.DrawText(pctBuf, d2d.fmtBodyMedium,
+               D2D1::RectF(pctX, 80.0f, kWinWidthDip - kPadXDip, 100.0f),
+               ToD2D(pctCol),
+               DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+               0.0f, true, true);
+
+  // Sleek 5 DIP pill progress bar
+  float barY = 108.0f;
+  float barH = 5.0f;
+  float barR = barH * 0.5f;
+  D2D1_RECT_F trackRc = D2D1::RectF(kPadXDip, barY, kWinWidthDip - kPadXDip, barY + barH);
+  d2d.FillRoundRect(trackRc, barR, ToD2D(p.trackBg));
+
+  if (g_ui.progDisplay > 0.002f) {
+    float fillW = kContentWDip * g_ui.progDisplay;
+    if (fillW < barH) fillW = barH;
+    D2D1_RECT_F fillRc = D2D1::RectF(kPadXDip, barY, kPadXDip + fillW, barY + barH);
+    COLORREF barCol = LerpColor(p.ink, p.success, EaseOutCubic(g_ui.progDoneT));
+    d2d.FillRoundRect(fillRc, barR, ToD2D(barCol));
+
+    // Delicate moving sheen while actively installing
+    if (g_ui.progDoneT < 0.05f && g_ui.progDisplay > 0.04f && g_ui.progDisplay < 0.999f) {
+      ID2D1DCRenderTarget* rt = d2d.RT();
+      rt->PushAxisAlignedClip(fillRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+      float sheenW = 68.0f;
+      float sheenX = kPadXDip - sheenW + (fillW + sheenW * 2.0f) * g_ui.progShimmer;
+      D2D1_GRADIENT_STOP stops[3] = {
+          {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+          {0.5f, D2D1::ColorF(1.0f, 1.0f, 1.0f, p.dark ? 0.28f : 0.22f)},
+          {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+      };
+      ID2D1GradientStopCollection* sc = nullptr;
+      if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 3, &sc))) {
+        ID2D1LinearGradientBrush* lgb = nullptr;
+        if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(
+                    D2D1::Point2F(sheenX, barY),
+                    D2D1::Point2F(sheenX + sheenW, barY)),
+                sc, &lgb))) {
+          rt->FillRectangle(D2D1::RectF(sheenX, barY, sheenX + sheenW, barY + barH), lgb);
+          lgb->Release();
+        }
+        sc->Release();
+      }
+      rt->PopAxisAlignedClip();
+    }
+  }
+
+  // Sync Show Details link visibility vs expanded log visibility
+  bool logVisible = (g_ui.hwndLog && IsWindowVisible(g_ui.hwndLog));
+  for (auto& w : g_ui.stageWidgets) {
+    if (w.kind == WidgetKind::TextLink) {
+      w.visible = !logVisible && g_ui.hwndDetailsBtn &&
+                  ((GetWindowLongPtrW(g_ui.hwndDetailsBtn, GWL_STYLE) & WS_VISIBLE) != 0);
+    }
+  }
+
+  // Recessed frame around expanded log
+  if (logVisible) {
+    D2D1_RECT_F logFrame = D2D1::RectF(kPadXDip, 124.0f, kWinWidthDip - kPadXDip, 232.0f);
+    d2d.FillRoundRect(logFrame, 7.0f, ToD2D(p.surfaceMuted));
+    d2d.StrokeRoundRect(logFrame, 7.0f, ToD2D(p.border), px1);
+  }
+}
+
+void FinishPageSetup() {
+  if (g_ui.inBatch) {
+    // EndUiTransition will render the atomic incoming frame & start the crossfade.
+    return;
+  }
+
+  // Normal page arrival (either initial startup or Next/Back navigation)
+  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner) && g_ui.innerRedrawSuppressed) {
+    SendMessageW(g_ui.hwndInner, WM_SETREDRAW, TRUE, 0);
+    g_ui.innerRedrawSuppressed = false;
+  }
+
+  LayoutOuterChrome();
+
+  bool hasPrevSnap = !g_ui.stageSnapFromBytes.empty() && g_ui.stageSnapW > 0 && g_ui.stageSnapH > 0;
+  if (hasPrevSnap) {
+    int dir = g_ui.pendingNavDir;
+    g_ui.pendingNavDir = 0;
+    g_ui.holdingSnapshot = false;
+    StartStageTransition(dir, (dir == 0) ? 150 : 220);
+    if (!g_ui.chromeSnapFromBytes.empty()) {
+      StartChromeCrossfade(150);
+    }
+  } else {
+    g_ui.holdingSnapshot = false;
+    ShowAllEditControls(true);
+    if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+      InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+    }
+    InvalidateParentSafe();
+  }
 }
 
 LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -73,7 +307,7 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       HDC hdc = BeginPaint(hwnd, &ps);
-      PaintInnerPageBackground(hwnd, hdc);
+      PaintStageWindow(hwnd, hdc);
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -84,19 +318,14 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       HWND ctrl = reinterpret_cast<HWND>(lp);
       for (const auto& slot : g_ui.editFrames) {
         if (slot.edit == ctrl) {
-          COLORREF bg = slot.readOnly ? g_ui.pal.surfaceSubtle : g_ui.pal.surface;
+          COLORREF bg = slot.readOnly ? g_ui.pal.surfaceMuted : g_ui.pal.surface;
           SetBkColor(hdc, bg);
           SetTextColor(hdc, slot.readOnly ? g_ui.pal.textSecondary : g_ui.pal.textPrimary);
-          return reinterpret_cast<LRESULT>(slot.readOnly ? g_ui.hbrSurfaceSubtle : g_ui.hbrSurface);
+          return reinterpret_cast<LRESULT>(slot.readOnly ? g_ui.hbrSurfaceMuted : g_ui.hbrSurface);
         }
       }
-      SetBkMode(hdc, OPAQUE);
-      SetBkColor(hdc, g_ui.pal.canvas);
-      if (ctrl == g_ui.hwndSpaceReq || ctrl == g_ui.hwndSpaceAvail) {
-        SetTextColor(hdc, g_ui.pal.textTertiary);
-      } else {
-        SetTextColor(hdc, g_ui.pal.textSecondary);
-      }
+      SetBkMode(hdc, TRANSPARENT);
+      SetTextColor(hdc, g_ui.pal.textSecondary);
       return reinterpret_cast<LRESULT>(g_ui.hbrCanvas);
     }
     case WM_CTLCOLOREDIT: {
@@ -107,6 +336,151 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CTLCOLORBTN:
       return reinterpret_cast<LRESULT>(g_ui.hbrCanvas);
+    case WM_SETCURSOR: {
+      if (LOWORD(lp) == HTCLIENT) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        float dx = PxToDip(pt.x, g_ui.dpi);
+        float dy = PxToDip(pt.y, g_ui.dpi);
+        if (HitTestStageWidgets(dx, dy) >= 0) {
+          SetCursor(LoadCursorW(nullptr, IDC_HAND));
+          return TRUE;
+        }
+      }
+      break;
+    }
+    case WM_MOUSEMOVE: {
+      float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
+      float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
+      if (!g_ui.stageTracking) {
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tme);
+        g_ui.stageTracking = true;
+      }
+      int hit = HitTestStageWidgets(dx, dy);
+      if (hit != g_ui.stageHoverIdx) {
+        g_ui.stageHoverIdx = hit;
+        for (size_t i = 0; i < g_ui.stageWidgets.size(); ++i) {
+          g_ui.stageWidgets[i].hovered = (static_cast<int>(i) == hit);
+        }
+        EnsureStageAnimTimer();
+      }
+      break;
+    }
+    case WM_MOUSELEAVE: {
+      g_ui.stageTracking = false;
+      bool changed = (g_ui.stageHoverIdx != -1 || g_ui.stagePressIdx != -1);
+      g_ui.stageHoverIdx = -1;
+      for (auto& w : g_ui.stageWidgets) w.hovered = false;
+      if (changed) EnsureStageAnimTimer();
+      break;
+    }
+    case WM_LBUTTONDOWN: {
+      if (g_ui.stageAnim.active) SnapStageTransitionNow();
+      float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
+      float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
+      int hit = HitTestStageWidgets(dx, dy);
+      if (hit >= 0) {
+        g_ui.stagePressIdx = hit;
+        g_ui.stageWidgets[static_cast<size_t>(hit)].pressed = true;
+        SetCapture(hwnd);
+        EnsureStageAnimTimer();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+      }
+      // Clicking padding area inside a rounded Edit box focuses the Edit seamlessly
+      for (const auto& slot : g_ui.editFrames) {
+        if (PtInRectF(slot.boxDip, dx, dy) && slot.edit && IsWindow(slot.edit)) {
+          SetFocus(slot.edit);
+          return 0;
+        }
+      }
+      break;
+    }
+    case WM_LBUTTONUP: {
+      if (g_ui.stagePressIdx >= 0) {
+        int pressed = g_ui.stagePressIdx;
+        g_ui.stagePressIdx = -1;
+        if (static_cast<size_t>(pressed) < g_ui.stageWidgets.size()) {
+          g_ui.stageWidgets[static_cast<size_t>(pressed)].pressed = false;
+        }
+        ReleaseCapture();
+        EnsureStageAnimTimer();
+
+        float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
+        float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
+        int hit = HitTestStageWidgets(dx, dy);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        if (hit == pressed && static_cast<size_t>(pressed) < g_ui.stageWidgets.size()) {
+          TriggerCanvasWidgetClick(g_ui.stageWidgets[static_cast<size_t>(pressed)]);
+        }
+        return 0;
+      }
+      break;
+    }
+    case WM_TIMER: {
+      if (wp == kTimerStageAnim) {
+        if (!g_ui.stageAnim.active) {
+          KillTimer(hwnd, kTimerStageAnim);
+          return 0;
+        }
+        DWORD elapsed = GetTickCount() - g_ui.stageAnim.startTick;
+        if (elapsed >= g_ui.stageAnim.durationMs) {
+          SnapStageTransitionNow();
+        } else {
+          InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+      }
+      if (wp == kTimerStageHover) {
+        DWORD now = GetTickCount();
+        float dt = static_cast<float>(now - g_ui.stageLastAnimTick) / 1000.0f;
+        if (dt < 0.001f) dt = 0.016f;
+        if (dt > 0.1f) dt = 0.1f;
+        g_ui.stageLastAnimTick = now;
+        bool active = StepWidgetAnimations(g_ui.stageWidgets, dt);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        if (!active) {
+          KillTimer(hwnd, kTimerStageHover);
+          g_ui.stageAnimTimer = false;
+        }
+        return 0;
+      }
+      if (wp == kTimerProg) {
+        DWORD now = GetTickCount();
+        float dt = static_cast<float>(now - g_ui.progLastTick) / 1000.0f;
+        if (dt < 0.001f) dt = 0.016f;
+        if (dt > 0.1f) dt = 0.1f;
+        g_ui.progLastTick = now;
+
+        SyncProgressFromNative();
+        float diff = g_ui.progTarget - g_ui.progDisplay;
+        if (std::fabs(diff) < 0.0015f) {
+          g_ui.progDisplay = g_ui.progTarget;
+        } else {
+          g_ui.progDisplay += diff * (std::min)(1.0f, dt * 14.0f);
+        }
+
+        if (g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.995f) {
+          g_ui.progDoneT = Clamp01(g_ui.progDoneT + dt / 0.24f);
+        } else {
+          g_ui.progDoneT = 0.0f;
+          if (g_ui.progTarget > 0.0f) {
+            g_ui.progShimmer += dt * 0.62f;
+            if (g_ui.progShimmer > 1.0f) g_ui.progShimmer -= 1.0f;
+          }
+        }
+
+        InvalidateRect(hwnd, nullptr, FALSE);
+        if (g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.999f && g_ui.progDoneT >= 0.999f) {
+          KillTimer(hwnd, kTimerProg);
+          g_ui.progTimerActive = false;
+        }
+        return 0;
+      }
+      break;
+    }
     case WM_COMMAND: {
       LRESULT res = CallWindowProcW(g_ui.origInnerProc, hwnd, msg, wp, lp);
       if (LOWORD(wp) == 1027 &&
@@ -116,6 +490,9 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return res;
     }
     case WM_DESTROY: {
+      KillTimer(hwnd, kTimerStageAnim);
+      KillTimer(hwnd, kTimerStageHover);
+      KillTimer(hwnd, kTimerProg);
       WNDPROC orig = g_ui.origInnerProc;
       DetachInnerSubclass();
       if (orig) return CallWindowProcW(orig, hwnd, msg, wp, lp);
@@ -128,23 +505,9 @@ LRESULT CALLBACK InnerDialogProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void ClearPageCanvasState() {
-  g_ui.editFrames.clear();
-  g_ui.heroTitle.clear();
-  g_ui.heroBody.clear();
-  g_ui.hasLeadText = false;
-  g_ui.leadText.clear();
-  g_ui.hasFieldLabel = false;
-  g_ui.fieldLabelText.clear();
-  g_ui.hasFootnote = false;
-  g_ui.footnoteText.clear();
-  g_ui.hwndSpaceReq = nullptr;
-  g_ui.hwndSpaceAvail = nullptr;
-}
-
-void AttachInnerSubclass(HWND inner) {
+void EnsureInnerAttached(HWND inner) {
   if (!inner || !IsWindow(inner)) return;
-  ClearPageCanvasState();
+  ClearStageState();
   if (g_ui.hwndInner != inner) {
     DetachInnerSubclass();
     g_ui.hwndInner = inner;
@@ -154,82 +517,30 @@ void AttachInnerSubclass(HWND inner) {
     g_ui.origInnerProc = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(inner, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(InnerDialogProc)));
   }
-}
-
-void RegisterEditBox(HWND edit, int x, int y, int w, int h, bool readOnly) {
-  if (!edit || !IsWindow(edit)) return;
-  const UINT d = g_ui.dpi;
-  SubclassModernEdit(edit, readOnly);
-  int editH = ScaleDpi(19, d);
-  int padX = ScaleDpi(10, d);
-  int editY = y + (h - editH) / 2 + ScaleDpi(1, d);
-  MoveWindow(edit, x + padX, editY, w - padX * 2, editH, TRUE);
-  ShowWindow(edit, SW_SHOW);
-  InvalidateRect(edit, nullptr, TRUE);
-
-  EditFrameSlot slot{};
-  slot.edit = edit;
-  slot.boxRect = {x, y, x + w, y + h};
-  slot.focused = (GetFocus() == edit);
-  slot.readOnly = readOnly;
-  g_ui.editFrames.push_back(slot);
-}
-
-void DrawWelcomeCanvas(HDC hdc, Gdiplus::Graphics& g, int w) {
-  const UINT d = g_ui.dpi;
-  const float cx = static_cast<float>(w) * 0.5f;
-
-  // Clean monochrome bunny mark centered cleanly (matching RikkaHub's iconic splash)
-  float logoH = ScaleDpiF(52.0f, d);
-  float logoW = logoH * (680.0f / 976.0f);
-  DrawRikkaHubLogo(g, cx - logoW * 0.5f, ScaleDpiF(46.0f, d), logoH, ToGdip(g_ui.pal.textPrimary));
-
-  // Hero title
-  SetBkMode(hdc, TRANSPARENT);
-  HGDIOBJ oldF = SelectObject(hdc, g_ui.Fonts().heroTitle);
-  SetTextColor(hdc, g_ui.pal.textPrimary);
-  RECT rcT{ScaleDpi(40, d), ScaleDpi(118, d), w - ScaleDpi(40, d), ScaleDpi(152, d)};
-  DrawTextW(hdc, g_ui.heroTitle.c_str(), -1, &rcT, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-  // Quiet version line
-  if (!g_ui.versionLine.empty()) {
-    SelectObject(hdc, g_ui.Fonts().caption);
-    SetTextColor(hdc, g_ui.pal.textTertiary);
-    RECT rcV{ScaleDpi(40, d), ScaleDpi(154, d), w - ScaleDpi(40, d), ScaleDpi(176, d)};
-    DrawTextW(hdc, g_ui.versionLine.c_str(), -1, &rcV, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-  }
-  SelectObject(hdc, oldF);
-
-  // Concise centered description with generous 1.5x line-height
-  RECT rcB{ScaleDpi(72, d), ScaleDpi(190, d), w - ScaleDpi(72, d), ScaleDpi(260, d)};
-  DrawParagraph(hdc, g_ui.Fonts().body, g_ui.pal.textSecondary, g_ui.heroBody, rcB, DT_CENTER, 1.55f);
-}
-
-void DrawFinishCanvas(HDC hdc, Gdiplus::Graphics& g, int w) {
-  const UINT d = g_ui.dpi;
-  const float cx = static_cast<float>(w) * 0.5f;
-
-  // Delicate completion checkmark circle
-  float sz = ScaleDpiF(44.0f, d);
-  float bx = cx - sz * 0.5f;
-  float by = ScaleDpiF(28.0f, d);
-  Gdiplus::SolidBrush br(ToGdip(g_ui.pal.successSoft));
-  g.FillEllipse(&br, bx, by, sz, sz);
-  DrawCheckIcon(g, cx, by + sz * 0.5f, ScaleDpiF(19.0f, d),
-                ToGdip(g_ui.pal.success), ScaleDpiF(2.1f, d));
-
-  SetBkMode(hdc, TRANSPARENT);
-  HGDIOBJ oldF = SelectObject(hdc, g_ui.Fonts().heroTitle);
-  SetTextColor(hdc, g_ui.pal.textPrimary);
-  RECT rcT{ScaleDpi(40, d), ScaleDpi(86, d), w - ScaleDpi(40, d), ScaleDpi(118, d)};
-  DrawTextW(hdc, g_ui.heroTitle.c_str(), -1, &rcT, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-  SelectObject(hdc, oldF);
-
-  RECT rcB{ScaleDpi(64, d), ScaleDpi(122, d), w - ScaleDpi(64, d), ScaleDpi(164, d)};
-  DrawParagraph(hdc, g_ui.Fonts().body, g_ui.pal.textSecondary, g_ui.heroBody, rcB, DT_CENTER, 1.5f);
+  // Always keep inner stage locked to the exact unified stage rect (0, topH, W, stageH)
+  int W = DipToPx(kWinWidthDip, g_ui.dpi);
+  int topH = DipToPx(kTopBarDip, g_ui.dpi);
+  int stageH = DipToPx(kStageHeightDip, g_ui.dpi);
+  SetWindowPos(inner, nullptr, 0, topH, W, stageH, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
 }
 
 }  // namespace
+
+void AttachInnerEarly(HWND inner) {
+  if (!inner || !IsWindow(inner) || g_ui.hwndInner == inner) return;
+  DetachInnerSubclass();
+  g_ui.hwndInner = inner;
+  g_ui.innerRedrawSuppressed = true;
+  LONG_PTR st = GetWindowLongPtrW(inner, GWL_STYLE);
+  st |= WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+  SetWindowLongPtrW(inner, GWL_STYLE, st);
+  g_ui.origInnerProc = reinterpret_cast<WNDPROC>(
+      SetWindowLongPtrW(inner, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(InnerDialogProc)));
+  int W = DipToPx(kWinWidthDip, g_ui.dpi);
+  int topH = DipToPx(kTopBarDip, g_ui.dpi);
+  int stageH = DipToPx(kStageHeightDip, g_ui.dpi);
+  SetWindowPos(inner, nullptr, 0, topH, W, stageH, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+}
 
 void DetachInnerSubclass() {
   if (g_ui.hwndInner && g_ui.origInnerProc && IsWindow(g_ui.hwndInner)) {
@@ -238,211 +549,244 @@ void DetachInnerSubclass() {
   }
   g_ui.hwndInner = nullptr;
   g_ui.origInnerProc = nullptr;
-  ClearPageCanvasState();
+  g_ui.innerRedrawSuppressed = false;
+  ClearStageState();
 }
 
-void PaintInnerPageBackground(HWND hwnd, HDC hdc) {
-  RECT rc{};
-  GetClientRect(hwnd, &rc);
-  int w = rc.right - rc.left;
-  int h = rc.bottom - rc.top;
-  if (w <= 0 || h <= 0) return;
+void EnsureStageAnimTimer() {
+  if (!g_ui.hwndInner || !IsWindow(g_ui.hwndInner)) return;
+  if (!g_ui.stageAnimTimer) {
+    g_ui.stageAnimTimer = true;
+    g_ui.stageLastAnimTick = GetTickCount();
+    SetTimer(g_ui.hwndInner, kTimerStageHover, 16, nullptr);
+  }
+}
 
-  HDC memDc = CreateCompatibleDC(hdc);
-  HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-  HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+void EnsureProgressTimer() {
+  if (!g_ui.hwndInner || !IsWindow(g_ui.hwndInner)) return;
+  if (!g_ui.progTimerActive) {
+    g_ui.progTimerActive = true;
+    g_ui.progLastTick = GetTickCount();
+    SetTimer(g_ui.hwndInner, kTimerProg, 16, nullptr);
+  }
+}
 
-  HBRUSH hbrBg = CreateSolidBrush(g_ui.pal.canvas);
-  FillRect(memDc, &rc, hbrBg);
-  DeleteObject(hbrBg);
+void SnapStageTransitionNow() {
+  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+    KillTimer(g_ui.hwndInner, kTimerStageAnim);
+  }
+  g_ui.stageAnim.Stop();
+  ShowAllEditControls(true);
+  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+    InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+  }
+}
 
-  Gdiplus::Graphics g(memDc);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+void StartStageTransition(int dir, DWORD durationMs) {
+  if (!g_ui.hwndInner || !IsWindow(g_ui.hwndInner)) return;
+  g_ui.stageAnim.Stop();
 
-  const UINT d = g_ui.dpi;
-
-  if (g_ui.page == PageKind::Welcome) {
-    DrawWelcomeCanvas(memDc, g, w);
-  } else if (g_ui.page == PageKind::Finish) {
-    DrawFinishCanvas(memDc, g, w);
+  int pxW = DipToPx(kWinWidthDip, g_ui.dpi);
+  int pxH = DipToPx(kStageHeightDip, g_ui.dpi);
+  if (g_ui.stageSnapFromBytes.empty() || g_ui.stageSnapW != pxW || g_ui.stageSnapH != pxH) {
+    g_ui.stageSnapFromBytes.clear();
+    ShowAllEditControls(true);
+    InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+    return;
   }
 
-  if (g_ui.hasLeadText && !g_ui.leadText.empty()) {
-    DrawParagraph(memDc, g_ui.Fonts().body, g_ui.pal.textSecondary,
-                  g_ui.leadText, g_ui.rcLeadText, DT_LEFT, 1.5f);
+  // Hide real native Edit boxes for the brief 150-220ms transition and draw their exact text
+  // into bmpTo so even input-bearing pages glide at locked 60fps with zero white-box lag!
+  ShowAllEditControls(false);
+
+  if (!g_ui.scratchSurf.Ensure(pxW, pxH)) {
+    g_ui.stageSnapFromBytes.clear();
+    ShowAllEditControls(true);
+    InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+    return;
+  }
+  RenderStageToSurface(g_ui.scratchSurf, true);
+
+  std::vector<uint8_t> toBytes;
+  int toW = 0, toH = 0;
+  if (!g_ui.scratchSurf.CopyPixelsTo(toBytes, toW, toH)) {
+    g_ui.stageSnapFromBytes.clear();
+    ShowAllEditControls(true);
+    InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+    return;
+  }
+
+  g_ui.stageAnim.bmpFrom = g_ui.d2d.CreateSnapshotBitmap(
+      g_ui.stageSnapFromBytes, g_ui.stageSnapW, g_ui.stageSnapH, g_ui.dpi);
+  g_ui.stageAnim.bmpTo = g_ui.d2d.CreateSnapshotBitmap(toBytes, toW, toH, g_ui.dpi);
+  g_ui.stageSnapFromBytes.clear();
+
+  if (!g_ui.stageAnim.bmpFrom || !g_ui.stageAnim.bmpTo) {
+    g_ui.stageAnim.Stop();
+    ShowAllEditControls(true);
+    InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+    return;
+  }
+
+  g_ui.stageAnim.active = true;
+  g_ui.stageAnim.dir = dir;
+  g_ui.stageAnim.startTick = GetTickCount();
+  g_ui.stageAnim.durationMs = durationMs;
+  SetTimer(g_ui.hwndInner, kTimerStageAnim, 16, nullptr);
+  InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+}
+
+void RenderStageToSurface(DibSurface& target, bool forceDrawEditText) {
+  if (!g_ui.d2d.BeginFrame(target, g_ui.dpi)) return;
+
+  const Palette& p = g_ui.pal;
+  D2DEngine& d2d = g_ui.d2d;
+  const float px1 = 96.0f / static_cast<float>(g_ui.dpi);
+
+  d2d.FillRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kStageHeightDip), ToD2D(p.canvas));
+
+  if (g_ui.page == PageKind::Welcome) {
+    DrawWelcomeContent();
+  } else if (g_ui.page == PageKind::Finish) {
+    DrawFinishContent();
+  } else {
+    DrawStageHeader();
+    if (g_ui.page == PageKind::InstFiles || g_ui.page == PageKind::UnInstFiles) {
+      DrawInstFilesContent();
+    }
   }
 
   if (g_ui.hasFieldLabel && !g_ui.fieldLabelText.empty()) {
-    SetBkMode(memDc, TRANSPARENT);
-    SetTextColor(memDc, g_ui.pal.textSecondary);
-    HGDIOBJ oldF = SelectObject(memDc, g_ui.Fonts().bodyMedium);
-    RECT lr = g_ui.rcFieldLabel;
-    DrawTextW(memDc, g_ui.fieldLabelText.c_str(), -1, &lr,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(memDc, oldF);
+    d2d.DrawText(g_ui.fieldLabelText, d2d.fmtBodyMedium, g_ui.rcFieldLabel,
+                 ToD2D(p.textSecondary),
+                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 0.0f, false, true);
   }
 
-  // Crisp 6px Fluent input borders (PenAlignmentCenter -> zero corner/edge artifacts)
+  // Crisp 7 DIP input frames (plus seamless preview text during 200ms page/lang transitions)
   for (const auto& slot : g_ui.editFrames) {
-    Gdiplus::RectF r(static_cast<float>(slot.boxRect.left),
-                     static_cast<float>(slot.boxRect.top),
-                     static_cast<float>(slot.boxRect.right - slot.boxRect.left),
-                     static_cast<float>(slot.boxRect.bottom - slot.boxRect.top));
-    float rad = ScaleDpiF(6.0f, d);
-    COLORREF fill = slot.readOnly ? g_ui.pal.surfaceSubtle : g_ui.pal.surface;
-    FillRoundRect(g, r, rad, ToGdip(fill));
+    COLORREF fill = slot.readOnly ? p.surfaceMuted : p.surface;
+    d2d.FillRoundRect(slot.boxDip, 7.0f, ToD2D(fill));
     if (slot.focused && !slot.readOnly) {
-      Gdiplus::RectF halo(r.X - 2.0f, r.Y - 2.0f, r.Width + 4.0f, r.Height + 4.0f);
-      StrokeRoundRect(g, halo, rad + 2.0f, ToGdip(g_ui.pal.accent, 42), 2.0f);
-      StrokeRoundRect(g, r, rad, ToGdip(g_ui.pal.accent), ScaleDpiF(1.4f, d));
+      D2D1_RECT_F halo = D2D1::RectF(slot.boxDip.left - 2.0f, slot.boxDip.top - 2.0f,
+                                     slot.boxDip.right + 2.0f, slot.boxDip.bottom + 2.0f);
+      d2d.StrokeRoundRect(halo, 9.0f, ToD2D(p.ink, p.dark ? 0.16f : 0.10f), 2.0f);
+      d2d.StrokeRoundRect(slot.boxDip, 7.0f, ToD2D(p.borderSelected), 1.25f);
     } else {
-      StrokeRoundRect(g, r, rad, ToGdip(g_ui.pal.border), 1.0f);
+      d2d.StrokeRoundRect(slot.boxDip, 7.0f, ToD2D(p.border), px1);
+    }
+
+    if (slot.edit && IsWindow(slot.edit) && (forceDrawEditText || !IsWindowVisible(slot.edit))) {
+      WCHAR buf[1024] = {};
+      GetWindowTextW(slot.edit, buf, 1024);
+      if (buf[0]) {
+        D2D1_RECT_F tr = D2D1::RectF(slot.boxDip.left + 11.0f, slot.boxDip.top,
+                                     slot.boxDip.right - 11.0f, slot.boxDip.bottom);
+        d2d.DrawText(buf, d2d.fmtBody, tr,
+                     ToD2D(slot.readOnly ? p.textSecondary : p.textPrimary),
+                     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                     0.0f, false, true);
+      }
     }
   }
 
-  // Quiet inline footnote with subtle info icon (Data Directory page — no giant box!)
+  // Single clean inline disk-space metrics on Install Directory page
+  if (g_ui.hasSpaceMetrics) {
+    std::wstring line;
+    if (g_ui.langId == 2052) {
+      if (!g_ui.spaceReqVal.empty()) line += L"所需空间 " + g_ui.spaceReqVal;
+      if (!g_ui.spaceReqVal.empty() && !g_ui.spaceAvailVal.empty()) line += L"  ·  ";
+      if (!g_ui.spaceAvailVal.empty()) line += L"可用空间 " + g_ui.spaceAvailVal;
+    } else {
+      if (!g_ui.spaceReqVal.empty()) line += L"Required " + g_ui.spaceReqVal;
+      if (!g_ui.spaceReqVal.empty() && !g_ui.spaceAvailVal.empty()) line += L"  ·  ";
+      if (!g_ui.spaceAvailVal.empty()) line += L"Available " + g_ui.spaceAvailVal;
+    }
+    if (!line.empty()) {
+      d2d.DrawText(line, d2d.fmtCaption, g_ui.rcSpaceMetrics, ToD2D(p.textTertiary),
+                   DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                   0.0f, true, true);
+    }
+  }
+
+  // Subtle inline footnote with vector info circle (Data Directory page)
   if (g_ui.hasFootnote && !g_ui.footnoteText.empty()) {
-    float iconR = ScaleDpiF(5.5f, d);
-    DrawInfoIcon(g, static_cast<float>(g_ui.rcFootnote.left) + iconR + 1.0f,
-                 static_cast<float>(g_ui.rcFootnote.top) + ScaleDpiF(8.0f, d),
-                 iconR, ToGdip(g_ui.pal.textTertiary));
-    RECT tx = g_ui.rcFootnote;
-    tx.left += ScaleDpi(18, d);
-    DrawParagraph(memDc, g_ui.Fonts().caption, g_ui.pal.textTertiary,
-                  g_ui.footnoteText, tx, DT_LEFT, 1.5f);
+    d2d.DrawInfoIcon(g_ui.rcFootnote.left + 5.5f, g_ui.rcFootnote.top + 8.5f,
+                     5.2f, ToD2D(p.textTertiary));
+    D2D1_RECT_F tx = g_ui.rcFootnote;
+    tx.left += 16.0f;
+    d2d.DrawText(g_ui.footnoteText, d2d.fmtCaption, tx, ToD2D(p.textTertiary),
+                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                 0.0f, false, false, 16.5f);
   }
 
-  // Clean recessed frame around expanded InstFiles log
-  if ((g_ui.page == PageKind::InstFiles || g_ui.page == PageKind::UnInstFiles) &&
-      g_ui.hwndLog && IsWindowVisible(g_ui.hwndLog)) {
-    RECT lrc{};
-    GetWindowRect(g_ui.hwndLog, &lrc);
-    MapWindowPoints(HWND_DESKTOP, hwnd, reinterpret_cast<LPPOINT>(&lrc), 2);
-    Gdiplus::RectF frame(static_cast<float>(lrc.left - ScaleDpi(5, d)),
-                         static_cast<float>(lrc.top - ScaleDpi(5, d)),
-                         static_cast<float>(lrc.right - lrc.left + ScaleDpi(10, d)),
-                         static_cast<float>(lrc.bottom - lrc.top + ScaleDpi(10, d)));
-    FillRoundRect(g, frame, ScaleDpiF(6.0f, d), ToGdip(g_ui.pal.surfaceSubtle));
-    StrokeRoundRect(g, frame, ScaleDpiF(6.0f, d), ToGdip(g_ui.pal.border), 1.0f);
+  // All interactive Direct2D canvas widgets
+  for (const auto& w : g_ui.stageWidgets) {
+    DrawCanvasWidget(w, p.canvas);
   }
 
-  // Outer 1px left/right border continuity with parent frame
-  Gdiplus::Pen edgePen(ToGdip(g_ui.pal.windowBorder), 1.0f);
-  g.DrawLine(&edgePen, 0.5f, 0.0f, 0.5f, static_cast<float>(h));
-  g.DrawLine(&edgePen, static_cast<float>(w) - 0.5f, 0.0f, static_cast<float>(w) - 0.5f, static_cast<float>(h));
+  // 1px left/right border continuity with outer parent window frame
+  d2d.DrawLine(px1 * 0.5f, 0.0f, px1 * 0.5f, kStageHeightDip, ToD2D(p.windowBorder), px1);
+  d2d.DrawLine(kWinWidthDip - px1 * 0.5f, 0.0f, kWinWidthDip - px1 * 0.5f, kStageHeightDip,
+               ToD2D(p.windowBorder), px1);
 
-  BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
-  SelectObject(memDc, oldBmp);
-  DeleteObject(bmp);
-  DeleteDC(memDc);
+  d2d.EndFrame();
 }
 
-void LayoutOuterChrome() {
-  if (!g_ui.hwndParent || !IsWindow(g_ui.hwndParent)) return;
+void PaintStageWindow(HWND hwnd, HDC hdc) {
+  RECT rc{};
+  GetClientRect(hwnd, &rc);
+  int pxW = rc.right - rc.left;
+  int pxH = rc.bottom - rc.top;
+  if (pxW <= 0 || pxH <= 0) return;
 
-  const UINT d = g_ui.dpi;
-  const int W = ScaleDpi(kWinWidthDip, d);
-  const int H = ScaleDpi(kWinHeightDip, d);
-  const int topH = ScaleDpi(kTopBarDip, d);
-  const int headH = ScaleDpi(kHeaderBandDip, d);
-  const int footH = ScaleDpi(kFooterBarDip, d);
-  const int padX = ScaleDpi(kPadXDip, d);
+  if (!g_ui.stageSurf.Ensure(pxW, pxH)) return;
 
-  // Hide ALL legacy MUI2 static chrome controls on outer dialog
-  const int legacyIds[] = {1028, 1256, 1034, 1035, 1036, 1037, 1038, 1039, 1045, 1046};
-  for (int id : legacyIds) {
-    HWND ctrl = GetDlgItem(g_ui.hwndParent, id);
-    if (ctrl) ShowWindow(ctrl, SW_HIDE);
-  }
-  HWND child = GetWindow(g_ui.hwndParent, GW_CHILD);
-  while (child) {
-    int cid = GetDlgCtrlID(child);
-    if (cid != 1 && cid != 2 && cid != 3 && cid != 1018 && cid != 1044 && child != g_ui.hwndInner) {
-      WCHAR cls[32] = {};
-      GetClassNameW(child, cls, 32);
-      if (lstrcmpiW(cls, L"Static") == 0) ShowWindow(child, SW_HIDE);
+  if (g_ui.stageAnim.active && g_ui.stageAnim.bmpFrom && g_ui.stageAnim.bmpTo) {
+    float rawT = static_cast<float>(GetTickCount() - g_ui.stageAnim.startTick) /
+                 static_cast<float>(g_ui.stageAnim.durationMs);
+    float e = EaseOutQuint(Clamp01(rawT));
+    float slide = (g_ui.stageAnim.dir != 0) ? 8.0f : 0.0f;
+    float dir = static_cast<float>(g_ui.stageAnim.dir);
+
+    float alphaOut = (g_ui.stageAnim.dir != 0) ? Clamp01(1.0f - e * 1.40f) : Clamp01(1.0f - e);
+    float alphaIn  = (g_ui.stageAnim.dir != 0) ? Clamp01((e - 0.06f) / 0.94f) : e;
+    float dxOut = -dir * slide * 0.55f * e;
+    float dxIn  =  dir * slide * (1.0f - e);
+
+    if (g_ui.d2d.BeginFrame(g_ui.stageSurf, g_ui.dpi)) {
+      const Palette& p = g_ui.pal;
+      const float px1 = 96.0f / static_cast<float>(g_ui.dpi);
+      g_ui.d2d.FillRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kStageHeightDip), ToD2D(p.canvas));
+
+      ID2D1DCRenderTarget* rt = g_ui.d2d.RT();
+      // Clip interior to preserve crisp static outer left/right border
+      rt->PushAxisAlignedClip(D2D1::RectF(px1, 0.0f, kWinWidthDip - px1, kStageHeightDip),
+                              D2D1_ANTIALIAS_MODE_ALIASED);
+      if (alphaOut > 0.005f) {
+        rt->DrawBitmap(g_ui.stageAnim.bmpFrom,
+                       D2D1::RectF(dxOut, 0.0f, kWinWidthDip + dxOut, kStageHeightDip),
+                       alphaOut, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+      }
+      if (alphaIn > 0.005f) {
+        rt->DrawBitmap(g_ui.stageAnim.bmpTo,
+                       D2D1::RectF(dxIn, 0.0f, kWinWidthDip + dxIn, kStageHeightDip),
+                       alphaIn, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+      }
+      rt->PopAxisAlignedClip();
+
+      g_ui.d2d.DrawLine(px1 * 0.5f, 0.0f, px1 * 0.5f, kStageHeightDip,
+                        ToD2D(p.windowBorder), px1);
+      g_ui.d2d.DrawLine(kWinWidthDip - px1 * 0.5f, 0.0f,
+                        kWinWidthDip - px1 * 0.5f, kStageHeightDip,
+                        ToD2D(p.windowBorder), px1);
+      g_ui.d2d.EndFrame();
     }
-    child = GetWindow(child, GW_HWNDNEXT);
+  } else {
+    RenderStageToSurface(g_ui.stageSurf, false);
   }
 
-  HWND h1018 = GetDlgItem(g_ui.hwndParent, 1018);
-  if (h1018) MoveWindow(h1018, 0, topH + headH, W, H - topH - headH - footH, FALSE);
-  HWND h1044 = GetDlgItem(g_ui.hwndParent, 1044);
-  if (h1044) MoveWindow(h1044, 0, topH, W, H - topH - footH, FALSE);
-
-  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
-    if (g_ui.IsCenteredPage()) {
-      MoveWindow(g_ui.hwndInner, 0, topH, W, H - topH - footH, TRUE);
-    } else {
-      MoveWindow(g_ui.hwndInner, 0, topH + headH, W, H - topH - headH - footH, TRUE);
-    }
-  }
-
-  // Balanced native footer layout: [Back] on left, [Cancel] [Primary CTA] on right
-  HWND btnNext   = GetDlgItem(g_ui.hwndParent, 1);
-  HWND btnCancel = GetDlgItem(g_ui.hwndParent, 2);
-  HWND btnBack   = GetDlgItem(g_ui.hwndParent, 3);
-
-  auto hasVisibleStyle = [](HWND h) -> bool {
-    return h && ((GetWindowLongPtrW(h, GWL_STYLE) & WS_VISIBLE) != 0);
-  };
-
-  const int btnH = ScaleDpi(32, d);
-  const int btnWNext = ScaleDpi(92, d);
-  const int btnWStd  = ScaleDpi(80, d);
-  const int gap = ScaleDpi(8, d);
-  const int btnY = H - footH + (footH - btnH) / 2;
-
-  // Right-aligned: [Cancel] [Primary]
-  int rightX = W - padX;
-  if (btnNext) {
-    rightX -= btnWNext;
-    MoveWindow(btnNext, rightX, btnY, btnWNext, btnH, TRUE);
-    SubclassModernButton(btnNext, ButtonVariant::Primary);
-    rightX -= gap;
-  }
-
-  bool hideCancel = (g_ui.page == PageKind::Finish && btnCancel && !IsWindowEnabled(btnCancel));
-  if (btnCancel) {
-    if (hideCancel) {
-      ShowWindow(btnCancel, SW_HIDE);
-    } else if (hasVisibleStyle(btnCancel)) {
-      rightX -= btnWStd;
-      MoveWindow(btnCancel, rightX, btnY, btnWStd, btnH, TRUE);
-      SubclassModernButton(btnCancel, ButtonVariant::Secondary);
-    }
-  }
-
-  // Left-aligned: [Back]
-  if (btnBack) {
-    bool hideBack = (!IsWindowEnabled(btnBack)) &&
-                    (g_ui.page == PageKind::Welcome || g_ui.page == PageKind::Finish ||
-                     g_ui.page == PageKind::UnConfirm ||
-                     g_ui.page == PageKind::InstFiles || g_ui.page == PageKind::UnInstFiles);
-    if (hideBack) {
-      ShowWindow(btnBack, SW_HIDE);
-    } else if (hasVisibleStyle(btnBack)) {
-      MoveWindow(btnBack, padX, btnY, btnWStd, btnH, TRUE);
-      SubclassModernButton(btnBack, ButtonVariant::Secondary);
-    }
-  }
-
-  // Topbar hit boxes
-  const int winBtnW = ScaleDpi(36, d);
-  const int winBtnH = ScaleDpi(28, d);
-  const int winBtnY = (topH - winBtnH) / 2;
-  const int rightPad = ScaleDpi(6, d);
-  g_ui.rcCloseBtn = {W - rightPad - winBtnW, winBtnY, W - rightPad, winBtnY + winBtnH};
-  g_ui.rcMinBtn   = {g_ui.rcCloseBtn.left - winBtnW, winBtnY, g_ui.rcCloseBtn.left, winBtnY + winBtnH};
-
-  const int langW = ScaleDpi(54, d);
-  const int langH = ScaleDpi(24, d);
-  const int langY = (topH - langH) / 2;
-  g_ui.rcLangBtn  = {g_ui.rcMinBtn.left - ScaleDpi(6, d) - langW, langY,
-                     g_ui.rcMinBtn.left - ScaleDpi(6, d), langY + langH};
-
-  InvalidateRect(g_ui.hwndParent, nullptr, FALSE);
+  g_ui.stageSurf.Present(hdc);
 }
 
 // --- 1. Welcome Page ----------------------------------------------------------------
@@ -450,166 +794,147 @@ void SetupWelcomePage(HWND inner, HWND title, HWND text, HWND image,
                       const std::wstring& titleStr, const std::wstring& textStr) {
   g_ui.page = PageKind::Welcome;
   g_ui.showLangToggle = true;
-  AttachInnerSubclass(inner);
-  LayoutOuterChrome();
+  EnsureInnerAttached(inner);
 
-  // Hide Win32 STATICs and render cleanly in our double-buffered canvas (zero toggle loss!)
   if (image) ShowWindow(image, SW_HIDE);
   if (title) ShowWindow(title, SW_HIDE);
   if (text)  ShowWindow(text, SW_HIDE);
 
   g_ui.heroTitle = titleStr;
   g_ui.heroBody = textStr;
-  InvalidateRect(inner, nullptr, FALSE);
+  FinishPageSetup();
 }
 
 // --- 2. Update / Reinstall / Downgrade Page -----------------------------------------
 void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
-                        const std::wstring& descStr,
+                        const std::wstring& /*descStr*/,
                         const std::wstring& r1Desc, const std::wstring& r2Desc,
                         const std::wstring& r1Badge, const std::wstring& r2Badge) {
   g_ui.page = PageKind::Reinstall;
   g_ui.showLangToggle = true;
-  AttachInnerSubclass(inner);
-  LayoutOuterChrome();
-
-  const UINT d = g_ui.dpi;
-  const int W = ScaleDpi(kWinWidthDip, d);
-  const int padX = ScaleDpi(kPadXDip, d);
-  const int contentW = W - padX * 2;
+  EnsureInnerAttached(inner);
 
   if (desc) ShowWindow(desc, SW_HIDE);
-  int cardY = ScaleDpi(14, d);
-  if (!descStr.empty()) {
-    g_ui.hasLeadText = true;
-    g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(44, d)};
-    g_ui.leadText = descStr;
-    cardY = ScaleDpi(52, d);
-  }
 
-  int cardH = ScaleDpi(60, d);
-  int cardGap = ScaleDpi(10, d);
+  const float rowY = 74.0f;
+  const float rowH = 62.0f;
+  const float gap = 10.0f;
 
   if (r1) {
-    MoveWindow(r1, padX, cardY, contentW, cardH, TRUE);
-    SubclassModernRadioRow(r1, r1Desc, r1Badge);
+    ParkNativeOffscreen(r1);
+    AttachStateObserver(r1, false);
+    CanvasWidget w{};
+    w.id = 1;
+    w.kind = WidgetKind::RadioRow;
+    w.nativeHwnd = r1;
+    w.rect = D2D1::RectF(kPadXDip, rowY, kPadXDip + kContentWDip, rowY + rowH);
+    w.desc = r1Desc;
+    w.badge = r1Badge;
+    g_ui.stageWidgets.push_back(std::move(w));
   }
   if (r2) {
-    MoveWindow(r2, padX, cardY + cardH + cardGap, contentW, cardH, TRUE);
-    SubclassModernRadioRow(r2, r2Desc, r2Badge);
+    ParkNativeOffscreen(r2);
+    AttachStateObserver(r2, false);
+    CanvasWidget w{};
+    w.id = 2;
+    w.kind = WidgetKind::RadioRow;
+    w.nativeHwnd = r2;
+    w.rect = D2D1::RectF(kPadXDip, rowY + rowH + gap,
+                         kPadXDip + kContentWDip, rowY + rowH * 2.0f + gap);
+    w.desc = r2Desc;
+    w.badge = r2Badge;
+    g_ui.stageWidgets.push_back(std::move(w));
   }
-  InvalidateRect(inner, nullptr, FALSE);
+
+  FinishPageSetup();
 }
 
 // --- 3. Install Directory Page ------------------------------------------------------
 void SetupDirectoryPage(HWND inner, HWND text, HWND box, HWND edit, HWND browse,
                         HWND spaceReq, HWND spaceAvail,
-                        const std::wstring& descStr, const std::wstring& labelStr) {
+                        const std::wstring& /*descStr*/, const std::wstring& labelStr) {
   g_ui.page = PageKind::Directory;
   g_ui.showLangToggle = true;
-  AttachInnerSubclass(inner);
-  LayoutOuterChrome();
-
-  const UINT d = g_ui.dpi;
-  const int W = ScaleDpi(kWinWidthDip, d);
-  const int padX = ScaleDpi(kPadXDip, d);
-  const int contentW = W - padX * 2;
+  EnsureInnerAttached(inner);
 
   if (box)  ShowWindow(box, SW_HIDE);
   if (text) ShowWindow(text, SW_HIDE);
 
-  int baseTop = ScaleDpi(18, d);
-  if (!descStr.empty()) {
-    g_ui.hasLeadText = true;
-    g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(42, d)};
-    g_ui.leadText = descStr;
-    baseTop = ScaleDpi(50, d);
-  }
-
   g_ui.hasFieldLabel = true;
-  g_ui.rcFieldLabel = {padX, baseTop, padX + contentW, baseTop + ScaleDpi(20, d)};
+  g_ui.rcFieldLabel = D2D1::RectF(kPadXDip, 76.0f, kPadXDip + kContentWDip, 94.0f);
   g_ui.fieldLabelText = labelStr;
 
-  int btnW = ScaleDpi(82, d);
-  int gap = ScaleDpi(8, d);
-  int inputY = baseTop + ScaleDpi(26, d);
-  int inputH = ScaleDpi(34, d);
-  int editW = contentW - btnW - gap;
+  float btnW = 80.0f;
+  float gap = 8.0f;
+  float inputY = 100.0f;
+  float inputH = 34.0f;
+  float editW = kContentWDip - btnW - gap;
 
-  RegisterEditBox(edit, padX, inputY, editW, inputH, false);
+  PositionEditControl(edit, D2D1::RectF(kPadXDip, inputY, kPadXDip + editW, inputY + inputH), false);
 
   if (browse) {
-    MoveWindow(browse, padX + editW + gap, inputY, btnW, inputH, TRUE);
-    SubclassModernButton(browse, ButtonVariant::Secondary);
+    ParkNativeOffscreen(browse);
+    AttachStateObserver(browse, false);
+    CanvasWidget w{};
+    w.id = 10;
+    w.kind = WidgetKind::ButtonSecondary;
+    w.nativeHwnd = browse;
+    w.rect = D2D1::RectF(kPadXDip + editW + gap, inputY,
+                         kPadXDip + kContentWDip, inputY + inputH);
+    g_ui.stageWidgets.push_back(std::move(w));
   }
 
-  // Quiet inline space metrics right beneath the input (zero clutter box!)
   g_ui.hwndSpaceReq = spaceReq;
   g_ui.hwndSpaceAvail = spaceAvail;
-  int metY = inputY + inputH + ScaleDpi(14, d);
-  int halfW = contentW / 2;
-  if (spaceReq) {
-    SetControlFont(spaceReq, g_ui.Fonts().caption);
-    AttachSpaceLabel(spaceReq, true);
-    MoveWindow(spaceReq, padX, metY, halfW, ScaleDpi(20, d), TRUE);
-  }
-  if (spaceAvail) {
-    SetControlFont(spaceAvail, g_ui.Fonts().caption);
-    AttachSpaceLabel(spaceAvail, false);
-    MoveWindow(spaceAvail, padX + halfW, metY, halfW, ScaleDpi(20, d), TRUE);
-  }
+  g_ui.hasSpaceMetrics = true;
+  g_ui.rcSpaceMetrics = D2D1::RectF(kPadXDip, 148.0f, kPadXDip + kContentWDip, 168.0f);
+  AttachSpaceObserver(spaceReq, true);
+  AttachSpaceObserver(spaceAvail, false);
 
-  InvalidateRect(inner, nullptr, FALSE);
+  FinishPageSetup();
 }
 
 // --- 4. Data Directory Page ---------------------------------------------------------
 void SetupDataDirPage(HWND inner, HWND desc, HWND label, HWND edit, HWND browse, HWND tip,
-                      const std::wstring& descStr, const std::wstring& labelStr,
+                      const std::wstring& /*descStr*/, const std::wstring& labelStr,
                       const std::wstring& tipStr) {
   g_ui.page = PageKind::DataDir;
   g_ui.showLangToggle = true;
-  AttachInnerSubclass(inner);
-  LayoutOuterChrome();
-
-  const UINT d = g_ui.dpi;
-  const int W = ScaleDpi(kWinWidthDip, d);
-  const int padX = ScaleDpi(kPadXDip, d);
-  const int contentW = W - padX * 2;
+  EnsureInnerAttached(inner);
 
   if (desc)  ShowWindow(desc, SW_HIDE);
   if (label) ShowWindow(label, SW_HIDE);
   if (tip)   ShowWindow(tip, SW_HIDE);
 
-  int baseTop = ScaleDpi(18, d);
-  if (!descStr.empty()) {
-    g_ui.hasLeadText = true;
-    g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(42, d)};
-    g_ui.leadText = descStr;
-    baseTop = ScaleDpi(52, d);
-  }
-
   g_ui.hasFieldLabel = true;
-  g_ui.rcFieldLabel = {padX, baseTop, padX + contentW, baseTop + ScaleDpi(20, d)};
+  g_ui.rcFieldLabel = D2D1::RectF(kPadXDip, 76.0f, kPadXDip + kContentWDip, 94.0f);
   g_ui.fieldLabelText = labelStr;
 
-  int btnW = ScaleDpi(82, d);
-  int gap = ScaleDpi(8, d);
-  int inputY = baseTop + ScaleDpi(26, d);
-  int inputH = ScaleDpi(34, d);
-  int editW = contentW - btnW - gap;
+  float btnW = 80.0f;
+  float gap = 8.0f;
+  float inputY = 100.0f;
+  float inputH = 34.0f;
+  float editW = kContentWDip - btnW - gap;
 
-  RegisterEditBox(edit, padX, inputY, editW, inputH, false);
+  PositionEditControl(edit, D2D1::RectF(kPadXDip, inputY, kPadXDip + editW, inputY + inputH), false);
 
   if (browse) {
-    MoveWindow(browse, padX + editW + gap, inputY, btnW, inputH, TRUE);
-    SubclassModernButton(browse, ButtonVariant::Secondary);
+    ParkNativeOffscreen(browse);
+    AttachStateObserver(browse, false);
+    CanvasWidget w{};
+    w.id = 11;
+    w.kind = WidgetKind::ButtonSecondary;
+    w.nativeHwnd = browse;
+    w.rect = D2D1::RectF(kPadXDip + editW + gap, inputY,
+                         kPadXDip + kContentWDip, inputY + inputH);
+    g_ui.stageWidgets.push_back(std::move(w));
   }
 
-  g_ui.hasFootnote = true;
-  g_ui.rcFootnote = {padX, inputY + inputH + ScaleDpi(14, d), padX + contentW, inputY + inputH + ScaleDpi(64, d)};
+  g_ui.hasFootnote = !tipStr.empty();
+  g_ui.rcFootnote = D2D1::RectF(kPadXDip, 148.0f, kPadXDip + kContentWDip, 194.0f);
   g_ui.footnoteText = tipStr;
 
-  InvalidateRect(inner, nullptr, FALSE);
+  FinishPageSetup();
 }
 
 // --- 5. Installing & Uninstalling Page ----------------------------------------------
@@ -617,38 +942,36 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
                         const std::wstring& showText, bool isUninst) {
   g_ui.page = isUninst ? PageKind::UnInstFiles : PageKind::InstFiles;
   g_ui.showLangToggle = false;
-  AttachInnerSubclass(inner);
-  LayoutOuterChrome();
+  EnsureInnerAttached(inner);
 
   g_ui.hwndStatus = status;
   g_ui.hwndProgress = prog;
   g_ui.hwndDetailsBtn = detailsBtn;
   g_ui.hwndLog = log;
+  g_ui.progDisplay = 0.0f;
+  g_ui.progTarget = 0.0f;
+  g_ui.progShimmer = 0.0f;
+  g_ui.progDoneT = 0.0f;
 
-  const UINT d = g_ui.dpi;
-  const int W = ScaleDpi(kWinWidthDip, d);
-  const int innerH = ScaleDpi(kWinHeightDip - kTopBarDip - kHeaderBandDip - kFooterBarDip, d);
-  const int padX = ScaleDpi(kPadXDip, d);
-  const int contentW = W - padX * 2;
+  AttachStatusObserver(status);
+  AttachProgressObserver(prog);
 
-  if (status) {
-    SetControlFont(status, g_ui.Fonts().body);
-    DWORD_PTR existing = 0;
-    if (!GetWindowSubclass(status, StatusLabelProc, 10, &existing)) {
-      SetWindowSubclass(status, StatusLabelProc, 10, 0);
-    }
-    MoveWindow(status, padX, ScaleDpi(14, d), contentW, ScaleDpi(20, d), TRUE);
-  }
-  if (prog) {
-    MoveWindow(prog, padX, ScaleDpi(40, d), contentW, ScaleDpi(22, d), TRUE);
-    SubclassModernProgressBar(prog);
-  }
   if (detailsBtn) {
     if (!showText.empty()) SetWindowTextW(detailsBtn, showText.c_str());
-    MoveWindow(detailsBtn, padX - ScaleDpi(6, d), ScaleDpi(72, d), ScaleDpi(118, d), ScaleDpi(26, d), TRUE);
-    SubclassModernButton(detailsBtn, ButtonVariant::TextLink);
+    ParkNativeOffscreen(detailsBtn);
+    AttachStateObserver(detailsBtn, false);
+    float linkW = g_ui.d2d.MeasureTextWidth(showText, g_ui.d2d.fmtMicro) + 28.0f;
+    if (linkW < 92.0f) linkW = 92.0f;
+    CanvasWidget w{};
+    w.id = 12;
+    w.kind = WidgetKind::TextLink;
+    w.nativeHwnd = detailsBtn;
+    w.rect = D2D1::RectF(kPadXDip - 6.0f, 124.0f, kPadXDip - 6.0f + linkW, 150.0f);
+    w.visible = !(log && IsWindowVisible(log));
+    g_ui.stageWidgets.push_back(std::move(w));
   }
-  if (log) {
+
+  if (log && IsWindow(log)) {
     LONG_PTR ex = GetWindowLongPtrW(log, GWL_EXSTYLE);
     ex &= ~(WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
     SetWindowLongPtrW(log, GWL_EXSTYLE, ex);
@@ -656,20 +979,24 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
     st &= ~WS_BORDER;
     SetWindowLongPtrW(log, GWL_STYLE, st);
     SetWindowPos(log, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
-    SetControlFont(log, g_ui.Fonts().caption);
-    SendMessageW(log, LVM_SETBKCOLOR, 0, static_cast<LPARAM>(g_ui.pal.surfaceSubtle));
-    SendMessageW(log, LVM_SETTEXTBKCOLOR, 0, static_cast<LPARAM>(g_ui.pal.surfaceSubtle));
+    SendMessageW(log, WM_SETFONT, reinterpret_cast<WPARAM>(g_ui.hfontLog), FALSE);
+    SendMessageW(log, LVM_SETBKCOLOR, 0, static_cast<LPARAM>(g_ui.pal.surfaceMuted));
+    SendMessageW(log, LVM_SETTEXTBKCOLOR, 0, static_cast<LPARAM>(g_ui.pal.surfaceMuted));
     SendMessageW(log, LVM_SETTEXTCOLOR, 0, static_cast<LPARAM>(g_ui.pal.textSecondary));
 
-    int logTop = ScaleDpi(74, d);
-    int logH = innerH - logTop - ScaleDpi(14, d);
-    MoveWindow(log, padX + ScaleDpi(5, d), logTop, contentW - ScaleDpi(10, d), logH, TRUE);
-    SendMessageW(log, LVM_SETCOLUMNWIDTH, 0, static_cast<LPARAM>(contentW - ScaleDpi(32, d)));
+    const UINT d = g_ui.dpi;
+    int lx = DipToPx(kPadXDip + 5.0f, d);
+    int ly = DipToPx(129.0f, d);
+    int lw = DipToPx(kContentWDip - 10.0f, d);
+    int lh = DipToPx(98.0f, d);
+    SetWindowPos(log, nullptr, lx, ly, lw, lh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    SendMessageW(log, LVM_SETCOLUMNWIDTH, 0, static_cast<LPARAM>(lw - DipToPx(22.0f, d)));
   }
 
-  InvalidateRect(inner, nullptr, FALSE);
+  FinishPageSetup();
+  EnsureProgressTimer();
 }
 
 // --- 6. Finish Page -----------------------------------------------------------------
@@ -677,8 +1004,7 @@ void SetupFinishPage(HWND inner, HWND title, HWND text, HWND image, HWND runChk,
                      const std::wstring& titleStr, const std::wstring& textStr) {
   g_ui.page = PageKind::Finish;
   g_ui.showLangToggle = true;
-  AttachInnerSubclass(inner);
-  LayoutOuterChrome();
+  EnsureInnerAttached(inner);
 
   if (image) ShowWindow(image, SW_HIDE);
   if (title) ShowWindow(title, SW_HIDE);
@@ -687,65 +1013,71 @@ void SetupFinishPage(HWND inner, HWND title, HWND text, HWND image, HWND runChk,
   g_ui.heroTitle = titleStr;
   g_ui.heroBody = textStr;
 
-  const UINT d = g_ui.dpi;
-  const int W = ScaleDpi(kWinWidthDip, d);
-  const int rowW = ScaleDpi(240, d);
-  const int rowX = (W - rowW) / 2;
-  int rowY = ScaleDpi(176, d);
-  const int rowH = ScaleDpi(32, d);
-  const int gap = ScaleDpi(4, d);
+  // Compute balanced centered width across both checkboxes
+  float w1 = runChk ? g_ui.d2d.MeasureTextWidth(ReadCleanButtonText(runChk, false), g_ui.d2d.fmtBody) : 0.0f;
+  float w2 = desktopChk ? g_ui.d2d.MeasureTextWidth(ReadCleanButtonText(desktopChk, false), g_ui.d2d.fmtBody) : 0.0f;
+  float rowW = (std::max)((std::max)(w1, w2) + 46.0f, 188.0f);
+  if (rowW > 320.0f) rowW = 320.0f;
+  float rowX = (kWinWidthDip - rowW) * 0.5f;
+  float rowY = 148.0f;
+  const float rowH = 30.0f;
 
   if (runChk) {
-    MoveWindow(runChk, rowX, rowY, rowW, rowH, TRUE);
-    SubclassModernCheckbox(runChk, L"", false);
-    rowY += rowH + gap;
+    ParkNativeOffscreen(runChk);
+    AttachStateObserver(runChk, false);
+    CanvasWidget w{};
+    w.id = 20;
+    w.kind = WidgetKind::Checkbox;
+    w.nativeHwnd = runChk;
+    w.rect = D2D1::RectF(rowX, rowY, rowX + rowW, rowY + rowH);
+    g_ui.stageWidgets.push_back(std::move(w));
+    rowY += rowH + 4.0f;
   }
   if (desktopChk) {
-    MoveWindow(desktopChk, rowX, rowY, rowW, rowH, TRUE);
-    SubclassModernCheckbox(desktopChk, L"", false);
+    ParkNativeOffscreen(desktopChk);
+    AttachStateObserver(desktopChk, false);
+    CanvasWidget w{};
+    w.id = 21;
+    w.kind = WidgetKind::Checkbox;
+    w.nativeHwnd = desktopChk;
+    w.rect = D2D1::RectF(rowX, rowY, rowX + rowW, rowY + rowH);
+    g_ui.stageWidgets.push_back(std::move(w));
   }
 
-  InvalidateRect(inner, nullptr, FALSE);
+  FinishPageSetup();
 }
 
 // --- 7. Uninstaller Confirm Page ----------------------------------------------------
 void SetupUnConfirmPage(HWND inner, HWND text, HWND locLabel, HWND dirEdit, HWND delChk,
-                        const std::wstring& descStr, const std::wstring& locStr,
+                        const std::wstring& /*descStr*/, const std::wstring& locStr,
                         const std::wstring& delHint) {
   g_ui.page = PageKind::UnConfirm;
   g_ui.showLangToggle = true;
-  AttachInnerSubclass(inner);
-  LayoutOuterChrome();
-
-  const UINT d = g_ui.dpi;
-  const int W = ScaleDpi(kWinWidthDip, d);
-  const int padX = ScaleDpi(kPadXDip, d);
-  const int contentW = W - padX * 2;
+  EnsureInnerAttached(inner);
 
   if (text)     ShowWindow(text, SW_HIDE);
   if (locLabel) ShowWindow(locLabel, SW_HIDE);
 
-  int baseTop = ScaleDpi(18, d);
-  if (!descStr.empty()) {
-    g_ui.hasLeadText = true;
-    g_ui.rcLeadText = {padX, ScaleDpi(4, d), padX + contentW, ScaleDpi(42, d)};
-    g_ui.leadText = descStr;
-    baseTop = ScaleDpi(50, d);
-  }
-
   g_ui.hasFieldLabel = true;
-  g_ui.rcFieldLabel = {padX, baseTop, padX + contentW, baseTop + ScaleDpi(20, d)};
+  g_ui.rcFieldLabel = D2D1::RectF(kPadXDip, 74.0f, kPadXDip + kContentWDip, 92.0f);
   g_ui.fieldLabelText = locStr;
 
-  int inputY = baseTop + ScaleDpi(26, d);
-  RegisterEditBox(dirEdit, padX, inputY, contentW, ScaleDpi(34, d), true);
+  PositionEditControl(dirEdit, D2D1::RectF(kPadXDip, 96.0f, kPadXDip + kContentWDip, 130.0f), true);
 
   if (delChk) {
-    MoveWindow(delChk, padX - ScaleDpi(4, d), inputY + ScaleDpi(50, d), contentW + ScaleDpi(8, d), ScaleDpi(52, d), TRUE);
-    SubclassModernCheckbox(delChk, delHint, true);
+    ParkNativeOffscreen(delChk);
+    AttachStateObserver(delChk, false);
+    CanvasWidget w{};
+    w.id = 30;
+    w.kind = WidgetKind::Checkbox;
+    w.nativeHwnd = delChk;
+    w.rect = D2D1::RectF(kPadXDip, 144.0f, kPadXDip + kContentWDip, 198.0f);
+    w.desc = delHint;
+    w.dangerWhenChecked = true;
+    g_ui.stageWidgets.push_back(std::move(w));
   }
 
-  InvalidateRect(inner, nullptr, FALSE);
+  FinishPageSetup();
 }
 
 }  // namespace rk

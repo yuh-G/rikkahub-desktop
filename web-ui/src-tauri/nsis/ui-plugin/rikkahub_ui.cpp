@@ -3,9 +3,9 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <windowsx.h>
-#include <cstdio>
+#include <algorithm>
+#include <cmath>
 
-#pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -21,6 +21,22 @@ constexpr DWORD kDwmwaWindowCornerPreference = 33;
 constexpr DWORD kDwmwaBorderColor = 34;
 constexpr DWORD kDwmwcpRound = 2;
 
+constexpr UINT_PTR kTimerParentHover  = 301;
+constexpr UINT_PTR kTimerChromeAnim   = 302;
+constexpr UINT_PTR kTimerRedrawGuard  = 303;
+constexpr float kHoverDurSec = 0.11f;
+
+bool StepFloat(float& cur, float target, float dtSec) {
+  float delta = dtSec / kHoverDurSec;
+  if (std::fabs(cur - target) <= delta) {
+    if (cur == target) return false;
+    cur = target;
+    return true;
+  }
+  cur += (cur < target) ? delta : -delta;
+  return true;
+}
+
 void ApplyDwmFrame(HWND hwnd) {
   BOOL dark = g_ui.pal.dark ? TRUE : FALSE;
   DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark));
@@ -35,189 +51,195 @@ void ApplyDwmFrame(HWND hwnd) {
   DwmExtendFrameIntoClientArea(hwnd, &margins);
 }
 
-void DrawTopBar(HDC hdc, Gdiplus::Graphics& g, int W) {
-  const UINT d = g_ui.dpi;
-  const int topH = ScaleDpi(kTopBarDip, d);
+void CenterWindowOnMonitor(HWND hwnd, int w, int h) {
+  HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{sizeof(mi)};
+  int x = 100, y = 100;
+  if (GetMonitorInfoW(mon, &mi)) {
+    x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
+    y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+  }
+  SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
+}
 
-  Gdiplus::SolidBrush brBar(ToGdip(g_ui.pal.canvas));
-  g.FillRectangle(&brBar, 0, 0, W, topH);
+void DrawTopBarDirect2D() {
+  const Palette& p = g_ui.pal;
+  D2DEngine& d2d = g_ui.d2d;
 
-  // Quiet brand indicator on inner pages only (Welcome & Finish keep topbar completely serene)
+  d2d.FillRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kTopBarDip), ToD2D(p.canvas));
+
+  // Quiet brand indicator on structured inner pages only (Welcome & Finish stay serene)
   if (!g_ui.IsCenteredPage()) {
-    float logoH = ScaleDpiF(15.0f, d);
-    float logoX = ScaleDpiF(static_cast<float>(kPadXDip), d);
-    float logoY = (static_cast<float>(topH) - logoH) * 0.5f;
-    DrawRikkaHubLogo(g, logoX, logoY, logoH, ToGdip(g_ui.pal.textSecondary));
-
-    int textX = ScaleDpi(kPadXDip + 17, d);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, g_ui.pal.textSecondary);
-    HGDIOBJ oldF = SelectObject(hdc, g_ui.Fonts().micro);
-    RECT rcName{textX, 0, textX + ScaleDpi(120, d), topH};
-    DrawTextW(hdc, L"RikkaHub", -1, &rcName, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(hdc, oldF);
+    float logoH = 14.0f;
+    float logoY = (kTopBarDip - logoH) * 0.5f;
+    d2d.DrawRikkaLogo(kPadXDip, logoY, logoH, ToD2D(p.textSecondary));
+    d2d.DrawText(L"RikkaHub", d2d.fmtMicro,
+                 D2D1::RectF(kPadXDip + 15.5f, 0.0f, kPadXDip + 120.0f, kTopBarDip),
+                 ToD2D(p.textSecondary),
+                 DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 -0.1f, false, true);
   }
 
-  // Borderless subtle language toggle (soft pill only on hover/press)
+  // Borderless subtle language switcher (quiet hover pill)
   if (g_ui.showLangToggle && !g_ui.langBtnText.empty()) {
-    if (g_ui.topHover == 1 || g_ui.topPressed == 1) {
-      Gdiplus::RectF lr(static_cast<float>(g_ui.rcLangBtn.left),
-                        static_cast<float>(g_ui.rcLangBtn.top),
-                        static_cast<float>(g_ui.rcLangBtn.right - g_ui.rcLangBtn.left),
-                        static_cast<float>(g_ui.rcLangBtn.bottom - g_ui.rcLangBtn.top));
-      COLORREF bg = (g_ui.topPressed == 1) ? g_ui.pal.activeBg : g_ui.pal.hoverBg;
-      FillRoundRect(g, lr, ScaleDpiF(5.0f, d), ToGdip(bg));
+    float hE = EaseOutCubic(g_ui.topHoverT[1]);
+    float pE = EaseOutCubic(g_ui.topPressT[1]);
+    if (hE > 0.01f || pE > 0.01f) {
+      COLORREF bg = LerpColor(p.canvas, p.hoverBg, hE);
+      bg = LerpColor(bg, p.activeBg, pE);
+      d2d.FillRoundRect(g_ui.rcLangBtn, 5.0f, ToD2D(bg));
     }
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, (g_ui.topHover == 1) ? g_ui.pal.textPrimary : g_ui.pal.textTertiary);
-    HGDIOBJ oldF = SelectObject(hdc, g_ui.Fonts().micro);
-    RECT rcL = g_ui.rcLangBtn;
-    DrawTextW(hdc, g_ui.langBtnText.c_str(), -1, &rcL,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(hdc, oldF);
+    COLORREF txt = LerpColor(p.textTertiary, p.textPrimary, hE);
+    d2d.DrawText(g_ui.langBtnText, d2d.fmtMicro, g_ui.rcLangBtn, ToD2D(txt),
+                 DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 0.0f, false, true);
   }
 
   // Minimize button
   {
-    Gdiplus::RectF mr(static_cast<float>(g_ui.rcMinBtn.left) + 2.0f,
-                      static_cast<float>(g_ui.rcMinBtn.top) + 1.0f,
-                      static_cast<float>(g_ui.rcMinBtn.right - g_ui.rcMinBtn.left) - 4.0f,
-                      static_cast<float>(g_ui.rcMinBtn.bottom - g_ui.rcMinBtn.top) - 2.0f);
-    if (g_ui.topHover == 2 || g_ui.topPressed == 2) {
-      COLORREF bg = (g_ui.topPressed == 2) ? g_ui.pal.activeBg : g_ui.pal.hoverBg;
-      FillRoundRect(g, mr, ScaleDpiF(5.0f, d), ToGdip(bg));
+    float hE = EaseOutCubic(g_ui.topHoverT[2]);
+    float pE = EaseOutCubic(g_ui.topPressT[2]);
+    D2D1_RECT_F mr = D2D1::RectF(g_ui.rcMinBtn.left + 2.0f, g_ui.rcMinBtn.top + 1.0f,
+                                 g_ui.rcMinBtn.right - 2.0f, g_ui.rcMinBtn.bottom - 1.0f);
+    if (hE > 0.01f || pE > 0.01f) {
+      COLORREF bg = LerpColor(p.canvas, p.hoverBg, hE);
+      bg = LerpColor(bg, p.activeBg, pE);
+      d2d.FillRoundRect(mr, 5.0f, ToD2D(bg));
     }
-    float cx = mr.X + mr.Width * 0.5f;
-    float cy = mr.Y + mr.Height * 0.5f;
-    float half = ScaleDpiF(4.5f, d);
-    Gdiplus::Pen pen(ToGdip(g_ui.pal.textSecondary), ScaleDpiF(1.2f, d));
-    pen.SetStartCap(Gdiplus::LineCapRound);
-    pen.SetEndCap(Gdiplus::LineCapRound);
-    g.DrawLine(&pen, cx - half, cy, cx + half, cy);
+    float cx = (mr.left + mr.right) * 0.5f;
+    float cy = (mr.top + mr.bottom) * 0.5f;
+    COLORREF ic = LerpColor(p.textSecondary, p.textPrimary, hE);
+    d2d.DrawLine(cx - 4.2f, cy, cx + 4.2f, cy, ToD2D(ic), 1.15f, true);
   }
 
   // Close button
   {
-    Gdiplus::RectF cr(static_cast<float>(g_ui.rcCloseBtn.left) + 2.0f,
-                      static_cast<float>(g_ui.rcCloseBtn.top) + 1.0f,
-                      static_cast<float>(g_ui.rcCloseBtn.right - g_ui.rcCloseBtn.left) - 4.0f,
-                      static_cast<float>(g_ui.rcCloseBtn.bottom - g_ui.rcCloseBtn.top) - 2.0f);
-    COLORREF iconCol = g_ui.pal.textSecondary;
-    if (g_ui.topHover == 3 || g_ui.topPressed == 3) {
-      FillRoundRect(g, cr, ScaleDpiF(5.0f, d), ToGdip(g_ui.pal.closeHover));
-      iconCol = RGB(255, 255, 255);
+    float hE = EaseOutCubic(g_ui.topHoverT[3]);
+    float pE = EaseOutCubic(g_ui.topPressT[3]);
+    D2D1_RECT_F cr = D2D1::RectF(g_ui.rcCloseBtn.left + 2.0f, g_ui.rcCloseBtn.top + 1.0f,
+                                 g_ui.rcCloseBtn.right - 2.0f, g_ui.rcCloseBtn.bottom - 1.0f);
+    if (hE > 0.01f || pE > 0.01f) {
+      COLORREF bg = LerpColor(p.canvas, p.closeHover, (std::max)(hE, pE));
+      d2d.FillRoundRect(cr, 5.0f, ToD2D(bg));
     }
-    float cx = cr.X + cr.Width * 0.5f;
-    float cy = cr.Y + cr.Height * 0.5f;
-    float half = ScaleDpiF(4.2f, d);
-    Gdiplus::Pen pen(ToGdip(iconCol), ScaleDpiF(1.25f, d));
-    pen.SetStartCap(Gdiplus::LineCapRound);
-    pen.SetEndCap(Gdiplus::LineCapRound);
-    g.DrawLine(&pen, cx - half, cy - half, cx + half, cy + half);
-    g.DrawLine(&pen, cx + half, cy - half, cx - half, cy + half);
+    COLORREF ic = LerpColor(p.textSecondary, RGB(255, 255, 255), (std::max)(hE, pE));
+    float cx = (cr.left + cr.right) * 0.5f;
+    float cy = (cr.top + cr.bottom) * 0.5f;
+    float half = 3.9f;
+    d2d.DrawLine(cx - half, cy - half, cx + half, cy + half, ToD2D(ic), 1.2f, true);
+    d2d.DrawLine(cx + half, cy - half, cx - half, cy + half, ToD2D(ic), 1.2f, true);
   }
 }
 
-void DrawHeaderBand(HDC hdc, Gdiplus::Graphics& g, int W) {
-  if (g_ui.IsCenteredPage()) return;
-  const UINT d = g_ui.dpi;
-  const int topH = ScaleDpi(kTopBarDip, d);
-  const int headH = ScaleDpi(kHeaderBandDip, d);
-  const int padX = ScaleDpi(kPadXDip, d);
+void DrawFooterDirect2D() {
+  const Palette& p = g_ui.pal;
+  D2DEngine& d2d = g_ui.d2d;
+  const float px1 = 96.0f / static_cast<float>(g_ui.dpi);
+  const float footY = kWinHeightDip - kFooterBarDip;
 
-  Gdiplus::SolidBrush brBg(ToGdip(g_ui.pal.canvas));
-  g.FillRectangle(&brBg, 0, topH, W, headH);
+  d2d.FillRect(D2D1::RectF(0.0f, footY, kWinWidthDip, kWinHeightDip), ToD2D(p.surfaceMuted));
+  d2d.DrawLine(0.0f, footY + px1 * 0.5f, kWinWidthDip, footY + px1 * 0.5f,
+               ToD2D(p.divider), px1);
 
-  std::wstring title = g_ui.headerTitle;
-  std::wstring sub = g_ui.headerSubtitle;
-  if (title.empty()) {
-    WCHAR buf[256] = {};
-    if (HWND h = GetDlgItem(g_ui.hwndParent, 1037)) { GetWindowTextW(h, buf, 256); title = buf; }
+  for (const auto& w : g_ui.footerWidgets) {
+    DrawCanvasWidget(w, p.surfaceMuted);
   }
-  if (sub.empty()) {
-    WCHAR buf[512] = {};
-    if (HWND h = GetDlgItem(g_ui.hwndParent, 1038)) { GetWindowTextW(h, buf, 512); sub = buf; }
-  }
-
-  SetBkMode(hdc, TRANSPARENT);
-  HGDIOBJ oldF = nullptr;
-
-  // Quiet step caption (e.g. "步骤 1 / 3" or "Step 1 of 3")
-  if (g_ui.stepTotal > 1 && g_ui.stepIndex >= 1) {
-    WCHAR stepBuf[64] = {};
-    if (g_ui.langId == 2052) {
-      swprintf_s(stepBuf, L"步骤 %d / %d", g_ui.stepIndex, g_ui.stepTotal);
-    } else {
-      swprintf_s(stepBuf, L"Step %d of %d", g_ui.stepIndex, g_ui.stepTotal);
-    }
-    oldF = SelectObject(hdc, g_ui.Fonts().micro);
-    SetTextColor(hdc, g_ui.pal.textTertiary);
-    RECT rcStep{padX, topH + ScaleDpi(2, d), W - padX, topH + ScaleDpi(18, d)};
-    DrawTextW(hdc, stepBuf, -1, &rcStep, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(hdc, oldF);
-  }
-
-  oldF = SelectObject(hdc, g_ui.Fonts().pageTitle);
-  SetTextColor(hdc, g_ui.pal.textPrimary);
-  RECT rcT{padX, topH + ScaleDpi(18, d), W - padX, topH + ScaleDpi(44, d)};
-  DrawTextW(hdc, title.c_str(), -1, &rcT,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-  RECT rcS{padX, topH + ScaleDpi(46, d), W - padX, topH + ScaleDpi(72, d)};
-  DrawParagraph(hdc, g_ui.Fonts().body, g_ui.pal.textSecondary, sub, rcS, DT_LEFT, 1.4f);
-  SelectObject(hdc, oldF);
 }
 
-void DrawFooterBar(Gdiplus::Graphics& g, int W, int H) {
-  const UINT d = g_ui.dpi;
-  const int footH = ScaleDpi(kFooterBarDip, d);
-  const int footY = H - footH;
+void RenderParentToSurface(DibSurface& target) {
+  if (!g_ui.d2d.BeginFrame(target, g_ui.dpi)) return;
 
-  Gdiplus::SolidBrush brFoot(ToGdip(g_ui.pal.surfaceSubtle));
-  g.FillRectangle(&brFoot, 0, footY, W, footH);
+  const Palette& p = g_ui.pal;
+  const float px1 = 96.0f / static_cast<float>(g_ui.dpi);
 
-  Gdiplus::Pen penDiv(ToGdip(g_ui.pal.divider), 1.0f);
-  g.DrawLine(&penDiv, 0.0f, static_cast<float>(footY) + 0.5f,
-             static_cast<float>(W), static_cast<float>(footY) + 0.5f);
+  g_ui.d2d.FillRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kWinHeightDip), ToD2D(p.canvas));
+
+  // During the 3-5ms gap when NSIS destroys the old inner #32770 and constructs the next one,
+  // blit our captured stage snapshot right into the stage rect so ZERO blank frames ever appear!
+  if (g_ui.holdingSnapshot && !g_ui.stageSnapFromBytes.empty() &&
+      g_ui.stageSnapW > 0 && g_ui.stageSnapH > 0) {
+    ID2D1Bitmap* snap = g_ui.d2d.CreateSnapshotBitmap(
+        g_ui.stageSnapFromBytes, g_ui.stageSnapW, g_ui.stageSnapH, g_ui.dpi);
+    if (snap) {
+      g_ui.d2d.RT()->DrawBitmap(
+          snap, D2D1::RectF(0.0f, kTopBarDip, kWinWidthDip, kTopBarDip + kStageHeightDip),
+          1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+      snap->Release();
+    }
+  }
+
+  DrawTopBarDirect2D();
+  DrawFooterDirect2D();
+
+  // Crisp 1px outer frame border
+  g_ui.d2d.StrokeRoundRect(D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kWinHeightDip),
+                           0.0f, ToD2D(p.windowBorder), px1);
+
+  g_ui.d2d.EndFrame();
 }
 
 void PaintParentWindow(HWND hwnd, HDC hdc) {
   RECT rc{};
   GetClientRect(hwnd, &rc);
-  int w = rc.right - rc.left;
-  int h = rc.bottom - rc.top;
-  if (w <= 0 || h <= 0) return;
+  int pxW = rc.right - rc.left;
+  int pxH = rc.bottom - rc.top;
+  if (pxW <= 0 || pxH <= 0) return;
 
-  HDC memDc = CreateCompatibleDC(hdc);
-  HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-  HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+  if (!g_ui.parentSurf.Ensure(pxW, pxH)) return;
 
-  HBRUSH br = CreateSolidBrush(g_ui.pal.canvas);
-  FillRect(memDc, &rc, br);
-  DeleteObject(br);
+  if (g_ui.chromeAnim.active && g_ui.chromeAnim.bmpFrom && g_ui.chromeAnim.bmpTo) {
+    float rawT = static_cast<float>(GetTickCount() - g_ui.chromeAnim.startTick) /
+                 static_cast<float>(g_ui.chromeAnim.durationMs);
+    float e = EaseOutQuint(Clamp01(rawT));
+    if (g_ui.d2d.BeginFrame(g_ui.parentSurf, g_ui.dpi)) {
+      ID2D1DCRenderTarget* rt = g_ui.d2d.RT();
+      D2D1_RECT_F full = D2D1::RectF(0.0f, 0.0f, kWinWidthDip, kWinHeightDip);
+      g_ui.d2d.FillRect(full, ToD2D(g_ui.pal.canvas));
+      if (1.0f - e > 0.005f) {
+        rt->DrawBitmap(g_ui.chromeAnim.bmpFrom, full, 1.0f - e,
+                       D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+      }
+      if (e > 0.005f) {
+        rt->DrawBitmap(g_ui.chromeAnim.bmpTo, full, e,
+                       D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+      }
+      g_ui.d2d.EndFrame();
+    }
+  } else {
+    RenderParentToSurface(g_ui.parentSurf);
+  }
 
-  Gdiplus::Graphics g(memDc);
-  g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-
-  DrawTopBar(memDc, g, w);
-  DrawHeaderBand(memDc, g, w);
-  DrawFooterBar(g, w, h);
-
-  Gdiplus::Pen outerPen(ToGdip(g_ui.pal.windowBorder), 1.0f);
-  g.DrawRectangle(&outerPen, 0.5f, 0.5f, static_cast<float>(w - 1), static_cast<float>(h - 1));
-
-  BitBlt(hdc, 0, 0, w, h, memDc, 0, 0, SRCCOPY);
-  SelectObject(memDc, oldBmp);
-  DeleteObject(bmp);
-  DeleteDC(memDc);
+  g_ui.parentSurf.Present(hdc);
 }
 
-int HitTestTopButtons(POINT pt) {
-  if (PtInRect(&g_ui.rcCloseBtn, pt)) return 3;
-  if (PtInRect(&g_ui.rcMinBtn, pt)) return 2;
-  if (g_ui.showLangToggle && !g_ui.langBtnText.empty() && PtInRect(&g_ui.rcLangBtn, pt)) return 1;
+int HitTestTopButtons(float dx, float dy) {
+  if (PtInRectF(g_ui.rcCloseBtn, dx, dy)) return 3;
+  if (PtInRectF(g_ui.rcMinBtn, dx, dy)) return 2;
+  if (g_ui.showLangToggle && !g_ui.langBtnText.empty() && PtInRectF(g_ui.rcLangBtn, dx, dy)) {
+    return 1;
+  }
   return 0;
+}
+
+int HitTestFooterWidgets(float dx, float dy) {
+  for (size_t i = 0; i < g_ui.footerWidgets.size(); ++i) {
+    const auto& w = g_ui.footerWidgets[i];
+    if (!w.visible) continue;
+    if (w.nativeHwnd && (!IsWindow(w.nativeHwnd) || !IsWindowEnabled(w.nativeHwnd))) continue;
+    if (PtInRectF(w.rect, dx, dy)) return static_cast<int>(i);
+  }
+  return -1;
+}
+
+LRESULT CALLBACK HeaderMirrorProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                  UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
+  LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+  if (msg == WM_SETTEXT && !g_ui.inBatch && g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+    InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+  } else if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, HeaderMirrorProc, 9);
+  }
+  return r;
 }
 
 LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -231,66 +253,134 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       EndPaint(hwnd, &ps);
       return 0;
     }
+    case WM_PARENTNOTIFY: {
+      if (LOWORD(wp) == WM_CREATE) {
+        HWND child = reinterpret_cast<HWND>(lp);
+        WCHAR cls[32] = {};
+        if (child && GetClassNameW(child, cls, 32) > 0 && lstrcmpiW(cls, L"#32770") == 0) {
+          // Suppress redraw before the incoming NSIS page dialog can paint a single raw frame.
+          SendMessageW(child, WM_SETREDRAW, FALSE, 0);
+          AttachInnerEarly(child);
+          SetTimer(hwnd, kTimerRedrawGuard, 120, nullptr);
+        }
+      }
+      break;
+    }
+    case WM_COMMAND: {
+      WORD id = LOWORD(wp);
+      WORD code = HIWORD(wp);
+      if (code == BN_CLICKED && (id == 1 || id == 3) &&
+          g_ui.page != PageKind::Finish && g_ui.page != PageKind::None) {
+        // Snapshot the current stage & chrome BEFORE NSIS destroys the current page.
+        // Works identically for mouse clicks, Enter key, and automated messages.
+        HWND prevInner = g_ui.hwndInner;
+        CaptureStageSnapshot();
+        CaptureChromeSnapshot();
+        g_ui.pendingNavDir = (id == 1) ? +1 : -1;
+        g_ui.holdingSnapshot = true;
+
+        LRESULT res = CallWindowProcW(g_ui.origParentProc, hwnd, msg, wp, lp);
+
+        // If validation aborted (e.g. invalid path MessageBox) and we remained on the same dialog,
+        // cleanly discard the unused snapshot and keep the page responsive.
+        if (g_ui.holdingSnapshot && g_ui.hwndInner == prevInner &&
+            prevInner && IsWindow(prevInner)) {
+          g_ui.holdingSnapshot = false;
+          g_ui.stageSnapFromBytes.clear();
+          g_ui.chromeSnapFromBytes.clear();
+          g_ui.pendingNavDir = 0;
+          InvalidateParentSafe();
+        }
+        return res;
+      }
+      break;
+    }
     case WM_NCHITTEST: {
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ScreenToClient(hwnd, &pt);
-      int topH = ScaleDpi(kTopBarDip, g_ui.dpi);
-      if (pt.y >= 0 && pt.y < topH) {
-        if (HitTestTopButtons(pt) != 0) return HTCLIENT;
+      float dx = PxToDip(pt.x, g_ui.dpi);
+      float dy = PxToDip(pt.y, g_ui.dpi);
+      if (dy >= 0.0f && dy < kTopBarDip) {
+        if (HitTestTopButtons(dx, dy) != 0) return HTCLIENT;
         return HTCAPTION;
       }
       return HTCLIENT;
     }
+    case WM_SETCURSOR: {
+      if (LOWORD(lp) == HTCLIENT) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        float dx = PxToDip(pt.x, g_ui.dpi);
+        float dy = PxToDip(pt.y, g_ui.dpi);
+        if (HitTestTopButtons(dx, dy) != 0 || HitTestFooterWidgets(dx, dy) >= 0) {
+          SetCursor(LoadCursorW(nullptr, IDC_HAND));
+          return TRUE;
+        }
+      }
+      break;
+    }
     case WM_MOUSEMOVE: {
-      POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-      int hit = HitTestTopButtons(pt);
-      if (!g_ui.trackingMouse) {
+      float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
+      float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
+      if (!g_ui.parentTracking) {
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&tme);
-        g_ui.trackingMouse = true;
+        g_ui.parentTracking = true;
       }
-      if (hit != g_ui.topHover) {
-        g_ui.topHover = hit;
-        RECT rcTop{0, 0, ScaleDpi(kWinWidthDip, g_ui.dpi), ScaleDpi(kTopBarDip, g_ui.dpi)};
-        InvalidateRect(hwnd, &rcTop, FALSE);
-      }
-      if (hit != 0) {
-        SetCursor(LoadCursorW(nullptr, IDC_HAND));
-        return 0;
+      int topHit = HitTestTopButtons(dx, dy);
+      int footHit = (topHit == 0) ? HitTestFooterWidgets(dx, dy) : -1;
+      if (topHit != g_ui.topHover || footHit != g_ui.footerHoverIdx) {
+        g_ui.topHover = topHit;
+        g_ui.footerHoverIdx = footHit;
+        for (size_t i = 0; i < g_ui.footerWidgets.size(); ++i) {
+          g_ui.footerWidgets[i].hovered = (static_cast<int>(i) == footHit);
+        }
+        EnsureParentAnimTimer();
       }
       break;
     }
     case WM_MOUSELEAVE: {
-      g_ui.trackingMouse = false;
-      if (g_ui.topHover != 0 || g_ui.topPressed != 0) {
-        g_ui.topHover = 0;
-        g_ui.topPressed = 0;
-        RECT rcTop{0, 0, ScaleDpi(kWinWidthDip, g_ui.dpi), ScaleDpi(kTopBarDip, g_ui.dpi)};
-        InvalidateRect(hwnd, &rcTop, FALSE);
-      }
+      g_ui.parentTracking = false;
+      bool changed = (g_ui.topHover != 0 || g_ui.footerHoverIdx != -1);
+      g_ui.topHover = 0;
+      g_ui.footerHoverIdx = -1;
+      for (auto& w : g_ui.footerWidgets) w.hovered = false;
+      if (changed) EnsureParentAnimTimer();
       break;
     }
     case WM_LBUTTONDOWN: {
-      POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-      int hit = HitTestTopButtons(pt);
-      if (hit != 0) {
-        g_ui.topPressed = hit;
+      float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
+      float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
+      int topHit = HitTestTopButtons(dx, dy);
+      if (topHit != 0) {
+        g_ui.topPressed = topHit;
         SetCapture(hwnd);
-        RECT rcTop{0, 0, ScaleDpi(kWinWidthDip, g_ui.dpi), ScaleDpi(kTopBarDip, g_ui.dpi)};
-        InvalidateRect(hwnd, &rcTop, FALSE);
+        EnsureParentAnimTimer();
+        InvalidateParentSafe();
+        return 0;
+      }
+      int footHit = HitTestFooterWidgets(dx, dy);
+      if (footHit >= 0) {
+        g_ui.footerPressIdx = footHit;
+        g_ui.footerWidgets[static_cast<size_t>(footHit)].pressed = true;
+        SetCapture(hwnd);
+        EnsureParentAnimTimer();
+        InvalidateParentSafe();
         return 0;
       }
       break;
     }
     case WM_LBUTTONUP: {
+      float dx = PxToDip(GET_X_LPARAM(lp), g_ui.dpi);
+      float dy = PxToDip(GET_Y_LPARAM(lp), g_ui.dpi);
       if (g_ui.topPressed != 0) {
         int pressed = g_ui.topPressed;
         g_ui.topPressed = 0;
         ReleaseCapture();
-        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        int hit = HitTestTopButtons(pt);
-        RECT rcTop{0, 0, ScaleDpi(kWinWidthDip, g_ui.dpi), ScaleDpi(kTopBarDip, g_ui.dpi)};
-        InvalidateRect(hwnd, &rcTop, FALSE);
+        int hit = HitTestTopButtons(dx, dy);
+        EnsureParentAnimTimer();
+        InvalidateParentSafe();
         if (hit == pressed) {
           if (hit == 2) {
             ShowWindow(hwnd, SW_MINIMIZE);
@@ -300,6 +390,65 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                      nsis::g_extra->ExecuteCodeSegment) {
             nsis::g_extra->ExecuteCodeSegment(g_ui.langCallbackAddr - 1, hwnd);
           }
+        }
+        return 0;
+      }
+      if (g_ui.footerPressIdx >= 0) {
+        int pressed = g_ui.footerPressIdx;
+        g_ui.footerPressIdx = -1;
+        if (static_cast<size_t>(pressed) < g_ui.footerWidgets.size()) {
+          g_ui.footerWidgets[static_cast<size_t>(pressed)].pressed = false;
+        }
+        ReleaseCapture();
+        int hit = HitTestFooterWidgets(dx, dy);
+        EnsureParentAnimTimer();
+        InvalidateParentSafe();
+        if (hit == pressed && static_cast<size_t>(pressed) < g_ui.footerWidgets.size()) {
+          TriggerCanvasWidgetClick(g_ui.footerWidgets[static_cast<size_t>(pressed)]);
+        }
+        return 0;
+      }
+      break;
+    }
+    case WM_TIMER: {
+      if (wp == kTimerParentHover) {
+        DWORD now = GetTickCount();
+        float dt = static_cast<float>(now - g_ui.parentLastAnimTick) / 1000.0f;
+        if (dt < 0.001f) dt = 0.016f;
+        if (dt > 0.1f) dt = 0.1f;
+        g_ui.parentLastAnimTick = now;
+
+        bool active = StepWidgetAnimations(g_ui.footerWidgets, dt);
+        for (int i = 1; i <= 3; ++i) {
+          if (StepFloat(g_ui.topHoverT[i], (g_ui.topHover == i) ? 1.0f : 0.0f, dt)) active = true;
+          if (StepFloat(g_ui.topPressT[i], (g_ui.topPressed == i) ? 1.0f : 0.0f, dt)) active = true;
+        }
+        InvalidateParentSafe();
+        if (!active) {
+          KillTimer(hwnd, kTimerParentHover);
+          g_ui.parentAnimTimer = false;
+        }
+        return 0;
+      }
+      if (wp == kTimerChromeAnim) {
+        if (!g_ui.chromeAnim.active) {
+          KillTimer(hwnd, kTimerChromeAnim);
+          return 0;
+        }
+        DWORD elapsed = GetTickCount() - g_ui.chromeAnim.startTick;
+        if (elapsed >= g_ui.chromeAnim.durationMs) {
+          KillTimer(hwnd, kTimerChromeAnim);
+          g_ui.chromeAnim.Stop();
+        }
+        InvalidateParentSafe();
+        return 0;
+      }
+      if (wp == kTimerRedrawGuard) {
+        KillTimer(hwnd, kTimerRedrawGuard);
+        if (g_ui.innerRedrawSuppressed && g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+          SendMessageW(g_ui.hwndInner, WM_SETREDRAW, TRUE, 0);
+          g_ui.innerRedrawSuppressed = false;
+          InvalidateRect(g_ui.hwndInner, nullptr, TRUE);
         }
         return 0;
       }
@@ -317,11 +466,11 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       UINT newDpi = HIWORD(wp);
       if (newDpi >= 72 && newDpi <= 480) {
         g_ui.dpi = newDpi;
-        g_ui.RebuildAllFonts();
+        g_ui.RebuildNativeResources();
         const RECT* suggested = reinterpret_cast<const RECT*>(lp);
         if (suggested) {
           SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
-                       ScaleDpi(kWinWidthDip, g_ui.dpi), ScaleDpi(kWinHeightDip, g_ui.dpi),
+                       DipToPx(kWinWidthDip, g_ui.dpi), DipToPx(kWinHeightDip, g_ui.dpi),
                        SWP_NOZORDER | SWP_NOACTIVATE);
         }
         LayoutOuterChrome();
@@ -329,24 +478,13 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_DESTROY:
+      KillTimer(hwnd, kTimerParentHover);
+      KillTimer(hwnd, kTimerChromeAnim);
+      KillTimer(hwnd, kTimerRedrawGuard);
       DetachInnerSubclass();
       break;
   }
   return CallWindowProcW(g_ui.origParentProc, hwnd, msg, wp, lp);
-}
-
-LRESULT CALLBACK HeaderMirrorProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-                                  UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
-  LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-  if (msg == WM_SETTEXT && g_ui.hwndParent && IsWindow(g_ui.hwndParent)) {
-    RECT rcH{0, ScaleDpi(kTopBarDip, g_ui.dpi),
-             ScaleDpi(kWinWidthDip, g_ui.dpi),
-             ScaleDpi(kTopBarDip + kHeaderBandDip, g_ui.dpi)};
-    InvalidateRect(g_ui.hwndParent, &rcH, FALSE);
-  } else if (msg == WM_NCDESTROY) {
-    RemoveWindowSubclass(hwnd, HeaderMirrorProc, 9);
-  }
-  return r;
 }
 
 UINT_PTR __cdecl PluginCallback(enum NSPIM msg) {
@@ -354,21 +492,266 @@ UINT_PTR __cdecl PluginCallback(enum NSPIM msg) {
   return 0;
 }
 
-void CenterWindowOnMonitor(HWND hwnd, int w, int h) {
-  HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-  MONITORINFO mi{sizeof(mi)};
-  int x = 100, y = 100;
-  if (GetMonitorInfoW(mon, &mi)) {
-    x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
-    y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+}  // namespace
+
+void InvalidateParentSafe() {
+  if (!g_ui.inBatch && g_ui.hwndParent && IsWindow(g_ui.hwndParent)) {
+    InvalidateRect(g_ui.hwndParent, nullptr, FALSE);
   }
-  SetWindowPos(hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
 }
 
-}  // namespace
+void EnsureParentAnimTimer() {
+  if (!g_ui.hwndParent || !IsWindow(g_ui.hwndParent)) return;
+  if (!g_ui.parentAnimTimer) {
+    g_ui.parentAnimTimer = true;
+    g_ui.parentLastAnimTick = GetTickCount();
+    SetTimer(g_ui.hwndParent, kTimerParentHover, 16, nullptr);
+  }
+}
+
+void CaptureStageSnapshot() {
+  if (!g_ui.hwndInner || !IsWindow(g_ui.hwndInner)) return;
+  SnapStageTransitionNow();
+  int pxW = DipToPx(kWinWidthDip, g_ui.dpi);
+  int pxH = DipToPx(kStageHeightDip, g_ui.dpi);
+  if (!g_ui.scratchSurf.Ensure(pxW, pxH)) return;
+  RenderStageToSurface(g_ui.scratchSurf, true);
+  g_ui.scratchSurf.CopyPixelsTo(g_ui.stageSnapFromBytes, g_ui.stageSnapW, g_ui.stageSnapH);
+}
+
+void CaptureChromeSnapshot() {
+  if (!g_ui.hwndParent || !IsWindow(g_ui.hwndParent)) return;
+  g_ui.chromeAnim.Stop();
+  int pxW = DipToPx(kWinWidthDip, g_ui.dpi);
+  int pxH = DipToPx(kWinHeightDip, g_ui.dpi);
+  if (!g_ui.parentSurf.Ensure(pxW, pxH)) return;
+  RenderParentToSurface(g_ui.parentSurf);
+  g_ui.parentSurf.CopyPixelsTo(g_ui.chromeSnapFromBytes, g_ui.chromeSnapW, g_ui.chromeSnapH);
+}
+
+void StartChromeCrossfade(DWORD durationMs) {
+  if (!g_ui.hwndParent || !IsWindow(g_ui.hwndParent)) return;
+  g_ui.chromeAnim.Stop();
+
+  int pxW = DipToPx(kWinWidthDip, g_ui.dpi);
+  int pxH = DipToPx(kWinHeightDip, g_ui.dpi);
+  if (g_ui.chromeSnapFromBytes.empty() || g_ui.chromeSnapW != pxW || g_ui.chromeSnapH != pxH) {
+    g_ui.chromeSnapFromBytes.clear();
+    InvalidateParentSafe();
+    return;
+  }
+
+  DibSurface toSurf{};
+  if (!toSurf.Ensure(pxW, pxH)) {
+    g_ui.chromeSnapFromBytes.clear();
+    InvalidateParentSafe();
+    return;
+  }
+  RenderParentToSurface(toSurf);
+  std::vector<uint8_t> toBytes;
+  int toW = 0, toH = 0;
+  bool copied = toSurf.CopyPixelsTo(toBytes, toW, toH);
+  toSurf.Destroy();
+  if (!copied) {
+    g_ui.chromeSnapFromBytes.clear();
+    InvalidateParentSafe();
+    return;
+  }
+
+  g_ui.chromeAnim.bmpFrom = g_ui.d2d.CreateSnapshotBitmap(
+      g_ui.chromeSnapFromBytes, g_ui.chromeSnapW, g_ui.chromeSnapH, g_ui.dpi);
+  g_ui.chromeAnim.bmpTo = g_ui.d2d.CreateSnapshotBitmap(toBytes, toW, toH, g_ui.dpi);
+  g_ui.chromeSnapFromBytes.clear();
+
+  if (!g_ui.chromeAnim.bmpFrom || !g_ui.chromeAnim.bmpTo) {
+    g_ui.chromeAnim.Stop();
+    InvalidateParentSafe();
+    return;
+  }
+
+  g_ui.chromeAnim.active = true;
+  g_ui.chromeAnim.dir = 0;
+  g_ui.chromeAnim.startTick = GetTickCount();
+  g_ui.chromeAnim.durationMs = durationMs;
+  SetTimer(g_ui.hwndParent, kTimerChromeAnim, 16, nullptr);
+  InvalidateParentSafe();
+}
+
+void BeginUiTransition(int dir) {
+  if (!g_ui.initialized) return;
+  CaptureStageSnapshot();
+  CaptureChromeSnapshot();
+  g_ui.pendingNavDir = dir;
+  g_ui.inBatch = true;
+}
+
+void EndUiTransition() {
+  if (!g_ui.initialized) return;
+  g_ui.inBatch = false;
+  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner) && g_ui.innerRedrawSuppressed) {
+    SendMessageW(g_ui.hwndInner, WM_SETREDRAW, TRUE, 0);
+    g_ui.innerRedrawSuppressed = false;
+  }
+  LayoutOuterChrome();
+  int dir = g_ui.pendingNavDir;
+  g_ui.pendingNavDir = 0;
+  StartStageTransition(dir, (dir == 0) ? 150 : 220);
+  StartChromeCrossfade(150);
+}
+
+void LayoutOuterChrome() {
+  if (!g_ui.hwndParent || !IsWindow(g_ui.hwndParent)) return;
+
+  const UINT d = g_ui.dpi;
+  const int pxW = DipToPx(kWinWidthDip, d);
+  const int pxTopH = DipToPx(kTopBarDip, d);
+  const int pxStageH = DipToPx(kStageHeightDip, d);
+
+  // Hide ALL legacy MUI2 static chrome controls on outer dialog
+  const int legacyIds[] = {1028, 1256, 1034, 1035, 1036, 1037, 1038, 1039, 1045, 1046};
+  for (int id : legacyIds) {
+    if (HWND ctrl = GetDlgItem(g_ui.hwndParent, id)) ShowWindow(ctrl, SW_HIDE);
+  }
+  HWND child = GetWindow(g_ui.hwndParent, GW_CHILD);
+  while (child) {
+    int cid = GetDlgCtrlID(child);
+    if (cid != 1 && cid != 2 && cid != 3 && cid != 1018 && cid != 1044 && child != g_ui.hwndInner) {
+      WCHAR cls[32] = {};
+      GetClassNameW(child, cls, 32);
+      if (lstrcmpiW(cls, L"Static") == 0) ShowWindow(child, SW_HIDE);
+    }
+    child = GetWindow(child, GW_HWNDNEXT);
+  }
+
+  // Both 1018 (standard pages) and 1044 (Welcome/Finish) map to the exact unified stage rect!
+  if (HWND h1018 = GetDlgItem(g_ui.hwndParent, 1018)) {
+    MoveWindow(h1018, 0, pxTopH, pxW, pxStageH, FALSE);
+  }
+  if (HWND h1044 = GetDlgItem(g_ui.hwndParent, 1044)) {
+    MoveWindow(h1044, 0, pxTopH, pxW, pxStageH, FALSE);
+  }
+  if (g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+    SetWindowPos(g_ui.hwndInner, nullptr, 0, pxTopH, pxW, pxStageH,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+  }
+
+  // Park native outer buttons offscreen & rebuild Direct2D footer buttons with intrinsic widths
+  HWND btnNext   = GetDlgItem(g_ui.hwndParent, 1);
+  HWND btnCancel = GetDlgItem(g_ui.hwndParent, 2);
+  HWND btnBack   = GetDlgItem(g_ui.hwndParent, 3);
+
+  auto hasVisStyle = [](HWND h) -> bool {
+    return h && IsWindow(h) && ((GetWindowLongPtrW(h, GWL_STYLE) & WS_VISIBLE) != 0);
+  };
+
+  // Preserve current hover/press state across Chrome rebuilds
+  auto findPrev = [&](int id) -> CanvasWidget {
+    for (const auto& old : g_ui.footerWidgets) {
+      if (old.id == id) return old;
+    }
+    return CanvasWidget{};
+  };
+
+  std::vector<CanvasWidget> nextFooter;
+  const float footY = kWinHeightDip - kFooterBarDip;
+  const float btnH = 30.0f;
+  const float btnY = footY + (kFooterBarDip - btnH) * 0.5f;
+  const float gap = 8.0f;
+
+  auto measureBtnW = [&](HWND h, bool primary) -> float {
+    std::wstring txt = ReadCleanButtonText(h, true);
+    IDWriteTextFormat* fmt = primary ? g_ui.d2d.fmtBodyMedium : g_ui.d2d.fmtBody;
+    float tw = g_ui.d2d.MeasureTextWidth(txt, fmt);
+    float minW = primary ? 82.0f : 72.0f;
+    return (std::max)(minW, std::ceil(tw) + 32.0f);
+  };
+
+  float rightX = kWinWidthDip - kPadXDip;
+  if (btnNext && IsWindow(btnNext)) {
+    ParkNativeOffscreen(btnNext);
+    AttachStateObserver(btnNext, true);
+    if (hasVisStyle(btnNext)) {
+      float w = measureBtnW(btnNext, true);
+      rightX -= w;
+      CanvasWidget cw = findPrev(1);
+      cw.id = 1;
+      cw.kind = WidgetKind::ButtonPrimary;
+      cw.nativeHwnd = btnNext;
+      cw.rect = D2D1::RectF(rightX, btnY, rightX + w, btnY + btnH);
+      cw.visible = true;
+      nextFooter.push_back(std::move(cw));
+      rightX -= gap;
+    }
+  }
+
+  if (btnCancel && IsWindow(btnCancel)) {
+    ParkNativeOffscreen(btnCancel);
+    AttachStateObserver(btnCancel, true);
+    bool hideCancel = (g_ui.page == PageKind::Finish && !IsWindowEnabled(btnCancel));
+    if (!hideCancel && hasVisStyle(btnCancel)) {
+      float w = measureBtnW(btnCancel, false);
+      rightX -= w;
+      CanvasWidget cw = findPrev(2);
+      cw.id = 2;
+      cw.kind = WidgetKind::ButtonSecondary;
+      cw.nativeHwnd = btnCancel;
+      cw.rect = D2D1::RectF(rightX, btnY, rightX + w, btnY + btnH);
+      cw.visible = true;
+      nextFooter.push_back(std::move(cw));
+    }
+  }
+
+  if (btnBack && IsWindow(btnBack)) {
+    ParkNativeOffscreen(btnBack);
+    AttachStateObserver(btnBack, true);
+    bool hideBack = (!IsWindowEnabled(btnBack)) &&
+                    (g_ui.page == PageKind::Welcome || g_ui.page == PageKind::Finish ||
+                     g_ui.page == PageKind::UnConfirm ||
+                     g_ui.page == PageKind::InstFiles || g_ui.page == PageKind::UnInstFiles);
+    if (!hideBack && hasVisStyle(btnBack)) {
+      float w = measureBtnW(btnBack, false);
+      CanvasWidget cw = findPrev(3);
+      cw.id = 3;
+      cw.kind = WidgetKind::ButtonSecondary;
+      cw.nativeHwnd = btnBack;
+      cw.rect = D2D1::RectF(kPadXDip, btnY, kPadXDip + w, btnY + btnH);
+      cw.visible = true;
+      nextFooter.push_back(std::move(cw));
+    }
+  }
+
+  g_ui.footerWidgets = std::move(nextFooter);
+
+  // Topbar hit rects (logical DIPs)
+  const float winBtnW = 34.0f;
+  const float winBtnH = 26.0f;
+  const float winBtnY = (kTopBarDip - winBtnH) * 0.5f;
+  const float rightPad = 5.0f;
+  g_ui.rcCloseBtn = D2D1::RectF(kWinWidthDip - rightPad - winBtnW, winBtnY,
+                                kWinWidthDip - rightPad, winBtnY + winBtnH);
+  g_ui.rcMinBtn   = D2D1::RectF(g_ui.rcCloseBtn.left - winBtnW, winBtnY,
+                                g_ui.rcCloseBtn.left, winBtnY + winBtnH);
+
+  float langTextW = g_ui.d2d.MeasureTextWidth(g_ui.langBtnText, g_ui.d2d.fmtMicro);
+  float langW = (std::max)(44.0f, std::ceil(langTextW) + 18.0f);
+  float langH = 24.0f;
+  float langY = (kTopBarDip - langH) * 0.5f;
+  g_ui.rcLangBtn = D2D1::RectF(g_ui.rcMinBtn.left - 4.0f - langW, langY,
+                               g_ui.rcMinBtn.left - 4.0f, langY + langH);
+
+  InvalidateParentSafe();
+}
+
 }  // namespace rk
 
 // --- NSIS Plugin Exports ------------------------------------------------------------
+
+// GetSystemLang() -> pushes "zh" (any Chinese Windows UI locale) or "en" (all other locales)
+NSIS_EXPORT GetSystemLang(HWND, int string_size, WCHAR* variables,
+                          stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  nsis::PushString(rk::DetectSystemChinese() ? L"zh" : L"en");
+}
 
 // Init(versionLine, langBtnText, langCallbackAddr, isUninstaller)
 NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
@@ -388,10 +771,7 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
     extra->RegisterPluginCallback(rk::g_ui.hModule, rk::PluginCallback);
   }
 
-  if (!rk::g_ui.gdipToken) {
-    Gdiplus::GdiplusStartupInput input;
-    Gdiplus::GdiplusStartup(&rk::g_ui.gdipToken, &input, nullptr);
-  }
+  if (!rk::g_ui.d2d.Init(rk::g_ui.hModule)) return;
 
   rk::g_ui.hwndParent = hwndParent;
   rk::g_ui.isUninstaller = (isUninst != 0);
@@ -401,8 +781,7 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
   rk::g_ui.langId = nsis::GetLangId();
   rk::g_ui.dpi = rk::GetWindowDpiSafe(hwndParent);
   rk::g_ui.pal = rk::MakePalette(rk::DetectDarkMode());
-  rk::g_ui.RebuildAllFonts();
-  rk::g_ui.RebuildBrushes();
+  rk::g_ui.RebuildNativeResources();
 
   LONG_PTR style = GetWindowLongPtrW(hwndParent, GWL_STYLE);
   style &= ~(WS_CAPTION | WS_DLGFRAME | WS_BORDER | WS_THICKFRAME | DS_MODALFRAME);
@@ -421,8 +800,8 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
                           reinterpret_cast<LONG_PTR>(rk::OuterParentProc)));
   }
 
-  int w = rk::ScaleDpi(rk::kWinWidthDip, rk::g_ui.dpi);
-  int h = rk::ScaleDpi(rk::kWinHeightDip, rk::g_ui.dpi);
+  int w = rk::DipToPx(rk::kWinWidthDip, rk::g_ui.dpi);
+  int h = rk::DipToPx(rk::kWinHeightDip, rk::g_ui.dpi);
   rk::CenterWindowOnMonitor(hwndParent, w, h);
 
   if (HWND h1037 = GetDlgItem(hwndParent, 1037)) {
@@ -436,8 +815,27 @@ NSIS_EXPORT Init(HWND hwndParent, int string_size, WCHAR* variables,
   rk::LayoutOuterChrome();
 }
 
+// BeginTransition(mode: "fade" | "next" | "back")
+NSIS_EXPORT BeginTransition(HWND, int string_size, WCHAR* variables,
+                            stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  WCHAR mode[32] = {};
+  nsis::PopString(mode, 32);
+  int dir = 0;
+  if (lstrcmpiW(mode, L"next") == 0) dir = +1;
+  else if (lstrcmpiW(mode, L"back") == 0) dir = -1;
+  rk::BeginUiTransition(dir);
+}
+
+// EndTransition()
+NSIS_EXPORT EndTransition(HWND, int string_size, WCHAR* variables,
+                          stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  rk::EndUiTransition();
+}
+
 // UpdateChrome(versionLine, langBtnText, langId)
-NSIS_EXPORT UpdateChrome(HWND hwndParent, int string_size, WCHAR* variables,
+NSIS_EXPORT UpdateChrome(HWND, int string_size, WCHAR* variables,
                          stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
   WCHAR verLine[128] = {}, langBtn[32] = {};
@@ -449,15 +847,16 @@ NSIS_EXPORT UpdateChrome(HWND hwndParent, int string_size, WCHAR* variables,
   rk::g_ui.versionLine = verLine;
   rk::g_ui.langBtnText = langBtn;
   rk::g_ui.langId = langId ? langId : nsis::GetLangId();
-  // Never delete live fonts — both fontsZh and fontsEn stay permanently allocated!
-  if (hwndParent && IsWindow(hwndParent)) InvalidateRect(hwndParent, nullptr, FALSE);
-  if (rk::g_ui.hwndInner && IsWindow(rk::g_ui.hwndInner)) {
-    InvalidateRect(rk::g_ui.hwndInner, nullptr, FALSE);
+  if (!rk::g_ui.inBatch) {
+    rk::LayoutOuterChrome();
+    if (rk::g_ui.hwndInner && IsWindow(rk::g_ui.hwndInner)) {
+      InvalidateRect(rk::g_ui.hwndInner, nullptr, FALSE);
+    }
   }
 }
 
 // SetHeader(title, subtitle, stepIndex, stepTotal, showLangToggle)
-NSIS_EXPORT SetHeader(HWND hwndParent, int string_size, WCHAR* variables,
+NSIS_EXPORT SetHeader(HWND, int string_size, WCHAR* variables,
                       stack_t** stacktop, extra_parameters* extra) {
   nsis::InitCall(string_size, variables, stacktop, extra);
   WCHAR title[256] = {}, sub[512] = {};
@@ -473,7 +872,12 @@ NSIS_EXPORT SetHeader(HWND hwndParent, int string_size, WCHAR* variables,
   rk::g_ui.stepIndex = stepIdx;
   rk::g_ui.stepTotal = stepTotal;
   rk::g_ui.showLangToggle = (showLang != 0);
-  if (hwndParent && IsWindow(hwndParent)) InvalidateRect(hwndParent, nullptr, FALSE);
+  if (!rk::g_ui.inBatch) {
+    if (rk::g_ui.hwndInner && IsWindow(rk::g_ui.hwndInner)) {
+      InvalidateRect(rk::g_ui.hwndInner, nullptr, FALSE);
+    }
+    rk::InvalidateParentSafe();
+  }
 }
 
 // SetupWelcome(inner, title, text, img, titleStr, textStr)

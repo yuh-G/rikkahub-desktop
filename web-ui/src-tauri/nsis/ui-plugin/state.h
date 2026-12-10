@@ -1,18 +1,20 @@
 #pragma once
 
-#include "theme.h"
+#include "d2d_engine.h"
 #include <string>
 #include <vector>
 
 namespace rk {
 
-// Compact, crisp, single-column native Windows 11 installer proportions.
-constexpr int kWinWidthDip    = 520;
-constexpr int kWinHeightDip   = 380;
-constexpr int kTopBarDip      = 40;
-constexpr int kHeaderBandDip  = 74;
-constexpr int kFooterBarDip   = 56;
-constexpr int kPadXDip        = 32;
+// Refined, compact Apple/Linear desktop installer proportions (logical DIPs).
+// Single unified stage rect (480 x 244) shared across ALL 7 pages for seamless transitions.
+constexpr float kWinWidthDip   = 480.0f;
+constexpr float kWinHeightDip  = 332.0f;
+constexpr float kTopBarDip     = 36.0f;
+constexpr float kFooterBarDip  = 52.0f;
+constexpr float kStageHeightDip = kWinHeightDip - kTopBarDip - kFooterBarDip;  // 244.0
+constexpr float kPadXDip       = 28.0f;
+constexpr float kContentWDip   = kWinWidthDip - kPadXDip * 2.0f;               // 424.0
 
 enum class PageKind {
   None = 0,
@@ -26,16 +28,58 @@ enum class PageKind {
   UnInstFiles,
 };
 
+enum class WidgetKind {
+  ButtonPrimary,
+  ButtonSecondary,
+  TextLink,
+  RadioRow,
+  Checkbox,
+};
+
+struct CanvasWidget {
+  int id = 0;
+  WidgetKind kind = WidgetKind::ButtonSecondary;
+  HWND nativeHwnd = nullptr;
+  D2D1_RECT_F rect{};
+  std::wstring title;       // Empty -> read live from nativeHwnd
+  std::wstring desc;
+  std::wstring badge;
+  bool dangerWhenChecked = false;
+  bool visible = true;
+
+  // Smooth interactive animation state (0..1)
+  bool hovered = false;
+  bool pressed = false;
+  bool focused = false;
+  float hoverT = 0.0f;
+  float pressT = 0.0f;
+};
+
 struct EditFrameSlot {
   HWND edit = nullptr;
-  RECT boxRect{};
+  D2D1_RECT_F boxDip{};
   bool focused = false;
   bool readOnly = false;
 };
 
+struct TransitionState {
+  bool active = false;
+  int dir = 0;  // +1 next (slide from right), -1 back (slide from left), 0 crossfade only
+  DWORD startTick = 0;
+  DWORD durationMs = 200;
+  ID2D1Bitmap* bmpFrom = nullptr;
+  ID2D1Bitmap* bmpTo = nullptr;
+
+  void Stop() {
+    active = false;
+    dir = 0;
+    if (bmpFrom) { bmpFrom->Release(); bmpFrom = nullptr; }
+    if (bmpTo)   { bmpTo->Release();   bmpTo = nullptr; }
+  }
+};
+
 struct UiState {
   HMODULE hModule = nullptr;
-  ULONG_PTR gdipToken = 0;
   bool initialized = false;
   bool isUninstaller = false;
 
@@ -43,36 +87,60 @@ struct UiState {
   WNDPROC origParentProc = nullptr;
   HWND hwndInner = nullptr;
   WNDPROC origInnerProc = nullptr;
+  bool innerRedrawSuppressed = false;
 
   UINT dpi = 96;
   int langId = 2052;
   Palette pal{};
+  D2DEngine d2d{};
 
-  // Dual permanent font sets: switching language NEVER deletes live HFONT handles.
-  FontSet fontsZh{};
-  FontSet fontsEn{};
-
-  const FontSet& Fonts() const {
-    return (langId == 2052) ? fontsZh : fontsEn;
-  }
-
-  // Solid brushes for WM_CTLCOLOR*
+  // Permanent GDI fonts & brushes for native Edit / ListView controls only
+  HFONT hfontEdit = nullptr;
+  HFONT hfontLog = nullptr;
   HBRUSH hbrCanvas = nullptr;
   HBRUSH hbrSurface = nullptr;
-  HBRUSH hbrSurfaceSubtle = nullptr;
+  HBRUSH hbrSurfaceMuted = nullptr;
+
+  // Reusable double-buffer DIB surfaces (zero per-frame allocation)
+  DibSurface parentSurf{};
+  DibSurface stageSurf{};
+  DibSurface scratchSurf{};
+
+  // Snapshot buffers for zero-flicker transitions across dialog destruction/recreation
+  std::vector<uint8_t> stageSnapFromBytes;
+  int stageSnapW = 0;
+  int stageSnapH = 0;
+  std::vector<uint8_t> chromeSnapFromBytes;
+  int chromeSnapW = 0;
+  int chromeSnapH = 0;
+
+  bool holdingSnapshot = false;
+  bool inBatch = false;
+  int pendingNavDir = 0;  // +1 Next, -1 Back, 0 Fade
+  TransitionState stageAnim{};
+  TransitionState chromeAnim{};
 
   // Chrome metadata
   std::wstring versionLine;
   std::wstring langBtnText;
   int langCallbackAddr = 0;
 
-  // Topbar interactive hit rects (parent client coords)
-  RECT rcLangBtn{};
-  RECT rcMinBtn{};
-  RECT rcCloseBtn{};
+  // Topbar interactive hit rects (logical DIPs)
+  D2D1_RECT_F rcLangBtn{};
+  D2D1_RECT_F rcMinBtn{};
+  D2D1_RECT_F rcCloseBtn{};
   int topHover = 0;    // 0=none, 1=lang, 2=min, 3=close
   int topPressed = 0;
-  bool trackingMouse = false;
+  float topHoverT[4] = {};
+  float topPressT[4] = {};
+  bool parentTracking = false;
+
+  // Footer Direct2D buttons (bound to off-screen native HWNDs 3=Back, 2=Cancel, 1=Next)
+  std::vector<CanvasWidget> footerWidgets;
+  int footerHoverIdx = -1;
+  int footerPressIdx = -1;
+  DWORD parentLastAnimTick = 0;
+  bool parentAnimTimer = false;
 
   // Active page state
   PageKind page = PageKind::None;
@@ -82,56 +150,73 @@ struct UiState {
   int stepTotal = 0;
   bool showLangToggle = true;
 
-  // Inner page canvas text (rendered double-buffered with proper 1.5x line-height —
-  // immune to Win32 STATIC font/erase glitches on live language toggling).
+  // Inner stage content
   std::wstring heroTitle;
   std::wstring heroBody;
 
-  bool hasLeadText = false;
-  RECT rcLeadText{};
-  std::wstring leadText;
-
   bool hasFieldLabel = false;
-  RECT rcFieldLabel{};
+  D2D1_RECT_F rcFieldLabel{};
   std::wstring fieldLabelText;
 
   bool hasFootnote = false;
-  RECT rcFootnote{};
+  D2D1_RECT_F rcFootnote{};
   std::wstring footnoteText;
 
   std::vector<EditFrameSlot> editFrames;
+  std::vector<CanvasWidget> stageWidgets;
+  int stageHoverIdx = -1;
+  int stagePressIdx = -1;
+  bool stageTracking = false;
+  DWORD stageLastAnimTick = 0;
+  bool stageAnimTimer = false;
 
-  // Directory space labels
+  // Directory space values (mirrored from off-screen native 1023/1024)
   HWND hwndSpaceReq = nullptr;
   HWND hwndSpaceAvail = nullptr;
+  std::wstring spaceReqVal;
+  std::wstring spaceAvailVal;
+  D2D1_RECT_F rcSpaceMetrics{};
+  bool hasSpaceMetrics = false;
 
-  // InstFiles controls
+  // InstFiles state (status & progress drawn atomically in Direct2D; log stays native ListView)
   HWND hwndStatus = nullptr;
   HWND hwndProgress = nullptr;
   HWND hwndLog = nullptr;
   HWND hwndDetailsBtn = nullptr;
+  std::wstring statusText;
+  float progTarget = 0.0f;
+  float progDisplay = 0.0f;
+  float progShimmer = 0.0f;
+  float progDoneT = 0.0f;
+  DWORD progLastTick = 0;
+  bool progTimerActive = false;
 
-  void RebuildAllFonts() {
-    fontsZh.Rebuild(dpi, true);
-    fontsEn.Rebuild(dpi, false);
-  }
+  void RebuildNativeResources() {
+    if (hfontEdit) DeleteObject(hfontEdit);
+    if (hfontLog)  DeleteObject(hfontLog);
+    if (hbrCanvas)       DeleteObject(hbrCanvas);
+    if (hbrSurface)      DeleteObject(hbrSurface);
+    if (hbrSurfaceMuted) DeleteObject(hbrSurfaceMuted);
 
-  void RebuildBrushes() {
-    if (hbrCanvas)        DeleteObject(hbrCanvas);
-    if (hbrSurface)       DeleteObject(hbrSurface);
-    if (hbrSurfaceSubtle) DeleteObject(hbrSurfaceSubtle);
-    hbrCanvas        = CreateSolidBrush(pal.canvas);
-    hbrSurface       = CreateSolidBrush(pal.surface);
-    hbrSurfaceSubtle = CreateSolidBrush(pal.surfaceSubtle);
+    hfontEdit       = d2d.MakeControlFont(12.5f, dpi, FW_NORMAL);
+    hfontLog        = d2d.MakeControlFont(11.5f, dpi, FW_NORMAL);
+    hbrCanvas       = CreateSolidBrush(pal.canvas);
+    hbrSurface      = CreateSolidBrush(pal.surface);
+    hbrSurfaceMuted = CreateSolidBrush(pal.surfaceMuted);
   }
 
   void Cleanup() {
-    fontsZh.Destroy();
-    fontsEn.Destroy();
-    if (hbrCanvas)        { DeleteObject(hbrCanvas);        hbrCanvas        = nullptr; }
-    if (hbrSurface)       { DeleteObject(hbrSurface);       hbrSurface       = nullptr; }
-    if (hbrSurfaceSubtle) { DeleteObject(hbrSurfaceSubtle); hbrSurfaceSubtle = nullptr; }
-    if (gdipToken)        { Gdiplus::GdiplusShutdown(gdipToken); gdipToken = 0; }
+    stageAnim.Stop();
+    chromeAnim.Stop();
+    parentSurf.Destroy();
+    stageSurf.Destroy();
+    scratchSurf.Destroy();
+    if (hfontEdit)       { DeleteObject(hfontEdit);       hfontEdit = nullptr; }
+    if (hfontLog)        { DeleteObject(hfontLog);        hfontLog = nullptr; }
+    if (hbrCanvas)       { DeleteObject(hbrCanvas);       hbrCanvas = nullptr; }
+    if (hbrSurface)      { DeleteObject(hbrSurface);      hbrSurface = nullptr; }
+    if (hbrSurfaceMuted) { DeleteObject(hbrSurfaceMuted); hbrSurfaceMuted = nullptr; }
+    d2d.Shutdown();
     initialized = false;
   }
 
@@ -142,19 +227,39 @@ struct UiState {
 
 extern UiState g_ui;
 
-enum class ButtonVariant {
-  Primary,
-  Secondary,
-  TextLink,
-};
+// --- Shared Helpers (controls.cpp) --------------------------------------------------
+std::wstring ReadCleanButtonText(HWND hwnd, bool syncNavLang);
+void ParkNativeOffscreen(HWND hwnd);
+void AttachStateObserver(HWND hwnd, bool isOuterFooter);
+void AttachEditObserver(HWND hwnd, bool readOnly);
+void AttachSpaceObserver(HWND hwnd, bool isRequired);
+void AttachStatusObserver(HWND hwnd);
+void AttachProgressObserver(HWND hwnd);
+void SyncProgressFromNative();
+void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg);
+void TriggerCanvasWidgetClick(const CanvasWidget& w);
+bool StepWidgetAnimations(std::vector<CanvasWidget>& widgets, float dtSec);
 
-void SubclassModernButton(HWND hwnd, ButtonVariant variant);
-void SubclassModernRadioRow(HWND hwnd, const std::wstring& desc, const std::wstring& badge);
-void SubclassModernCheckbox(HWND hwnd, const std::wstring& subtitle, bool dangerWhenChecked);
-void SubclassModernEdit(HWND hwnd, bool readOnly);
-void SubclassModernProgressBar(HWND hwnd);
-
+// --- Outer Chrome & Transitions (rikkahub_ui.cpp) -----------------------------------
 void LayoutOuterChrome();
+void CaptureChromeSnapshot();
+void CaptureStageSnapshot();
+void BeginUiTransition(int dir);
+void EndUiTransition();
+void StartChromeCrossfade(DWORD durationMs);
+void InvalidateParentSafe();
+void EnsureParentAnimTimer();
+
+// --- Inner Stage & Pages (pages.cpp) ------------------------------------------------
+void AttachInnerEarly(HWND inner);
+void DetachInnerSubclass();
+void RenderStageToSurface(DibSurface& target, bool forceDrawEditText);
+void PaintStageWindow(HWND hwnd, HDC hdc);
+void StartStageTransition(int dir, DWORD durationMs);
+void SnapStageTransitionNow();
+void EnsureStageAnimTimer();
+void EnsureProgressTimer();
+
 void SetupWelcomePage(HWND inner, HWND title, HWND text, HWND image,
                       const std::wstring& titleStr, const std::wstring& textStr);
 void SetupReinstallPage(HWND inner, HWND desc, HWND r1, HWND r2,
@@ -174,7 +279,5 @@ void SetupFinishPage(HWND inner, HWND title, HWND text, HWND image, HWND runChk,
 void SetupUnConfirmPage(HWND inner, HWND text, HWND locLabel, HWND dirEdit, HWND delChk,
                         const std::wstring& descStr, const std::wstring& locStr,
                         const std::wstring& delHint);
-void PaintInnerPageBackground(HWND hwnd, HDC hdc);
-void DetachInnerSubclass();
 
 }  // namespace rk
