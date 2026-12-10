@@ -52,48 +52,34 @@ void PositionEditControl(HWND edit, D2D1_RECT_F boxDip, bool readOnly) {
                editRc.right - editRc.left, editRc.bottom - editRc.top,
                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
 
-  // Query the Edit control's exact internal formatting rect so our transition preview
-  // draws with the EXACT same GDI font & exact (x, y) pixel offset (0.0px handoff shift!).
-  RECT fmtRc{};
-  SendMessageW(edit, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&fmtRc));
-
   EditFrameSlot slot{};
   slot.edit = edit;
   slot.boxDip = boxDip;
   slot.editRectPx = editRc;
-  slot.textOffsetPx = {fmtRc.left, fmtRc.top};
   slot.focused = (GetFocus() == edit);
   slot.readOnly = readOnly;
   g_ui.editFrames.push_back(slot);
 }
 
-// Paint pixel-identical GDI Edit text into the offscreen DIB during transitions so revealing
-// the live Win32 Edit control at t = 1.0 causes literally 0.0px font/baseline jump!
+// Paint pixel-identical Edit text into the offscreen DIB during transitions via WM_PRINTCLIENT
+// so the live Win32 Edit control itself renders its exact Uniscribe kerning, scroll offset,
+// margins, and colors -> literally 0-pixel jump when revealed at t = 1.0!
 void DrawEditPreviewsGdi(DibSurface& target, bool forceDrawEditText) {
-  if (!target.hdc || !g_ui.hfontEdit) return;
-  const Palette& p = g_ui.pal;
+  if (!target.hdc) return;
 
   for (const auto& slot : g_ui.editFrames) {
     if (!slot.edit || !IsWindow(slot.edit)) continue;
-    if (!forceDrawEditText && IsWindowVisible(slot.edit)) continue;
+    bool editVisible = ((GetWindowLongPtrW(slot.edit, GWL_STYLE) & WS_VISIBLE) != 0) &&
+                       (IsWindowVisible(slot.edit) != FALSE);
+    if (!forceDrawEditText && editVisible) continue;
 
-    WCHAR buf[1024] = {};
-    int len = GetWindowTextW(slot.edit, buf, 1024);
-    if (len <= 0) continue;
-
-    COLORREF bg = slot.readOnly ? p.surfaceMuted : p.surface;
-    COLORREF fg = slot.readOnly ? p.textSecondary : p.textPrimary;
-
-    HGDIOBJ oldF = SelectObject(target.hdc, g_ui.hfontEdit);
-    SetBkMode(target.hdc, OPAQUE);
-    SetBkColor(target.hdc, bg);
-    SetTextColor(target.hdc, fg);
-
-    int drawX = slot.editRectPx.left + slot.textOffsetPx.x;
-    int drawY = slot.editRectPx.top + slot.textOffsetPx.y;
-    ExtTextOutW(target.hdc, drawX, drawY, ETO_CLIPPED | ETO_OPAQUE,
-                &slot.editRectPx, buf, static_cast<UINT>(len), nullptr);
-    SelectObject(target.hdc, oldF);
+    int saved = SaveDC(target.hdc);
+    IntersectClipRect(target.hdc, slot.editRectPx.left, slot.editRectPx.top,
+                      slot.editRectPx.right, slot.editRectPx.bottom);
+    SetViewportOrgEx(target.hdc, slot.editRectPx.left, slot.editRectPx.top, nullptr);
+    SendMessageW(slot.edit, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(target.hdc),
+                 PRF_CLIENT | PRF_ERASEBKGND);
+    RestoreDC(target.hdc, saved);
 
     // GDI text clears the 4th byte (alpha=0) in 32-bit DIBs; restore 0xFF for premultiplied D2D.
     target.ForceOpaqueRect(slot.editRectPx);
@@ -507,8 +493,10 @@ void EnsureInnerAttached(HWND inner) {
 void ShowAllEditControls(bool show) {
   for (const auto& slot : g_ui.editFrames) {
     if (slot.edit && IsWindow(slot.edit)) {
-      bool curVis = (IsWindowVisible(slot.edit) != FALSE);
-      if (curVis != show) {
+      // Check WS_VISIBLE style directly (NOT IsWindowVisible, which returns FALSE whenever
+      // hwndInner is still hidden during Setup*Page, which previously skipped SW_HIDE!).
+      bool hasVisStyle = ((GetWindowLongPtrW(slot.edit, GWL_STYLE) & WS_VISIBLE) != 0);
+      if (hasVisStyle != show) {
         ShowWindow(slot.edit, show ? SW_SHOWNOACTIVATE : SW_HIDE);
       }
     }

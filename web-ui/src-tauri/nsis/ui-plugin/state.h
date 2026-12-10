@@ -59,7 +59,6 @@ struct EditFrameSlot {
   HWND edit = nullptr;
   D2D1_RECT_F boxDip{};
   RECT editRectPx{};
-  POINT textOffsetPx{};
   bool focused = false;
   bool readOnly = false;
 };

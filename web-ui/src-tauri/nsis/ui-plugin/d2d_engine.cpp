@@ -480,9 +480,12 @@ ID2D1Bitmap* D2DEngine::CreateSnapshotBitmap(const std::vector<uint8_t>& bgra,
 HFONT D2DEngine::MakeControlFont(float dipSize, UINT dpi, int weight) const {
   int px = -DipToPx(dipSize, dpi);
   const WCHAR* face = gdiFontHandle_ ? L"RikkaUI" : L"Microsoft YaHei UI";
+  // Use pure grayscale antialiasing (ANTIALIASED_QUALITY) to match Direct2D's grayscale text
+  // rendering and guarantee pixel-identical rasterization between offscreen DIB previews and
+  // live Win32 Edit controls (zero ClearType RGB fringe shift on transition handoff).
   return CreateFontW(px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+                     ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
 }
 
 void D2DEngine::FillRect(D2D1_RECT_F r, D2D1_COLOR_F col) {
