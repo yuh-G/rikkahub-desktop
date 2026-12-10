@@ -166,6 +166,11 @@ export function ModelEditDialog({
 }: ModelEditDialogProps) {
   const { t } = useTranslation("settings");
   const [draft, setDraft] = React.useState<ProviderModel>(initialModel);
+  const bodyRowSeqRef = React.useRef(0);
+  const nextBodyLocalKey = React.useCallback(() => `body-${++bodyRowSeqRef.current}`, []);
+  const [bodyRows, setBodyRows] = React.useState<CustomBodyDraftRow[]>(() =>
+    toCustomBodyDraftRows(initialModel.customBodies, () => `body-${++bodyRowSeqRef.current}`),
+  );
   const [tab, setTab] = React.useState<TabId>(TAB_BASIC);
   const [error, setError] = React.useState<string | null>(null);
   // displayName 是否被用户手动编辑过(add 模式的预填跟随开关):一旦触碰永久停止跟随
@@ -185,11 +190,12 @@ export function ModelEditDialog({
         customHeaders: toArray<CustomHeader>(initialModel.customHeaders),
         customBodies: toArray<CustomBody>(initialModel.customBodies),
       });
+      setBodyRows(toCustomBodyDraftRows(initialModel.customBodies, nextBodyLocalKey));
       setDisplayNameDirty((initialModel.displayName ?? "").trim().length > 0);
       setTab(TAB_BASIC);
       setError(null);
     }
-  }, [open, initialModel]);
+  }, [open, initialModel, nextBodyLocalKey]);
 
   const update = <K extends keyof ProviderModel>(key: K, value: ProviderModel[K]) => {
     if (key === "displayName") setDisplayNameDirty(true);
@@ -225,8 +231,7 @@ export function ModelEditDialog({
       setTab(TAB_ADVANCED);
       return;
     }
-    const bodies = toArray<CustomBody>(draft.customBodies);
-    if (bodies.some((body) => !(body.key ?? "").trim())) {
+    if (bodyRows.some((body) => !(body.key ?? "").trim())) {
       setError(t("model_edit.error_body_key_missing"));
       setTab(TAB_ADVANCED);
       return;
@@ -244,10 +249,7 @@ export function ModelEditDialog({
         name: (header.name ?? "").trim(),
         value: header.value ?? "",
       })),
-      customBodies: bodies.map((body) => ({
-        key: (body.key ?? "").trim(),
-        value: body.value,
-      })),
+      customBodies: serializeCustomBodyDraftRows(bodyRows),
     });
     onOpenChange(false);
   };
@@ -307,10 +309,16 @@ export function ModelEditDialog({
             {tab === TAB_ADVANCED && (
               <AdvancedTab
                 headers={toArray<CustomHeader>(draft.customHeaders)}
-                bodies={toArray<CustomBody>(draft.customBodies)}
+                bodyRows={bodyRows}
                 providerOverwrite={draft.providerOverwrite ?? null}
                 onHeadersChange={(headers) => update("customHeaders", headers)}
-                onBodiesChange={(bodies) => update("customBodies", bodies)}
+                onBodyRowsChange={setBodyRows}
+                onAddBodyRow={() =>
+                  setBodyRows((current) => [
+                    ...current,
+                    { localKey: nextBodyLocalKey(), key: "", rawValue: "" },
+                  ])
+                }
                 onProviderOverwriteChange={(overwrite) => update("providerOverwrite", overwrite)}
               />
             )}
@@ -486,19 +494,21 @@ function BasicTab({
 
 interface AdvancedTabProps {
   headers: CustomHeader[];
-  bodies: CustomBody[];
+  bodyRows: CustomBodyDraftRow[];
   providerOverwrite: ProviderOverwrite | null | undefined;
   onHeadersChange: (headers: CustomHeader[]) => void;
-  onBodiesChange: (bodies: CustomBody[]) => void;
+  onBodyRowsChange: (rows: CustomBodyDraftRow[]) => void;
+  onAddBodyRow: () => void;
   onProviderOverwriteChange: (overwrite: ProviderOverwrite | null) => void;
 }
 
 function AdvancedTab({
   headers,
-  bodies,
+  bodyRows,
   providerOverwrite,
   onHeadersChange,
-  onBodiesChange,
+  onBodyRowsChange,
+  onAddBodyRow,
   onProviderOverwriteChange,
 }: AdvancedTabProps) {
   const { t } = useTranslation("settings");
@@ -512,14 +522,11 @@ function AdvancedTab({
     onHeadersChange([...headers, { name: "", value: "" }]);
   };
 
-  const updateBody = (index: number, patch: Partial<CustomBody>) => {
-    onBodiesChange(bodies.map((body, i) => (i === index ? { ...body, ...patch } : body)));
+  const updateBodyRow = (localKey: string, patch: Partial<Pick<CustomBodyDraftRow, "key" | "rawValue">>) => {
+    onBodyRowsChange(bodyRows.map((row) => (row.localKey === localKey ? { ...row, ...patch } : row)));
   };
-  const removeBody = (index: number) => {
-    onBodiesChange(bodies.filter((_, i) => i !== index));
-  };
-  const addBody = () => {
-    onBodiesChange([...bodies, { key: "", value: "" }]);
+  const removeBodyRow = (localKey: string) => {
+    onBodyRowsChange(bodyRows.filter((row) => row.localKey !== localKey));
   };
 
   return (
@@ -584,23 +591,23 @@ function AdvancedTab({
               {t("model_edit.custom_bodies_hint")}
             </div>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={addBody}>
+          <Button type="button" variant="outline" size="sm" onClick={onAddBodyRow}>
             <Plus className="size-4" />
             {t("model_edit.add")}
           </Button>
         </div>
-        {bodies.length === 0 ? (
+        {bodyRows.length === 0 ? (
           <div className="rounded-md border border-dashed p-3 text-center text-xs text-muted-foreground">
             {t("model_edit.no_custom_bodies")}
           </div>
         ) : (
           <div className="space-y-2">
-            {bodies.map((body, index) => (
+            {bodyRows.map((row) => (
               <CustomBodyRow
-                key={index}
-                body={body}
-                onChange={(patch) => updateBody(index, patch)}
-                onRemove={() => removeBody(index)}
+                key={row.localKey}
+                row={row}
+                onChange={(patch) => updateBodyRow(row.localKey, patch)}
+                onRemove={() => removeBodyRow(row.localKey)}
               />
             ))}
           </div>
@@ -741,45 +748,68 @@ function ProviderOverwriteSection({
   );
 }
 
+export interface CustomBodyDraftRow {
+  localKey: string;
+  key: string;
+  rawValue: string;
+}
+
+export function stringifyBodyValue(value: unknown): string {
+  // undefined 与空串直接显示为空框（不强塞成 `""` 两个关不掉的引号）；
+  // 显式 JSON null 回显为 "null"，避免再次保存时被悄悄改写为空串。
+  // 非空字符串回显成带引号 JSON（如 `"max"`），与占位符 `"hello"` 及 JSON 语法提示自洽；
+  // 对象/数组按 2 空格缩进回显，便于在多行 Textarea 中阅读和编辑。
+  if (value === undefined || value === "") return "";
+  if (value === null) return "null";
+  if (typeof value === "string") return JSON.stringify(value);
+  try {
+    return typeof value === "object" ? JSON.stringify(value, null, 2) : JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+export function parseCustomBodyRawValue(raw: string): { value: unknown; invalidJson: boolean } {
+  const trimmed = raw.trim();
+  if (trimmed === "") return { value: "", invalidJson: false };
+  try {
+    return { value: JSON.parse(trimmed), invalidJson: false };
+  } catch {
+    return { value: raw, invalidJson: true };
+  }
+}
+
+export function toCustomBodyDraftRows(
+  bodies: CustomBody[] | undefined,
+  nextKey: () => string,
+): CustomBodyDraftRow[] {
+  return toArray<CustomBody>(bodies).map((body) => ({
+    localKey: nextKey(),
+    key: body.key ?? "",
+    rawValue: stringifyBodyValue(body.value),
+  }));
+}
+
+export function serializeCustomBodyDraftRows(rows: readonly CustomBodyDraftRow[]): CustomBody[] {
+  return rows.map((row) => ({
+    key: (row.key ?? "").trim(),
+    value: parseCustomBodyRawValue(row.rawValue).value,
+  }));
+}
+
 function CustomBodyRow({
-  body,
+  row,
   onChange,
   onRemove,
 }: {
-  body: CustomBody;
-  onChange: (patch: Partial<CustomBody>) => void;
+  row: CustomBodyDraftRow;
+  onChange: (patch: Partial<Pick<CustomBodyDraftRow, "key" | "rawValue">>) => void;
   onRemove: () => void;
 }) {
   const { t } = useTranslation("settings");
-  // The user types JSON; we store the parsed value so the merge code can deep-merge objects.
-  // If parsing fails we keep the raw string and surface a hint — better than silently dropping.
-  const [rawValue, setRawValue] = React.useState<string>(() => stringifyBodyValue(body.value));
-  const [parseError, setParseError] = React.useState<string | null>(null);
-
-  // Keep rawValue in sync if the upstream value resets (e.g. dialog reopened with new model).
-  React.useEffect(() => {
-    setRawValue(stringifyBodyValue(body.value));
-    setParseError(null);
-  }, [body.value]);
-
-  const commit = (next: string) => {
-    setRawValue(next);
-    const trimmed = next.trim();
-    if (trimmed === "") {
-      setParseError(null);
-      onChange({ value: "" });
-      return;
-    }
-    try {
-      const parsed = JSON.parse(trimmed);
-      setParseError(null);
-      onChange({ value: parsed });
-    } catch {
-      // Keep raw string — at least the user's typing isn't lost. Surface error.
-      setParseError(t("model_edit.json_parse_error"));
-      onChange({ value: next });
-    }
-  };
+  // 编辑态直接单向受控于 row.rawValue，彻底避免「输入/删除非法中间态 → 回写字符串 →
+  // useEffect 二次 JSON.stringify 转义冒出更多反斜杠与引号」的反身回环。
+  const { invalidJson } = parseCustomBodyRawValue(row.rawValue);
 
   return (
     <div className="space-y-1 rounded-md border p-2">
@@ -787,7 +817,7 @@ function CustomBodyRow({
         <Input
           placeholder={t("model_edit.body_key_placeholder")}
           className="flex-1"
-          value={body.key}
+          value={row.key}
           onChange={(event) => onChange({ key: event.target.value })}
         />
         <Button type="button" variant="ghost" size="icon" onClick={onRemove} aria-label={t("model_edit.remove")}>
@@ -798,27 +828,14 @@ function CustomBodyRow({
         placeholder={t("model_edit.body_value_placeholder")}
         className="font-mono text-xs"
         rows={2}
-        value={rawValue}
-        onChange={(event) => commit(event.target.value)}
+        value={row.rawValue}
+        onChange={(event) => onChange({ rawValue: event.target.value })}
       />
-      {parseError ? (
-        <div className="text-xs text-warning">{parseError}</div>
+      {invalidJson ? (
+        <div className="text-xs text-warning">{t("model_edit.json_parse_error")}</div>
       ) : null}
     </div>
   );
-}
-
-function stringifyBodyValue(value: unknown): string {
-  // 字符串要 JSON.stringify 回显成带引号的形式("max"),与占位符 "hello" 的语法提示自洽——
-  // 否则用户输入带引号的字符串后被解析存成裸串,这里原样回显会把引号"吞掉",让人误以为没输进去。
-  // 后端 decodeCustomBodyValue 对带/不带引号都解析成同一字符串,功能不变;回显带引号也仍能被 JSON.parse 回来。
-  if (typeof value === "string") return JSON.stringify(value);
-  if (value === undefined || value === null) return "";
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
 }
 
 interface ToolsTabProps {
