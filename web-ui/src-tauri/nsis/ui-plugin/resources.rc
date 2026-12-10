@@ -1,0 +1,5 @@
+#include "resource.h"
+
+IDR_FONT_RIKKA_400 RCDATA "generated\\rikka_ui_400.ttf"
+IDR_FONT_RIKKA_500 RCDATA "generated\\rikka_ui_500.ttf"
+IDR_FONT_RIKKA_600 RCDATA "generated\\rikka_ui_600.ttf"

@@ -1,0 +1,5 @@
+#pragma once
+
+#define IDR_FONT_RIKKA_400 101
+#define IDR_FONT_RIKKA_500 102
+#define IDR_FONT_RIKKA_600 103

@@ -17,14 +17,30 @@ set "OBJ_DIR=%TEMP%\rikkahub-ui-plugin-obj"
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"
 if not exist "%OBJ_DIR%" mkdir "%OBJ_DIR%"
 
+REM Regenerate app-aligned Inter + Noto Sans SC subset fonts if Python + fontTools is available.
+where python >nul 2>nul
+if not errorlevel 1 (
+  python "%SRC_DIR%build-font-subset.py"
+  if errorlevel 1 (
+    echo Font subset regeneration failed; falling back to existing generated TTFs if present.
+  )
+)
+
+rc.exe /nologo /fo "%OBJ_DIR%\resources.res" "%SRC_DIR%resources.rc"
+if errorlevel 1 (
+  echo Resource compilation failed.
+  rmdir /s /q "%OBJ_DIR%" 2>nul
+  exit /b 1
+)
+
 cl.exe /nologo /utf-8 /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /Os /Gy /GL /MT /EHsc ^
   /Fo"%OBJ_DIR%\\" ^
   "%SRC_DIR%rikkahub_ui.cpp" ^
   "%SRC_DIR%controls.cpp" ^
   "%SRC_DIR%pages.cpp" ^
   /LD /Fe"%OUT_DIR%\rikkahub_ui.dll" ^
-  /link /OPT:REF /OPT:ICF /LTCG /NOLOGO /IMPLIB:"%OBJ_DIR%\rikkahub_ui.lib" ^
-  user32.lib gdi32.lib gdiplus.lib dwmapi.lib comctl32.lib uxtheme.lib advapi32.lib
+  /link "%OBJ_DIR%\resources.res" /OPT:REF /OPT:ICF /LTCG /NOLOGO /IMPLIB:"%OBJ_DIR%\rikkahub_ui.lib" ^
+  user32.lib gdi32.lib gdiplus.lib d2d1.lib dwrite.lib dwmapi.lib comctl32.lib uxtheme.lib advapi32.lib
 
 set "RC=%errorlevel%"
 rmdir /s /q "%OBJ_DIR%" 2>nul
