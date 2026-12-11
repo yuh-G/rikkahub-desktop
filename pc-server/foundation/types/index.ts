@@ -101,6 +101,13 @@ export interface Provider {
   // CustomHeader 一致,备份互通零超界。
   customHeaders?: JsonValue[];
   models: Model[];
+  // 余额查询专用密钥(可选,PC-only):供应商的余额接口要求与聊天不同的凭据时填这里
+  // (如 OpenRouter 的 Management Key——推理 key 查 /credits 必 403,管理密钥又不能做
+  // 推理,两把钥匙互斥)。空/缺省 = 用主 apiKey,行为与旧版完全一致。中性命名按能力不按
+  // 厂商:MiniMax Admin Key 等同款场景将来复用同一字段。仅余额出线路采用
+  // (checks.ts fetchProviderBalance),模型列表/连通性测试仍用主 apiKey。安卓端
+  // kotlinx ignoreUnknownKeys 对未知键静默忽略,跨端备份零风险(promptCacheWarming 同款)。
+  balanceApiKey?: string;
   balanceOption: {
     enabled: boolean;
     apiPath: string;

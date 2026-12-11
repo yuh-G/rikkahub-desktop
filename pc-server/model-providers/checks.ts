@@ -135,6 +135,16 @@ export async function fetchProviderModels(providerItem: Provider) {
   return { endpoint, models: applyOfficialDisplayNames(providerItem, normalizeFetchedModels(providerItem, raw)), preview: textBody(text) };
 }
 
+/** 余额专用密钥(#balanceApiKey)覆盖:供应商的余额接口要求与聊天不同的凭据时
+ *  (如 OpenRouter 的 Management Key——推理 key 查 /credits 必 403,管理密钥又不能做
+ *  推理,两把钥匙互斥),非空则覆盖标准鉴权头。仅余额出线路调用:模型列表/连通性测试
+ *  仍用主 apiKey(管理类密钥调不了推理端点,反之亦然)。openai 型余额的鉴权头恒为
+ *  Authorization: Bearer(providerHeaders),故只覆盖这一头。纯函数,导出供行为锁测试。 */
+export function applyBalanceApiKeyOverride(providerItem: Provider, headers: Record<string, string>): void {
+  const key = String(providerItem.balanceApiKey ?? "").trim();
+  if (key) headers.Authorization = `Bearer ${key}`;
+}
+
 export async function fetchProviderBalance(providerItem: Provider) {
   const option = providerItem.balanceOption ?? { enabled: false, apiPath: "", resultPath: "" };
   if (!option.enabled) throw new Error("余额查询未启用");
@@ -144,6 +154,7 @@ export async function fetchProviderBalance(providerItem: Provider) {
   const endpoint = /^https?:\/\//i.test(apiPath) ? apiPath : `${providerItem.baseUrl.replace(/\/+$/, "")}${apiPath.startsWith("/") ? apiPath : `/${apiPath}`}`;
   const started = Date.now();
   const headers = await headersForProvider(providerItem);
+  applyBalanceApiKeyOverride(providerItem, headers);
   let response: Response;
   try {
     response = await fetchWithTimeout(endpoint, { headers });
@@ -470,6 +481,8 @@ export async function runProviderCheck(providerItem: Provider, mode: "non_stream
 /** 全面审查 R5-3:凭据/端点字段是否变更。变更即旧测试结论失效——settings/provider 保存
  *  时撤销 testPassed;markProviderTestResult 落章前复核(测试飞行期间用户改了配置,
  *  结论属于旧配置,不能给新配置盖章)。
+ *  balanceApiKey 刻意不参与:它是余额出线路的专用密钥,不影响任何聊天/模型列表连通性,
+ *  改它不该撤销连通性结论(与 fields 里的 apiKey 不同,那个是全链路凭据)。
  *  订阅供应商:oauth 凭证本身变化(注销/刷新轮换)也视为凭据变更;登录(从无到有)是赋能
  *  而非配置退化,不撤销测试——旧配置若已验证,获得凭证后更有能力通过,结论仍成立。 */
 export function providerAuthChanged(prev: Provider, next: Provider): boolean {

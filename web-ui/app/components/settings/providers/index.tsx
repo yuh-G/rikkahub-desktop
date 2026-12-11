@@ -763,6 +763,16 @@ export function ProvidersSection({
                           aria-invalid={!resultPathValid}
                         />
                       </SettingsField>
+                      <SettingsField
+                        label={t("settings:providers.balance_api_key")}
+                        hint={t("settings:providers.balance_api_key_hint")}
+                      >
+                        <Input
+                          value={textValue(draft.balanceApiKey)}
+                          onChange={(event) => patchDraft({ balanceApiKey: event.target.value })}
+                          placeholder={t("settings:providers.balance_api_key_placeholder")}
+                        />
+                      </SettingsField>
                     </div>
                     <Button
                       type="button"

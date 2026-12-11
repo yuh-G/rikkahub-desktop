@@ -267,6 +267,9 @@ export interface ProviderProfile {
   customHeaders?: CustomHeader[];
   /** 订阅制登录:缺省 "apiKey";"oauth" 时凭证在服务端,前端只见 oauthStatus 安全视图。 */
   authMode?: "apiKey" | "oauth";
+  /** 余额查询专用密钥(可选,PC-only):供应商的余额接口要求与聊天不同的凭据时填
+   *  (如 OpenRouter 的 Management Key)。空 = 用主 API Key。仅余额线路生效。 */
+  balanceApiKey?: string;
   /** 所属预置目录项的固定 UUID(多开同族识别与删后原位恢复)。 */
   presetId?: string;
   /** 订阅供应商的 OAuth flow 标识(多开订阅未登录阶段识别)。 */
