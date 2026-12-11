@@ -44,7 +44,9 @@ export function defaultTtsProvider(type: TtsProvider["type"] = "system"): TtsPro
       id: id(),
       name: "MiniMax TTS",
       apiKey: "",
-      baseUrl: "https://api.minimaxi.com/v1",
+      // 2026-12 官方文档域迁 api.minimax.cn(T2A OpenAPI servers 同域);旧出厂地址的存量
+      // 由 migrateMinimaxProvider 按出厂判据改写自愈。
+      baseUrl: "https://api.minimax.cn/v1",
       model: "speech-2.8-hd",
       voiceId: "female-shaonv",
       // Empty string == "自动" in the UI dropdown == omit the `emotion` field entirely from
@@ -209,8 +211,12 @@ function migrateMimoProvider(item: Record<string, unknown>): Record<string, unkn
 
 // MiniMax 默认 model 2.6-turbo → 2.8-hd(对齐 Android 5078ce19,2.5.2)。协议同族
 // (t2a_v2 接口),仅升级默认;同样只迁「等于旧默认」的存量,自定义 model 不动。
+// 2026-12 出厂域名迁移(用户拍板老用户新用户一起变):base 等于旧出厂才改写,自定义不动。
 function migrateMinimaxProvider(item: Record<string, unknown>): Record<string, unknown> {
-  return String(item.model ?? "") === "speech-2.6-turbo" ? { ...item, model: "speech-2.8-hd" } : item;
+  const upgraded = String(item.model ?? "") === "speech-2.6-turbo" ? { ...item, model: "speech-2.8-hd" } : item;
+  return String(upgraded.baseUrl ?? "") === "https://api.minimaxi.com/v1"
+    ? { ...upgraded, baseUrl: "https://api.minimax.cn/v1" }
+    : upgraded;
 }
 
 export function normalizeTtsProviders(value: unknown): TtsProvider[] {

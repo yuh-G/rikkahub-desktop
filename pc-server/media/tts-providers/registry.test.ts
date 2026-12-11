@@ -59,7 +59,7 @@ describe("既有 provider 行为字节级锁定(重构前后一致)", () => {
   test("minimax: t2a_v2 + emotion 空串时省略字段", () => {
     const spec = TTS_PROVIDER_REGISTRY.minimax;
     const p = provider("minimax", { emotion: "" });
-    expect(spec.endpoint(p)).toBe("https://api.minimaxi.com/v1/t2a_v2");
+    expect(spec.endpoint(p)).toBe("https://api.minimax.cn/v1/t2a_v2");
     const body = spec.body(p, TEXT);
     // 默认 model 计划内升级 2.6-turbo → 2.8-hd(对齐 Android 2.5.2),存量迁移见 normalize 用例。
     expect(body).toEqual({
@@ -258,17 +258,26 @@ describe("normalize 存量迁移(千万别让老用户 400)", () => {
     expect(custom.model).toBe("mimo-custom");
   });
 
-  test("minimax 旧默认 speech-2.6-turbo → speech-2.8-hd(2.5.2),自定义不动", () => {
+  test("minimax 旧默认 speech-2.6-turbo → speech-2.8-hd(2.5.2),自定义不动;出厂域名同迁 api.minimax.cn", () => {
     const [upgraded] = normalizeTtsProviders([{
       type: "minimax", id: "mm1", name: "MM", apiKey: "k",
       baseUrl: "https://api.minimaxi.com/v1", model: "speech-2.6-turbo", voiceId: "female-shaonv",
     }]);
     expect(upgraded.model).toBe("speech-2.8-hd");
+    expect(upgraded.baseUrl).toBe("https://api.minimax.cn/v1");
     const [custom] = normalizeTtsProviders([{
       type: "minimax", id: "mm2", name: "MM", apiKey: "k",
       baseUrl: "https://api.minimaxi.com/v1", model: "speech-2.5-hd-preview", voiceId: "female-shaonv",
     }]);
+    // 自定义 model 不动,但出厂地址仍迁(等于旧出厂的判据与 qwen 迁移同款)。
     expect(custom.model).toBe("speech-2.5-hd-preview");
+    expect(custom.baseUrl).toBe("https://api.minimax.cn/v1");
+    const [relay] = normalizeTtsProviders([{
+      type: "minimax", id: "mm3", name: "MM", apiKey: "k",
+      baseUrl: "https://relay.example/v1", model: "speech-2.8-hd", voiceId: "female-shaonv",
+    }]);
+    // 自定义 baseUrl(中转站)一字节不动。
+    expect(relay.baseUrl).toBe("https://relay.example/v1");
   });
 
   test("volcengine type 归一化保留,字段齐全", () => {

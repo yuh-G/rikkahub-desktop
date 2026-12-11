@@ -246,7 +246,8 @@ export const TTS_CATALOG: Record<string, TtsSpec> = {
       type: "minimax",
       name: "MiniMax TTS",
       apiKey: "",
-      baseUrl: "https://api.minimaxi.com/v1",
+      // 2026-12 官方文档域迁 api.minimax.cn(与服务端 defaultTtsProvider 同源)。
+      baseUrl: "https://api.minimax.cn/v1",
       model: "speech-2.8-hd",
       voiceId: "female-shaonv",
       emotion: "",
