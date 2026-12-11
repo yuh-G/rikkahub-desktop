@@ -264,6 +264,11 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     name: "MIMO",
     baseUrl: "https://api.xiaomimimo.com/v1",
     shortDescription: "小米 MiMo 官方 OpenAI 兼容 API",
+    // 官方「查询账号余额」接口(2026-11-03 上线,2026-12-11 核实:
+    // https://mimo.mi.com/docs/zh-CN/api/asset/balance-get):GET /v1/platform/balance,
+    // 普通 sk- key 即可(Bearer/api-key 二选一),响应形态与 DeepSeek 同款
+    // (balance_infos[0].total_available,字符串两位小数;总额度=现金+赠金+可用授信,已加回冻结)。
+    balanceOption: { enabled: true, apiPath: "/platform/balance", resultPath: "balance_infos[0].total_available" },
     keywords: ["mimo", "xiaomi", "小米"],
   },
 

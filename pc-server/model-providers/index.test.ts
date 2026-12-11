@@ -97,6 +97,12 @@ describe("预置供应商(核心 9 家 + 目录 22 家单源)", () => {
     expect(mimo?.name).toBe("MIMO");
     expect(mimo?.type).toBe("openai");
     expect(mimo?.baseUrl).toBe("https://api.xiaomimimo.com/v1");
+    // 余额模板:官方 /v1/platform/balance(2026-12-11 核实),普通 sk- key 可用,默认启用。
+    expect(mimo?.balanceOption).toEqual({
+      enabled: true,
+      apiPath: "/platform/balance",
+      resultPath: "balance_infos[0].total_available",
+    });
     // MaruCode(afbc54ad-…)是 APP 赞助商位,明确不引进。
     expect(catalogEntryById("afbc54ad-807e-4455-9594-7d7a546356ad")).toBeUndefined();
     // 两家都按预置顺序参与排序(rank 有限值)。
