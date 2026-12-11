@@ -15,16 +15,24 @@
 
 import type { Provider } from "../../foundation/types";
 import type { UsageHttp } from "./http";
-import type { UsageProbeMeta, UsageProbeResult } from "./types";
+import type { UsageOAuthCredentialView, UsageProbeMeta, UsageProbeResult } from "./types";
 import { zhipuCodingPlanProbe } from "./probes/zhipu-coding-plan";
 import { zhipuCodingPlanTeamProbe } from "./probes/zhipu-coding-plan-team";
 import { minimaxCodingPlanProbe } from "./probes/minimax-coding-plan";
+import { claudeOauthUsageProbe } from "./probes/claude-oauth-usage";
+import { openaiCodexUsageProbe } from "./probes/openai-codex-usage";
+import { kimiCodingUsageProbe } from "./probes/kimi-coding-usage";
+import { githubCopilotUsageProbe } from "./probes/github-copilot-usage";
+import { xaiGrokUsageProbe } from "./probes/xai-grok-usage";
 
 export interface UsageProbeContext {
   /** 出站 HTTP(执行器默认绑全局 fetch 壳;测试注入假件)。 */
   readonly http: UsageHttp;
   /** 当前时间(ms);测试注入固定值。 */
   readonly now: () => number;
+  /** OAuth 订阅令牌(执行器绑 freshSubscriptionCredential 锁内刷新;测试注入假令牌)。
+   *  chatCapable 闸门只护聊天出站,用量探针经此取令牌属合规通道(见 flows.ts 注释)。 */
+  readonly oauthCredential: (provider: Provider) => Promise<UsageOAuthCredentialView>;
 }
 
 export interface UsageProbe {
@@ -34,12 +42,18 @@ export interface UsageProbe {
   fetch(provider: Provider, ctx: UsageProbeContext): Promise<UsageProbeResult>;
 }
 
-/** 窗口探针登记表(表序 = 自动探测优先级)。同域多形态(智谱团队版)靠「不参与
- *  matches、仅手动指定」分流,排在表尾以示从属。 */
+/** 窗口探针登记表(表序 = 自动探测优先级,与 probe-meta.ts 的 USAGE_PROBE_META_LIST
+ *  同序)。同域多形态(智谱团队版)靠「不参与 matches、仅手动指定」分流,排在从属
+ *  探针之后;Copilot/Grok 为登记位(matches 命中 + 明确的暂未接入文案)。 */
 export const USAGE_WINDOW_PROBES: readonly UsageProbe[] = [
   zhipuCodingPlanProbe,
   minimaxCodingPlanProbe,
   zhipuCodingPlanTeamProbe,
+  claudeOauthUsageProbe,
+  openaiCodexUsageProbe,
+  kimiCodingUsageProbe,
+  githubCopilotUsageProbe,
+  xaiGrokUsageProbe,
 ];
 
 /** 手动指定 → 自动探测(参数化注入探针表,测试不碰模块级注册表)。 */
@@ -58,3 +72,7 @@ export function resolveWindowProbe(provider: Provider): UsageProbe | null {
 export function usageEnabledFor(provider: Provider): boolean {
   return provider.usageOption?.enabled !== false;
 }
+
+/** 订阅探针的 flow 命中:已登录以 oauth.flow 为准,未登录看显式 oauthFlow 字段。
+ *  实现住在 types.ts(探针与 registry 共用的零依赖层,防运行时环)。 */
+export { oauthFlowIdOf } from "./types";

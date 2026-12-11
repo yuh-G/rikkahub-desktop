@@ -1,4 +1,6 @@
-// model-providers/usage/types.ts — 用量/额度读数的统一形状(纯类型 + 纯函数,零运行时依赖)。
+// model-providers/usage/types.ts — 用量/额度读数的统一形状(纯类型 + 纯函数,零运行时依赖;
+// 仅 type import foundation/types,探针与 registry 都从这里取共享形状/工具,避免
+// 探针 ↔ registry 的运行时环)。
 //
 // 两条读数轴(形状对齐主流订阅用量面板的趋同抽象:windows + amounts,端点口径调研
 // 结论存记忆 subscription-usage-query-landscape):
@@ -15,6 +17,8 @@
 // - pool   : 命名额度池(同套餐按模型/用途分桶,Gemini 按模型分桶同款)
 // 读数里没有的窗口就是该订阅没有的窗口:取不到百分比的桶直接不产出,绝不合成 0%
 // (供应商省略百分比的桶是「不可知」,不是「没用」)。
+
+import type { OAuthFlowId, Provider } from "../../foundation/types";
 
 export type UsageWindowKind = "session" | "weekly" | "monthly" | "scoped" | "pool";
 
@@ -116,6 +120,16 @@ export function hostOfBaseUrl(baseUrl: string): string | null {
   }
 }
 
+/** 订阅探针的 flow 命中:已登录以 oauth.flow 为准,未登录(尚无凭据)看显式
+ *  oauthFlow 字段——登录前也让探针命中,查询时给出「请先登录」而不是「没有读数」。
+ *  apiKey 供应商(无任何 oauth 形迹)返回 null。 */
+export function oauthFlowIdOf(provider: Provider): OAuthFlowId | null {
+  if (provider.authMode === "oauth" || provider.oauth || provider.oauthFlow) {
+    return provider.oauth?.flow ?? provider.oauthFlow ?? null;
+  }
+  return null;
+}
+
 // ── 探针失败通道 ────────────────────────────────────────────────────────────
 // 瞬时/确定性二分(主流面板的同款约定):
 // - transient:网络/超时/上游 5xx/429——调用方保留上次成功读数并允许重试;
@@ -135,6 +149,14 @@ export class UsageProbeError extends Error {
     this.failureKind = failureKind;
     this.retryAfterMs = retryAfterMs;
   }
+}
+
+/** OAuth 订阅令牌的最小视图(执行器注入 freshSubscriptionCredential 的投影;探针经
+ *  ctx.oauthCredential 取令牌,不触碰凭据存储——可测性与「刷新权唯一在核心」双收)。 */
+export interface UsageOAuthCredentialView {
+  readonly access: string;
+  /** Codex 家的 chatgpt_account_id(pi 登录时从 access JWT 提取写进凭证)。 */
+  readonly accountId?: string;
 }
 
 // ── 探针元数据(浏览器安全:前端下拉/凭据输入框渲染只依赖这一层,不 import fetch 实现)──

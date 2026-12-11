@@ -20,6 +20,7 @@
 // 老套餐(2026-02-12 前订阅)只回 1 条 limit,自然只有 5h 窗——读数里没有的就是没有。
 
 import { presetIdOfProvider, ZHIPU_PROVIDER_ID } from "../../index";
+import { USAGE_PROBE_META } from "../probe-meta";
 import type { Provider } from "../../../foundation/types";
 import { usageHttpFailure } from "../http";
 import type { UsageProbe, UsageProbeContext } from "../registry";
@@ -149,7 +150,7 @@ export function zhipuQuotaHeaders(apiKey: string, extra?: Record<string, string>
 }
 
 export const zhipuCodingPlanProbe: UsageProbe = {
-  meta: { id: "zhipu-coding-plan" },
+  meta: USAGE_PROBE_META.zhipuCodingPlan,
   matches(provider) {
     if (presetIdOfProvider(provider) === ZHIPU_PROVIDER_ID) return true;
     return zhipuQuotaOriginOf(provider.baseUrl) !== null;

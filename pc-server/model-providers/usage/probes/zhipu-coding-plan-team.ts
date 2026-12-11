@@ -11,19 +11,14 @@
 // 也不认组织/项目头,查到的钱未必是这个团队的——unavailable 透出即可,不猜测。
 
 import { parseZhipuQuotaPayload, zhipuQuotaHeaders, ZHIPU_QUOTA_PATH } from "./zhipu-coding-plan";
+import { USAGE_PROBE_META } from "../probe-meta";
 import { usageHttpFailure } from "../http";
 import type { UsageProbe, UsageProbeContext } from "../registry";
 import { UsageProbeError, type UsageProbeResult } from "../types";
 import type { Provider } from "../../../foundation/types";
 
 export const zhipuCodingPlanTeamProbe: UsageProbe = {
-  meta: {
-    id: "zhipu-coding-plan-team",
-    credentialFields: [
-      { key: "zhipu_organization_id" },
-      { key: "zhipu_project_id" },
-    ],
-  },
+  meta: USAGE_PROBE_META.zhipuCodingPlanTeam,
   matches: () => false, // 仅手动指定;见头注
   async fetch(provider: Provider, ctx: UsageProbeContext): Promise<UsageProbeResult> {
     const credentials = provider.usageOption?.credentials ?? {};

@@ -42,6 +42,7 @@ const ctxOf = (
 ) => ({
   http: (async (url: string, init?: UsageHttpInit) => await handler(url, init)) as never,
   now,
+  oauthCredential: (async () => ({ access: "fake-token" })) as never,
 });
 
 const zhipuQuota = (limits: unknown[], level = "Lite") => ({
@@ -143,6 +144,7 @@ describe("智谱团队版探针(zhipu-coding-plan-team)", () => {
         probes: [zhipuCodingPlanTeamProbe],
         http: (async () => jsonResponse({})) as never,
         now: () => 0,
+        oauthCredential: (async () => ({ access: "tok" })) as never,
       }),
     ).rejects.toMatchObject({ failureKind: "unavailable", message: expect.stringContaining("zhipu_organization_id") });
   });

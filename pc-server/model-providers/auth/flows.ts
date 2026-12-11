@@ -31,7 +31,9 @@ export interface OAuthFlowMeta {
    *  (pi api/anthropic-messages.ts 内建),宿主聊天引擎不接:resolve 处闸门拦宿主全路径,
    *  前端据此隐藏聊天选择器入口、登录卡挂「仅工作区 + 合规」提示。
    *  【不变量】工作区引擎经 freshSubscriptionCredential(契约 host.models.credential)取令牌,
-   *  不经 resolveProviderAuthForProvider,故该闸门只护宿主全路径;若将来给聊天引擎加绕过
+   *  不经 resolveProviderAuthForProvider,故该闸门只护宿主全路径;用量探针
+   *  (model-providers/usage/probes/*-oauth-usage)同样经 freshSubscriptionCredential 取令牌
+   *  查各家官方用量端点,也属取令牌通道而非聊天出站,闸门不拦。若将来给聊天引擎加绕过
    *  resolve 的出站路径,或让别的引擎也走取令牌通道,须一并评估此闸门是否仍成立。 */
   chatCapable?: boolean;
   /** 设备码流的 verificationUri 是否已是免输入完整链接(RFC 8628 verification_uri_complete,

@@ -18,6 +18,7 @@
 // base_resp.status_code == 1004(或 HTTP 401/403)→ unavailable 引导更新 Key。
 
 import { presetIdOfProvider, MINIMAX_PROVIDER_ID } from "../../index";
+import { USAGE_PROBE_META } from "../probe-meta";
 import type { Provider } from "../../../foundation/types";
 import { usageHttpFailure } from "../http";
 import type { UsageProbe, UsageProbeContext } from "../registry";
@@ -52,7 +53,7 @@ function minimaxQuotaUrlOf(baseUrl: string): string {
 }
 
 export const minimaxCodingPlanProbe: UsageProbe = {
-  meta: { id: "minimax-coding-plan" },
+  meta: USAGE_PROBE_META.minimaxCodingPlan,
   matches(provider) {
     if (presetIdOfProvider(provider) === MINIMAX_PROVIDER_ID) return true;
     const host = hostOfBaseUrl(provider.baseUrl);

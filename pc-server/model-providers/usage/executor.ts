@@ -16,6 +16,7 @@
 
 import { textBody } from "../index";
 import type { Provider } from "../../foundation/types";
+import { freshSubscriptionCredential } from "../auth/resolve";
 import { usageFetchJsonIn, type UsageHttp } from "./http";
 import {
   resolveWindowProbeIn,
@@ -25,7 +26,7 @@ import {
   type UsageProbeContext,
 } from "./registry";
 import { expressionBalanceApplicable, expressionBalanceProbe, EXPRESSION_BALANCE_PROBE_ID } from "./probes/expression-balance";
-import { UsageProbeError, type UsageFailureKind, type UsageReading, type UsageProbeResult } from "./types";
+import { UsageProbeError, type UsageFailureKind, type UsageOAuthCredentialView, type UsageReading, type UsageProbeResult } from "./types";
 
 export interface UsageReadingFailure {
   readonly message: string;
@@ -43,6 +44,8 @@ export interface UsageExecutorDeps {
   readonly probes: readonly UsageProbe[];
   readonly http: UsageHttp;
   readonly now: () => number;
+  /** OAuth 订阅令牌解析(默认绑 freshSubscriptionCredential;测试注入假令牌)。 */
+  readonly oauthCredential: (provider: Provider) => Promise<UsageOAuthCredentialView>;
 }
 
 /** 部分失败明细,挂在成功读数上(见头注合并语义)。 */
@@ -82,7 +85,7 @@ export async function fetchProviderUsageIn(
   deps: UsageExecutorDeps,
 ): Promise<UsageReadingWithNotes> {
   const now = deps.now();
-  const ctx: UsageProbeContext = { http: deps.http, now: deps.now };
+  const ctx: UsageProbeContext = { http: deps.http, now: deps.now, oauthCredential: deps.oauthCredential };
   const windowProbe = usageEnabledFor(provider) ? resolveWindowProbeIn(provider, deps.probes) : null;
   // 必填凭据总闸:探针声明 required(缺省即必填)的凭据缺任何一个 → unavailable 引导
   // 补全,不发出请求(凭据不齐的请求只会换来一头雾水的上游 4xx)。
@@ -156,6 +159,13 @@ export async function fetchProviderUsage(provider: Provider): Promise<UsageReadi
       probes: USAGE_WINDOW_PROBES,
       http: (url, init) => usageFetchJsonIn(provider, url, init),
       now,
+      oauthCredential: async (item) => {
+        const credential = await freshSubscriptionCredential(item);
+        return {
+          access: String(credential.access ?? ""),
+          ...(typeof credential.accountId === "string" && credential.accountId ? { accountId: credential.accountId } : {}),
+        };
+      },
     });
     usageReadings.set(provider.id, { reading, failure: null });
     return reading;

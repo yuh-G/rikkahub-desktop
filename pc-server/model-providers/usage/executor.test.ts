@@ -59,6 +59,7 @@ const depsOf = (http: (url: string, init?: UsageHttpInit) => Promise<UsageHttpRe
   probes,
   http: http as never,
   now: () => FIXED_NOW,
+  oauthCredential: (async () => ({ access: "fake-token" })) as never,
 });
 
 describe("resolveWindowProbeIn — 解析顺序", () => {
@@ -182,6 +183,7 @@ describe("expressionBalanceProbe — 金额轴探针行为", () => {
   const ctxOf = (http: (url: string, init?: UsageHttpInit) => Promise<UsageHttpResponse>) => ({
     http: http as never,
     now: () => FIXED_NOW,
+    oauthCredential: (async () => ({ access: "fake-token" })) as never,
   });
 
   test("端点拼装(相对路径) + 表达式运算(减法) + balanceApiKey 覆盖鉴权头", async () => {
