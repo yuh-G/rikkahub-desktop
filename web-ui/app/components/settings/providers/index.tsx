@@ -10,6 +10,8 @@ import { toast } from "sonner";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { claudePromptCachingDefault, claudePromptCachingEnabled } from "@server/model-providers/prompt-cache-defaults";
 import { presetIdOfProvider, type ProviderCatalogEntry } from "@server/model-providers/catalog";
+import { USAGE_PROBE_META_LIST } from "@server/model-providers/usage/probe-meta";
+import type { UsageReading } from "@server/model-providers/usage/types";
 import { Button } from "~/components/ui/button";
 import {
   DropdownMenu,
@@ -62,15 +64,18 @@ import {
   createProvider,
   defaultPathForKind,
   endpointPreview,
+  formatResetIn,
   hasCustomEndpointPath,
   KIND_LABEL_KEYS,
   modelListEndpointPreview,
+  NEWAPI_BALANCE_QUICK_FILL,
   normalizeKindPatch,
   OPENAI_FORMATS,
   PROVIDER_KINDS,
   providerFormatLabelKey,
   providerGetKeyUrl,
   providerKind,
+  usageOptionOf,
 } from "~/components/settings/providers/common";
 import { ProviderCatalogView } from "~/components/settings/providers/catalog-view";
 import { ProviderLoginPanel } from "~/components/settings/providers/login-panel";
@@ -114,6 +119,9 @@ export function ProvidersSection({
   const [fetchingModels, setFetchingModels] = React.useState(false);
   const [checkingBalance, setCheckingBalance] = React.useState(false);
   const [balanceResult, setBalanceResult] = React.useState("");
+  const [checkingUsage, setCheckingUsage] = React.useState(false);
+  const [usageReading, setUsageReading] = React.useState<UsageReading | null>(null);
+  const [usageError, setUsageError] = React.useState("");
   const [fetchedModels, setFetchedModels] = React.useState<ProviderModel[]>([]);
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
   const autosave = useAutosaveDraft(
@@ -170,6 +178,25 @@ export function ProvidersSection({
 
   if (!draft) return null;
   const balanceOption = balanceOptionOf(draft);
+  const usageOption = usageOptionOf(draft);
+  const usageAdapterMeta = usageOption.adapter
+    ? USAGE_PROBE_META_LIST.find((meta) => meta.id === usageOption.adapter)
+    : undefined;
+  // usageOption 的最小形态写回:enabled 仅在 false 时落键(缺省=开),adapter 仅手动指定时
+  // 落键(缺省=自动探测),credentials 仅非空时落键——存档里不携带「等于缺省」的冗余键。
+  const patchUsageOption = (patch: { enabled?: boolean; adapter?: string | null; credentials?: Record<string, string> }) => {
+    const current = usageOptionOf(draft);
+    const enabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
+    const adapter = "adapter" in patch ? patch.adapter : current.adapter || null;
+    const credentials = patch.credentials ?? current.credentials;
+    patchDraft({
+      usageOption: {
+        ...(enabled === false ? { enabled: false } : {}),
+        ...(adapter ? { adapter } : {}),
+        ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
+      },
+    });
+  };
   const kind = providerKind(draft) as ProviderKind;
   const providerHeaders = (Array.isArray(draft.customHeaders) ? draft.customHeaders : []).map((header) => ({
     key: textValue(header?.name),
@@ -265,6 +292,28 @@ export function ProvidersSection({
       toast.error(message);
     } finally {
       setCheckingBalance(false);
+    }
+  };
+  // 套餐额度(窗口轴)查询:与余额(金额轴)各自独立按钮与端点;读数含窗口/金额/失败明细。
+  const checkUsage = async () => {
+    setCheckingUsage(true);
+    setUsageError("");
+    try {
+      await save();
+      const result = await api.post<UsageReading>(
+        "settings/provider/usage",
+        { providerId: draft.id },
+        { timeout: false },
+      );
+      setUsageReading(result);
+      toast.success(t("settings:providers.usage_ok", { count: result.windows.length }));
+    } catch (error) {
+      setUsageReading(null);
+      const message = error instanceof Error ? error.message : t("settings:providers.usage_failed");
+      setUsageError(message);
+      toast.error(message);
+    } finally {
+      setCheckingUsage(false);
     }
   };
   const addCustomProvider = async () => {
@@ -774,21 +823,119 @@ export function ProvidersSection({
                         />
                       </SettingsField>
                     </div>
-                    <Button
-                      type="button"
-                      variant="tertiary"
-                      size="compact"
-                      onClick={() => void checkBalance()}
-                      disabled={checkingBalance}
-                    >
-                      {checkingBalance ? <Loader2 className="animate-spin" /> : <Database />}
-                      {t("settings:providers.query")}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="tertiary"
+                        size="compact"
+                        onClick={() => void checkBalance()}
+                        disabled={checkingBalance}
+                      >
+                        {checkingBalance ? <Loader2 className="animate-spin" /> : <Database />}
+                        {t("settings:providers.query")}
+                      </Button>
+                      {draft.builtIn !== true ? (
+                        <Button
+                          type="button"
+                          variant="tertiary"
+                          size="compact"
+                          title={t("settings:providers.balance_fill_newapi_hint")}
+                          onClick={() =>
+                            patchDraft({
+                              balanceOption: {
+                                ...balanceOptionOf(draft),
+                                apiPath: NEWAPI_BALANCE_QUICK_FILL.apiPath,
+                                resultPath: NEWAPI_BALANCE_QUICK_FILL.resultPath,
+                              },
+                            })
+                          }
+                        >
+                          {t("settings:providers.balance_fill_newapi")}
+                        </Button>
+                      ) : null}
+                    </div>
                     {balanceResult ? (
                       <pre className="max-h-56 overflow-auto rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3 text-xs whitespace-pre-wrap">
                         {balanceResult}
                       </pre>
                     ) : null}
+                  </div>
+                ) : null}
+              </SettingsSwitchRow>
+              {/* 套餐额度(窗口轴):订阅/编程套餐的百分比多窗口读数,后端探针自动识别;
+                  与上方余额(金额轴)独立。订阅高度特化,不给用户配路径——只留开关、
+                  指定探针下拉(智谱团队版等手动分流)与探针声明的附加凭据输入框。 */}
+              <SettingsSwitchRow
+                label={t("settings:providers.usage_title")}
+                description={t("settings:providers.usage_desc")}
+                checked={usageOption.enabled}
+                onCheckedChange={(enabled) => patchUsageOption({ enabled })}
+              >
+                {usageOption.enabled ? (
+                  <div className="space-y-3">
+                    <div className="grid gap-3 @xl:grid-cols-2">
+                      <SettingsField
+                        label={t("settings:providers.usage_adapter")}
+                        hint={t("settings:providers.usage_adapter_hint")}
+                      >
+                        <Select
+                          value={usageOption.adapter || "auto"}
+                          onValueChange={(adapter) => patchUsageOption({ adapter: adapter === "auto" ? null : adapter })}
+                        >
+                          <SelectTrigger className="w-full max-w-60" aria-label={t("settings:providers.usage_adapter")}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="auto">{t("settings:providers.usage_adapter_auto")}</SelectItem>
+                            {USAGE_PROBE_META_LIST.map((meta) => (
+                              <SelectItem key={meta.id} value={meta.id}>
+                                {t(`settings:providers.usage_probe.${meta.id.replace(/-/g, "_")}`)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </SettingsField>
+                      {(usageAdapterMeta?.credentialFields ?? []).map((field) => (
+                        <SettingsField
+                          key={field.key}
+                          label={t(`settings:providers.usage_field.${field.key}`)}
+                        >
+                          {field.secret ? (
+                            <PasswordInput
+                              value={usageOption.credentials[field.key] ?? ""}
+                              onChange={(value) =>
+                                patchUsageOption({
+                                  credentials: { ...usageOption.credentials, [field.key]: value },
+                                })
+                              }
+                            />
+                          ) : (
+                            <Input
+                              value={usageOption.credentials[field.key] ?? ""}
+                              onChange={(event) =>
+                                patchUsageOption({
+                                  credentials: { ...usageOption.credentials, [field.key]: event.target.value },
+                                })
+                              }
+                            />
+                          )}
+                        </SettingsField>
+                      ))}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="tertiary"
+                      size="compact"
+                      onClick={() => void checkUsage()}
+                      disabled={checkingUsage}
+                    >
+                      {checkingUsage ? <Loader2 className="animate-spin" /> : <Database />}
+                      {t("settings:providers.query")}
+                    </Button>
+                    {usageError ? (
+                      <p className="text-xs text-destructive">{usageError}</p>
+                    ) : null}
+                    {usageReading ? <UsageReadingView reading={usageReading} /> : null}
                   </div>
                 ) : null}
               </SettingsSwitchRow>
@@ -815,5 +962,67 @@ export function ProvidersSection({
         </SettingsStack>
       </div>
     </SettingsSplit>
+  );
+}
+
+// 套餐额度读数展示:窗口行(名称 + 用量条 + 已用% + 重置倒计时)+ 金额/点数行 + 部分
+// 失败明细 + 原始报文折叠。倒计时是纯前端数学(resetsAt − now),不设定时器——随下次
+// 查询或任意重渲染自然刷新;重置已过的窗口不显示倒计时。
+function UsageReadingView({
+  reading,
+}: {
+  reading: UsageReading & { failures?: { probeId: string; message: string }[] };
+}) {
+  const { t } = useTranslation();
+  const now = Date.now();
+  return (
+    <div className="space-y-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3 text-xs">
+      {reading.planType ? (
+        <div className="font-medium">{t("settings:providers.usage_plan", { plan: reading.planType })}</div>
+      ) : null}
+      {reading.windows.map((window, index) => {
+        const reset = formatResetIn(window.resetsAt, now);
+        return (
+          <div key={index} className="flex items-center gap-2">
+            <span className="w-16 shrink-0 truncate">
+              {window.label ?? t(`settings:providers.usage_window_${window.kind}`)}
+            </span>
+            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+              <div
+                className="h-full rounded-full bg-current opacity-70"
+                style={{ width: `${Math.min(100, Math.max(0, window.usedPercent))}%` }}
+              />
+            </div>
+            <span className="w-10 shrink-0 text-right tabular-nums">{window.usedPercent.toFixed(0)}%</span>
+            <span className="w-24 shrink-0 text-right text-black/50 dark:text-white/50">
+              {reset ? t("settings:providers.usage_reset_in", { time: reset }) : ""}
+            </span>
+          </div>
+        );
+      })}
+      {reading.amounts.map((amount, index) => (
+        <div key={index}>
+          {amount.kind === "credits"
+            ? t("settings:providers.usage_amount_credits", {
+                balance: amount.unlimited ? "∞" : amount.balance !== undefined ? amount.balance : "—",
+              })
+            : t("settings:providers.usage_amount_currency", {
+                currency: amount.currencyCode ?? "USD",
+                balance: amount.balance !== undefined ? amount.balance.toFixed(2) : "—",
+              })}
+        </div>
+      ))}
+      {(reading.failures ?? []).map((failure, index) => (
+        <div key={index} className="text-black/50 dark:text-white/50">
+          {t("settings:providers.usage_partial_failure", { message: failure.message })}
+        </div>
+      ))}
+      {reading.preview ? (
+        <details>
+          <summary className="cursor-pointer select-none">{t("settings:providers.usage_preview")}</summary>
+          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap">{reading.preview}</pre>
+        </details>
+      ) : null}
+    </div>
   );
 }

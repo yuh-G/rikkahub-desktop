@@ -270,6 +270,14 @@ export interface ProviderProfile {
   /** 余额查询专用密钥(可选,PC-only):供应商的余额接口要求与聊天不同的凭据时填
    *  (如 OpenRouter 的 Management Key)。空 = 用主 API Key。仅余额线路生效。 */
   balanceApiKey?: string;
+  /** 套餐额度查询(窗口轴,PC-only):订阅/编程套餐的百分比多窗口读数,后端探针体系
+   *  自动探测;enabled:false 关闭,adapter 手动指定探针,credentials 存探针附加凭据
+   *  (如智谱团队版组织/项目、火山 AK/SK)。与余额(金额)两轴独立。 */
+  usageOption?: {
+    enabled?: boolean;
+    adapter?: string;
+    credentials?: Record<string, string>;
+  };
   /** 所属预置目录项的固定 UUID(多开同族识别与删后原位恢复)。 */
   presetId?: string;
   /** 订阅供应商的 OAuth flow 标识(多开订阅未登录阶段识别)。 */

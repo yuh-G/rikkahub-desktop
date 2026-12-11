@@ -166,6 +166,8 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("models/providers", "providers.balance_api_path", ADV),
   row("models/providers", "providers.balance_result_path", ADV),
   row("models/providers", "providers.balance_api_key", ADV),
+  row("models/providers", "providers.usage_title", { advanced: true, keywords: "usage" }),
+  row("models/providers", "providers.usage_adapter", ADV),
 
   // 模型 › 场景模型
   row("models/scenes", "models.feature.chat.title"),

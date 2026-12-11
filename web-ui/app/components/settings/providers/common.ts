@@ -76,6 +76,46 @@ export function balanceOptionOf(provider: ProviderProfile): Record<string, unkno
     : {};
 }
 
+/** usageOption 的安全视图(缺省形态视为「未配置」):enabled 缺省 true(探针可用即启用)。 */
+export function usageOptionOf(provider: ProviderProfile): {
+  enabled: boolean;
+  adapter: string;
+  credentials: Record<string, string>;
+} {
+  const option = provider.usageOption && typeof provider.usageOption === "object" ? provider.usageOption : {};
+  const credentials =
+    option.credentials && typeof option.credentials === "object" && !Array.isArray(option.credentials)
+      ? (option.credentials as Record<string, string>)
+      : {};
+  return {
+    enabled: option.enabled !== false,
+    adapter: String(option.adapter ?? ""),
+    credentials,
+  };
+}
+
+// NewAPI 系站点钱包余额快填(自定义供应商用;500,000 配额=1 美元为 NewAPI 默认口径,已实测旁证):
+// 端点挂在站点根({origin}/api/usage/token/,不在 baseUrl 前缀下),需站点控制台给 Key
+// 打开「允许查询用户额度」才会返回 data.user_quota;默认不启用,用户自查自开。
+export const NEWAPI_BALANCE_QUICK_FILL = {
+  apiPath: "/api/usage/token/",
+  resultPath: "data.user_quota.total_available / 500000",
+} as const;
+
+/** 重置倒计时文本:「X天X小时后」「X小时X分后」「X分后」;过期/无值返回 null。 */
+export function formatResetIn(resetsAt: number | undefined | null, now: number): string | null {
+  if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt)) return null;
+  const remaining = resetsAt - now;
+  if (remaining <= 0) return null;
+  const minutes = Math.floor(remaining / 60_000);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const mins = minutes % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
+}
+
 export function defaultPathForKind(kind: ProviderKind, responseApi = false): string {
   if (kind === "openai") return responseApi ? "/responses" : "/chat/completions";
   if (kind === "claude") return "/messages";
