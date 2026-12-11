@@ -50,6 +50,7 @@ import { PI_COMPACTION_PROMPT } from "../../pi-engine/compaction-prompt-text";
 import { updateSettings } from "../../app-config";
 import { markProviderTestResult, providerAuthChanged } from "../../model-providers/checks";
 import { endpointFor, fetchProviderBalance, fetchProviderModels, runProviderCheck } from "../../model-providers/checks";
+import { cachedUsageReadingOf, fetchProviderUsage } from "../../model-providers/usage/executor";
 import { cancelLogin, currentLoginEvent, loginInProgress, logoutProvider, resumePrompt, startLogin } from "../../model-providers/auth";
 
 // 全面审查 R5-4:MCP 服务器写操作按 id 串行化。detail/sync 在 await 网络同步(秒级)
@@ -1017,6 +1018,23 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     } catch (err) {
       return error(err instanceof Error ? err.message : String(err), 502);
     }
+  }
+  // 用量读数(两轴合并:套餐窗口 + 金额余额):POST 强制刷新,GET 读进程内最近一次
+  // 读数(未来状态栏/侧栏用)。错误通道与 balance 同款(message → 502),瞬时/确定性
+  // 的区分在 UsageProbeError.failureKind 里,前端按需展示。
+  if (path === "settings/provider/usage" && request.method === "POST") {
+    const body = await readJson<{ providerId: string }>(request);
+    const providerItem = state.settings.providers.find((item) => item.id === body.providerId);
+    if (!providerItem) return error("Provider not found", 404);
+    try {
+      return json(await fetchProviderUsage(providerItem));
+    } catch (err) {
+      return error(err instanceof Error ? err.message : String(err), 502);
+    }
+  }
+  if (path === "settings/provider/usage" && request.method === "GET") {
+    const providerId = url.searchParams.get("providerId") ?? "";
+    return json(cachedUsageReadingOf(providerId));
   }
   if (path === "settings/provider/test" && request.method === "POST") {
     const body = await readJson<{ providerId: string; modelId?: string }>(request);

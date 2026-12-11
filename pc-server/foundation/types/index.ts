@@ -108,6 +108,17 @@ export interface Provider {
   // (checks.ts fetchProviderBalance),模型列表/连通性测试仍用主 apiKey。安卓端
   // kotlinx ignoreUnknownKeys 对未知键静默忽略,跨端备份零风险(promptCacheWarming 同款)。
   balanceApiKey?: string;
+  // 套餐额度查询(窗口轴,PC-only,model-providers/usage/ 探针体系):订阅/编程套餐的
+  // 百分比多窗口读数(5h/周/月/模型专属窗)。缺省 = 自动探测到可用探针即启用,
+  // enabled:false 显式关闭;adapter 手动指定探针 id(智谱个人/团队版同址分流);
+  // credentials 存探针声明的附加凭据(如智谱团队 org/project、火山 AK/SK),键集由
+  // 探针元数据(UsageProbeMeta.credentialFields)定义。金额轴余额仍是 balanceOption,
+  // 两轴独立。安卓端 kotlinx ignoreUnknownKeys 忽略,PC→APP 导出剥离(含敏感凭据)。
+  usageOption?: {
+    enabled?: boolean;
+    adapter?: string;
+    credentials?: Record<string, string>;
+  };
   balanceOption: {
     enabled: boolean;
     apiPath: string;

@@ -3,7 +3,7 @@
 
 import { updateSettings } from "../app-config";
 import { fetchWithTimeout, readWithIdleTimeout } from "../foundation/net";
-import { evaluateJsonExpr, ParseError } from "../foundation/json-expression";
+import { balanceEndpointOf, balanceValueOf, ParseError } from "./usage/balance-endpoint";
 import type { Assistant, Model, Provider } from "../foundation/types";
 import { state } from "../persistence/json-store";
 import { addLog } from "../api/logs";
@@ -40,8 +40,8 @@ export function endpointFor(providerItem: Provider, baseUrlOverride?: string) {
  *  apiKey 轨保持原 providerHeaders(行为逐字节不变)。返回扁平 headers 供注入。
  *  供应商级自定义请求头(#1952 三层链的最底层)在这里叠加——models/balance 是仅有的
  *  两条不经 applyRequestHeaders 汇聚函数的出线路,安卓的 listModels/getBalance 同样
- *  带 providerSetting.customHeaders。 */
-async function headersForProvider(providerItem: Provider): Promise<Record<string, string>> {
+ *  带 providerSetting.customHeaders。导出供 usage/ 探针体系复用同一凭据链。 */
+export async function headersForProvider(providerItem: Provider): Promise<Record<string, string>> {
   const resolved = await resolveProviderAuthForProvider(providerItem);
   const headers: Record<string, string> = { ...resolved.headers };
   for (const header of providerCustomHeaderRecords(providerItem)) {
@@ -151,7 +151,7 @@ export async function fetchProviderBalance(providerItem: Provider) {
   if (providerItem.type !== "openai") throw new Error("余额查询仅支持 OpenAI-compatible 供应商");
   const apiPath = String(option.apiPath ?? "").trim();
   if (!apiPath) throw new Error("余额 API Path 为空");
-  const endpoint = /^https?:\/\//i.test(apiPath) ? apiPath : `${providerItem.baseUrl.replace(/\/+$/, "")}${apiPath.startsWith("/") ? apiPath : `/${apiPath}`}`;
+  const endpoint = balanceEndpointOf(providerItem.baseUrl, apiPath);
   const started = Date.now();
   const headers = await headersForProvider(providerItem);
   applyBalanceApiKeyOverride(providerItem, headers);
@@ -198,10 +198,11 @@ export async function fetchProviderBalance(providerItem: Provider) {
   if (!response.ok) throw new Error(`余额查询失败：${response.status} ${text.slice(0, 500) || response.statusText}`);
   // 余额取值走表达式 DSL(对齐 Android JsonExpression):支持路径 a.b / a[0] 与
   // + - * / ++ 运算,故 OpenRouter 预设 `data.total_credits - data.total_usage` 能算出净余额。
+  // 端点拼装与取值抽在 usage/balance-endpoint.ts,与探针体系共用同一实现。
   const resultPath = String(option.resultPath ?? "").trim();
   let value: string;
   try {
-    value = evaluateJsonExpr(resultPath, raw);
+    value = balanceValueOf(resultPath, raw);
   } catch (err) {
     if (err instanceof ParseError) throw new Error(`余额结果路径表达式无效：${resultPath || "(空)"}（${err.message}）`);
     throw err;
