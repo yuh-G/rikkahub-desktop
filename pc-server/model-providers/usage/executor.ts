@@ -84,6 +84,14 @@ export async function fetchProviderUsageIn(
   const now = deps.now();
   const ctx: UsageProbeContext = { http: deps.http, now: deps.now };
   const windowProbe = usageEnabledFor(provider) ? resolveWindowProbeIn(provider, deps.probes) : null;
+  // 必填凭据总闸:探针声明 required(缺省即必填)的凭据缺任何一个 → unavailable 引导
+  // 补全,不发出请求(凭据不齐的请求只会换来一头雾水的上游 4xx)。
+  for (const field of windowProbe?.meta.credentialFields ?? []) {
+    if (field.required === false) continue;
+    if (!String(provider.usageOption?.credentials?.[field.key] ?? "").trim()) {
+      throw new UsageProbeError(`套餐查询缺少凭据（${field.key}）`, "unavailable");
+    }
+  }
 
   const outcomes: ProbeOutcome[] = [];
   let windowOutcome: ProbeOutcome | undefined;

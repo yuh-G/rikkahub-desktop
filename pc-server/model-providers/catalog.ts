@@ -41,6 +41,7 @@ export const ANTHROPIC_PROVIDER_ID = "b2c7e1a4-9f3d-4a6e-8c1b-5d7f9e2a3b14";
 export const XAI_PROVIDER_ID = "ff3cde7e-0f65-43d7-8fb2-6475c99f5990";
 export const MOONSHOT_PROVIDER_ID = "d6c4d8c6-3f62-4ca9-a6f3-7ade6b15ecc3";
 export const MINIMAX_PROVIDER_ID = "b4deabea-20fb-4101-a74c-65679c7e4754";
+export const ZHIPU_PROVIDER_ID = "3bc40dc1-b11a-46fa-863b-6306971223be";
 export const TENCENT_PROVIDER_ID = "ef5d149b-8e34-404b-818c-6ec242e5c3c5";
 export const NA_API_PROVIDER_ID = "e7a2b5c3-8f4d-4e6a-9b1c-3d5f7e8a2c04";
 
@@ -214,7 +215,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     keywords: ["deepseek", "深度求索"],
   },
   {
-    id: "3bc40dc1-b11a-46fa-863b-6306971223be",
+    id: ZHIPU_PROVIDER_ID,
     tier: "official",
     core: true,
     type: "openai",

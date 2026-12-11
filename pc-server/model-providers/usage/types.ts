@@ -107,6 +107,15 @@ export function usageReadingFresh(reading: Pick<UsageReading, "fetchedAt">, maxA
   return now - reading.fetchedAt < maxAgeMs;
 }
 
+/** baseUrl 的小写 host(探针按域命中用);不合法 URL 返回 null。 */
+export function hostOfBaseUrl(baseUrl: string): string | null {
+  try {
+    return new URL(baseUrl.trim()).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 // ── 探针失败通道 ────────────────────────────────────────────────────────────
 // 瞬时/确定性二分(主流面板的同款约定):
 // - transient:网络/超时/上游 5xx/429——调用方保留上次成功读数并允许重试;

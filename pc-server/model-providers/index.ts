@@ -27,6 +27,7 @@ export {
   PROVIDER_CATALOG,
   TENCENT_PROVIDER_ID,
   XAI_PROVIDER_ID,
+  ZHIPU_PROVIDER_ID,
   catalogEntryById,
   companionParentIdOfProvider,
   isCoreProviderId,

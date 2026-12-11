@@ -16,6 +16,9 @@
 import type { Provider } from "../../foundation/types";
 import type { UsageHttp } from "./http";
 import type { UsageProbeMeta, UsageProbeResult } from "./types";
+import { zhipuCodingPlanProbe } from "./probes/zhipu-coding-plan";
+import { zhipuCodingPlanTeamProbe } from "./probes/zhipu-coding-plan-team";
+import { minimaxCodingPlanProbe } from "./probes/minimax-coding-plan";
 
 export interface UsageProbeContext {
   /** 出站 HTTP(执行器默认绑全局 fetch 壳;测试注入假件)。 */
@@ -31,9 +34,13 @@ export interface UsageProbe {
   fetch(provider: Provider, ctx: UsageProbeContext): Promise<UsageProbeResult>;
 }
 
-/** 窗口探针登记表(表序 = 自动探测优先级)。Phase 4 起填充:智谱/MiniMax 套餐、
- *  Claude/Codex/Kimi 订阅、火山等;本期为空表,执行器与路由先行落地。 */
-export const USAGE_WINDOW_PROBES: readonly UsageProbe[] = [];
+/** 窗口探针登记表(表序 = 自动探测优先级)。同域多形态(智谱团队版)靠「不参与
+ *  matches、仅手动指定」分流,排在表尾以示从属。 */
+export const USAGE_WINDOW_PROBES: readonly UsageProbe[] = [
+  zhipuCodingPlanProbe,
+  minimaxCodingPlanProbe,
+  zhipuCodingPlanTeamProbe,
+];
 
 /** 手动指定 → 自动探测(参数化注入探针表,测试不碰模块级注册表)。 */
 export function resolveWindowProbeIn(provider: Provider, probes: readonly UsageProbe[]): UsageProbe | null {
