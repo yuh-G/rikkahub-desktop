@@ -328,6 +328,23 @@ export function normalizeState(input: Partial<State>): State {
       return legacyMinimaxBases.has(trimmed) ? { ...providerItem, baseUrl: minimaxBase } : providerItem;
     });
   }
+  // 钠API 坏余额模板收回(2026-12-11 实测证伪,见 catalog 钠API 项注释):旧出厂模板
+  // (/credits + data.total_credits,enabled:true)指向官方不存在的接口,点查询必 404。
+  // 预填是产品责任:存量行三字段与旧出厂逐字相等(用户没动过)→ 只翻 enabled:false
+  // 收回查询入口;用户改过任何一个字段(哪怕只换了 resultPath)都视为有意配置,一字节不动。
+  // 幂等:翻后不再匹配。与上面 MiniMax 迁移同为无标记自愈,备份恢复带回的旧值同样覆盖。
+  {
+    const isLegacyNaApiBalance = (option: unknown): boolean => {
+      if (!isRecord(option)) return false;
+      return option.enabled === true && String(option.apiPath ?? "") === "/credits"
+        && String(option.resultPath ?? "") === "data.total_credits";
+    };
+    normalized.settings.providers = normalized.settings.providers.map((providerItem) =>
+      presetIdOfProvider(providerItem) === NA_API_PROVIDER_ID && isLegacyNaApiBalance(providerItem.balanceOption)
+        ? { ...providerItem, balanceOption: { ...providerItem.balanceOption, enabled: false } as Provider["balanceOption"] }
+        : providerItem,
+    );
+  }
   // 1.1.1:按预置顺序重排内置供应商(老用户也生效)。用户新增的自定义供应商不在
   // BUILTIN_PROVIDER_ORDER 里,rank 都是 MAX_SAFE_INTEGER,稳定排序后仍按原相对顺序
   // 排在内置供应商之后,不会被重排打乱。这是一次性迁移——记录在 appliedMigrations,

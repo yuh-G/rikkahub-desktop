@@ -283,7 +283,10 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     shortDescription: "钠 API 提供 ChatGPT、Claude、Gemini 等 100+ 全球顶级模型接口",
     description: "钠 API 提供 ChatGPT、Claude、Gemini 等 100+ 全球顶级模型接口,Focusing on competitive pricing and superior stability.",
     presetModelIds: NA_API_PRESET_MODELS,
-    balanceOption: { enabled: true, apiPath: "/credits", resultPath: "data.total_credits" },
+    // 余额模板不登记(2026-12-11 实测证伪):钠API 是 NewAPI 系,/v1/credits 不存在(404);
+    // OpenAI 兼容 billing 双端点拿不到账户剩余余额——subscription 报的是「令牌额度」
+    // (无限额度 key 返回 1 亿占位),usage 的口径与控制台对不上(用户实测 ¥35.04 vs
+    // 真值 ¥79.88)。存量 enabled:true 的旧出厂模板由 state-load 幂等改写翻为禁用。
     keywords: ["naapi", "钠ai", "钠api", "聚合", "中转"],
   },
   {
