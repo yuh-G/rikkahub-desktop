@@ -124,7 +124,7 @@ describe("页面构造与注入安全", () => {
 
   test("落地数据块:< 被转义,</script> 无法截断;元素 id 正确", () => {
     const injection = buildLandingInjection({
-      "rikkahub.container-tabs.v2": '</script><script>alert(1)</script>',
+      "rikkahub.container-tabs.v3": '</script><script>alert(1)</script>',
     });
     expect(injection).toContain(`id="${RELAY_SCRIPT_ID}"`);
     expect(injection).not.toContain("</script><script>alert(1)</script>");

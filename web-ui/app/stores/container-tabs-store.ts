@@ -7,7 +7,10 @@ import { create } from "zustand";
 // 每组持完整、有序的一级标签列表与自己的焦点标签(activeTab 落在哪组,哪组就显示它),
 // 各组拥有自己的一级标签栏与内容区 —— 就像二级分栏后每列有自己的会话标签栏。
 // 屏幕列 = Σ(各组焦点容器的窗格数),一级与二级共用同一个 MAX_PANES 上限。
-// 纯前端 UI 状态,localStorage 持久化——服务端只关心 conversation.workspaceId 归属。
+// 纯前端 UI 状态,服务端只关心 conversation.workspaceId 归属。持久化按两级分治:
+// 一级(容器标签/分栏/焦点)是用户长期组织的「房间」,跨启动保留(localStorage);
+// 二级(会话窗格)是临时「纸片」,仅限本次会话(sessionStorage)——重启即清、刷新保留,
+// 与浏览器「固定标签持久、普通标签不跨会话」同款分层。会话本体在对话列表,关标签零损失。
 //
 // 不变量:
 // - openTabs 非空、无重复 = 各组成员 + 幽灵标签(不在任何组);次序 = 组次序 × 组内
@@ -19,7 +22,8 @@ import { create } from "zustand";
 // - 每容器窗格数 1..MAX_PANES;同一会话在一个容器内只出现一次(跨窗格去重);
 //   空窗格只允许在该容器窗格数为 1 时存在(多窗格下最后一个标签关闭即收起该窗格)。
 // - focusedPane[c] ∈ [0, |panes[c]|)。
-// 关闭 ≠ 删除:容器收起(或仅移出分栏)后其二层状态保留,重开即恢复。
+// 关闭 ≠ 删除:容器收起(或仅移出分栏)后其二层状态保留,重开即恢复(本次会话内;
+// 跨启动二级按头注的分治策略清空)。
 
 export const CHAT_CONTAINER = "chat";
 
@@ -105,12 +109,21 @@ interface ContainerTabsState {
   pruneWorkspaces: (validWorkspaceIds: ReadonlySet<string>) => void;
 }
 
-const STORAGE_KEY = "rikkahub.container-tabs.v2";
+// 一级住 localStorage(跨启动);二级住 sessionStorage(仅本次会话,应用关闭即清)。
+const STORAGE_KEY = "rikkahub.container-tabs.v3";
+const SESSION_STORAGE_KEY = "rikkahub.container-tabs.session.v1";
+// v2 及更早把两级一起存 localStorage;升级读取只取一级(二级按重启语义丢弃),
+// 旧键随手清除,老数据不常驻本地。
+const LEGACY_STORAGE_KEY_V2 = "rikkahub.container-tabs.v2";
+const LEGACY_STORAGE_KEY_V1 = "rikkahub.container-tabs.v1";
 
 interface PersistedShape {
   openTabs: ContainerKey[];
   groups: ContainerKey[][];
   activeTab: ContainerKey;
+}
+
+interface SessionPanesShape {
   panes: Record<ContainerKey, ConversationPane[]>;
   focusedPane: Record<ContainerKey, number>;
 }
@@ -272,8 +285,71 @@ function sanitizePane(raw: unknown): ConversationPane | null {
   return { tabs, active };
 }
 
-/** localStorage 反序列化 + 自愈(含 v1→…→v5 迁移)。导出供迁移测试直接喂样本数据:
-    存量用户的标签布局要能无损升级,这条路径出错等于开机丢工作区。 */
+/** 恢复时守住可见列上限:按各组焦点容器的窗格数计价,装不下的组整组剔除(成员退幽灵,
+ *  标签仍开)。panes 缺席时每容器占 1 列(一级单独恢复即此形态);首组永远保留。
+ *  sanitize(一级)与 loadPersisted(合入 session 窗格后复跑)共用同一判据。 */
+export function capGroupsForColumns(
+  groups: readonly ContainerKey[][],
+  activeTab: ContainerKey,
+  panes: Readonly<Record<ContainerKey, ConversationPane[]>>,
+): ContainerKey[][] {
+  const capped: ContainerKey[][] = [];
+  let used = 0;
+  for (const group of groups) {
+    const focus = group.includes(activeTab) ? activeTab : group[0];
+    if (focus === undefined) continue;
+    const cost = Math.max(1, panes[focus]?.length ?? 1);
+    if (capped.length > 0 && used + cost > MAX_PANES) continue;
+    capped.push([...group]);
+    used += cost;
+  }
+  return capped;
+}
+
+/** 二级会话窗格自愈(sessionStorage 反序列化):窗格内去重/跨窗格去重、多窗格下空窗格
+ *  收起、聚焦位 clamp,并剔除不在 validContainers(一级 openTabs)里的容器——工作区
+ *  已删的残留不留。导出供测试直接喂样本(与 sanitizePersistedTabs 同款纪律)。 */
+export function sanitizeSessionPanes(
+  raw: unknown,
+  validContainers: ReadonlySet<string>,
+): SessionPanesShape | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  if (!value.panes || typeof value.panes !== "object") return null;
+
+  const panes: Record<string, ConversationPane[]> = {};
+  for (const [key, rawPanes] of Object.entries(value.panes as Record<string, unknown>)) {
+    if (!validContainers.has(key) || !Array.isArray(rawPanes)) continue;
+    const seen = new Set<string>();
+    const list: ConversationPane[] = [];
+    for (const rawPane of rawPanes.slice(0, MAX_PANES)) {
+      const pane = sanitizePane(rawPane);
+      if (!pane) continue;
+      // 跨窗格去重:同一会话只保留首个出现的窗格。
+      const tabs = pane.tabs.filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
+      const active = pane.active !== null && tabs.includes(pane.active) ? pane.active : (tabs[0] ?? null);
+      list.push({ tabs, active });
+    }
+    // 多窗格下剔除空窗格(不变量);全空则回落单空窗格。
+    const nonEmpty = list.filter((pane) => pane.tabs.length > 0);
+    panes[key] = nonEmpty.length > 0 ? nonEmpty : [list[0] ?? emptyPane()];
+  }
+
+  const focusedPane: Record<string, number> = {};
+  if (value.focusedPane && typeof value.focusedPane === "object") {
+    for (const [key, idx] of Object.entries(value.focusedPane as Record<string, unknown>)) {
+      if (typeof idx === "number" && Number.isInteger(idx) && key in panes) {
+        focusedPane[key] = Math.max(0, Math.min(idx, panes[key]!.length - 1));
+      }
+    }
+  }
+  return { panes, focusedPane };
+}
+
+/** localStorage 反序列化 + 自愈(只取一级:容器标签、分栏组与焦点;含 v1→…→v5 形状
+ *  迁移)。v2 及更早样本里的 panes/focusedPane/conversationTabs 字段被直接忽略——
+ *  二级不跨启动,升级读取等同一次「重启」。导出供迁移测试直接喂样本数据:存量用户的
+ *  容器布局要能无损升级,这条路径出错等于开机丢工作区。 */
 export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
   if (!raw || typeof raw !== "object") return null;
   const value = raw as Record<string, unknown>;
@@ -289,49 +365,6 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
     typeof value.activeTab === "string" && openTabs.includes(value.activeTab)
       ? value.activeTab
       : openTabs[0]!;
-
-  const panes: Record<string, ConversationPane[]> = {};
-  const focusedPane: Record<string, number> = {};
-
-  if (value.panes && typeof value.panes === "object") {
-    // v2 起形状(J 轮):窗格数组直存。
-    for (const [key, rawPanes] of Object.entries(value.panes as Record<string, unknown>)) {
-      if (!Array.isArray(rawPanes)) continue;
-      const seen = new Set<string>();
-      const list: ConversationPane[] = [];
-      for (const rawPane of rawPanes.slice(0, MAX_PANES)) {
-        const pane = sanitizePane(rawPane);
-        if (!pane) continue;
-        // 跨窗格去重:同一会话只保留首个出现的窗格。
-        const tabs = pane.tabs.filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
-        const active = pane.active !== null && tabs.includes(pane.active) ? pane.active : (tabs[0] ?? null);
-        list.push({ tabs, active });
-      }
-      // 多窗格下剔除空窗格(不变量);全空则回落单空窗格。
-      const nonEmpty = list.filter((pane) => pane.tabs.length > 0);
-      panes[key] = nonEmpty.length > 0 ? nonEmpty : [list[0] ?? emptyPane()];
-    }
-    if (value.focusedPane && typeof value.focusedPane === "object") {
-      for (const [key, idx] of Object.entries(value.focusedPane as Record<string, unknown>)) {
-        if (typeof idx === "number" && Number.isInteger(idx)) {
-          focusedPane[key] = Math.max(0, Math.min(idx, (panes[key]?.length ?? 1) - 1));
-        }
-      }
-    }
-  } else if (value.conversationTabs && typeof value.conversationTabs === "object") {
-    // v1 迁移:单标签组 → 单窗格。
-    const activeConversation =
-      value.activeConversation && typeof value.activeConversation === "object"
-        ? (value.activeConversation as Record<string, unknown>)
-        : {};
-    for (const [key, ids] of Object.entries(value.conversationTabs as Record<string, unknown>)) {
-      if (!Array.isArray(ids)) continue;
-      const tabs = [...new Set(ids.filter((id): id is string => typeof id === "string"))];
-      const rawActive = activeConversation[key];
-      const active = typeof rawActive === "string" && tabs.includes(rawActive) ? rawActive : null;
-      panes[key] = [{ tabs, active }];
-    }
-  }
 
   // v5 起:groups 是 ContainerKey[][];v3/v4 是焦点容器一维数组(语义 = 各自单容器组),
   // v2 无布局字段 = 激活容器独占。统一落成"组列表",再按 openTabs 归一化。
@@ -354,16 +387,8 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
     }
     if (group.length > 0) groups.push(group);
   }
-  // 恢复时守住可见列上限:旧数据可能存着 3 窗格的容器,与另一容器并排会超额。
-  const capped: ContainerKey[][] = [];
-  let used = 0;
-  for (const group of groups) {
-    const focus = group.includes(activeTab) ? activeTab : group[0]!;
-    const cost = Math.max(1, panes[focus]?.length ?? 1);
-    if (capped.length > 0 && used + cost > MAX_PANES) continue;
-    capped.push(group);
-    used += cost;
-  }
+  // 恢复时守住可见列上限(无窗格数据,每组占 1 列 = 组数上限)。
+  const capped = capGroupsForColumns(groups, activeTab, {});
   const inGroups = new Set(capped.flat());
   const finalGroups: ContainerKey[][] =
     capped.length > 0 ? capped : [[inGroups.has(activeTab) ? activeTab : openTabs[0]!]];
@@ -377,27 +402,67 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
     openTabs: finalOpenTabs,
     groups: finalGroups,
     activeTab,
-    panes,
-    focusedPane,
   };
 }
 
-function loadPersisted(): PersistedShape {
-  const fallback: PersistedShape = {
+/** 一级:localStorage v3 → 旧 v2 只取一级 → null(默认态兜底)。无论成败都清 v1/v2
+ *  旧键——旧结构里的二级数据按「重启」语义丢弃,不再常驻本地。 */
+function readFirstLevel(): PersistedShape | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const v3 = sanitizePersistedTabs(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? ""));
+    if (v3) return v3;
+    const v2 = sanitizePersistedTabs(JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY_V2) ?? ""));
+    return v2;
+  } catch {
+    return null;
+  } finally {
+    try {
+      localStorage.removeItem(LEGACY_STORAGE_KEY_V2);
+      localStorage.removeItem(LEGACY_STORAGE_KEY_V1);
+    } catch {
+      /* 隐私模式等:留旧键无害,下次启动再清 */
+    }
+  }
+}
+
+/** 二级:仅本次会话(sessionStorage)。刷新/重载保留;应用关闭即清(浏览器同款会话语义)。 */
+function readSessionPanes(validContainers: ReadonlySet<string>): SessionPanesShape {
+  const empty: SessionPanesShape = { panes: {}, focusedPane: {} };
+  if (typeof sessionStorage === "undefined") return empty;
+  try {
+    return (
+      sanitizeSessionPanes(
+        JSON.parse(sessionStorage.getItem(SESSION_STORAGE_KEY) ?? ""),
+        validContainers,
+      ) ?? empty
+    );
+  } catch {
+    return empty;
+  }
+}
+
+/** 启动合成:一级 + 会话窗格 → 超列复跑列上限(被挤出组退幽灵,openTabs 重排,
+ *  守住「屏幕顺序 = 标签顺序」不变量)。 */
+function loadPersisted(): PersistedShape & SessionPanesShape {
+  const fallback: PersistedShape & SessionPanesShape = {
     openTabs: [CHAT_CONTAINER],
     groups: [[CHAT_CONTAINER]],
     activeTab: CHAT_CONTAINER,
     panes: {},
     focusedPane: {},
   };
-  if (typeof localStorage === "undefined") return fallback;
-  try {
-    // 结构变了,顺手清掉旧键,免得老数据在本地常驻。
-    localStorage.removeItem("rikkahub.container-tabs.v1");
-    return sanitizePersistedTabs(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "")) ?? fallback;
-  } catch {
-    return fallback;
-  }
+  const base = readFirstLevel() ?? fallback;
+  const session = readSessionPanes(new Set(base.openTabs));
+  const capped = capGroupsForColumns(base.groups, base.activeTab, session.panes);
+  const ghosts = base.openTabs.filter((tab) => !capped.some((group) => group.includes(tab)));
+  return {
+    openTabs: flattenOpenTabs(capped, ghosts),
+    groups: capped,
+    activeTab: base.activeTab,
+    panes: session.panes,
+    focusedPane: session.focusedPane,
+  };
 }
 
 export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
@@ -869,6 +934,8 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     }),
 }));
 
+// 持久化双写:一级(容器布局)跨启动;二级(会话窗格)仅本次会话——应用关闭即清,
+// 刷新/重载保留。两处守卫分开(bun test 环境两者皆无)。
 if (typeof localStorage !== "undefined") {
   useContainerTabsStore.subscribe((state) => {
     try {
@@ -878,12 +945,25 @@ if (typeof localStorage !== "undefined") {
           openTabs: state.openTabs,
           groups: state.groups,
           activeTab: state.activeTab,
-          panes: state.panes,
-          focusedPane: state.focusedPane,
         } satisfies PersistedShape),
       );
     } catch {
-      /* 配额/隐私模式:标签状态退化为会话级 */
+      /* 配额/隐私模式:一级布局退化为会话级 */
+    }
+  });
+}
+if (typeof sessionStorage !== "undefined") {
+  useContainerTabsStore.subscribe((state) => {
+    try {
+      sessionStorage.setItem(
+        SESSION_STORAGE_KEY,
+        JSON.stringify({
+          panes: state.panes,
+          focusedPane: state.focusedPane,
+        } satisfies SessionPanesShape),
+      );
+    } catch {
+      /* 配额/隐私模式:二级退化为纯内存 */
     }
   });
 }

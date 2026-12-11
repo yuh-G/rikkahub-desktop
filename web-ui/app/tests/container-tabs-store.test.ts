@@ -8,9 +8,11 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import {
   CHAT_CONTAINER,
   MAX_PANES,
+  capGroupsForColumns,
   flattenColumns,
   groupSiblingOf,
   sanitizePersistedTabs,
+  sanitizeSessionPanes,
   useContainerTabsStore,
 } from "~/stores/container-tabs-store";
 
@@ -510,8 +512,9 @@ describe("一级容器分栏(L 轮分区模型)", () => {
 });
 
 // 存量用户的布局要能无损升级:这条路径出错等于开机丢标签/丢工作区。
-describe("持久化自愈与迁移", () => {
-  test("v1(conversationTabs)→ 单窗格 + 单容器独占", () => {
+// v3 起一级(localStorage)与二级(sessionStorage)分治:一级跨启动,二级仅限本次会话。
+describe("持久化自愈与迁移(一级)", () => {
+  test("v1(conversationTabs)→ 一级保留;二级会话数据不参与恢复", () => {
     const parsed = sanitizePersistedTabs({
       openTabs: [CHAT_CONTAINER, "ws1"],
       activeTab: "ws1",
@@ -520,10 +523,10 @@ describe("持久化自愈与迁移", () => {
     });
     expect(parsed).not.toBeNull();
     expect(parsed!.groups).toEqual([["ws1"]]);
-    expect(parsed!.panes.ws1).toEqual([{ tabs: ["c1", "c2"], active: "c2" }]);
+    expect(parsed!.activeTab).toBe("ws1");
   });
 
-  test("v2(无布局字段)→ 激活容器独占,不擅自分栏", () => {
+  test("v2(panes 字段)→ 只取一级,激活容器独占,不擅自分栏", () => {
     const parsed = sanitizePersistedTabs({
       openTabs: [CHAT_CONTAINER, "ws1"],
       activeTab: CHAT_CONTAINER,
@@ -546,25 +549,14 @@ describe("持久化自愈与迁移", () => {
     expect(parsed!.activeTab).toBe("ws1");
   });
 
-  test("v5 恢复时守住可见列上限:装不下的容器被挤出分栏", () => {
+  test("组数超 MAX_PANES 时整组挤出(无窗格数据每组占 1 列),被挤成员退幽灵缀尾", () => {
     const parsed = sanitizePersistedTabs({
-      openTabs: [CHAT_CONTAINER, "ws1"],
-      groups: [[CHAT_CONTAINER], ["ws1"]],
+      openTabs: [CHAT_CONTAINER, "a", "b", "c"],
+      groups: [[CHAT_CONTAINER], ["a"], ["b"], ["c"]],
       activeTab: CHAT_CONTAINER,
-      panes: {
-        ws1: [
-          { tabs: ["c1"], active: "c1" },
-          { tabs: ["c2"], active: "c2" },
-          { tabs: ["c3"], active: "c3" },
-        ],
-      },
-      focusedPane: {},
     });
-    // chat(1 列) + ws1(3 列) = 4 > MAX_PANES,ws1 被挤出
-    expect(parsed!.groups).toEqual([[CHAT_CONTAINER]]);
-    expect(
-      flattenColumns(parsed!.groups, parsed!.panes, parsed!.activeTab).length,
-    ).toBeLessThanOrEqual(MAX_PANES);
+    expect(parsed!.groups).toEqual([[CHAT_CONTAINER], ["a"], ["b"]]);
+    expect(parsed!.openTabs).toEqual([CHAT_CONTAINER, "a", "b", "c"]);
   });
 
   test("groups 里的未打开容器与重复项被剔除;activeTab 幽灵态独占保留", () => {
@@ -594,5 +586,96 @@ describe("持久化自愈与迁移", () => {
   test("openTabs 缺失/全非法 → 整份数据作废(交由默认态兜底)", () => {
     expect(sanitizePersistedTabs({ groups: [["ws1"]] })).toBeNull();
     expect(sanitizePersistedTabs(null)).toBeNull();
+  });
+});
+
+describe("二级会话窗格(sessionStorage)", () => {
+  test("sanitizeSessionPanes 往返保真并保留聚焦位", () => {
+    const parsed = sanitizeSessionPanes(
+      {
+        panes: {
+          ws1: [
+            { tabs: ["c1", "c2"], active: "c2" },
+            { tabs: ["c3"], active: "c3" },
+          ],
+        },
+        focusedPane: { ws1: 1 },
+      },
+      new Set(["ws1"]),
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed!.panes.ws1).toEqual([
+      { tabs: ["c1", "c2"], active: "c2" },
+      { tabs: ["c3"], active: "c3" },
+    ]);
+    expect(parsed!.focusedPane.ws1).toBe(1);
+  });
+
+  test("不在一级 openTabs 里的容器被剔除(工作区已删的残留)", () => {
+    const parsed = sanitizeSessionPanes(
+      {
+        panes: {
+          ws1: [{ tabs: ["c1"], active: "c1" }],
+          gone: [{ tabs: ["x"], active: "x" }],
+        },
+        focusedPane: { gone: 0 },
+      },
+      new Set(["ws1"]),
+    );
+    expect(parsed!.panes).toEqual({ ws1: [{ tabs: ["c1"], active: "c1" }] });
+    expect(parsed!.focusedPane.gone).toBeUndefined();
+  });
+
+  test("窗格内去重 + 跨窗格去重;多窗格下被去空的窗格收起;聚焦位 clamp", () => {
+    const parsed = sanitizeSessionPanes(
+      {
+        panes: {
+          ws1: [
+            { tabs: ["c1", "c1"], active: "c1" },
+            { tabs: ["c1"], active: null },
+          ],
+        },
+        focusedPane: { ws1: 9 },
+      },
+      new Set(["ws1"]),
+    );
+    // 第二窗格的 c1 与第一窗格重复 → 去空 → 多窗格下收起
+    expect(parsed!.panes.ws1).toEqual([{ tabs: ["c1"], active: "c1" }]);
+    expect(parsed!.focusedPane.ws1).toBe(0);
+  });
+
+  test("全空窗格回落单空窗格形态;panes 字段缺失/非法 → null", () => {
+    const parsed = sanitizeSessionPanes(
+      { panes: { ws1: [{ tabs: [], active: null }] }, focusedPane: {} },
+      new Set(["ws1"]),
+    );
+    expect(parsed!.panes.ws1).toEqual([{ tabs: [], active: null }]);
+    expect(sanitizeSessionPanes({ focusedPane: {} }, new Set(["ws1"]))).toBeNull();
+    expect(sanitizeSessionPanes("junk", new Set())).toBeNull();
+  });
+});
+
+describe("恢复合流的列上限(capGroupsForColumns)", () => {
+  const threePanes = {
+    ws1: [
+      { tabs: ["a"], active: "a" },
+      { tabs: ["b"], active: "b" },
+      { tabs: ["c"], active: "c" },
+    ],
+  };
+
+  test("session 窗格使分栏超列 → 装不下的组整组剔除(退幽灵)", () => {
+    // chat(1 列) + ws1(3 窗格) = 4 > MAX_PANES,ws1 组被挤出
+    expect(capGroupsForColumns([[CHAT_CONTAINER], ["ws1"]], CHAT_CONTAINER, threePanes)).toEqual([
+      [CHAT_CONTAINER],
+    ]);
+  });
+
+  test("首组永远保留(即使自身窗格数已超列);无窗格数据每组占 1 列", () => {
+    expect(capGroupsForColumns([["ws1"]], "ws1", threePanes)).toEqual([["ws1"]]);
+    expect(capGroupsForColumns([[CHAT_CONTAINER], ["ws1"]], CHAT_CONTAINER, {})).toEqual([
+      [CHAT_CONTAINER],
+      ["ws1"],
+    ]);
   });
 });

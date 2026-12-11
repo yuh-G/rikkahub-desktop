@@ -106,7 +106,7 @@ describe("界面 origin 接力(真实服务端)", () => {
       const post = await fetch(`http://localhost:${Q}${RELAY_POST_PATH}`, {
         method: "POST",
         headers: { origin: `http://localhost:${Q}`, "content-type": "application/json" },
-        body: JSON.stringify({ n: nonce, entries: { "rikkahub.container-tabs.v2": "e2e-tabs-state" } }),
+        body: JSON.stringify({ n: nonce, entries: { "rikkahub.container-tabs.v3": "e2e-tabs-state" } }),
       });
       expect(post.status).toBe(204);
 
