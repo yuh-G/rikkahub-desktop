@@ -11,7 +11,7 @@ const MARUCODE_ID = "afbc54ad-807e-4455-9594-7d7a546356ad";
 const MINIMAX_ID = "b4deabea-20fb-4101-a74c-65679c7e4754";
 
 describe("PC → APP 导出净化", () => {
-  test("剥除 PC 专属字段（deletedProviderPositions / dismissed* / presetId / oauthFlow），OAuth 剥离行置 enabled=false", () => {
+  test("剥除 PC 专属字段（deletedProviderPositions / dismissed* / presetId / oauthFlow / usageOption / balanceApiKey），OAuth 剥离行置 enabled=false", () => {
     const out = rewriteAvatarsInSettings(
       {
         deletedProviderPositions: { [OPENROUTER_ID]: { afterId: MINIMAX_ID, index: 9 } },
@@ -38,6 +38,19 @@ describe("PC → APP 导出净化", () => {
             baseUrl: "https://openrouter.ai/api/v1",
             apiKey: "sk-or",
             enabled: true,
+            balanceApiKey: "sk-or-mgmt",
+            models: [],
+          },
+          {
+            // 自定义行(无 oauth/presetId):PC-only 用量字段同样剥离——usageOption.credentials
+            // 携带长效凭据(火山 AK/SK 等),不进移动端 zip(与 OAuth refresh token 同口径)。
+            id: "custom-1",
+            type: "openai",
+            name: "自建中转",
+            baseUrl: "https://relay.example/v1",
+            apiKey: "sk-x",
+            enabled: true,
+            usageOption: { adapter: "zhipu-coding-plan-team", credentials: { zhipu_organization_id: "org", zhipu_project_id: "prj" } },
             models: [],
           },
         ],
@@ -55,11 +68,17 @@ describe("PC → APP 导出净化", () => {
     expect("authMode" in sub).toBe(false);
     expect("oauthFlow" in sub).toBe(false);
     expect("presetId" in sub).toBe(false);
+    expect("usageOption" in sub).toBe(false);
 
     const api = out.providers.find((p: any) => p.id === "api-1");
     expect(api.enabled).toBe(true);
     expect(api.apiKey).toBe("sk-or");
     expect("presetId" in api).toBe(false);
+    expect("balanceApiKey" in api).toBe(false);
+
+    const custom = out.providers.find((p: any) => p.id === "custom-1");
+    expect(custom.apiKey).toBe("sk-x");
+    expect("usageOption" in custom).toBe(false);
   });
 });
 

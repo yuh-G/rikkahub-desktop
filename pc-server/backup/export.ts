@@ -294,8 +294,13 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
           ? { ...p, promptCaching: claudePromptCachingEnabled(p) }
           : p;
         const hadOAuth = withCaching.authMode === "oauth" || withCaching.oauth !== undefined || withCaching.oauthFlow !== undefined;
-        if (!hadOAuth && withCaching.presetId === undefined) return withCaching;
+        // PC-only 用量体系字段不进 APP zip(与 OAuth 凭证同一保密口径):usageOption.credentials
+        // 可携带长效凭据(火山 AK/SK、智谱组织/项目),balanceApiKey 是管理密钥类。APP 端没有
+        // 对应功能,剥除零损失;对所有行(含自定义)生效,不走下方 OAuth 早退分支。
         const stripped = { ...withCaching };
+        delete stripped.usageOption;
+        delete stripped.balanceApiKey;
+        if (!hadOAuth && stripped.presetId === undefined) return stripped;
         delete stripped.authMode;
         delete stripped.oauth;
         delete stripped.oauthFlow;

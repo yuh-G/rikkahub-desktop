@@ -19,6 +19,7 @@ import type { UsageOAuthCredentialView, UsageProbeMeta, UsageProbeResult } from 
 import { zhipuCodingPlanProbe } from "./probes/zhipu-coding-plan";
 import { zhipuCodingPlanTeamProbe } from "./probes/zhipu-coding-plan-team";
 import { minimaxCodingPlanProbe } from "./probes/minimax-coding-plan";
+import { volcengineCodingPlanProbe } from "./probes/volcengine-coding-plan";
 import { claudeOauthUsageProbe } from "./probes/claude-oauth-usage";
 import { openaiCodexUsageProbe } from "./probes/openai-codex-usage";
 import { kimiCodingUsageProbe } from "./probes/kimi-coding-usage";
@@ -48,6 +49,7 @@ export interface UsageProbe {
 export const USAGE_WINDOW_PROBES: readonly UsageProbe[] = [
   zhipuCodingPlanProbe,
   minimaxCodingPlanProbe,
+  volcengineCodingPlanProbe,
   zhipuCodingPlanTeamProbe,
   claudeOauthUsageProbe,
   openaiCodexUsageProbe,

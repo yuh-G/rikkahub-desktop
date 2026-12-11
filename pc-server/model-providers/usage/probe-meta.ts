@@ -15,6 +15,13 @@ export const USAGE_PROBE_META = {
     credentialFields: [{ key: "zhipu_organization_id" }, { key: "zhipu_project_id" }],
   },
   minimaxCodingPlan: { id: "minimax-coding-plan" },
+  volcengineCodingPlan: {
+    id: "volcengine-coding-plan",
+    credentialFields: [
+      { key: "volcengine_access_key_id" },
+      { key: "volcengine_secret_access_key", secret: true },
+    ],
+  },
   claudeOauth: { id: "claude-oauth-usage" },
   openaiCodex: { id: "openai-codex-usage" },
   kimiCoding: { id: "kimi-coding-usage" },
@@ -28,6 +35,7 @@ export const USAGE_PROBE_META = {
 export const USAGE_PROBE_META_LIST: readonly UsageProbeMeta[] = [
   USAGE_PROBE_META.zhipuCodingPlan,
   USAGE_PROBE_META.minimaxCodingPlan,
+  USAGE_PROBE_META.volcengineCodingPlan,
   USAGE_PROBE_META.zhipuCodingPlanTeam,
   USAGE_PROBE_META.claudeOauth,
   USAGE_PROBE_META.openaiCodex,

@@ -324,6 +324,7 @@
       "zhipu_coding_plan": "Zhipu Coding Plan",
       "zhipu_coding_plan_team": "Zhipu Team Plan",
       "minimax_coding_plan": "MiniMax Coding Plan",
+      "volcengine_coding_plan": "Volcengine Ark plan",
       "claude_oauth_usage": "Claude subscription",
       "openai_codex_usage": "ChatGPT subscription",
       "kimi_coding_usage": "Kimi subscription",
@@ -332,7 +333,9 @@
     },
     "usage_field": {
       "zhipu_organization_id": "Organization ID",
-      "zhipu_project_id": "Project ID"
+      "zhipu_project_id": "Project ID",
+      "volcengine_access_key_id": "Volcengine AccessKey ID",
+      "volcengine_secret_access_key": "Volcengine Secret AccessKey"
     },
     "test_summary": "Test summary",
     "test_summary_model": "Model: {{model}}",

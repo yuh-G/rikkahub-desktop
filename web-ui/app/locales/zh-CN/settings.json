@@ -324,6 +324,7 @@
       "zhipu_coding_plan": "智谱 Coding Plan",
       "zhipu_coding_plan_team": "智谱团队版",
       "minimax_coding_plan": "MiniMax Coding Plan",
+      "volcengine_coding_plan": "火山方舟套餐",
       "claude_oauth_usage": "Claude 订阅",
       "openai_codex_usage": "ChatGPT 订阅",
       "kimi_coding_usage": "Kimi 订阅",
@@ -332,7 +333,9 @@
     },
     "usage_field": {
       "zhipu_organization_id": "组织 ID",
-      "zhipu_project_id": "项目 ID"
+      "zhipu_project_id": "项目 ID",
+      "volcengine_access_key_id": "火山 AccessKey ID",
+      "volcengine_secret_access_key": "火山 Secret AccessKey"
     },
     "test_summary": "测试摘要",
     "test_summary_model": "模型：{{model}}",
