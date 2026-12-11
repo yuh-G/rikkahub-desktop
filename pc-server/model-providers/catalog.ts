@@ -33,6 +33,8 @@ export interface ProviderCatalogEntry {
     readonly apiPath: string;
     readonly resultPath: string;
   };
+  /** 金额轴余额的已知 ISO 4217 币种（仅目录元数据，不落盘，不入 APP 备份；未知或自定义供应商省略）。 */
+  readonly balanceCurrency?: string;
   readonly keywords?: readonly string[];
 }
 
@@ -42,6 +44,7 @@ export const XAI_PROVIDER_ID = "ff3cde7e-0f65-43d7-8fb2-6475c99f5990";
 export const MOONSHOT_PROVIDER_ID = "d6c4d8c6-3f62-4ca9-a6f3-7ade6b15ecc3";
 export const MINIMAX_PROVIDER_ID = "b4deabea-20fb-4101-a74c-65679c7e4754";
 export const ZHIPU_PROVIDER_ID = "3bc40dc1-b11a-46fa-863b-6306971223be";
+export const VOLCENGINE_PROVIDER_ID = "3dfd6f9b-f9d9-417f-80c1-ff8d77184191";
 export const TENCENT_PROVIDER_ID = "ef5d149b-8e34-404b-818c-6ec242e5c3c5";
 export const NA_API_PROVIDER_ID = "e7a2b5c3-8f4d-4e6a-9b1c-3d5f7e8a2c04";
 
@@ -212,6 +215,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://api.deepseek.com/v1",
     shortDescription: "DeepSeek 官方 API",
     balanceOption: { enabled: true, apiPath: "/user/balance", resultPath: "balance_infos[0].total_balance" },
+    balanceCurrency: "CNY",
     keywords: ["deepseek", "深度求索"],
   },
   {
@@ -227,6 +231,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // Authorization 带不带 Bearer 前缀均可。路径不在 baseUrl(/api/paas/v4)前缀下,
     // 故模板登记绝对 URL。data.availableBalance = 扣除冻结后的可用余额,人民币。
     balanceOption: { enabled: true, apiPath: "https://open.bigmodel.cn/api/biz/account/query-customer-account-report", resultPath: "data.availableBalance" },
+    balanceCurrency: "CNY",
     keywords: ["zhipu", "glm", "bigmodel", "智谱"],
   },
   {
@@ -238,6 +243,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://api.moonshot.cn/v1",
     shortDescription: "月之暗面 Kimi 官方 API",
     balanceOption: { enabled: true, apiPath: "/users/me/balance", resultPath: "data.available_balance" },
+    balanceCurrency: "CNY",
     keywords: ["moonshot", "kimi", "月之暗面"],
   },
   {
@@ -263,6 +269,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // 官方账户接口 GET {base}/accounts(2026-12-11 核实):{ balance, total_cash_balance,
     // total_voucher_balance },balance 为现金余额,人民币。apiPath 相对 baseUrl(已含 /v1)。
     balanceOption: { enabled: true, apiPath: "/accounts", resultPath: "balance" },
+    balanceCurrency: "CNY",
     keywords: ["stepfun", "step", "阶跃星辰"],
   },
   {
@@ -278,6 +285,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // 普通 sk- key 即可(Bearer/api-key 二选一),响应形态与 DeepSeek 同款
     // (balance_infos[0].total_available,字符串两位小数;总额度=现金+赠金+可用授信,已加回冻结)。
     balanceOption: { enabled: true, apiPath: "/platform/balance", resultPath: "balance_infos[0].total_available" },
+    balanceCurrency: "CNY",
     keywords: ["mimo", "xiaomi", "小米"],
   },
 
@@ -307,6 +315,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://openrouter.ai/api/v1",
     shortDescription: "OpenRouter 中转站",
     balanceOption: { enabled: true, apiPath: "/credits", resultPath: "data.total_credits - data.total_usage" },
+    balanceCurrency: "USD",
     keywords: ["openrouter", "聚合", "gateway"],
   },
   {
@@ -318,6 +327,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://ai-gateway.vercel.sh/v1",
     shortDescription: "Vercel AI Gateway",
     balanceOption: { enabled: true, apiPath: "/credits", resultPath: "balance" },
+    balanceCurrency: "USD",
     keywords: ["vercel", "gateway"],
   },
   {
@@ -331,7 +341,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     keywords: ["aliyun", "alibaba", "dashscope", "qwen", "通义", "阿里", "百炼"],
   },
   {
-    id: "3dfd6f9b-f9d9-417f-80c1-ff8d77184191",
+    id: VOLCENGINE_PROVIDER_ID,
     tier: "cloud",
     core: false,
     type: "openai",

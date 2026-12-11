@@ -9,6 +9,7 @@
 
 import type { OAuthCredential, ProviderAuthInteraction } from "../../../pi/packages/ai/src/auth/types.ts";
 import { updateSettings } from "../../app-config";
+import { invalidateProviderUsage } from "../usage/executor";
 import type { OAuthFlowId, Provider } from "../../foundation/types";
 import { reportError } from "../../observability/app-errors";
 import { state } from "../../persistence/json-store";
@@ -117,6 +118,7 @@ function commitLogin(providerId: string, flowId: OAuthFlowId, credential: OAuthC
       : p,
   );
   updateSettings({ ...state.settings, providers });
+  invalidateProviderUsage(providerId);
   return true;
 }
 
@@ -139,6 +141,7 @@ export function logoutProvider(providerId: string): boolean {
     return { ...rest, enabled: false };
   });
   updateSettings({ ...state.settings, providers });
+  invalidateProviderUsage(providerId);
   return true;
 }
 

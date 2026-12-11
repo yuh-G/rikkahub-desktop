@@ -50,7 +50,17 @@ import { PI_COMPACTION_PROMPT } from "../../pi-engine/compaction-prompt-text";
 import { updateSettings } from "../../app-config";
 import { markProviderTestResult, providerAuthChanged } from "../../model-providers/checks";
 import { endpointFor, fetchProviderBalance, fetchProviderModels, runProviderCheck } from "../../model-providers/checks";
-import { cachedUsageReadingOf, fetchProviderUsage } from "../../model-providers/usage/executor";
+import {
+  cachedUsageSnapshotOf,
+  invalidateProviderUsage,
+  listUsageSnapshots,
+  providerUsageConfigChanged,
+  recordBalanceUsage,
+  refreshProvidersUsage,
+  refreshProviderUsage,
+} from "../../model-providers/usage/executor";
+import { defaultBalanceCurrencyFor, resolveUsageCapability } from "../../model-providers/usage/probe-meta";
+import type { UsageAxis, UsageCapability } from "../../model-providers/usage/types";
 import { cancelLogin, currentLoginEvent, loginInProgress, logoutProvider, resumePrompt, startLogin } from "../../model-providers/auth";
 
 // 全面审查 R5-4:MCP 服务器写操作按 id 串行化。detail/sync 在 await 网络同步(秒级)
@@ -857,6 +867,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     let nextDeletedPositions = state.settings.deletedProviderPositions ?? {};
     let savedId = body.id;
 
+    const previousProvider = exists ? state.settings.providers.find((item) => item.id === body.id) ?? null : null;
     if (exists) {
       nextProviders = state.settings.providers.map((item) => {
         if (item.id !== body.id) return item;
@@ -934,6 +945,10 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       // id 从未进过墓碑,filter 为天然 no-op)。
       dismissedProviderIds: state.settings.dismissedProviderIds.filter((item) => item !== savedId),
     });
+    const updatedProvider = nextProviders.find((item) => item.id === savedId);
+    if (previousProvider && updatedProvider && providerUsageConfigChanged(previousProvider, updatedProvider)) {
+      invalidateProviderUsage(savedId);
+    }
     const sanitizedProviders = stripAuthSecrets(state.settings).providers;
     return json({
       status: "ok",
@@ -967,6 +982,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
         ? uniqueStrings([...state.settings.dismissedProviderIds, idValue])
         : state.settings.dismissedProviderIds,
     });
+    invalidateProviderUsage(idValue);
     return json({ status: "deleted" });
   }
   if (path === "settings/provider/reorder" && request.method === "POST") {
@@ -1014,27 +1030,64 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     const providerItem = state.settings.providers.find((item) => item.id === body.providerId);
     if (!providerItem) return error("Provider not found", 404);
     try {
-      return json(await fetchProviderBalance(providerItem));
+      const result = await fetchProviderBalance(providerItem);
+      const numeric = Number(result.value);
+      if (Number.isFinite(numeric)) {
+        recordBalanceUsage(providerItem, numeric, result.preview, defaultBalanceCurrencyFor(providerItem));
+      }
+      return json(result);
     } catch (err) {
       return error(err instanceof Error ? err.message : String(err), 502);
     }
   }
-  // 用量读数(两轴合并:套餐窗口 + 金额余额):POST 强制刷新,GET 读进程内最近一次
-  // 读数(未来状态栏/侧栏用)。错误通道与 balance 同款(message → 502),瞬时/确定性
-  // 的区分在 UsageProbeError.failureKind 里,前端按需展示。
+  // 统一用量/余额快照通道（始终返回规范化 UsageSnapshot 五态信封：idle/ok/stale/error/unavailable，
+  // 保留 failureKind / code / retryAfterMs 与瞬时故障下的旧读数，供设置页及未来状态栏/侧栏共用）。
   if (path === "settings/provider/usage" && request.method === "POST") {
-    const body = await readJson<{ providerId: string }>(request);
+    const body = await readJson<{
+      providerId: string;
+      axis?: UsageAxis;
+      force?: boolean;
+      maxAgeMs?: number;
+    }>(request);
     const providerItem = state.settings.providers.find((item) => item.id === body.providerId);
     if (!providerItem) return error("Provider not found", 404);
-    try {
-      return json(await fetchProviderUsage(providerItem));
-    } catch (err) {
-      return error(err instanceof Error ? err.message : String(err), 502);
-    }
+    const axis: UsageAxis = body.axis === "windows" || body.axis === "balance" ? body.axis : "all";
+    const snapshot = await refreshProviderUsage(providerItem, {
+      axis,
+      force: body.force ?? true,
+      ...(typeof body.maxAgeMs === "number" && Number.isFinite(body.maxAgeMs) ? { maxAgeMs: body.maxAgeMs } : {}),
+    });
+    return json(snapshot);
   }
   if (path === "settings/provider/usage" && request.method === "GET") {
     const providerId = url.searchParams.get("providerId") ?? "";
-    return json(cachedUsageReadingOf(providerId));
+    if (!providerId) return error("providerId is required", 400);
+    return json(cachedUsageSnapshotOf(providerId));
+  }
+  // 批量快照与能力预解析（未来状态栏/侧栏首帧水合单次请求拿全，避免 N 次串行 GET）。
+  if (path === "settings/providers/usage" && request.method === "GET") {
+    const capabilities: Record<string, UsageCapability> = {};
+    for (const provider of state.settings.providers) {
+      capabilities[provider.id] = resolveUsageCapability(provider);
+    }
+    return json({
+      snapshots: listUsageSnapshots(state.settings.providers),
+      capabilities,
+    });
+  }
+  if (path === "settings/providers/usage/refresh" && request.method === "POST") {
+    const body = await readJson<{ providerIds?: string[]; force?: boolean; maxAgeMs?: number }>(request).catch(
+      () => ({}) as { providerIds?: string[]; force?: boolean; maxAgeMs?: number },
+    );
+    const filterSet = Array.isArray(body.providerIds) ? new Set(body.providerIds.map(String)) : null;
+    const targets = filterSet
+      ? state.settings.providers.filter((item) => filterSet.has(item.id))
+      : state.settings.providers.filter((item) => item.enabled);
+    const snapshots = await refreshProvidersUsage(targets, {
+      force: body.force ?? false,
+      ...(typeof body.maxAgeMs === "number" && Number.isFinite(body.maxAgeMs) ? { maxAgeMs: body.maxAgeMs } : {}),
+    });
+    return json({ snapshots });
   }
   if (path === "settings/provider/test" && request.method === "POST") {
     const body = await readJson<{ providerId: string; modelId?: string }>(request);

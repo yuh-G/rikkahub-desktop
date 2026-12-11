@@ -307,7 +307,10 @@
     "usage_adapter": "Probe",
     "usage_adapter_hint": "Auto-detect fits most providers; Zhipu team plans need manual selection.",
     "usage_adapter_auto": "Auto-detect",
+    "usage_adapter_auto_matched": "Auto-detect ({{probe}})",
     "usage_ok": "Fetched {{count}} usage windows",
+    "usage_ok_amounts": "Fetched plan usage details",
+    "usage_stale_notice": "Refresh failed ({{message}}). Showing last known reading.",
     "usage_failed": "Plan usage query failed",
     "usage_plan": "Plan: {{plan}}",
     "usage_window_session": "5-hour",
@@ -315,9 +318,20 @@
     "usage_window_monthly": "Monthly",
     "usage_window_scoped": "Scoped",
     "usage_window_pool": "Pool",
+    "usage_window_label": {
+      "monthly_code": "Monthly coding"
+    },
+    "usage_amount_label": {
+      "overage": "Extra usage",
+      "wallet": "Wallet balance"
+    },
     "usage_reset_in": "resets in {{time}}",
+    "usage_duration_dh": "{{days}}d {{hours}}h",
+    "usage_duration_hm": "{{hours}}h {{minutes}}m",
+    "usage_duration_m": "{{minutes}}m",
     "usage_amount_credits": "Credits: {{balance}}",
-    "usage_amount_currency": "Amount: {{currency}} {{balance}}",
+    "usage_amount_currency": "Balance: {{amount}}",
+    "usage_amount_spend": "{{label}}: {{spent}} / {{limit}}",
     "usage_partial_failure": "Partial failure: {{message}}",
     "usage_preview": "Raw response",
     "usage_probe": {

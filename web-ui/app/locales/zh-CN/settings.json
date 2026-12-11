@@ -307,7 +307,10 @@
     "usage_adapter": "查询方式",
     "usage_adapter_hint": "自动识别适合绝大多数供应商；智谱团队版等需手动指定。",
     "usage_adapter_auto": "自动识别",
+    "usage_adapter_auto_matched": "自动识别（{{probe}}）",
     "usage_ok": "已获取 {{count}} 个用量窗口",
+    "usage_ok_amounts": "已获取套餐额度信息",
+    "usage_stale_notice": "刷新失败（{{message}}），当前展示最近一次成功读数",
     "usage_failed": "套餐额度查询失败",
     "usage_plan": "套餐：{{plan}}",
     "usage_window_session": "5 小时",
@@ -315,9 +318,20 @@
     "usage_window_monthly": "月",
     "usage_window_scoped": "专属",
     "usage_window_pool": "池",
+    "usage_window_label": {
+      "monthly_code": "月编程额度"
+    },
+    "usage_amount_label": {
+      "overage": "超额用量",
+      "wallet": "账户余额"
+    },
     "usage_reset_in": "{{time}}后重置",
+    "usage_duration_dh": "{{days}} 天 {{hours}} 小时",
+    "usage_duration_hm": "{{hours}} 小时 {{minutes}} 分",
+    "usage_duration_m": "{{minutes}} 分",
     "usage_amount_credits": "点数余额：{{balance}}",
-    "usage_amount_currency": "金额：{{currency}} {{balance}}",
+    "usage_amount_currency": "余额：{{amount}}",
+    "usage_amount_spend": "{{label}}：{{spent}} / {{limit}}",
     "usage_partial_failure": "部分查询失败：{{message}}",
     "usage_preview": "原始报文",
     "usage_probe": {

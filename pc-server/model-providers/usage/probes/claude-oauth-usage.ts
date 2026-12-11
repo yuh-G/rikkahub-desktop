@@ -1,28 +1,23 @@
 // model-providers/usage/probes/claude-oauth-usage.ts — Claude Pro/Max 订阅用量探针。
 //
-// 端点(Claude Code 官方客户端同款,OAuth 令牌直查,无需被动采集响应头):
+// 端点（Claude Code 官方客户端同款，OAuth 令牌直查）：
 //   GET https://api.anthropic.com/api/oauth/usage
 //   Authorization: Bearer <access> + anthropic-beta: oauth-2025-04-20
-// 令牌取 freshSubscriptionCredential(锁内刷新;Claude 订阅 chatCapable 闸门只护
-// 聊天出站路径,探针取令牌是合规通道,见 auth/flows.ts 闸门注释)。
 //
-// 响应形态(口径 2026-12-11 核实,详见记忆 subscription-usage-query-landscape):
-//   { five_hour: {utilization|used_percentage, resets_at},   // 0-100 已用
-//     seven_day: {...},
-//     limits: [{kind: "weekly_scoped", percent, resets_at, scope: {model: {display_name}}}],
-//     spend: {used/limit/cap/balance: {amount_minor, currency, exponent}, percent},
-//     extra_usage: {monthly_limit, used_credits, utilization, currency, decimal_places} }
-// 映射:five_hour→session、seven_day→weekly、weekly_scoped→scoped(label=模型名,
-// 如 Fable/Opus/Sonnet 的模型专属周窗)、spend/extra_usage→amounts(currency,小额单位
-// 金额按 exponent 折主单位)。企业席位没有 5h/7d 窗时,月度消费上限是唯一约束 →
-// 折成 monthly 窗(43200 分)。已用 0 的窗口省略 resetsAt(上游此时给占位时间)。
+// 响应形态：
+//   { five_hour, seven_day, seven_day_opus?, seven_day_sonnet?, seven_day_fable?,
+//     limits: [{ kind: "weekly_scoped", percent, resets_at, scope: { model: { display_name } } }],
+//     spend: { enabled?, used/limit/cap/balance: { amount_minor, currency, exponent }, percent, resets_at? },
+//     extra_usage: { is_enabled?, monthly_limit, used_credits, utilization, currency, decimal_places } }
+// 单位换算：spend.amount_minor 按 exponent（缺省 2）折主单位；legacy extra_usage 的
+// monthly_limit / used_credits 同样按 decimal_places（缺省 2，即美分→美元）折主单位。
 
 import type { Provider } from "../../../foundation/types";
 import { usageHttpFailure } from "../http";
+import { asFiniteNumber, isRecord, nonEmptyString } from "../parse-utils";
+import { matchesWindowProbe, USAGE_PROBE_META } from "../probe-meta";
 import type { UsageProbe, UsageProbeContext } from "../registry";
-import { USAGE_PROBE_META } from "../probe-meta";
 import {
-  oauthFlowIdOf,
   parseUsageResetTimestamp,
   UsageProbeError,
   usagePercent,
@@ -30,94 +25,125 @@ import {
   type UsageProbeResult,
   type UsageWindow,
   USAGE_MONTHLY_MINUTES,
+  USAGE_SESSION_MINUTES,
+  USAGE_WEEKLY_MINUTES,
 } from "../types";
 
 const CLAUDE_OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const asNumber = (value: unknown): number | null =>
-  typeof value === "number" && Number.isFinite(value) ? value : null;
-
-/** Claude 小额单位金额:{amount_minor, currency, exponent} → 主单位数值;缺省 exponent=2。 */
+/** Claude 小额单位金额：{ amount_minor, currency, exponent } → 主单位数值；缺省 exponent=2。 */
 function claudeMoneyToMajor(money: unknown): { amount: number; currency?: string } | null {
   if (typeof money === "number") return Number.isFinite(money) ? { amount: money } : null;
   if (!isRecord(money)) return null;
-  const minor = asNumber(money.amount_minor);
+  const minor = asFiniteNumber(money.amount_minor);
   if (minor === null) return null;
-  const exponent = asNumber(money.exponent) ?? 2;
+  const exponent = asFiniteNumber(money.exponent) ?? 2;
   if (!Number.isInteger(exponent) || exponent < 0 || exponent > 6) return null;
+  const currency = nonEmptyString(money.currency);
   return {
     amount: minor / 10 ** exponent,
-    ...(typeof money.currency === "string" ? { currency: money.currency } : {}),
+    ...(currency ? { currency } : {}),
   };
 }
 
-/** 顶层窗口:utilization/used_percentage 二选一(0-100 已用),已用 0 省略 resetsAt。 */
-function claudeTopWindow(raw: unknown, kind: UsageWindow["kind"], windowMinutes: number): UsageWindow | null {
+/** 顶层窗口：utilization/used_percentage 二选一（0-100 已用），已用 0 省略 resetsAt（占位时间）。 */
+function claudeTopWindow(
+  raw: unknown,
+  kind: UsageWindow["kind"],
+  windowMinutes: number,
+  label?: string,
+): UsageWindow | null {
   if (!isRecord(raw)) return null;
-  const usedPercent = usagePercent(asNumber(raw.utilization) ?? asNumber(raw.used_percentage) ?? Number.NaN);
+  const usedPercent = usagePercent(asFiniteNumber(raw.utilization) ?? asFiniteNumber(raw.used_percentage) ?? Number.NaN);
   if (usedPercent === null) return null;
   const resetsAt = usedPercent > 0 ? parseUsageResetTimestamp(raw.resets_at) : null;
-  return { kind, usedPercent, windowMinutes, ...(resetsAt !== null ? { resetsAt } : {}) };
+  return {
+    kind,
+    usedPercent,
+    windowMinutes,
+    ...(label ? { label } : {}),
+    ...(resetsAt !== null ? { resetsAt } : {}),
+  };
 }
 
-/** spend(新)与 extra_usage(旧)双形态 → 至多一行 amounts(spend 优先,旧形态仅兜底);
- *  只有消费上限没有 5h/7d 窗时(企业席位),上限百分比折成 monthly 窗。 */
+/** spend（新）与 extra_usage（旧）双形态 → 至多一行 amounts（spend 优先，旧形态兜底）；
+ *  明确 disabled（enabled/is_enabled === false）的超额池跳过，不把历史停用限额当生效额度。
+ *  无 5h/7d 窗时（企业席位），消费上限百分比折成 monthly 窗。 */
 function claudeAmounts(payload: Record<string, unknown>): { amounts: UsageAmount[]; monthlyFromSpend: UsageWindow | null } {
   let primary: UsageAmount | null = null;
   const spend = isRecord(payload.spend) ? payload.spend : null;
-  if (spend) {
+  if (spend && spend.enabled !== false) {
     const spent = claudeMoneyToMajor(spend.used);
-    const limit = claudeMoneyToMajor(spend.limit) ?? claudeMoneyToMajor(isRecord(spend.cap) ? spend.cap.money : undefined);
+    const limit =
+      claudeMoneyToMajor(spend.limit) ??
+      claudeMoneyToMajor(isRecord(spend.cap) ? spend.cap.money : undefined);
     const balance = claudeMoneyToMajor(spend.balance);
     if (spent !== null || limit !== null || balance !== null) {
-      // percent 直读优先;缺失但有 spent/limit 时换算(上游并非总给 percent)。
       const percent =
-        usagePercent(asNumber(spend.percent) ?? Number.NaN) ??
+        usagePercent(asFiniteNumber(spend.percent) ?? Number.NaN) ??
         (limit !== null && limit.amount > 0 && spent !== null ? usagePercent((spent.amount / limit.amount) * 100) : null);
+      const currency = limit?.currency ?? spent?.currency ?? balance?.currency;
+      const resetsAt = parseUsageResetTimestamp(spend.resets_at);
       primary = {
         kind: "currency",
+        labelKey: "overage",
         ...(balance !== null ? { balance: balance.amount } : {}),
         ...(spent !== null ? { spent: spent.amount } : {}),
         ...(limit !== null ? { spendLimit: limit.amount } : {}),
         ...(percent !== null ? { usedPercent: percent } : {}),
-        ...((limit?.currency ?? spent?.currency ?? balance?.currency) ? { currencyCode: (limit?.currency ?? spent?.currency ?? balance?.currency)! } : {}),
+        ...(currency ? { currencyCode: currency } : {}),
+        ...(resetsAt !== null ? { resetsAt } : {}),
       };
     }
   }
   if (primary === null) {
     const extra = isRecord(payload.extra_usage) ? payload.extra_usage : null;
-    const spendLimit = extra ? asNumber(extra.monthly_limit) : null;
-    const spent = extra ? asNumber(extra.used_credits) : null;
-    if (spendLimit !== null && spendLimit > 0) {
-      const usedPercent =
-        spent !== null ? usagePercent((spent / spendLimit) * 100) : usagePercent(asNumber(extra!.utilization) ?? Number.NaN);
-      primary = {
-        kind: "currency",
-        ...(spent !== null ? { spent } : {}),
-        spendLimit,
-        ...(usedPercent !== null ? { usedPercent } : {}),
-        ...(typeof extra!.currency === "string" && extra!.currency.trim() ? { currencyCode: extra!.currency.trim() } : {}),
-      };
+    if (extra && extra.is_enabled !== false) {
+      const decimalPlaces = asFiniteNumber(extra.decimal_places) ?? 2;
+      const scale = Number.isInteger(decimalPlaces) && decimalPlaces >= 0 && decimalPlaces <= 6 ? 10 ** decimalPlaces : 100;
+      const rawLimit = asFiniteNumber(extra.monthly_limit);
+      const rawUsed = asFiniteNumber(extra.used_credits);
+      const spendLimit = rawLimit !== null ? rawLimit / scale : null;
+      const spent = rawUsed !== null ? rawUsed / scale : null;
+      if (spendLimit !== null && spendLimit > 0) {
+        const usedPercent =
+          spent !== null
+            ? usagePercent((spent / spendLimit) * 100)
+            : usagePercent(asFiniteNumber(extra.utilization) ?? Number.NaN);
+        const currency = nonEmptyString(extra.currency);
+        const resetsAt = parseUsageResetTimestamp(extra.resets_at);
+        primary = {
+          kind: "currency",
+          labelKey: "overage",
+          ...(spent !== null ? { spent } : {}),
+          spendLimit,
+          ...(usedPercent !== null ? { usedPercent } : {}),
+          ...(currency ? { currencyCode: currency } : {}),
+          ...(resetsAt !== null ? { resetsAt } : {}),
+        };
+      }
     }
   }
   const amounts = primary ? [primary] : [];
   const monthlyFromSpend =
     primary && primary.usedPercent !== undefined && primary.spendLimit !== undefined && primary.spendLimit > 0
-      ? { kind: "monthly" as const, usedPercent: primary.usedPercent, windowMinutes: USAGE_MONTHLY_MINUTES }
+      ? {
+          kind: "monthly" as const,
+          usedPercent: primary.usedPercent,
+          windowMinutes: USAGE_MONTHLY_MINUTES,
+          ...(primary.resetsAt !== undefined ? { resetsAt: primary.resetsAt } : {}),
+        }
       : null;
   return { amounts, monthlyFromSpend };
 }
 
 export const claudeOauthUsageProbe: UsageProbe = {
   meta: USAGE_PROBE_META.claudeOauth,
-  matches(provider) {
-    return oauthFlowIdOf(provider) === "anthropic";
-  },
+  matches: (provider) => matchesWindowProbe(USAGE_PROBE_META.claudeOauth.id, provider),
   async fetch(provider: Provider, ctx: UsageProbeContext): Promise<UsageProbeResult> {
-    if (!provider.oauth) throw new UsageProbeError("请先完成 Claude 订阅登录后再查询用量", "unavailable");
+    if (!provider.oauth) {
+      throw new UsageProbeError("请先完成 Claude 订阅登录后再查询用量", "unavailable", "not_signed_in");
+    }
     const credential = await ctx.oauthCredential(provider);
     const response = await ctx.http(CLAUDE_OAUTH_USAGE_URL, {
       headers: {
@@ -129,37 +155,56 @@ export const claudeOauthUsageProbe: UsageProbe = {
     if (!response.ok) {
       throw usageHttpFailure(response.status, response.text, response.headers.get("retry-after"), ctx.now());
     }
-    if (!isRecord(response.json)) throw new UsageProbeError("Claude 用量响应不是 JSON 对象", "unavailable");
+    if (!isRecord(response.json)) {
+      throw new UsageProbeError("Claude 用量响应不是 JSON 对象", "unavailable", "parse_error");
+    }
     const payload = response.json;
 
     const windows: UsageWindow[] = [];
-    const session = claudeTopWindow(payload.five_hour, "session", 300);
-    const weekly = claudeTopWindow(payload.seven_day, "weekly", 10080);
+    const session = claudeTopWindow(payload.five_hour, "session", USAGE_SESSION_MINUTES);
+    const weekly = claudeTopWindow(payload.seven_day, "weekly", USAGE_WEEKLY_MINUTES);
     if (session) windows.push(session);
     if (weekly) windows.push(weekly);
-    // limits[]:模型专属周窗(Fable/Opus/Sonnet),kind=weekly_scoped。
+
+    // 模型专属周窗：limits[]（新形态）优先，缺失时兼容顶层 seven_day_opus / seven_day_sonnet / seven_day_fable。
+    const seenScopedLabels = new Set<string>();
     if (Array.isArray(payload.limits)) {
       for (const limit of payload.limits) {
         if (!isRecord(limit) || limit.kind !== "weekly_scoped") continue;
-        const usedPercent = usagePercent(asNumber(limit.percent) ?? Number.NaN);
+        const usedPercent = usagePercent(asFiniteNumber(limit.percent) ?? Number.NaN);
         if (usedPercent === null) continue;
-        const scopeModel = isRecord(limit.scope) && isRecord(limit.scope.model) && typeof limit.scope.model.display_name === "string"
-          ? limit.scope.model.display_name.trim()
-          : "";
+        const scopeModel =
+          isRecord(limit.scope) && isRecord(limit.scope.model) ? nonEmptyString(limit.scope.model.display_name) : null;
+        if (scopeModel) seenScopedLabels.add(scopeModel.toLowerCase());
+        const resetsAt = usedPercent > 0 ? parseUsageResetTimestamp(limit.resets_at) : null;
         windows.push({
           kind: "scoped",
           usedPercent,
-          windowMinutes: 10080,
+          windowMinutes: USAGE_WEEKLY_MINUTES,
           ...(scopeModel ? { label: scopeModel } : {}),
-          ...(parseUsageResetTimestamp(limit.resets_at) !== null ? { resetsAt: parseUsageResetTimestamp(limit.resets_at)! } : {}),
+          ...(resetsAt !== null ? { resetsAt } : {}),
         });
       }
     }
+    for (const [field, label] of [
+      ["seven_day_opus", "Opus"],
+      ["seven_day_sonnet", "Sonnet"],
+      ["seven_day_fable", "Fable"],
+      ["fable_seven_day", "Fable"],
+    ] as const) {
+      if (seenScopedLabels.has(label.toLowerCase())) continue;
+      const scoped = claudeTopWindow(payload[field], "scoped", USAGE_WEEKLY_MINUTES, label);
+      if (scoped) {
+        seenScopedLabels.add(label.toLowerCase());
+        windows.push(scoped);
+      }
+    }
+
     const { amounts, monthlyFromSpend } = claudeAmounts(payload);
     if (windows.length === 0 && monthlyFromSpend) windows.push(monthlyFromSpend);
     if (windows.length === 0 && amounts.length === 0) {
-      throw new UsageProbeError("Claude 订阅响应没有可用的用量窗口", "unavailable");
+      throw new UsageProbeError("Claude 订阅响应没有可用的用量窗口", "unavailable", "parse_error");
     }
-    return { windows, ...(amounts.length > 0 ? { amounts } : {}) };
+    return { windows, ...(amounts.length > 0 ? { amounts } : {}), preview: response.text };
   },
 };

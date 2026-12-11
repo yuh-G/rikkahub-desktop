@@ -4,6 +4,8 @@
 import { updateSettings } from "../app-config";
 import { fetchWithTimeout, readWithIdleTimeout } from "../foundation/net";
 import { balanceEndpointOf, balanceValueOf, ParseError } from "./usage/balance-endpoint";
+import { usageFetchJsonIn } from "./usage/http";
+import { balanceAxisSupportedFor } from "./usage/probe-meta";
 import type { Assistant, Model, Provider } from "../foundation/types";
 import { state } from "../persistence/json-store";
 import { addLog } from "../api/logs";
@@ -148,57 +150,19 @@ export function applyBalanceApiKeyOverride(providerItem: Provider, headers: Reco
 export async function fetchProviderBalance(providerItem: Provider) {
   const option = providerItem.balanceOption ?? { enabled: false, apiPath: "", resultPath: "" };
   if (!option.enabled) throw new Error("余额查询未启用");
-  if (providerItem.type !== "openai") throw new Error("余额查询仅支持 OpenAI-compatible 供应商");
+  if (!balanceAxisSupportedFor(providerItem)) throw new Error("余额查询仅支持 OpenAI-compatible 供应商");
   const apiPath = String(option.apiPath ?? "").trim();
   if (!apiPath) throw new Error("余额 API Path 为空");
   const endpoint = balanceEndpointOf(providerItem.baseUrl, apiPath);
-  const started = Date.now();
   const headers = await headersForProvider(providerItem);
   applyBalanceApiKeyOverride(providerItem, headers);
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(endpoint, { headers });
-  } catch (err) {
-    const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-    addLog({
-      providerId: providerItem.id,
-      providerName: providerItem.name,
-      url: endpoint,
-      ok: false,
-      status: 0,
-      kind: "provider:balance",
-      durationMs: Date.now() - started,
-      method: "GET",
-      requestHeaders: headers,
-      error: detail,
-    });
-    throw new Error(`余额查询请求失败：${detail}`);
+  // 统一复用 usage/http 出站层（redirect:"error" 防凭据泄露、1 MiB 体量上限、不污染模型统计）。
+  const response = await usageFetchJsonIn(providerItem, endpoint, { headers, logKind: "provider:balance" });
+  if (!response.ok) {
+    throw new Error(`余额查询失败：${response.status} ${response.text.slice(0, 500) || ""}`.trim());
   }
-  const text = await response.text();
-  let raw: any = {};
-  try {
-    raw = text ? JSON.parse(text) : {};
-  } catch {
-    raw = { text };
-  }
-  addLog({
-    providerId: providerItem.id,
-    providerName: providerItem.name,
-    url: endpoint,
-    ok: response.ok,
-    status: response.status,
-    kind: "provider:balance",
-    durationMs: Date.now() - started,
-    method: "GET",
-    requestHeaders: headers,
-    responseHeaders: Object.fromEntries(response.headers.entries()),
-    responseBody: textBody(text),
-    error: response.ok ? undefined : textBody(text),
-  });
-  if (!response.ok) throw new Error(`余额查询失败：${response.status} ${text.slice(0, 500) || response.statusText}`);
-  // 余额取值走表达式 DSL(对齐 Android JsonExpression):支持路径 a.b / a[0] 与
-  // + - * / ++ 运算,故 OpenRouter 预设 `data.total_credits - data.total_usage` 能算出净余额。
-  // 端点拼装与取值抽在 usage/balance-endpoint.ts,与探针体系共用同一实现。
+  const raw = response.json ?? { text: response.text };
+  // 余额取值走表达式 DSL（对齐 APP JsonExpression）：支持路径 a.b / a[0] 与 + - * / ++ 运算。
   const resultPath = String(option.resultPath ?? "").trim();
   let value: string;
   try {
@@ -207,11 +171,11 @@ export async function fetchProviderBalance(providerItem: Provider) {
     if (err instanceof ParseError) throw new Error(`余额结果路径表达式无效：${resultPath || "(空)"}（${err.message}）`);
     throw err;
   }
-  // 数值一律两位小数展示;取不到值(空串)视为路径没命中,报错引导用户检查。
+  // 数值一律两位小数展示；取不到值（空串）视为路径没命中，报错引导用户检查。
   const numeric = Number(value);
   const formatted = value.trim() !== "" && Number.isFinite(numeric) ? numeric.toFixed(2) : value.trim();
   if (!formatted) throw new Error(`余额结果路径没有取到值：${resultPath || "(root)"}`);
-  return { status: "ok", endpoint, value: formatted, preview: textBody(text) };
+  return { status: "ok", endpoint, value: formatted, preview: textBody(response.text) };
 }
 
 function providerTestAssistant(modelItem?: Model): Assistant {

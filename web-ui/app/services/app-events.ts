@@ -25,6 +25,7 @@ import type {
   Settings,
 } from "~/types";
 import type { PluginInstallProgressEventDto, PluginReinstallStateEventDto } from "~/types/plugins";
+import type { UsageSnapshot } from "@server/model-providers/usage/types";
 
 export interface AppEventMap {
   settings: Settings;
@@ -34,6 +35,7 @@ export interface AppEventMap {
   invalidate: ConversationListInvalidateEventDto;
   mcp_health: McpHealthSnapshotDto;
   provider_auth: ProviderAuthEventDto;
+  provider_usage: UsageSnapshot;
   plugin_install_progress: PluginInstallProgressEventDto;
   plugin_reinstall_state: PluginReinstallStateEventDto;
 }

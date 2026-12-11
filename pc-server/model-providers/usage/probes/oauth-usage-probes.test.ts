@@ -80,8 +80,42 @@ describe("Claude 订阅探针(claude-oauth-usage)", () => {
       { kind: "scoped", usedPercent: 12, windowMinutes: 10080, label: "Fable", resetsAt: 1_733_390_000_000 },
     ]);
     expect(result.amounts).toEqual([
-      { kind: "currency", spent: 2.5, spendLimit: 100, usedPercent: 2.5, currencyCode: "USD" },
+      { kind: "currency", labelKey: "overage", spent: 2.5, spendLimit: 100, usedPercent: 2.5, currencyCode: "USD" },
     ]);
+    expect(result.preview).toContain("five_hour");
+  });
+
+  test("extra_usage 按 decimal_places 折主单位，is_enabled:false 跳过，并兼容顶层 seven_day_opus/sonnet", async () => {
+    const res = await claudeOauthUsageProbe.fetch(
+      provider({ authMode: "oauth", oauth: oauthOf("anthropic") }),
+      ctxOf(() =>
+        jsonResponse({
+          five_hour: { utilization: 10, resets_at: FIXED_NOW + 60_000 },
+          seven_day_opus: { utilization: 25, resets_at: FIXED_NOW + 120_000 },
+          seven_day_sonnet: { utilization: 15 },
+          extra_usage: { is_enabled: true, monthly_limit: 10000, used_credits: 900, currency: "USD", decimal_places: 2 },
+        }),
+      ),
+    );
+    expect(res.windows?.map((w) => [w.kind, w.label ?? "", w.usedPercent])).toEqual([
+      ["session", "", 10],
+      ["scoped", "Opus", 25],
+      ["scoped", "Sonnet", 15],
+    ]);
+    expect(res.amounts).toEqual([
+      { kind: "currency", labelKey: "overage", spent: 9, spendLimit: 100, usedPercent: 9, currencyCode: "USD" },
+    ]);
+
+    const disabledExtra = await claudeOauthUsageProbe.fetch(
+      provider({ authMode: "oauth", oauth: oauthOf("anthropic") }),
+      ctxOf(() =>
+        jsonResponse({
+          five_hour: { utilization: 5 },
+          extra_usage: { is_enabled: false, monthly_limit: 5000, used_credits: 100, currency: "USD" },
+        }),
+      ),
+    );
+    expect(disabledExtra.amounts).toBeUndefined();
   });
 
   test("企业席位(无 5h/7d 窗)spend 上限折 monthly;已用 0 的窗口省略 resetsAt(占位值)", async () => {
@@ -92,7 +126,9 @@ describe("Claude 订阅探针(claude-oauth-usage)", () => {
       })),
     );
     expect(enterprise.windows).toEqual([{ kind: "monthly", usedPercent: 0, windowMinutes: 43200 }]);
-    expect(enterprise.amounts).toEqual([{ kind: "currency", spent: 0, spendLimit: 500, usedPercent: 0, currencyCode: "USD" }]);
+    expect(enterprise.amounts).toEqual([
+      { kind: "currency", labelKey: "overage", spent: 0, spendLimit: 500, usedPercent: 0, currencyCode: "USD" },
+    ]);
     const zeroSession = await claudeOauthUsageProbe.fetch(
       provider({ authMode: "oauth", oauth: oauthOf("anthropic") }),
       ctxOf(() => jsonResponse({
@@ -187,8 +223,22 @@ describe("Kimi 订阅探针(kimi-coding-usage)", () => {
       { kind: "session", usedPercent: 23, windowMinutes: 300, resetsAt: Date.parse("2030-01-01T05:00:00Z") },
       { kind: "weekly", usedPercent: 60, windowMinutes: 10080 },
       { kind: "monthly", usedPercent: 40, windowMinutes: 43200, resetsAt: Date.parse("2030-02-01T00:00:00Z") },
-      { kind: "scoped", usedPercent: 35, windowMinutes: 43200, label: "月编程额度" },
+      { kind: "scoped", usedPercent: 35, windowMinutes: 43200, labelKey: "monthly_code" },
     ]);
+    expect(result.preview).toContain("limit_month_code");
+  });
+
+  test("Kimi 探针兼容 API Key 模式（手动指定探针场景，不强锁 OAuth）", async () => {
+    let sawAuth = "";
+    const res = await kimiCodingUsageProbe.fetch(
+      provider({ apiKey: "sk-kimi-coding", baseUrl: "https://api.kimi.com/coding" }),
+      ctxOf((_url, init) => {
+        sawAuth = init?.headers?.Authorization ?? "";
+        return jsonResponse({ usages: { limit_5h: { used_ratio: 0.5 } } });
+      }),
+    );
+    expect(sawAuth).toBe("Bearer sk-kimi-coding");
+    expect(res.windows).toEqual([{ kind: "session", usedPercent: 50, windowMinutes: 300 }]);
   });
 
   test("仅 ratio 形态也能出 session/weekly;非官方域名 unavailable", async () => {

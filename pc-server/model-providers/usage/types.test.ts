@@ -4,11 +4,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   parseUsageResetTimestamp,
+  pruneExpiredWindows,
   remainingToUsedPercent,
   usagePercent,
   usageReadingFresh,
   UsageProbeError,
 } from "./types";
+import { resolveUsageCapability } from "./probe-meta";
+import { VOLCENGINE_PROVIDER_ID } from "../catalog";
 
 describe("usagePercent — 百分比归一(非有限不合成)", () => {
   test("有限值 clamp 到 0–100", () => {
@@ -72,14 +75,99 @@ describe("usageReadingFresh — 读数判龄", () => {
   });
 });
 
-describe("UsageProbeError — 失败通道携带类别与重试门槛", () => {
-  test("transient/unavailable 与 retryAfterMs 原样保留", () => {
-    const transient = new UsageProbeError("网络超时", "transient", 123_456);
+describe("UsageProbeError — 失败通道携带类别、机器码与重试门槛", () => {
+  test("transient/unavailable、code、missingField 与 retryAfterMs 原样保留", () => {
+    const transient = new UsageProbeError("网络超时", "transient", "rate_limited", { retryAfterMs: 123_456 });
     expect(transient.failureKind).toBe("transient");
+    expect(transient.code).toBe("rate_limited");
     expect(transient.retryAfterMs).toBe(123_456);
     expect(transient.message).toBe("网络超时");
-    const unavailable = new UsageProbeError("该账户没有 Coding Plan", "unavailable");
+    const unavailable = new UsageProbeError("缺少凭据", "unavailable", "missing_credentials", {
+      missingField: "volcengine_access_key_id",
+    });
     expect(unavailable.failureKind).toBe("unavailable");
+    expect(unavailable.code).toBe("missing_credentials");
+    expect(unavailable.missingField).toBe("volcengine_access_key_id");
     expect(unavailable.retryAfterMs).toBeUndefined();
+  });
+});
+
+describe("pruneExpiredWindows — 瞬时保旧时剔除过期窗口", () => {
+  const now = 1_700_000_000_000;
+  test("剔除 resetsAt <= now 的窗口，保留未过期与无 resetsAt 的窗口；全空返回 null", () => {
+    const reading = {
+      probeId: "claude-oauth-usage",
+      fetchedAt: now - 60_000,
+      windows: [
+        { kind: "session" as const, usedPercent: 100, resetsAt: now - 1 },
+        { kind: "weekly" as const, usedPercent: 45, resetsAt: now + 60_000 },
+        { kind: "monthly" as const, usedPercent: 20 },
+      ],
+      amounts: [],
+    };
+    const pruned = pruneExpiredWindows(reading, now);
+    expect(pruned?.windows).toEqual([
+      { kind: "weekly", usedPercent: 45, resetsAt: now + 60_000 },
+      { kind: "monthly", usedPercent: 20 },
+    ]);
+    const allExpired = pruneExpiredWindows(
+      { ...reading, windows: [{ kind: "session", usedPercent: 100, resetsAt: now }] },
+      now,
+    );
+    expect(allExpired).toBeNull();
+    // 窗口全过期但仍有金额行时保留
+    const withAmount = pruneExpiredWindows(
+      {
+        ...reading,
+        windows: [{ kind: "session", usedPercent: 100, resetsAt: now }],
+        amounts: [{ kind: "credits", balance: 10 }],
+      },
+      now,
+    );
+    expect(withAmount?.windows).toEqual([]);
+    expect(withAmount?.amounts).toEqual([{ kind: "credits", balance: 10 }]);
+  });
+});
+
+describe("resolveUsageCapability — 前后端同源能力预解析", () => {
+  test("火山引擎自动探测即暴露 AK/SK credentialFields，无需手动切下拉", () => {
+    const cap = resolveUsageCapability({
+      id: VOLCENGINE_PROVIDER_ID,
+      type: "openai",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    });
+    expect(cap.autoWindowProbe?.id).toBe("volcengine-coding-plan");
+    expect(cap.activeWindowProbe?.id).toBe("volcengine-coding-plan");
+    expect(cap.activeWindowProbe?.credentialFields?.map((f) => f.key)).toEqual([
+      "volcengine_access_key_id",
+      "volcengine_secret_access_key",
+    ]);
+  });
+
+  test("OAuth 与非 OpenAI 供应商不支持金额轴；预置目录带出准确币种", () => {
+    const claudeSub = resolveUsageCapability({
+      id: "sub-1",
+      type: "claude",
+      authMode: "oauth",
+      oauthStatus: { flow: "anthropic", signedIn: true },
+    });
+    expect(claudeSub.balanceAxisSupported).toBe(false);
+    expect(claudeSub.activeWindowProbe?.id).toBe("claude-oauth-usage");
+
+    const deepseek = resolveUsageCapability({
+      id: "f099ad5b-ef03-446d-8e78-7e36787f780b",
+      type: "openai",
+      balanceOption: { enabled: true, apiPath: "/user/balance", resultPath: "balance_infos[0].total_balance" },
+    });
+    expect(deepseek.balanceAxisSupported).toBe(true);
+    expect(deepseek.balanceAxisEnabled).toBe(true);
+    expect(deepseek.defaultCurrencyCode).toBe("CNY");
+
+    const custom = resolveUsageCapability({
+      id: "custom-1",
+      type: "openai",
+      balanceOption: { enabled: true, apiPath: "/credits", resultPath: "balance" },
+    });
+    expect(custom.defaultCurrencyCode).toBeUndefined();
   });
 });

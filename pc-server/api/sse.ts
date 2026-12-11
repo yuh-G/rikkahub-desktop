@@ -6,6 +6,7 @@ import type { EngineStatus, StreamHooksWithSink } from "../inference-engine/even
 import { initWorkingSetSseGuard, markConversationRowDirty, markMessageNodeDirty, scheduleThrottledConvFlush } from "../conversations";
 import { initAppErrorBroadcast, reportError } from "../observability/app-errors";
 import { initProviderAuthBroadcast } from "../model-providers/auth";
+import { initProviderUsageBroadcast } from "../model-providers/usage/executor";
 import type { Conversation, ConversationListInvalidateEventDto, ConversationNodeUpdateEventDto, ConversationSnapshotEventDto, ConversationTextDeltaEventDto, EngineStatusEventDto, EngineUiNotifyEventDto, EngineUiStateEventDto, JsonValue, MessageNode } from "../foundation/types";
 import type { PluginInstallProgressEventDto, PluginReinstallStateEventDto } from "../foundation/types/plugins";
 import { diffFingerprints, fingerprintNode, type NodeBroadcastFingerprint } from "./node-delta";
@@ -124,6 +125,10 @@ export function initSseWiring(): void {
   // waiting_device_code/exchanging/success/error/cancelled 全经此通道推给前端。
   initProviderAuthBroadcast((event) => {
     broadcastTo(appClients, sseFrame("provider_auth", event));
+  });
+  // 供应商用量/余额快照推送（未来状态栏/侧栏/多窗口共用同一事件流，不另开长连接）。
+  initProviderUsageBroadcast((snapshot) => {
+    broadcastTo(appClients, sseFrame("provider_usage", snapshot));
   });
 }
 const encoder = new TextEncoder();

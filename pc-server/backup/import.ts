@@ -21,6 +21,7 @@ import { reportError } from "../observability/app-errors";
 import { hashFileSha256, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } from "./file-refs";
 import { clearWorkingSet } from "../conversations/working-set";
 import { clearAllPendingBroadcasts } from "../api/sse";
+import { invalidateAllProviderUsage } from "../model-providers/usage/executor";
 import { importSkills } from "../tools";
 import { ANDROID_AVATAR_TYPE_TO_PC, copyDirRecursive, rewriteAvatarsInSettings } from "./export";
 import { broadcastList, broadcastSettings } from "../api/sse";
@@ -146,7 +147,13 @@ export function mergeAppProvidersIntoPc<T extends { id: string; type?: unknown; 
     const idx = result.findIndex((item) => item.id === appItem.id);
     if (idx >= 0) {
       if (String(appItem.apiKey ?? "").trim() && !String(result[idx]!.apiKey ?? "").trim()) {
-        result[idx] = appItem;
+        // 采纳 APP 的 key/模型定义时，保留桌面端已配置的 PC-only 用量字段（usageOption / balanceApiKey），
+        // 避免导入 APP 备份把本机配好的火山 AK/SK 或 OpenRouter 管理密钥静默冲掉。
+        const existingPc = result[idx] as Record<string, unknown>;
+        const preserved: Record<string, unknown> = {};
+        if (existingPc.usageOption !== undefined) preserved.usageOption = existingPc.usageOption;
+        if (existingPc.balanceApiKey !== undefined) preserved.balanceApiKey = existingPc.balanceApiKey;
+        result[idx] = { ...appItem, ...preserved } as T;
       }
       continue;
     }
@@ -1234,6 +1241,8 @@ function finalizeConversationImport(): void {
   clearWorkingSet();
   // R2-4:待发节点广播挂着旧实例引用,定时器触发会把导入前的陈旧帧广播出去,整表清空。
   clearAllPendingBroadcasts();
+  // 备份恢复后供应商集合与凭据全部重建，进程内用量快照一并作废。
+  invalidateAllProviderUsage();
 }
 
 /** Stream an HTTP response body to a temp file (no in-JS-memory buffering) and route the

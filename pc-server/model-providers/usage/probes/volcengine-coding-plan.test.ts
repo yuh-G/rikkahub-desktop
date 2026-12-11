@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Provider } from "../../../foundation/types";
 import type { UsageHttpInit, UsageHttpResponse } from "../http";
+import { VOLCENGINE_PROVIDER_ID } from "../../catalog";
 import {
   volcengineCanonicalQuery,
   volcengineRegionOf,
@@ -137,12 +138,13 @@ describe("火山探针(volcengine-coding-plan)", () => {
     ).rejects.toMatchObject({ failureKind: "unavailable", message: expect.stringContaining("Agent Plan") });
   });
 
-  test("matches 只认 *.volces.com;请求头带签名三件套", async () => {
+  test("matches 认 *.volces.com 与预置 presetId;请求头带签名三件套并返回 preview", async () => {
     expect(volcengineCodingPlanProbe.matches(provider({}))).toBe(true);
+    expect(volcengineCodingPlanProbe.matches(provider({ id: VOLCENGINE_PROVIDER_ID, baseUrl: "https://custom.relay/v1" }))).toBe(true);
     expect(volcengineCodingPlanProbe.matches(provider({ baseUrl: "https://ark.volces.com.example.com/v1" }))).toBe(false);
     expect(volcengineCodingPlanProbe.matches(provider({ baseUrl: "https://api.deepseek.com/v1" }))).toBe(false);
     let sawHeaders: Record<string, string> = {};
-    await volcengineCodingPlanProbe.fetch(
+    const res = await volcengineCodingPlanProbe.fetch(
       provider({}),
       ctxOf((_url, init) => {
         sawHeaders = init?.headers ?? {};
@@ -152,5 +154,30 @@ describe("火山探针(volcengine-coding-plan)", () => {
     expect(sawHeaders["X-Date"]).toBe("20261211T080000Z");
     expect(sawHeaders.Authorization).toContain("Credential=AKTEST/");
     expect(sawHeaders["Content-Type"]).toBe("application/json; charset=utf-8");
+    expect(res.preview).toContain("AFPFiveHour");
+  });
+
+  test("HTTP 429 立即返回 transient(rate_limited) 并带 Retry-After，不继续打 GetCodingPlanUsage", async () => {
+    let calls = 0;
+    await expect(
+      volcengineCodingPlanProbe.fetch(
+        provider({}),
+        ctxOf(() => {
+          calls += 1;
+          return {
+            status: 429,
+            ok: false,
+            headers: new Headers({ "retry-after": "60" }),
+            text: "too many requests",
+            json: null,
+          };
+        }),
+      ),
+    ).rejects.toMatchObject({
+      failureKind: "transient",
+      code: "rate_limited",
+      retryAfterMs: FIXED_NOW + 60_000,
+    });
+    expect(calls).toBe(1);
   });
 });

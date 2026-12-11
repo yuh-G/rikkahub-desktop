@@ -116,6 +116,21 @@ describe("APP → PC 供应商合并防污染", () => {
     // LIFO：先合入腾讯混元，后合入我的中转 → MiniMax, custom-relay, 腾讯混元
     expect(ids.slice(minimaxIdx, minimaxIdx + 3)).toEqual([MINIMAX_ID, "custom-relay", "ef5d149b-8e34-404b-818c-6ec242e5c3c5"]);
   });
+
+  test("采纳 APP 的 apiKey 时保留桌面端已配的 usageOption 与 balanceApiKey", () => {
+    const pc = defaultProviders().map((p) =>
+      p.id === CORE_PROVIDER_IDS[0]
+        ? { ...p, balanceApiKey: "sk-mgmt-pc", usageOption: { adapter: "volcengine-coding-plan", credentials: { volcengine_access_key_id: "AK" } } }
+        : p,
+    );
+    const merged = mergeAppProvidersIntoPc(pc as any[], [
+      { id: CORE_PROVIDER_IDS[0]!, type: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-app", enabled: true, models: [] },
+    ]);
+    const openai = merged.find((p) => p.id === CORE_PROVIDER_IDS[0]) as any;
+    expect(openai.apiKey).toBe("sk-app");
+    expect(openai.balanceApiKey).toBe("sk-mgmt-pc");
+    expect(openai.usageOption?.credentials?.volcengine_access_key_id).toBe("AK");
+  });
 });
 
 describe("APP → PC 搜索引擎合并（多开保真 + 防空壳污染）", () => {

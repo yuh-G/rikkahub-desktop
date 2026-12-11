@@ -102,18 +102,22 @@ export const NEWAPI_BALANCE_QUICK_FILL = {
   resultPath: "data.user_quota.total_available / 500000",
 } as const;
 
-/** 重置倒计时文本:「X天X小时后」「X小时X分后」「X分后」;过期/无值返回 null。 */
-export function formatResetIn(resetsAt: number | undefined | null, now: number): string | null {
+export interface ResetDurationParts {
+  readonly days: number;
+  readonly hours: number;
+  readonly minutes: number;
+}
+
+/** 重置倒计时拆解（过期/无值返回 null），供 i18n 本地化拼装。 */
+export function resetDurationParts(resetsAt: number | undefined | null, now: number): ResetDurationParts | null {
   if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt)) return null;
   const remaining = resetsAt - now;
   if (remaining <= 0) return null;
-  const minutes = Math.floor(remaining / 60_000);
-  const days = Math.floor(minutes / 1440);
-  const hours = Math.floor((minutes % 1440) / 60);
-  const mins = minutes % 60;
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m`;
+  const totalMinutes = Math.floor(remaining / 60_000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  return { days, hours, minutes };
 }
 
 export function defaultPathForKind(kind: ProviderKind, responseApi = false): string {

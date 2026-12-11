@@ -8,10 +8,16 @@
 import { describe, expect, test } from "bun:test";
 import type { Provider } from "../../foundation/types";
 import type { UsageHttpInit, UsageHttpResponse } from "./http";
-import { resolveWindowProbeIn, usageEnabledFor, type UsageProbe } from "./registry";
+import { resolveWindowProbeIn, usageEnabledFor, USAGE_WINDOW_PROBES, type UsageProbe } from "./registry";
+import { USAGE_PROBE_META_LIST } from "./probe-meta";
 import { expressionBalanceApplicable, expressionBalanceProbe } from "./probes/expression-balance";
-import { fetchProviderUsageIn } from "./executor";
-import { UsageProbeError, type UsageProbeResult } from "./types";
+import {
+  createUsageStore,
+  fetchProviderUsageIn,
+  providerUsageConfigChanged,
+  resolveSnapshotOnFailure,
+} from "./executor";
+import { UsageProbeError, type UsageProbeResult, type UsageSnapshot } from "./types";
 
 const baseProvider = (overrides: Partial<Provider> = {}): Provider =>
   ({
@@ -132,7 +138,12 @@ describe("fetchProviderUsageIn — 两轴合并", () => {
     );
     expect(reading.amounts).toEqual([{ kind: "currency", balance: 1 }]);
     expect(reading.failures).toEqual([
-      { probeId: "zhipu-coding-plan", message: "该账户没有 Coding Plan", failureKind: "unavailable" },
+      {
+        probeId: "zhipu-coding-plan",
+        code: "unknown",
+        message: "该账户没有 Coding Plan",
+        failureKind: "unavailable",
+      },
     ]);
   });
 
@@ -251,5 +262,216 @@ describe("expressionBalanceProbe — 金额轴探针行为", () => {
     expect(
       expressionBalanceApplicable(baseProvider({ type: "claude", balanceOption: { enabled: true, apiPath: "/x", resultPath: "x" } })),
     ).toBe(false);
+    expect(
+      expressionBalanceApplicable(baseProvider({ authMode: "oauth", balanceOption: { enabled: true, apiPath: "/x", resultPath: "x" } })),
+    ).toBe(false);
+  });
+
+  test("预置供应商金额轴自动携带目录币种（DeepSeek=CNY、OpenRouter=USD），自定义省略币种", async () => {
+    const deepseek = baseProvider({
+      id: "f099ad5b-ef03-446d-8e78-7e36787f780b",
+      balanceOption: { enabled: true, apiPath: "/user/balance", resultPath: "balance_infos[0].total_balance" },
+    });
+    const dsRes = await expressionBalanceProbe.fetch(
+      deepseek,
+      ctxOf(async () => jsonResponse({ balance_infos: [{ total_balance: "12.5" }] })),
+    );
+    expect(dsRes.amounts).toEqual([{ kind: "currency", balance: 12.5, currencyCode: "CNY" }]);
+
+    const openrouter = baseProvider({
+      id: "d5734028-d39b-4d41-9841-fd648d65440e",
+      balanceOption: { enabled: true, apiPath: "/credits", resultPath: "data.total_credits - data.total_usage" },
+    });
+    const orRes = await expressionBalanceProbe.fetch(
+      openrouter,
+      ctxOf(async () => jsonResponse({ data: { total_credits: 20, total_usage: 5 } })),
+    );
+    expect(orRes.amounts).toEqual([{ kind: "currency", balance: 15, currencyCode: "USD" }]);
+  });
+});
+
+describe("元数据与注册表一致性 + 轴向过滤 + 快照保旧/单飞/代际守卫", () => {
+  test("USAGE_WINDOW_PROBES 与 USAGE_PROBE_META_LIST 严格同序同集", () => {
+    expect(USAGE_WINDOW_PROBES.map((p) => p.meta.id)).toEqual(USAGE_PROBE_META_LIST.map((m) => m.id));
+  });
+
+  test("axis:'windows' 定向刷新不执行金额轴，axis:'balance' 不执行窗口轴", async () => {
+    let windowCalls = 0;
+    let httpCalls = 0;
+    const provider = baseProvider({
+      balanceOption: { enabled: true, apiPath: "/credits", resultPath: "balance" },
+    });
+    const probe: UsageProbe = {
+      meta: { id: "zhipu-coding-plan" },
+      matches: () => true,
+      fetch: async () => {
+        windowCalls += 1;
+        return { windows: [{ kind: "session", usedPercent: 10 }] };
+      },
+    };
+    const deps = depsOf(async () => {
+      httpCalls += 1;
+      return jsonResponse({ balance: 9 });
+    }, [probe]);
+
+    const wOnly = await fetchProviderUsageIn(provider, deps, "windows");
+    expect(windowCalls).toBe(1);
+    expect(httpCalls).toBe(0);
+    expect(wOnly.windows).toHaveLength(1);
+    expect(wOnly.amounts).toEqual([]);
+
+    const bOnly = await fetchProviderUsageIn(provider, deps, "balance");
+    expect(windowCalls).toBe(1);
+    expect(httpCalls).toBe(1);
+    expect(bOnly.windows).toEqual([]);
+    expect(bOnly.amounts).toEqual([{ kind: "currency", balance: 9 }]);
+  });
+
+  test("resolveSnapshotOnFailure: transient 宽限期内保旧读数并剔除过期窗；unavailable 立即清空", () => {
+    const prev: UsageSnapshot = {
+      providerId: "p1",
+      status: "ok",
+      reading: {
+        probeId: "zhipu-coding-plan",
+        fetchedAt: FIXED_NOW - 5 * 60_000,
+        windows: [
+          { kind: "session", usedPercent: 100, resetsAt: FIXED_NOW - 1_000 },
+          { kind: "weekly", usedPercent: 40, resetsAt: FIXED_NOW + 60_000 },
+        ],
+        amounts: [],
+      },
+      failure: null,
+      updatedAt: FIXED_NOW - 5 * 60_000,
+    };
+
+    const stale = resolveSnapshotOnFailure(
+      "p1",
+      prev,
+      new UsageProbeError("HTTP 503", "transient", "upstream_error", { retryAfterMs: FIXED_NOW + 30_000 }),
+      FIXED_NOW,
+    );
+    expect(stale.status).toBe("stale");
+    expect(stale.reading?.windows).toEqual([{ kind: "weekly", usedPercent: 40, resetsAt: FIXED_NOW + 60_000 }]);
+    expect(stale.failure?.code).toBe("upstream_error");
+    expect(stale.failure?.retryAfterMs).toBe(FIXED_NOW + 30_000);
+
+    const unavailable = resolveSnapshotOnFailure(
+      "p1",
+      prev,
+      new UsageProbeError("凭据被拒", "unavailable", "auth_rejected"),
+      FIXED_NOW,
+    );
+    expect(unavailable.status).toBe("unavailable");
+    expect(unavailable.reading).toBeNull();
+    expect(unavailable.failure?.code).toBe("auth_rejected");
+  });
+
+  test("createUsageStore: 单飞合并、代际失效防乱序、非强制刷新遵守 Retry-After 与 maxAgeMs", async () => {
+    let clock = FIXED_NOW;
+    let fetchCount = 0;
+    let releaseFirst!: () => void;
+    const broadcasted: UsageSnapshot[] = [];
+    const slowProbe: UsageProbe = {
+      meta: { id: "zhipu-coding-plan" },
+      matches: () => true,
+      fetch: async () => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return { windows: [{ kind: "session", usedPercent: fetchCount * 10 }] };
+      },
+    };
+    const store = createUsageStore(
+      () => ({
+        probes: [slowProbe],
+        http: (async () => jsonResponse({})) as never,
+        now: () => clock,
+        oauthCredential: (async () => ({ access: "t" })) as never,
+      }),
+      (snap) => broadcasted.push(snap),
+    );
+    const p = baseProvider();
+
+    // 并发两次刷新共享同一飞行请求
+    const reqA = store.refresh(p, { axis: "all", force: true });
+    const reqB = store.refresh(p, { axis: "all", force: true });
+    releaseFirst();
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+    expect(fetchCount).toBe(1);
+    expect(resA).toEqual(resB);
+    expect(resA.status).toBe("ok");
+
+    // 非强制刷新在 maxAgeMs 内直接命中缓存，不发新请求
+    clock += 10_000;
+    const cached = await store.refresh(p, { axis: "all", force: false, maxAgeMs: 60_000 });
+    expect(fetchCount).toBe(1);
+    expect(cached.reading?.windows[0]?.usedPercent).toBe(10);
+
+    // 失效后缓存回落 idle 并触发广播
+    store.invalidate(p.id);
+    expect(store.get(p.id).status).toBe("idle");
+    expect(broadcasted.at(-1)?.status).toBe("idle");
+  });
+
+  test("createUsageStore: 飞行中被 invalidate 的陈旧响应不得污染缓存", async () => {
+    let resolveSlow!: (v: UsageProbeResult) => void;
+    const store = createUsageStore(() => ({
+      probes: [
+        {
+          meta: { id: "zhipu-coding-plan" },
+          matches: () => true,
+          fetch: () =>
+            new Promise<UsageProbeResult>((resolve) => {
+              resolveSlow = resolve;
+            }),
+        },
+      ],
+      http: (async () => jsonResponse({})) as never,
+      now: () => FIXED_NOW,
+      oauthCredential: (async () => ({ access: "t" })) as never,
+    }));
+    const p = baseProvider();
+    const pending = store.refresh(p, { axis: "all", force: true });
+    store.invalidate(p.id);
+    resolveSlow({ windows: [{ kind: "session", usedPercent: 99 }] });
+    await pending;
+    expect(store.get(p.id).status).toBe("idle");
+    expect(store.get(p.id).reading).toBeNull();
+  });
+
+  test("createUsageStore: 局部轴失败不得抹除共享缓存里另一轴的有效读数，recordBalance 写穿并保留窗口", async () => {
+    const broadcasted: UsageSnapshot[] = [];
+    const store = createUsageStore(
+      () => ({
+        probes: [failingProbe("zhipu-coding-plan", new UsageProbeError("无套餐", "unavailable", "no_plan"))],
+        http: (async () => jsonResponse({})) as never,
+        now: () => FIXED_NOW,
+        oauthCredential: (async () => ({ access: "t" })) as never,
+      }),
+      (snap) => broadcasted.push(snap),
+    );
+    const p = baseProvider();
+    // 余额查询写穿到统一快照
+    const bal = store.recordBalance(p, 88.5, '{"balance":88.5}', "CNY");
+    expect(bal.status).toBe("ok");
+    expect(bal.reading?.amounts).toEqual([{ kind: "currency", balance: 88.5, currencyCode: "CNY" }]);
+    expect(broadcasted.at(-1)?.reading?.amounts[0]?.balance).toBe(88.5);
+
+    // 随后用户在套餐区点查窗口轴（no_plan）：调用方收到 unavailable，但共享快照里的钱包余额完好无损
+    const winRes = await store.refresh(p, { axis: "windows", force: true });
+    expect(winRes.status).toBe("unavailable");
+    expect(winRes.failure?.code).toBe("no_plan");
+    expect(store.get(p.id).status).toBe("ok");
+    expect(store.get(p.id).reading?.amounts).toEqual([{ kind: "currency", balance: 88.5, currencyCode: "CNY" }]);
+  });
+
+  test("providerUsageConfigChanged: 仅在用量/鉴权/端点字段变化时返回 true", () => {
+    const a = baseProvider();
+    expect(providerUsageConfigChanged(a, { ...a, name: "改名", models: [] })).toBe(false);
+    expect(providerUsageConfigChanged(a, { ...a, balanceApiKey: "sk-mgmt" })).toBe(true);
+    expect(providerUsageConfigChanged(a, { ...a, usageOption: { adapter: "zhipu-coding-plan-team" } })).toBe(true);
   });
 });

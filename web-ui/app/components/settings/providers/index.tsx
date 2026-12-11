@@ -10,8 +10,14 @@ import { toast } from "sonner";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { claudePromptCachingDefault, claudePromptCachingEnabled } from "@server/model-providers/prompt-cache-defaults";
 import { presetIdOfProvider, type ProviderCatalogEntry } from "@server/model-providers/catalog";
-import { USAGE_PROBE_META_LIST } from "@server/model-providers/usage/probe-meta";
-import type { UsageReading } from "@server/model-providers/usage/types";
+import {
+  refreshProviderUsageSnapshot,
+  resolveUsageCapability,
+  USAGE_PROBE_META_LIST,
+  type UsageAmount,
+  type UsageReadingWithNotes,
+  type UsageSnapshot,
+} from "~/services/usage-api";
 import { Button } from "~/components/ui/button";
 import {
   DropdownMenu,
@@ -64,7 +70,6 @@ import {
   createProvider,
   defaultPathForKind,
   endpointPreview,
-  formatResetIn,
   hasCustomEndpointPath,
   KIND_LABEL_KEYS,
   modelListEndpointPreview,
@@ -75,6 +80,7 @@ import {
   providerFormatLabelKey,
   providerGetKeyUrl,
   providerKind,
+  resetDurationParts,
   usageOptionOf,
 } from "~/components/settings/providers/common";
 import { ProviderCatalogView } from "~/components/settings/providers/catalog-view";
@@ -120,8 +126,7 @@ export function ProvidersSection({
   const [checkingBalance, setCheckingBalance] = React.useState(false);
   const [balanceResult, setBalanceResult] = React.useState("");
   const [checkingUsage, setCheckingUsage] = React.useState(false);
-  const [usageReading, setUsageReading] = React.useState<UsageReading | null>(null);
-  const [usageError, setUsageError] = React.useState("");
+  const [usageSnapshot, setUsageSnapshot] = React.useState<UsageSnapshot | null>(null);
   const [fetchedModels, setFetchedModels] = React.useState<ProviderModel[]>([]);
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
   const autosave = useAutosaveDraft(
@@ -154,6 +159,7 @@ export function ProvidersSection({
     if (selectedChanged) {
       setFetchedModels([]);
       setBalanceResult("");
+      setUsageSnapshot(null);
     }
   }, [selectedId]);
 
@@ -179,9 +185,10 @@ export function ProvidersSection({
   if (!draft) return null;
   const balanceOption = balanceOptionOf(draft);
   const usageOption = usageOptionOf(draft);
-  const usageAdapterMeta = usageOption.adapter
-    ? USAGE_PROBE_META_LIST.find((meta) => meta.id === usageOption.adapter)
-    : undefined;
+  // 前后端同源能力预解析：自动识别命中的探针（如火山引擎）也能直接拿到 credentialFields，
+  // 不必强迫用户先手选下拉项才渲染 AK/SK 输入框。
+  const usageCapability = resolveUsageCapability(draft);
+  const usageAdapterMeta = usageCapability.activeWindowProbe;
   // usageOption 的最小形态写回:enabled 仅在 false 时落键(缺省=开),adapter 仅手动指定时
   // 落键(缺省=自动探测),credentials 仅非空时落键——存档里不携带「等于缺省」的冗余键。
   const patchUsageOption = (patch: { enabled?: boolean; adapter?: string | null; credentials?: Record<string, string> }) => {
@@ -275,45 +282,60 @@ export function ProvidersSection({
     }
   };
   const checkBalance = async () => {
+    const targetId = draft.id;
     setCheckingBalance(true);
     setBalanceResult(t("settings:providers.balance_querying"));
     try {
       await save();
       const result = await api.post<{ value: string; endpoint: string; preview: string }>(
         "settings/provider/balance",
-        { providerId: draft.id },
+        { providerId: targetId },
         { timeout: false },
       );
+      if (lastSelectedRef.current !== targetId) return;
       setBalanceResult(t("settings:providers.balance_done", { value: result.value, endpoint: result.endpoint, preview: result.preview }));
       toast.success(t("settings:providers.balance_ok", { value: result.value }));
     } catch (error) {
+      if (lastSelectedRef.current !== targetId) return;
       const message = error instanceof Error ? error.message : t("settings:providers.balance_failed");
       setBalanceResult(message);
       toast.error(message);
     } finally {
-      setCheckingBalance(false);
+      if (lastSelectedRef.current === targetId) setCheckingBalance(false);
     }
   };
-  // 套餐额度(窗口轴)查询:与余额(金额轴)各自独立按钮与端点;读数含窗口/金额/失败明细。
+  // 套餐额度（窗口轴）查询：定向刷新 axis:"windows"，服务端返回五态 UsageSnapshot，
+  // 瞬时故障保留旧读数（stale）并展示提示，确定性不可用清空旧读数。
   const checkUsage = async () => {
+    const targetId = draft.id;
     setCheckingUsage(true);
-    setUsageError("");
     try {
       await save();
-      const result = await api.post<UsageReading>(
-        "settings/provider/usage",
-        { providerId: draft.id },
-        { timeout: false },
-      );
-      setUsageReading(result);
-      toast.success(t("settings:providers.usage_ok", { count: result.windows.length }));
+      const snapshot = await refreshProviderUsageSnapshot(targetId, { axis: "windows", force: true });
+      if (lastSelectedRef.current !== targetId) return;
+      setUsageSnapshot(snapshot);
+      if (snapshot.status === "ok" && snapshot.reading) {
+        if (snapshot.reading.windows.length > 0) {
+          toast.success(t("settings:providers.usage_ok", { count: snapshot.reading.windows.length }));
+        } else {
+          toast.success(t("settings:providers.usage_ok_amounts"));
+        }
+      } else if (snapshot.failure) {
+        toast.error(snapshot.failure.message || t("settings:providers.usage_failed"));
+      }
     } catch (error) {
-      setUsageReading(null);
+      if (lastSelectedRef.current !== targetId) return;
       const message = error instanceof Error ? error.message : t("settings:providers.usage_failed");
-      setUsageError(message);
+      setUsageSnapshot({
+        providerId: targetId,
+        status: "error",
+        reading: null,
+        failure: { code: "network", failureKind: "transient", message, at: Date.now() },
+        updatedAt: Date.now(),
+      });
       toast.error(message);
     } finally {
-      setCheckingUsage(false);
+      if (lastSelectedRef.current === targetId) setCheckingUsage(false);
     }
   };
   const addCustomProvider = async () => {
@@ -438,6 +460,10 @@ export function ProvidersSection({
   const warming = cacheWarmingRowOf(draft);
   // 收起时高级区里有非默认配置就亮小圆点,免得默认折叠把用户自己的配置藏起来。
   // 「Claude 提示缓存」「缓存预热」按端点取默认,官方端点开着不算非默认。
+  const hasNonDefaultUsageOption =
+    !usageOption.enabled ||
+    Boolean(usageOption.adapter) ||
+    Object.values(usageOption.credentials).some((value) => String(value ?? "").trim() !== "");
   const advancedAttention =
     providerHeaders.some((header) => header.key.trim() !== "") ||
     (!isOauth &&
@@ -446,7 +472,8 @@ export function ProvidersSection({
     (!isOauth && kind === "claude" && claudeCaching !== claudePromptCachingDefault(draft)) ||
     warming.nonDefault ||
     (!isOauth && kind === "google" && draft.useInteractionsApi === true) ||
-    balanceOption.enabled === true;
+    (usageCapability.balanceAxisSupported && balanceOption.enabled === true) ||
+    hasNonDefaultUsageOption;
   const getKeyUrl = providerGetKeyUrl(textValue(draft.baseUrl));
   const resultPathValid = isBalanceResultPathValid(textValue(balanceOption.resultPath));
 
@@ -777,91 +804,93 @@ export function ProvidersSection({
                   onCheckedChange={(promptCacheWarming) => patchDraft({ promptCacheWarming })}
                 />
               ) : null}
-              <SettingsSwitchRow
-                label={t("settings:providers.balance_title")}
-                description={t("settings:providers.balance_desc")}
-                checked={balanceOption.enabled === true}
-                onCheckedChange={(enabled) => patchDraft({ balanceOption: { ...balanceOptionOf(draft), enabled } })}
-              >
-                {balanceOption.enabled === true ? (
-                  <div className="space-y-3">
-                    <div className="grid gap-3 @xl:grid-cols-2">
-                      <SettingsField label={t("settings:providers.balance_api_path")}>
-                        <Input
-                          value={textValue(balanceOption.apiPath) || "/credits"}
-                          onChange={(event) =>
-                            patchDraft({ balanceOption: { ...balanceOptionOf(draft), apiPath: event.target.value } })
+              {usageCapability.balanceAxisSupported ? (
+                <SettingsSwitchRow
+                  label={t("settings:providers.balance_title")}
+                  description={t("settings:providers.balance_desc")}
+                  checked={balanceOption.enabled === true}
+                  onCheckedChange={(enabled) => patchDraft({ balanceOption: { ...balanceOptionOf(draft), enabled } })}
+                >
+                  {balanceOption.enabled === true ? (
+                    <div className="space-y-3">
+                      <div className="grid gap-3 @xl:grid-cols-2">
+                        <SettingsField label={t("settings:providers.balance_api_path")}>
+                          <Input
+                            value={textValue(balanceOption.apiPath) || "/credits"}
+                            onChange={(event) =>
+                              patchDraft({ balanceOption: { ...balanceOptionOf(draft), apiPath: event.target.value } })
+                            }
+                          />
+                        </SettingsField>
+                        <SettingsField
+                          label={t("settings:providers.balance_result_path")}
+                          hint={
+                            resultPathValid ? undefined : (
+                              <span className="text-destructive">
+                                {t("settings:providers.balance_result_path_invalid")}
+                              </span>
+                            )
                           }
-                        />
-                      </SettingsField>
-                      <SettingsField
-                        label={t("settings:providers.balance_result_path")}
-                        hint={
-                          resultPathValid ? undefined : (
-                            <span className="text-destructive">
-                              {t("settings:providers.balance_result_path_invalid")}
-                            </span>
-                          )
-                        }
-                      >
-                        <Input
-                          value={textValue(balanceOption.resultPath)}
-                          onChange={(event) =>
-                            patchDraft({ balanceOption: { ...balanceOptionOf(draft), resultPath: event.target.value } })
-                          }
-                          aria-invalid={!resultPathValid}
-                        />
-                      </SettingsField>
-                      <SettingsField
-                        label={t("settings:providers.balance_api_key")}
-                        hint={t("settings:providers.balance_api_key_hint")}
-                      >
-                        <Input
-                          value={textValue(draft.balanceApiKey)}
-                          onChange={(event) => patchDraft({ balanceApiKey: event.target.value })}
-                          placeholder={t("settings:providers.balance_api_key_placeholder")}
-                        />
-                      </SettingsField>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="tertiary"
-                        size="compact"
-                        onClick={() => void checkBalance()}
-                        disabled={checkingBalance}
-                      >
-                        {checkingBalance ? <Loader2 className="animate-spin" /> : <Database />}
-                        {t("settings:providers.query")}
-                      </Button>
-                      {draft.builtIn !== true ? (
+                        >
+                          <Input
+                            value={textValue(balanceOption.resultPath)}
+                            onChange={(event) =>
+                              patchDraft({ balanceOption: { ...balanceOptionOf(draft), resultPath: event.target.value } })
+                            }
+                            aria-invalid={!resultPathValid}
+                          />
+                        </SettingsField>
+                        <SettingsField
+                          label={t("settings:providers.balance_api_key")}
+                          hint={t("settings:providers.balance_api_key_hint")}
+                        >
+                          <PasswordInput
+                            value={textValue(draft.balanceApiKey)}
+                            onChange={(balanceApiKey) => patchDraft({ balanceApiKey })}
+                            placeholder={t("settings:providers.balance_api_key_placeholder")}
+                          />
+                        </SettingsField>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button
                           type="button"
                           variant="tertiary"
                           size="compact"
-                          title={t("settings:providers.balance_fill_newapi_hint")}
-                          onClick={() =>
-                            patchDraft({
-                              balanceOption: {
-                                ...balanceOptionOf(draft),
-                                apiPath: NEWAPI_BALANCE_QUICK_FILL.apiPath,
-                                resultPath: NEWAPI_BALANCE_QUICK_FILL.resultPath,
-                              },
-                            })
-                          }
+                          onClick={() => void checkBalance()}
+                          disabled={checkingBalance}
                         >
-                          {t("settings:providers.balance_fill_newapi")}
+                          {checkingBalance ? <Loader2 className="animate-spin" /> : <Database />}
+                          {t("settings:providers.query")}
                         </Button>
+                        {draft.builtIn !== true ? (
+                          <Button
+                            type="button"
+                            variant="tertiary"
+                            size="compact"
+                            title={t("settings:providers.balance_fill_newapi_hint")}
+                            onClick={() =>
+                              patchDraft({
+                                balanceOption: {
+                                  ...balanceOptionOf(draft),
+                                  apiPath: NEWAPI_BALANCE_QUICK_FILL.apiPath,
+                                  resultPath: NEWAPI_BALANCE_QUICK_FILL.resultPath,
+                                },
+                              })
+                            }
+                          >
+                            {t("settings:providers.balance_fill_newapi")}
+                          </Button>
+                        ) : null}
+                      </div>
+                      {balanceResult ? (
+                        <pre className="max-h-56 overflow-auto rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3 text-xs whitespace-pre-wrap">
+                          {balanceResult}
+                        </pre>
                       ) : null}
                     </div>
-                    {balanceResult ? (
-                      <pre className="max-h-56 overflow-auto rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3 text-xs whitespace-pre-wrap">
-                        {balanceResult}
-                      </pre>
-                    ) : null}
-                  </div>
-                ) : null}
-              </SettingsSwitchRow>
+                  ) : null}
+                </SettingsSwitchRow>
+              ) : null}
               {/* 套餐额度(窗口轴):订阅/编程套餐的百分比多窗口读数,后端探针自动识别;
                   与上方余额(金额轴)独立。订阅高度特化,不给用户配路径——只留开关、
                   指定探针下拉(智谱团队版等手动分流)与探针声明的附加凭据输入框。 */}
@@ -886,7 +915,15 @@ export function ProvidersSection({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="auto">{t("settings:providers.usage_adapter_auto")}</SelectItem>
+                            <SelectItem value="auto">
+                              {usageCapability.autoWindowProbe
+                                ? t("settings:providers.usage_adapter_auto_matched", {
+                                    probe: t(
+                                      `settings:providers.usage_probe.${usageCapability.autoWindowProbe.id.replace(/-/g, "_")}`,
+                                    ),
+                                  })
+                                : t("settings:providers.usage_adapter_auto")}
+                            </SelectItem>
                             {USAGE_PROBE_META_LIST.map((meta) => (
                               <SelectItem key={meta.id} value={meta.id}>
                                 {t(`settings:providers.usage_probe.${meta.id.replace(/-/g, "_")}`)}
@@ -932,10 +969,20 @@ export function ProvidersSection({
                       {checkingUsage ? <Loader2 className="animate-spin" /> : <Database />}
                       {t("settings:providers.query")}
                     </Button>
-                    {usageError ? (
-                      <p className="text-xs text-destructive">{usageError}</p>
+                    {usageSnapshot?.failure ? (
+                      <p
+                        className={
+                          usageSnapshot.status === "error"
+                            ? "text-xs text-destructive"
+                            : "text-xs text-[var(--ds-text-secondary)]"
+                        }
+                      >
+                        {usageSnapshot.status === "stale"
+                          ? t("settings:providers.usage_stale_notice", { message: usageSnapshot.failure.message })
+                          : usageSnapshot.failure.message}
+                      </p>
                     ) : null}
-                    {usageReading ? <UsageReadingView reading={usageReading} /> : null}
+                    {usageSnapshot?.reading ? <UsageReadingView reading={usageSnapshot.reading} /> : null}
                   </div>
                 ) : null}
               </SettingsSwitchRow>
@@ -965,27 +1012,80 @@ export function ProvidersSection({
   );
 }
 
-// 套餐额度读数展示:窗口行(名称 + 用量条 + 已用% + 重置倒计时)+ 金额/点数行 + 部分
-// 失败明细 + 原始报文折叠。倒计时是纯前端数学(resetsAt − now),不设定时器——随下次
-// 查询或任意重渲染自然刷新;重置已过的窗口不显示倒计时。
-function UsageReadingView({
-  reading,
-}: {
-  reading: UsageReading & { failures?: { probeId: string; message: string }[] };
-}) {
+function formatMoneyValue(value: number, currencyCode?: string): string {
+  const num = value.toFixed(2);
+  return currencyCode ? `${currencyCode} ${num}` : num;
+}
+
+function UsageAmountRow({ amount }: { amount: UsageAmount }) {
+  const { t } = useTranslation();
+  if (amount.kind === "credits") {
+    return (
+      <div>
+        {t("settings:providers.usage_amount_credits", {
+          balance: amount.unlimited ? "∞" : amount.balance !== undefined ? amount.balance : "—",
+        })}
+      </div>
+    );
+  }
+  const label =
+    amount.label ??
+    (amount.labelKey
+      ? t(`settings:providers.usage_amount_label.${amount.labelKey}`)
+      : t("settings:providers.usage_amount_label.wallet"));
+  // 超额消费上限形态（如 Claude spend / extra_usage）：优先展示 spent / spendLimit，不因无 balance 渲染破折号。
+  if (amount.spent !== undefined && amount.spendLimit !== undefined) {
+    return (
+      <div className="flex items-center justify-between gap-2 tabular-nums">
+        <span>
+          {t("settings:providers.usage_amount_spend", {
+            label,
+            spent: formatMoneyValue(amount.spent, amount.currencyCode),
+            limit: formatMoneyValue(amount.spendLimit, amount.currencyCode),
+          })}
+        </span>
+        {amount.usedPercent !== undefined ? (
+          <span className="text-black/50 dark:text-white/50">{amount.usedPercent.toFixed(0)}%</span>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <div>
+      {t("settings:providers.usage_amount_currency", {
+        amount: amount.balance !== undefined ? formatMoneyValue(amount.balance, amount.currencyCode) : "—",
+      })}
+    </div>
+  );
+}
+
+// 套餐额度读数展示：窗口行（本地化标签 + 用量条 + 已用% + 本地化重置倒计时）+ 金额/超额/点数行 + 部分失败 + 原始报文。
+function UsageReadingView({ reading }: { reading: UsageReadingWithNotes }) {
   const { t } = useTranslation();
   const now = Date.now();
+  const formatLocalizedReset = (resetsAt?: number): string | null => {
+    const parts = resetDurationParts(resetsAt, now);
+    if (!parts) return null;
+    if (parts.days > 0) return t("settings:providers.usage_duration_dh", { days: parts.days, hours: parts.hours });
+    if (parts.hours > 0) return t("settings:providers.usage_duration_hm", { hours: parts.hours, minutes: parts.minutes });
+    return t("settings:providers.usage_duration_m", { minutes: parts.minutes });
+  };
   return (
     <div className="space-y-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3 text-xs">
       {reading.planType ? (
         <div className="font-medium">{t("settings:providers.usage_plan", { plan: reading.planType })}</div>
       ) : null}
       {reading.windows.map((window, index) => {
-        const reset = formatResetIn(window.resetsAt, now);
+        const reset = formatLocalizedReset(window.resetsAt);
+        const windowLabel =
+          window.label ??
+          (window.labelKey
+            ? t(`settings:providers.usage_window_label.${window.labelKey}`)
+            : t(`settings:providers.usage_window_${window.kind}`));
         return (
           <div key={index} className="flex items-center gap-2">
-            <span className="w-16 shrink-0 truncate">
-              {window.label ?? t(`settings:providers.usage_window_${window.kind}`)}
+            <span className="w-20 shrink-0 truncate" title={windowLabel}>
+              {windowLabel}
             </span>
             <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
               <div
@@ -994,23 +1094,14 @@ function UsageReadingView({
               />
             </div>
             <span className="w-10 shrink-0 text-right tabular-nums">{window.usedPercent.toFixed(0)}%</span>
-            <span className="w-24 shrink-0 text-right text-black/50 dark:text-white/50">
+            <span className="w-28 shrink-0 text-right text-black/50 dark:text-white/50">
               {reset ? t("settings:providers.usage_reset_in", { time: reset }) : ""}
             </span>
           </div>
         );
       })}
       {reading.amounts.map((amount, index) => (
-        <div key={index}>
-          {amount.kind === "credits"
-            ? t("settings:providers.usage_amount_credits", {
-                balance: amount.unlimited ? "∞" : amount.balance !== undefined ? amount.balance : "—",
-              })
-            : t("settings:providers.usage_amount_currency", {
-                currency: amount.currencyCode ?? "USD",
-                balance: amount.balance !== undefined ? amount.balance.toFixed(2) : "—",
-              })}
-        </div>
+        <UsageAmountRow key={index} amount={amount} />
       ))}
       {(reading.failures ?? []).map((failure, index) => (
         <div key={index} className="text-black/50 dark:text-white/50">
