@@ -31,7 +31,7 @@ export const BUILTIN_BASE_URLS: Record<string, string> = {
   "e7a2b5c3-8f4d-4e6a-9b1c-3d5f7e8a2c04": "https://naapi.cc/v1",
   "d5734028-d39b-4d41-9841-fd648d65440e": "https://openrouter.ai/api/v1",
   "386e0f29-8228-4512-affe-8fd8add82d88": "https://ai-gateway.vercel.sh/v1",
-  "b4deabea-20fb-4101-a74c-65679c7e4754": "https://api.minimaxi.com/anthropic/v1",
+  "b4deabea-20fb-4101-a74c-65679c7e4754": "https://api.minimax.cn/anthropic/v1",
   "a2bafe83-eaf8-47bf-a8c7-3dd82d89f637": "https://api.xiaomimimo.com/v1",
 };
 
@@ -95,6 +95,15 @@ export const PROVIDER_FORMAT_BASES: Record<string, Partial<Record<ProviderKind, 
   // 有官方文档/401 探测实证后再补登。
 };
 
+// 历史出厂地址(已随厂商迁域弃用,2026-12 起 MiniMax 官方口径为 api.minimax.cn):只补进
+// 机器地址集合,任何切换方向都不会把地址"落"到这些旧值上——但带着旧出厂地址的存量配置
+// 仍算机器地址,格式切换能自愈回新出厂。state-load 侧的加载期改写会把旧出厂直接换新,
+// 这里是导入未重启等过渡窗口的自愈兜底,两处语义一致。
+const LEGACY_BASE_URLS: readonly string[] = [
+  "https://api.minimaxi.com/anthropic/v1",
+  "https://api.minimaxi.com/anthropic",
+];
+
 function normalizeTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
@@ -109,6 +118,7 @@ export function isMachineBaseUrl(providerId: string, baseUrl: string): boolean {
   const machineUrls = [
     ...Object.values(DEFAULT_BASE_URLS),
     ...Object.values(BUILTIN_BASE_URLS),
+    ...LEGACY_BASE_URLS,
     ...formatBases,
   ];
   return machineUrls.some((u) => normalizeTrailingSlash(u) === trimmed);

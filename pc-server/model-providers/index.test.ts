@@ -86,11 +86,13 @@ describe("inferModelAbilities", () => {
 });
 
 describe("预置供应商(核心 9 家 + 目录 22 家单源)", () => {
-  it("MiniMax(Claude 形)/ MIMO(OpenAI 形)在目录在册,base 与 APP 一致;MaruCode 赞助商不移植", () => {
+  it("MiniMax(Claude 形)/ MIMO(OpenAI 形)在目录在册;MaruCode 赞助商不移植", () => {
     const minimax = defaultProviders().find((p) => p.id === "b4deabea-20fb-4101-a74c-65679c7e4754");
     expect(minimax?.name).toBe("MiniMax");
     expect(minimax?.type).toBe("claude");
-    expect(minimax?.baseUrl).toBe("https://api.minimaxi.com/anthropic/v1");
+    // 2026-12 官方文档域迁 api.minimax.cn(PC 先行,APP 端出厂待对齐;旧域存量由
+    // state-load 的幂等改写自愈,见 minimax-domain-migration.test.ts)。
+    expect(minimax?.baseUrl).toBe("https://api.minimax.cn/anthropic/v1");
     const mimo = catalogEntryById("a2bafe83-eaf8-47bf-a8c7-3dd82d89f637");
     expect(mimo?.name).toBe("MIMO");
     expect(mimo?.type).toBe("openai");

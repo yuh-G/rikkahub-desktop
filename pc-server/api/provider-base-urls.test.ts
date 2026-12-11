@@ -113,6 +113,14 @@ describe("baseUrlForKindSwitch — R1 往返不漂移", () => {
     );
   });
 
+  test("MiniMax 旧出厂地址(2026-12 迁域前的 minimaxi.com 形态)仍算机器地址,切换自愈回新出厂", () => {
+    const id = "b4deabea-20fb-4101-a74c-65679c7e4754";
+    for (const legacy of ["https://api.minimaxi.com/anthropic/v1", "https://api.minimaxi.com/anthropic"]) {
+      expect(baseUrlForKindSwitch(id, legacy, "claude")).toBe(BUILTIN_BASE_URLS[id]);
+      expect(baseUrlForKindSwitch(id, legacy, "openai")).toBe(BUILTIN_BASE_URLS[id]);
+    }
+  });
+
   test("Gemini:原生 ↔ openai 兼容层往返", () => {
     const id = "6ab18148-c138-4394-a46f-1cd8c8ceaa6d";
     expect(baseUrlForKindSwitch(id, "https://generativelanguage.googleapis.com/v1beta", "openai")).toBe(

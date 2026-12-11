@@ -40,6 +40,7 @@ export const OPENAI_PROVIDER_ID = "1eeea727-9ee5-4cae-93e6-6fb01a4d051e";
 export const ANTHROPIC_PROVIDER_ID = "b2c7e1a4-9f3d-4a6e-8c1b-5d7f9e2a3b14";
 export const XAI_PROVIDER_ID = "ff3cde7e-0f65-43d7-8fb2-6475c99f5990";
 export const MOONSHOT_PROVIDER_ID = "d6c4d8c6-3f62-4ca9-a6f3-7ade6b15ecc3";
+export const MINIMAX_PROVIDER_ID = "b4deabea-20fb-4101-a74c-65679c7e4754";
 export const TENCENT_PROVIDER_ID = "ef5d149b-8e34-404b-818c-6ec242e5c3c5";
 export const NA_API_PROVIDER_ID = "e7a2b5c3-8f4d-4e6a-9b1c-3d5f7e8a2c04";
 
@@ -234,12 +235,14 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     keywords: ["moonshot", "kimi", "月之暗面"],
   },
   {
-    id: "b4deabea-20fb-4101-a74c-65679c7e4754",
+    id: MINIMAX_PROVIDER_ID,
     tier: "official",
     core: true,
     type: "claude",
     name: "MiniMax",
-    baseUrl: "https://api.minimaxi.com/anthropic/v1",
+    // 2026-12 官方文档域全面切换 api.minimax.cn(旧域 api.minimaxi.com 当前仍解析同 IP,
+    // 但已不再是文档口径)。存量旧出厂地址由 state-load 的幂等改写随迁移自愈。
+    baseUrl: "https://api.minimax.cn/anthropic/v1",
     shortDescription: "MiniMax 官方 Anthropic 兼容端点",
     keywords: ["minimax", "海螺"],
   },

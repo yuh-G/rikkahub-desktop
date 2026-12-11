@@ -26,7 +26,7 @@ import { getConversationsDb, migrateConversationsIntoDbBatched, openConversation
 import { setStartupPhase } from "../foundation/startup-gate";
 import { countConversations } from "../conversations/read-queries";
 import { GLOBAL_MEMORY_ID, memoryStore } from "../memory";
-import { DEFAULT_AUTO_MODEL_ID, NA_API_PRESET_MODELS, NA_API_PROVIDER_ID, OAUTH_PROVIDER_IDS, SUNSET_PROVIDER_IDS, TENCENT_PROVIDER_ID, builtinProviderRank, catalogEntryById, enrichModel, inferModelAbilities, isCoreProviderId, isPresetProviderConfigured, model } from "../model-providers";
+import { DEFAULT_AUTO_MODEL_ID, MINIMAX_PROVIDER_ID, NA_API_PRESET_MODELS, NA_API_PROVIDER_ID, OAUTH_PROVIDER_IDS, SUNSET_PROVIDER_IDS, TENCENT_PROVIDER_ID, builtinProviderRank, catalogEntryById, enrichModel, inferModelAbilities, isCoreProviderId, isPresetProviderConfigured, model, presetIdOfProvider } from "../model-providers";
 import { isPresetOAuthProviderId } from "../model-providers/auth/flows";
 import { claudePromptCachingDefault } from "../model-providers/prompt-cache-defaults";
 import { normalizeTtsProviders } from "../media/tts";
@@ -314,6 +314,20 @@ export function normalizeState(input: Partial<State>): State {
     const rename = PRESET_PROVIDER_RENAMES.find((entry) => entry.id === providerItem.id);
     return rename && providerItem.name === rename.from ? { ...providerItem, name: rename.to } : providerItem;
   });
+  // MiniMax 出厂域名迁移(2026-12-11,官方文档域 api.minimaxi.com → api.minimax.cn;用户拍板
+  // 老用户新用户一起变):仅当行归属 MiniMax 预置族(id/presetId)且 base 与旧出厂地址逐字相等
+  // (剥尾斜杠;含不带 /v1 的文档口径形态)才改写为新出厂;自定义地址一字节不动(D7 纪律)。
+  // 无迁移标记——幂等(改写后不再匹配),备份恢复/APP 导入带回的旧值下次启动同样自愈;
+  // 切换侧由 provider-base-urls.ts 的 LEGACY_BASE_URLS 兜底过渡窗口,两处语义一致。
+  {
+    const minimaxBase = catalogEntryById(MINIMAX_PROVIDER_ID)?.baseUrl;
+    const legacyMinimaxBases = new Set(["https://api.minimaxi.com/anthropic/v1", "https://api.minimaxi.com/anthropic"]);
+    normalized.settings.providers = normalized.settings.providers.map((providerItem) => {
+      if (!minimaxBase || presetIdOfProvider(providerItem) !== MINIMAX_PROVIDER_ID) return providerItem;
+      const trimmed = String(providerItem.baseUrl ?? "").trim().replace(/\/+$/, "");
+      return legacyMinimaxBases.has(trimmed) ? { ...providerItem, baseUrl: minimaxBase } : providerItem;
+    });
+  }
   // 1.1.1:按预置顺序重排内置供应商(老用户也生效)。用户新增的自定义供应商不在
   // BUILTIN_PROVIDER_ORDER 里,rank 都是 MAX_SAFE_INTEGER,稳定排序后仍按原相对顺序
   // 排在内置供应商之后,不会被重排打乱。这是一次性迁移——记录在 appliedMigrations,
