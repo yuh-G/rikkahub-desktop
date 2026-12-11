@@ -221,6 +221,11 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     name: "智谱",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
     shortDescription: "智谱 AI 开放平台 GLM API",
+    // 钱包余额(2026-10-18 实测口径):GET /api/biz/account/query-customer-account-report,
+    // 无公开文档但官方有意开放——/api/biz/ 下其余接口对推理 Key 一律 403,唯此接口放行,
+    // Authorization 带不带 Bearer 前缀均可。路径不在 baseUrl(/api/paas/v4)前缀下,
+    // 故模板登记绝对 URL。data.availableBalance = 扣除冻结后的可用余额,人民币。
+    balanceOption: { enabled: true, apiPath: "https://open.bigmodel.cn/api/biz/account/query-customer-account-report", resultPath: "data.availableBalance" },
     keywords: ["zhipu", "glm", "bigmodel", "智谱"],
   },
   {
@@ -254,6 +259,9 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     name: "阶跃星辰",
     baseUrl: "https://api.stepfun.com/v1",
     shortDescription: "阶跃星辰 StepFun 官方 API",
+    // 官方账户接口 GET {base}/accounts(2026-12-11 核实):{ balance, total_cash_balance,
+    // total_voucher_balance },balance 为现金余额,人民币。apiPath 相对 baseUrl(已含 /v1)。
+    balanceOption: { enabled: true, apiPath: "/accounts", resultPath: "balance" },
     keywords: ["stepfun", "step", "阶跃星辰"],
   },
   {

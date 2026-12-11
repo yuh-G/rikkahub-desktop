@@ -345,6 +345,25 @@ export function normalizeState(input: Partial<State>): State {
         : providerItem,
     );
   }
+  // 预置余额模板播种(catalog 金额轴模板的存量分发点,2026-12-11 起):预置行的
+  // balanceOption 仍是 provider() 出厂默认形态(enabled:false + /credits + data.total_usage,
+  // 即「从未配置过」的指纹)而 catalog 现在有模板 → 写入模板(含 enabled:true 默认启用,
+  // 产品原则②)。幂等:播种后形态不再是出厂默认,不再匹配;用户改过任何字段、手动
+  // 关过(钠API 收回形态 data.total_credits / 手动清空空串形态)都不匹配,一字节不动。
+  // 此后 catalog 新增/更新模板,存量预置行下次启动自动跟进,不再逐家写迁移。
+  {
+    const isUntouchedFactoryBalance = (option: unknown): boolean =>
+      isRecord(option) && option.enabled === false
+        && String(option.apiPath ?? "") === "/credits"
+        && String(option.resultPath ?? "") === "data.total_usage";
+    normalized.settings.providers = normalized.settings.providers.map((providerItem) => {
+      const presetId = presetIdOfProvider(providerItem);
+      const template = presetId ? catalogEntryById(presetId)?.balanceOption : undefined;
+      return template && isUntouchedFactoryBalance(providerItem.balanceOption)
+        ? { ...providerItem, balanceOption: { ...template } }
+        : providerItem;
+    });
+  }
   // 1.1.1:按预置顺序重排内置供应商(老用户也生效)。用户新增的自定义供应商不在
   // BUILTIN_PROVIDER_ORDER 里,rank 都是 MAX_SAFE_INTEGER,稳定排序后仍按原相对顺序
   // 排在内置供应商之后,不会被重排打乱。这是一次性迁移——记录在 appliedMigrations,
