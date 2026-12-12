@@ -47,7 +47,7 @@ export function MarketCard({
         event.preventDefault();
         open();
       }}
-      className="flex cursor-pointer flex-col gap-3 rounded-[var(--ds-radius-md)] border border-[var(--ds-divider)] bg-[var(--ds-surface-100)] p-4 text-left outline-none transition-colors duration-(--ds-duration-fast) hover:border-[color-mix(in_srgb,var(--ds-text-primary)_18%,transparent)] focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="flex cursor-pointer flex-col gap-3 rounded-[var(--ds-radius-md)] border border-[var(--ds-divider)] bg-[var(--ds-surface-100)] p-4 text-left outline-none transition-[border-color,opacity] duration-(--ds-duration-fast) hover:border-[color-mix(in_srgb,var(--ds-text-primary)_18%,transparent)] active:opacity-80 active:duration-0 focus-visible:ring-2 focus-visible:ring-ring/50"
     >
       <div className="flex items-start gap-3">
         <PluginIconTile size="card" />
@@ -95,7 +95,7 @@ export function MarketCardAction({
   if (justInstalled) {
     return (
       <span className="flex size-8 shrink-0 items-center justify-center text-[var(--ds-success)]" {...stop}>
-        <Check className="size-4 rikkahub-animate-scale-in motion-reduce:animate-none" />
+        <Check className="rikkahub-icon-in size-4" />
       </span>
     );
   }

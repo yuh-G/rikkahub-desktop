@@ -6,6 +6,8 @@ import { fetchStartupStatus, onStartupPending, type StartupStatusInfo } from "~/
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "~/components/ui/card";
 import { CopyButton } from "~/components/ui/copy-button";
+import { PresenceSurface } from "~/components/ui/motion";
+import { Progress } from "~/components/ui/progress";
 import { openExternal } from "~/lib/external-link";
 
 // R1-1:服务端"先绑端口、迁移后置"期间 /api 一律 503,api.ts 探明未就绪后广播事件,
@@ -40,16 +42,19 @@ export function StartupGate() {
     };
   }, [open]);
 
-  if (!open) return null;
-
   const failed = status?.failed === true;
   const phaseKey = (status?.phase ?? "starting").replace(/-/g, "_");
   const hasProgress = (status?.total ?? 0) > 0;
+  const progressPct = hasProgress ? Math.min(100, Math.round(((status?.current ?? 0) / Math.max(1, status?.total ?? 1)) * 100)) : null;
   const errorText = status?.error ?? "";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-      <Card className="w-full max-w-sm">
+    <PresenceSurface
+      show={open}
+      preset="overlay"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+    >
+      <Card className="rikkahub-animate-scale-in w-full max-w-sm">
         <CardHeader>
           <CardTitle>{failed ? t("startup_gate.failed_title") : t("startup_gate.title")}</CardTitle>
           <CardDescription>
@@ -62,12 +67,15 @@ export function StartupGate() {
               <p className="break-all text-sm text-destructive">{errorText}</p>
             </div>
           ) : (
-            <div className="flex items-center gap-3 text-sm text-muted-foreground">
-              <Loader2 className="size-4 shrink-0 animate-spin" />
-              <span>
-                {t(`startup_gate.phase.${phaseKey}`, { defaultValue: t("startup_gate.phase.starting") })}
-                {hasProgress ? ` · ${status!.current} / ${status!.total}` : null}
-              </span>
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-3 text-sm text-muted-foreground">
+                <Loader2 className="size-4 shrink-0 animate-spin" />
+                <span className="tabular-nums">
+                  {t(`startup_gate.phase.${phaseKey}`, { defaultValue: t("startup_gate.phase.starting") })}
+                  {hasProgress ? ` · ${status!.current} / ${status!.total}` : null}
+                </span>
+              </div>
+              {hasProgress ? <Progress value={progressPct} /> : null}
             </div>
           )}
         </CardContent>
@@ -97,6 +105,6 @@ export function StartupGate() {
           </CardFooter>
         ) : null}
       </Card>
-    </div>
+    </PresenceSurface>
   );
 }

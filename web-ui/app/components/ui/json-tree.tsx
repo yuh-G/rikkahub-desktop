@@ -1,6 +1,7 @@
 import * as React from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "~/components/ui/dialog";
+import { useStableDialogData } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 
 // 可折叠 JSON 树,复刻移动端 LogPage 的 JsonTree:递归渲染、默认展开前 N 层、
@@ -84,7 +85,12 @@ function ContainerNode({
         className="flex items-center gap-0.5 rounded py-0.5 hover:bg-muted/50"
         style={{ paddingLeft: depth * 14 }}
       >
-        {expanded ? <ChevronDown className="size-3 shrink-0 text-muted-foreground" /> : <ChevronRight className="size-3 shrink-0 text-muted-foreground" />}
+        <ChevronRight
+          className={cn(
+            "size-3 shrink-0 text-muted-foreground transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-swift)",
+            expanded && "rotate-90",
+          )}
+        />
         {name !== null ? <span className="text-primary">&quot;{name}&quot;</span> : null}
         {name !== null ? <span className="text-muted-foreground">: </span> : null}
         <span className="text-muted-foreground">{expanded ? open : `${open}...${close} (${entries.length})`}</span>
@@ -115,6 +121,7 @@ export function JsonTree({
   zoomTitle?: string;
 }) {
   const [zoom, setZoom] = React.useState<string | null>(null);
+  const stableZoom = useStableDialogData(zoom);
   return (
     <>
       <div className={cn("overflow-x-auto font-mono text-xs leading-relaxed", className)}>
@@ -131,7 +138,7 @@ export function JsonTree({
             <DialogTitle>{zoomTitle ?? "Value"}</DialogTitle>
           </DialogHeader>
           <pre className="max-h-[60vh] overflow-auto rounded bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">
-            {zoom}
+            {stableZoom}
           </pre>
         </DialogContent>
       </Dialog>

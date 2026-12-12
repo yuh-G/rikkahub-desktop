@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { FoldVertical, Loader2, Puzzle, ShieldAlert, TriangleAlert } from "lucide-react";
 
 import { usePluginName } from "~/components/message/parts/plugin-attribution";
+import { IconSwap } from "~/components/ui/motion";
 import { useConversationEngineStatus } from "~/stores/conversation-store";
 import { useCompressStore, useConversationCompressing } from "~/stores/compress-store";
 
@@ -98,26 +99,28 @@ export function EngineStatusBar({ conversationId }: { conversationId: string | n
   // "无响应"是警告,靠颜色和图标表达,不闪。
   return (
     <div className="rikkahub-animate-fade-in mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 px-4 text-muted-foreground text-xs">
-      {status.phase === "unresponsive" ? (
-        <TriangleAlert className="size-3.5 shrink-0 text-warning" />
-      ) : status.phase === "retrying" ? (
-        <Loader2 className="size-3.5 shrink-0 animate-spin" />
-      ) : status.phase === "awaiting_approval" ? (
-        dialog ? (
-          <Puzzle className="size-3.5 shrink-0 text-primary" />
+      <IconSwap activeKey={`${status.phase}-${Boolean(dialog)}`}>
+        {status.phase === "unresponsive" ? (
+          <TriangleAlert className="size-3.5 shrink-0 text-warning" />
+        ) : status.phase === "retrying" ? (
+          <Loader2 className="size-3.5 shrink-0 animate-spin" />
+        ) : status.phase === "awaiting_approval" ? (
+          dialog ? (
+            <Puzzle className="size-3.5 shrink-0 text-primary" />
+          ) : (
+            <ShieldAlert className="size-3.5 shrink-0 text-warning" />
+          )
         ) : (
-          <ShieldAlert className="size-3.5 shrink-0 text-warning" />
-        )
-      ) : (
-        <FoldVertical className="size-3.5 shrink-0" />
-      )}
+          <FoldVertical className="size-3.5 shrink-0" />
+        )}
+      </IconSwap>
       <span key={status.phase} className="rikkahub-animate-fade-in">{text}</span>
-      {elapsedText ? <span className="shrink-0">· {elapsedText}</span> : null}
+      {elapsedText ? <span className="shrink-0 tabular-nums">· {elapsedText}</span> : null}
       {canInterrupt && conversationId ? (
         <button
           type="button"
           onClick={() => useCompressStore.getState().cancel(conversationId)}
-          className="shrink-0 rounded px-1.5 py-0.5 text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+          className="shrink-0 rounded px-1.5 py-0.5 text-muted-foreground/80 transition-[color,background-color,opacity] hover:bg-muted hover:text-foreground active:opacity-70 active:duration-0"
         >
           {t("conversations.engine_status.interrupt")}
         </button>

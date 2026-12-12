@@ -167,7 +167,7 @@ function SettingsPage({
       </aside>
       <div
         className={cn(
-          "min-w-0 flex-1 flex-col bg-[var(--ds-surface-200)] text-foreground",
+          "rk-content-enter min-w-0 flex-1 flex-col bg-[var(--ds-surface-200)] text-foreground",
           contentOpen ? "flex" : "hidden",
         )}
       >

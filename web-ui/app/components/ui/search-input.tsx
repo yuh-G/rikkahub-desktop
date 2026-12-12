@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Search, X } from "lucide-react"
 
+import { PresenceSurface } from "~/components/ui/motion"
 import { cn } from "~/lib/utils"
 
 // 搜索框(参考项目 DsInput flat 形态):未聚焦是 on-surface 浅底、无描边,聚焦恢复输入框的
@@ -36,7 +37,11 @@ function SearchInput({
         className="h-8 w-full min-w-0 rounded-[var(--ds-radius-md)] border-0 bg-[var(--ds-on-surface)] pr-8 pl-8 text-compact text-[var(--ds-text-primary)] outline-none transition-[background-color,box-shadow] placeholder:text-[var(--ds-text-tertiary)] focus-visible:bg-[var(--ds-surface-input)] focus-visible:shadow-[var(--ds-input-shadow-focus)] [&::-webkit-search-cancel-button]:hidden"
         {...props}
       />
-      {value ? (
+      <PresenceSurface
+        show={Boolean(value)}
+        preset="scale"
+        className="absolute top-1/2 right-2 -translate-y-1/2"
+      >
         <button
           type="button"
           aria-label={clearLabel}
@@ -46,11 +51,11 @@ function SearchInput({
             else onValueChange("")
             inputRef.current?.focus()
           }}
-          className="absolute top-1/2 right-2 inline-flex size-4 -translate-y-1/2 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--ds-text-primary)_20%,transparent)] text-[var(--ds-surface-100)] outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="inline-flex size-4 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--ds-text-primary)_20%,transparent)] text-[var(--ds-surface-100)] outline-none transition-opacity hover:opacity-80 active:opacity-60 active:duration-0 focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <X className="size-2.5" strokeWidth={3} />
         </button>
-      ) : null}
+      </PresenceSurface>
     </div>
   )
 }

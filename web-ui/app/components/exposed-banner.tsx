@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import { SettingsLink } from "~/components/settings/settings-link";
 import { fetchWebAuthStatus } from "~/services/api";
 import { Button } from "~/components/ui/button";
+import { Collapse } from "~/components/ui/collapse";
 
 function isLocalhostHost(): boolean {
   if (typeof window === "undefined") return true;
@@ -52,24 +53,24 @@ export function ExposedBanner() {
     };
   }, []);
 
-  if (!visible || dismissed) return null;
-
   return (
-    <div className="flex items-center gap-3 border-b border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
-      <TriangleAlert className="size-4 shrink-0" />
-      <span className="min-w-0 flex-1">{t("exposed_banner.message")}</span>
-      <Button asChild size="sm" variant="outline" className="shrink-0">
-        <SettingsLink search="?section=data&sub=server">{t("exposed_banner.action")}</SettingsLink>
-      </Button>
-      <button
-        type="button"
-        aria-label={t("exposed_banner.dismiss")}
-        title={t("exposed_banner.dismiss")}
-        className="shrink-0 rounded p-1 hover:bg-amber-200/60 dark:hover:bg-amber-900/60"
-        onClick={() => setDismissed(true)}
-      >
-        <X className="size-4" />
-      </button>
-    </div>
+    <Collapse open={visible && !dismissed}>
+      <div className="flex items-center gap-3 border-b border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+        <TriangleAlert className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1">{t("exposed_banner.message")}</span>
+        <Button asChild size="sm" variant="outline" className="shrink-0">
+          <SettingsLink search="?section=data&sub=server">{t("exposed_banner.action")}</SettingsLink>
+        </Button>
+        <button
+          type="button"
+          aria-label={t("exposed_banner.dismiss")}
+          title={t("exposed_banner.dismiss")}
+          className="shrink-0 rounded p-1 transition-[background-color,opacity] hover:bg-amber-200/60 active:opacity-70 active:duration-0 dark:hover:bg-amber-900/60"
+          onClick={() => setDismissed(true)}
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+    </Collapse>
   );
 }

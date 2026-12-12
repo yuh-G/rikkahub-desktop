@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import type { SectionProps } from "~/components/settings/extensions/common";
 import { SETTINGS_PAGE_PANEL_ID } from "~/components/settings/settings-panel";
+import { ViewTransition } from "~/components/ui/motion";
 import { refreshPluginList, refreshPluginUpdates } from "~/lib/plugins-api";
 import { getSettingsParam } from "~/stores/settings-dialog-store";
 import {
@@ -48,9 +49,12 @@ export function PluginsSection({ settings }: SectionProps) {
     // overflow-x-clip:宽内容不撑出横向滚动条(clip 不成为滚动容器,吸顶仍相对设置的内容面板)。
     // 两侧各留 12px 再裁:列表行的悬停底色、返回键的底色向外伸出 8–10px,裁在内容边上会切掉圆角与左半截。
     <div ref={rootRef} className="@container -mx-3 overflow-x-clip px-3">
-      <div key={viewKey} className="rk-content-enter">
+      <ViewTransition
+        viewKey={viewKey}
+        direction={direction === "forward" ? 1 : direction === "back" ? -1 : 0}
+      >
         <PluginViewOutlet view={view} settings={settings} backLabel={backLabel} />
-      </div>
+      </ViewTransition>
     </div>
   );
 }

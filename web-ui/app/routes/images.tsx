@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { ArrowLeft, CheckSquare, Download, ImagePlus, Loader2, Plus, Trash2, WandSparkles, X } from "lucide-react";
+import { ArrowLeft, CheckSquare, Download, ImagePlus, Loader2, Trash2, WandSparkles, X } from "lucide-react";
 import { Link } from "react-router";
 import { SettingsLink } from "~/components/settings/settings-link";
 import { useTranslation } from "react-i18next";
@@ -8,12 +8,13 @@ import { toast } from "sonner";
 
 import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
 import { SidebarBrandRow } from "~/components/sidebar-brand";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 
 import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
-import { Input } from "~/components/ui/input";
+import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
+import { IconSwap } from "~/components/ui/motion";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import {
   Select,
@@ -26,6 +27,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Textarea } from "~/components/ui/textarea";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
 import { getModelDisplayName } from "~/lib/display";
+import { MOTION_DURATION, MOTION_EASE, useStableDialogData } from "~/lib/motion";
 import api, { appendWebAuthQuery } from "~/services/api";
 import { cn } from "~/lib/utils";
 import { useSettingsStore } from "~/stores/app-store";
@@ -148,6 +150,8 @@ export default function ImagesPage() {
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(new Set());
   const [batchBusy, setBatchBusy] = React.useState(false);
+  const [previewImage, setPreviewImage] = React.useState<GeneratedImage | null>(null);
+  const activePreview = useStableDialogData(previewImage);
 
   const clearSelection = React.useCallback(() => {
     setSelectionMode(false);
@@ -460,22 +464,83 @@ export default function ImagesPage() {
             data-app-titlebar:设置模态打开时窗控行豁免 body 级 pointer-events 锁(app.css)。 */}
         <WindowControlsBar className="mt-1.5 mr-2" data-app-titlebar="" />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="border-b px-4 py-3 md:hidden">
+        <div className="space-y-2.5 border-b px-4 py-3 md:hidden">
           <div className="flex items-center justify-between">
-            <Link className="text-sm text-muted-foreground" to="/">
+            <Link className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground" to="/">
+              <ArrowLeft className="size-4" />
               {t("image_page.back_to_chat")}
             </Link>
-            <SettingsLink className="text-sm text-muted-foreground" search="?section=models&sub=scenes">
+            <SettingsLink className="text-sm text-muted-foreground transition-colors hover:text-foreground" search="?section=models&sub=scenes">
               {t("image_page.model_settings")}
             </SettingsLink>
+          </div>
+          <div className="grid grid-cols-[1fr_auto_auto] gap-2">
+            <Select
+              value={settings?.imageGenerationModelId || ""}
+              onValueChange={(value) => void selectModel(value)}
+            >
+              <SelectTrigger className="h-8 w-full text-xs">
+                <SelectValue placeholder={t("image_page.select_image_model")} />
+              </SelectTrigger>
+              <SelectContent>
+                {imageModels.map((model) => (
+                  <SelectItem key={model.id} value={model.id}>
+                    <span className="flex items-center gap-2">
+                      <AIIcon name={model.providerName || model.displayName} className="size-4" />
+                      {model.providerName ? `${model.providerName} / ` : ""}
+                      {modelLabel(model, t("image_page.not_selected"))}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={numberOfImages} onValueChange={setNumberOfImages}>
+              <SelectTrigger className="h-8 w-16 text-xs" aria-label={t("image_page.count")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[1, 2, 3, 4].map((value) => (
+                  <SelectItem key={value} value={String(value)}>
+                    {value}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={aspectRatio} onValueChange={setAspectRatio}>
+              <SelectTrigger className="h-8 w-24 text-xs" aria-label={t("image_page.ratio")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ASPECT_RATIOS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {t(item.labelKey)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </div>
         <ScrollArea className="rk-content-enter flex-1">
           <div className="mx-auto max-w-6xl space-y-6 p-4 pb-8 md:pt-6">
             <section className="rounded-xl border bg-card p-4 shadow-card">
               <Textarea
+                autoFocus
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    (event.metaKey || event.ctrlKey) &&
+                    event.key === "Enter" &&
+                    !event.nativeEvent.isComposing &&
+                    !generating &&
+                    prompt.trim() &&
+                    settings?.imageGenerationModelId &&
+                    !editBlocked
+                  ) {
+                    event.preventDefault();
+                    void generate();
+                  }
+                }}
                 placeholder={t("image_page.prompt_placeholder")}
                 className="min-h-28 resize-y border-0 bg-transparent p-0 text-base shadow-none placeholder:text-muted-foreground/60 focus-visible:ring-0"
               />
@@ -487,13 +552,13 @@ export default function ImagesPage() {
                       className="group relative size-24 overflow-hidden rounded-md border bg-muted"
                     >
                       <img
-                        src={image.url}
+                        src={appendWebAuthQuery(image.url)}
                         alt={image.fileName}
                         className="size-full object-cover"
                       />
                       <button
                         type="button"
-                        className="absolute top-1 right-1 rounded-full bg-background/90 p-1 opacity-0 shadow transition group-hover:opacity-100"
+                        className="absolute top-1 right-1 rounded-full bg-background/90 p-1 opacity-0 shadow transition-[opacity,transform] duration-(--ds-duration-fast) ease-(--ds-ease-swift) group-hover:opacity-100 focus-visible:opacity-100 active:scale-90 [@media(hover:none)]:opacity-100"
                         onClick={() =>
                           setReferenceImages((current) =>
                             current.filter((item) => item.id !== image.id),
@@ -546,13 +611,18 @@ export default function ImagesPage() {
                   type="button"
                   onClick={() => (generating ? cancelGenerate() : void generate())}
                   variant={generating ? "outline" : "default"}
-                  disabled={!generating && (!settings?.imageGenerationModelId || editBlocked)}
+                  disabled={
+                    !generating &&
+                    (!prompt.trim() || !settings?.imageGenerationModelId || editBlocked)
+                  }
                 >
-                  {generating ? (
-                    <X className="size-4" />
-                  ) : (
-                    <Plus className="size-4" />
-                  )}
+                  <IconSwap activeKey={generating ? "cancel" : "generate"}>
+                    {generating ? (
+                      <X className="size-4" />
+                    ) : (
+                      <WandSparkles className="size-4" />
+                    )}
+                  </IconSwap>
                   {generating
                     ? t("image_page.cancel")
                     : referenceImages.length
@@ -607,8 +677,8 @@ export default function ImagesPage() {
                 </div>
               ) : (
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">
-                    {t("image_page.selected_count", { count: images.length })}
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {t("image_page.total_count", { count: images.length })}
                   </span>
                   <Button type="button" variant="outline" size="sm" onClick={() => setSelectionMode(true)}>
                     <CheckSquare className="size-4" />
@@ -628,21 +698,25 @@ export default function ImagesPage() {
                     onCancel={cancelGenerate}
                   />
                 ))}
+              <AnimatePresence mode="popLayout">
               {images.map((image, index) => {
                 const selected = selectedIds.has(image.id);
                 return (
                 <motion.article
                   key={image.id}
+                  layout="position"
                   initial={{ opacity: 0, scale: 0.96, y: 8 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
                   // 错峰封顶 8 张(约 0.24s):图多时最后一张不再等好几秒才出现。
                   transition={{
-                    duration: 0.24,
+                    duration: MOTION_DURATION.base,
                     delay: Math.min(index, 8) * 0.03,
-                    ease: [0.22, 1, 0.36, 1],
+                    ease: MOTION_EASE.soft,
+                    layout: { duration: MOTION_DURATION.base, ease: MOTION_EASE.soft },
                   }}
                   className={cn(
-                    "group overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow hover:shadow-card",
+                    "group overflow-hidden rounded-xl border bg-card shadow-sm transition-[box-shadow,border-color] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:shadow-card",
                     selectionMode && "cursor-pointer",
                     selected && "border-primary ring-2 ring-primary/60",
                   )}
@@ -667,18 +741,22 @@ export default function ImagesPage() {
                     ) : null}
                     {selectionMode ? (
                       <img
-                        src={image.url}
+                        src={appendWebAuthQuery(image.url)}
                         alt={image.prompt}
                         className="aspect-square w-full object-contain"
                       />
                     ) : (
-                      <a href={image.url} target="_blank" rel="noreferrer" className="block">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImage(image)}
+                        className="block w-full cursor-zoom-in overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
                         <img
-                          src={image.url}
+                          src={appendWebAuthQuery(image.url)}
                           alt={image.prompt}
                           className="aspect-square w-full object-contain transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft) group-hover:scale-[1.02]"
                         />
-                      </a>
+                      </button>
                     )}
                   </div>
                   <div className="space-y-3 p-3">
@@ -699,8 +777,13 @@ export default function ImagesPage() {
                         onClick={async (event) => {
                           event.stopPropagation();
                           if (!(await confirmDialog({ title: t("image_page.delete_confirm"), danger: true, action: "delete" }))) return;
-                          await api.delete(`images/${image.id}`);
-                          setImages((current) => current.filter((item) => item.id !== image.id));
+                          try {
+                            await api.delete(`images/${image.id}`);
+                            setImages((current) => current.filter((item) => item.id !== image.id));
+                            toast.success(t("image_page.delete_done"));
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : t("image_page.delete_failed"));
+                          }
                         }}
                         aria-label={t("image_page.delete")}
                       >
@@ -711,8 +794,9 @@ export default function ImagesPage() {
                 </motion.article>
                 );
               })}
+              </AnimatePresence>
             </section>
-            {images.length === 0 ? (
+            {images.length === 0 && !generating ? (
               <div className="rounded-lg border border-dashed p-10 text-center text-sm text-muted-foreground">
                 {t("image_page.empty")}
               </div>
@@ -721,6 +805,47 @@ export default function ImagesPage() {
         </ScrollArea>
       </main>
       </div>
+      <Dialog open={previewImage !== null} onOpenChange={(open) => { if (!open) setPreviewImage(null); }}>
+        <DialogContent
+          className="max-h-[90vh] max-w-[90vw] w-fit overflow-hidden border-0 bg-transparent p-0 shadow-none sm:max-w-[90vw]"
+          showCloseButton={false}
+        >
+          <DialogTitle className="sr-only">{activePreview?.prompt || t("image_page.title")}</DialogTitle>
+          {activePreview ? (
+            <div className="relative flex flex-col items-center">
+              <div className="absolute right-2 top-2 z-10 flex items-center gap-1.5">
+                <a
+                  href={appendWebAuthQuery(activePreview.url)}
+                  download={activePreview.fileName || `image-${activePreview.id}`}
+                  rel="noreferrer"
+                  className="flex size-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-[background-color,transform] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-black/75 active:scale-95"
+                  aria-label={t("image_page.download_selected")}
+                >
+                  <Download className="size-4" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  aria-label={t("image_page.cancel")}
+                  className="flex size-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-[background-color,transform] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-black/75 active:scale-95"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+              <img
+                src={appendWebAuthQuery(activePreview.url)}
+                alt={activePreview.prompt}
+                className="max-h-[82vh] max-w-[88vw] rounded-lg object-contain shadow-dialog"
+              />
+              {activePreview.prompt ? (
+                <div className="mt-2 max-w-2xl rounded-lg bg-black/65 px-3 py-1.5 text-center text-xs text-white/90 backdrop-blur-sm">
+                  {activePreview.prompt}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

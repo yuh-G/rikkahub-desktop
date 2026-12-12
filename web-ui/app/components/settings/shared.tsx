@@ -10,6 +10,8 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, ChevronDown, Copy, Eye, EyeOff, GripVertical, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { Button } from "~/components/ui/button";
+import { Collapse } from "~/components/ui/collapse";
+import { IconSwap } from "~/components/ui/motion";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -128,7 +130,9 @@ export function PasswordInput({
         aria-label={visible ? t("settings:common.hide_key") : t("settings:common.show_key")}
         title={visible ? t("settings:common.hide_key") : t("settings:common.show_key")}
       >
-        {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+        <IconSwap activeKey={visible ? "hide" : "show"}>
+          {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+        </IconSwap>
       </Button>
     </div>
   );
@@ -164,7 +168,7 @@ export function SettingsAdvancedToggle({
       title={showDot ? t("settings:common.advanced_attention") : undefined}
       className={cn(
         // ghost 胶囊 + 品牌色字:可点击的信号,但不是实底按钮,不抢眼;与分组小标题(secondary 色)区分开。
-        "inline-flex h-7 items-center gap-1 rounded-[var(--ds-radius-pill)] px-2.5 text-xs font-medium text-[var(--ds-brand-primary)] outline-none transition-colors duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-[var(--ds-on-surface)] focus-visible:ring-2 focus-visible:ring-ring/50",
+        "inline-flex h-7 items-center gap-1 rounded-[var(--ds-radius-pill)] px-2.5 text-xs font-medium text-[var(--ds-brand-primary)] outline-none transition-[color,background-color,opacity] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-[var(--ds-on-surface)] active:opacity-70 active:duration-0 focus-visible:ring-2 focus-visible:ring-ring/50",
         className,
       )}
       onClick={() => onOpenChange(!open)}
@@ -174,8 +178,8 @@ export function SettingsAdvancedToggle({
       <ChevronDown
         aria-hidden
         className={cn(
-          "size-3.5 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
-          open && "rotate-180",
+          "size-3.5 transition-transform ease-(--ds-ease-soft) motion-reduce:transition-none",
+          open ? "rotate-180 duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
         )}
       />
     </button>
@@ -197,17 +201,12 @@ export function SettingsAdvancedRegion({
   children: React.ReactNode;
   className?: string;
 }) {
-  if (!open) return null;
   return (
-    <div
-      id={id}
-      className={cn(
-        "animate-in fade-in-0 duration-(--ds-duration-fast) ease-(--ds-ease-soft) motion-reduce:animate-none",
-        className,
-      )}
-    >
-      {children}
-    </div>
+    <Collapse open={open}>
+      <div id={id} className={className}>
+        {children}
+      </div>
+    </Collapse>
   );
 }
 

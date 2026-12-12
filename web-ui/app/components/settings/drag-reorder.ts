@@ -196,8 +196,10 @@ export function startRowDrag(event: React.PointerEvent, onCommit: (from: number,
     session = null;
     if (!s) return;
     const toIndex = s.current;
+    const beforeTop = s.dragEl.getBoundingClientRect().top;
     // 提交前的收尾:被拖行还在原布局位上浮着,兄弟行也让着位。先按投影把 DOM 摆到
-    // 最终顺序再清 transform——落定画面与松手瞬间的投影一致,无二次动画。
+    // 最终顺序再清 transform——落定画面与松手瞬间的投影一致;若松手时被拖行偏离目标
+    // 槽位中心,用短距离 FLIP 滑落进槽位(WAAPI 不污染内联 style,可随时打断)。
     if (commit && toIndex !== s.from) {
       const visible = s.rows.filter((r) => r !== s.dragEl);
       const anchor = visible[toIndex] ?? null;
@@ -205,6 +207,14 @@ export function startRowDrag(event: React.PointerEvent, onCommit: (from: number,
       else list.appendChild(s.dragEl);
     }
     s.cleanup();
+    const afterTop = s.dragEl.getBoundingClientRect().top;
+    const settleDelta = beforeTop - afterTop;
+    if (!reduced && Math.abs(settleDelta) > 1 && typeof s.dragEl.animate === "function") {
+      s.dragEl.animate(
+        [{ transform: `translateY(${settleDelta}px)` }, { transform: "translateY(0)" }],
+        { duration: 180, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
     if (commit && toIndex !== s.from) onCommit(s.from, toIndex);
   };
   const onUp = () => finish(true);

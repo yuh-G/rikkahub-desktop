@@ -120,7 +120,7 @@ export function SettingsSidebarNav({
         {!query ? (
           <SettingsNavList active={active} onSelect={onSelect} className={listClassName} />
         ) : results.length === 0 ? (
-          <div id={listId} className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+          <div id={listId} className="rikkahub-animate-fade-in flex flex-col items-center gap-3 px-4 py-10 text-center">
             <SearchX aria-hidden className="size-8 text-[var(--ds-icon)] opacity-40" />
             <p className="text-sm text-[var(--ds-text-tertiary)]">{t("settings:nav_search.no_results")}</p>
           </div>
@@ -129,7 +129,7 @@ export function SettingsSidebarNav({
             id={listId}
             role="listbox"
             aria-label={t("settings:nav_search.results_label")}
-            className={cn("space-y-0.5", listClassName)}
+            className={cn("rikkahub-animate-fade-in space-y-0.5", listClassName)}
           >
             {results.map((result, index) => {
               const Icon = settingsNavItem(result.entry.section).icon;
@@ -141,7 +141,7 @@ export function SettingsSidebarNav({
                   role="option"
                   aria-selected={selected}
                   className={cn(
-                    "flex w-full cursor-pointer items-center gap-3 rounded-[var(--ds-radius-md)] px-3 py-2 text-left",
+                    "flex w-full cursor-pointer items-center gap-3 rounded-[var(--ds-radius-md)] px-3 py-2 text-left transition-[background-color,opacity] active:opacity-70 active:duration-0",
                     selected && "bg-[var(--ds-on-surface)]",
                   )}
                   // mousedown 阻止输入框失焦:键盘与鼠标可以混用,选完焦点仍在原处。

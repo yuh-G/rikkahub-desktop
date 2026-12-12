@@ -40,7 +40,7 @@ export function SettingsNavList({
             aria-current={selected ? "page" : undefined}
             className={cn(
               // 选中/未选同字重同字色:只靠底色与阴影区分,选中时文字宽度不跳。
-              "flex w-full items-center gap-3 rounded-[var(--ds-radius-md)] px-3 py-2 text-left text-sm font-medium text-[var(--ds-text-primary)] outline-none transition-[background-color,color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/50",
+              "flex w-full items-center gap-3 rounded-[var(--ds-radius-md)] px-3 py-2 text-left text-sm font-medium text-[var(--ds-text-primary)] outline-none transition-[background-color,color,box-shadow,opacity] duration-(--ds-duration-fast) ease-(--ds-ease-swift) active:opacity-75 active:duration-0 focus-visible:ring-2 focus-visible:ring-ring/50",
               selected
                 ? "bg-[var(--ds-surface-100)] shadow-[var(--ds-elevation-100)]"
                 : "hover:bg-[var(--ds-on-surface)]",

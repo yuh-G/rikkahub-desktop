@@ -3,6 +3,8 @@ import { Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "~/components/ui/button";
+import { Collapse } from "~/components/ui/collapse";
+import { SegmentedTabs } from "~/components/ui/segmented-tabs";
 import {
   Dialog,
   DialogContent,
@@ -387,26 +389,16 @@ export function ModelEditDialog({
         </DialogHeader>
 
         {/* Tab bar */}
-        <div className="flex border-b">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={cn(
-                "border-b-2 px-4 py-2 text-sm transition",
-                tab === item.id
-                  ? "border-primary font-medium text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {t(item.labelKey)}
-            </button>
-          ))}
+        <div className="pb-1">
+          <SegmentedTabs
+            items={TABS.map((item) => ({ value: item.id, label: t(item.labelKey) }))}
+            value={tab}
+            onChange={setTab}
+          />
         </div>
 
         <ScrollArea className="max-h-[60vh]">
-          <div className="pr-3">
+          <div key={tab} className="rk-content-enter pr-3">
             {tab === TAB_BASIC && (
               <BasicTab
                 draft={draft}
@@ -462,7 +454,7 @@ export function ModelEditDialog({
         </ScrollArea>
 
         {error ? (
-          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          <div className="rikkahub-animate-fade-in rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
             {error}
           </div>
         ) : null}
@@ -644,8 +636,8 @@ function BasicTab({
                 onToggle={(value) => onContextModeChange(value)}
                 singleSelect
               />
-              {contextMode === "custom" ? (
-                <div className="relative max-w-xs">
+              <Collapse open={contextMode === "custom"}>
+                <div className="relative max-w-xs pt-1">
                   <Input
                     inputMode="numeric"
                     value={customContextText}
@@ -659,7 +651,7 @@ function BasicTab({
                     tokens
                   </span>
                 </div>
-              ) : null}
+              </Collapse>
             </div>
           </Field>
         </>

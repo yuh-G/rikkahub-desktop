@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
+import { ErrorShake } from "~/components/ui/motion";
 import { Textarea } from "~/components/ui/textarea";
 import type { CustomThemeCss, UserTheme } from "~/components/theme-provider";
 
@@ -43,6 +44,7 @@ export function CustomThemeDialog({
   const [nameDraft, setNameDraft] = React.useState("");
   const [cssDraft, setCssDraft] = React.useState("");
   const [nameError, setNameError] = React.useState(false);
+  const [nameErrorSeq, setNameErrorSeq] = React.useState(0);
 
   React.useEffect(() => {
     if (!open) {
@@ -58,6 +60,7 @@ export function CustomThemeDialog({
     const name = nameDraft.trim();
     if (!name) {
       setNameError(true);
+      setNameErrorSeq((n) => n + 1);
       return;
     }
 
@@ -85,7 +88,7 @@ export function CustomThemeDialog({
         </DialogHeader>
 
         <div className="space-y-4">
-          <div className="space-y-2">
+          <ErrorShake triggerKey={nameErrorSeq} className="space-y-2">
             <div className="text-sm font-medium">{t("custom_theme_dialog.name_label")}</div>
             <Input
               value={nameDraft}
@@ -99,9 +102,9 @@ export function CustomThemeDialog({
               aria-invalid={nameError}
             />
             {nameError ? (
-              <p className="text-xs text-destructive">{t("custom_theme_dialog.name_required")}</p>
+              <p className="rikkahub-animate-fade-in text-xs text-destructive">{t("custom_theme_dialog.name_required")}</p>
             ) : null}
-          </div>
+          </ErrorShake>
 
           <div className="space-y-2">
             <div className="text-sm font-medium">{t("custom_theme_dialog.theme_variables")}</div>

@@ -8,9 +8,10 @@
 //   failed         → "保存失败,点击重试"(危险色按钮,点击 saveNow),常驻直到重试
 // 数据源是 useAutosaveDraft 返回的 status(状态机见 hook 文件头);所有设置分区一个模式。
 import * as React from "react";
-import { Loader2 } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { IconSwap } from "~/components/ui/motion";
 import type { AutosaveStatus } from "~/hooks/use-autosave-draft";
 import { cn } from "~/lib/utils";
 
@@ -44,7 +45,10 @@ export function AutosaveStatusRow({
       <button
         type="button"
         onClick={onRetry}
-        className={cn("flex items-center text-xs text-[var(--ds-danger)] transition-colors hover:underline", className)}
+        className={cn(
+          "rikkahub-animate-fade-in flex items-center text-xs text-[var(--ds-danger)] transition-[color,opacity] hover:underline active:opacity-70 active:duration-0",
+          className,
+        )}
       >
         {t("settings:common.autosave_failed_retry")}
       </button>
@@ -57,13 +61,19 @@ export function AutosaveStatusRow({
       role="status"
       aria-hidden={savedFaded || undefined}
       className={cn(
-        "flex items-center gap-1.5 text-xs text-[var(--ds-text-tertiary)] transition-opacity duration-(--ds-duration-slow) ease-(--ds-ease-soft)",
+        "rikkahub-animate-fade-in flex items-center gap-1.5 text-xs text-[var(--ds-text-tertiary)] transition-opacity duration-(--ds-duration-slow) ease-(--ds-ease-soft)",
         savedFaded && "opacity-0",
         className,
       )}
     >
-      {busy ? <Loader2 className="size-3 animate-spin" /> : null}
-      {busy ? t("settings:common.autosaving") : t("settings:common.autosaved")}
+      <IconSwap activeKey={busy ? "busy" : "saved"}>
+        {busy ? (
+          <Loader2 className="size-3 animate-spin" />
+        ) : (
+          <Check className="size-3 text-[var(--ds-success)]" />
+        )}
+      </IconSwap>
+      <span>{busy ? t("settings:common.autosaving") : t("settings:common.autosaved")}</span>
     </div>
   );
 }

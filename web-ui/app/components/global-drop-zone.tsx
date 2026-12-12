@@ -15,6 +15,9 @@ import { UploadCloud } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
+import { AnimatePresence, motion } from "motion/react";
+
+import { MOTION_TRANSITION } from "~/lib/motion";
 import { useChatInputStore } from "~/stores";
 import { hasFilesInDataTransfer, uploadFilesToDraft } from "~/lib/upload";
 
@@ -95,16 +98,29 @@ export function GlobalDropZone({ draftKey, disabled }: GlobalDropZoneProps) {
     }
   }, [draftKey, disabled]);
 
-  if (!active) return null;
-
   return (
-    <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70">
-      <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-primary/50 bg-card/95 px-12 py-10 text-center shadow-2xl">
-        <UploadCloud className="size-12 text-primary" />
-        <p className="text-base font-medium text-primary">
-          {t("chat.drop_anywhere_to_upload")}
-        </p>
-      </div>
-    </div>
+    <AnimatePresence>
+      {active ? (
+        <motion.div
+          key="global-drop-zone"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1, transition: MOTION_TRANSITION.enterFast }}
+          exit={{ opacity: 0, transition: MOTION_TRANSITION.exitFast }}
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-[2px]"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1, transition: MOTION_TRANSITION.enterFast }}
+            exit={{ opacity: 0, scale: 0.96, transition: MOTION_TRANSITION.exitFast }}
+            className="flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-primary/50 bg-card/95 px-12 py-10 text-center shadow-2xl"
+          >
+            <UploadCloud className="size-12 text-primary" />
+            <p className="text-base font-medium text-primary">
+              {t("chat.drop_anywhere_to_upload")}
+            </p>
+          </motion.div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
   );
 }
