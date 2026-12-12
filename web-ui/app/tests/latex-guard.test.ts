@@ -37,14 +37,36 @@ describe("latex-guard (流式尾部 LaTeX 守卫)", () => {
     expect(stabilizeStreamingLatexTail("其中 \\(")).toBe("其中 ");
   });
 
-  test("生长中的未闭合公式安全转义起手符，不丢字且阻止半截 KaTeX 报错", () => {
+  test("生长中的未闭合公式安全包裹草稿，不丢字且绝不触发 Streamdown remend 注入 incomplete-link", async () => {
     const partialBlock = "结果是：\n$$\\frac{1}{2";
     const stabilizedBlock = stabilizeStreamingLatexTail(partialBlock);
-    expect(stabilizedBlock).toBe("结果是：\n\\$\\$\\frac{1}{2");
+    expect(stabilizedBlock).toBe("结果是：\n`$$\\frac{1}{2`");
+
+    const partialBracket = "推导如下：\n\\[\\frac{1}{2";
+    const stabilizedBracket = stabilizeStreamingLatexTail(partialBracket);
+    expect(stabilizedBracket).toBe("推导如下：\n`\\[\\frac{1}{2`");
 
     const partialInline = "计算 $x + \\sqrt{y";
     const stabilizedInline = stabilizeStreamingLatexTail(partialInline);
-    expect(stabilizedInline).toBe("计算 \\$x + \\sqrt{y");
+    expect(stabilizedInline).toBe("计算 `$x + \\sqrt{y`");
+
+    const partialLeftBracket = "矩阵：\n$$\\left[x + 1";
+    const stabilizedLeftBracket = stabilizeStreamingLatexTail(partialLeftBracket);
+    expect(stabilizedLeftBracket).toBe("矩阵：\n`$$\\left[x + 1`");
+
+    // 真实校验 Streamdown 渲染结果不含 remend 伪链接污染
+    const React = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { default: Markdown } = await import("../components/markdown/markdown");
+    const { TooltipProvider } = await import("../components/ui/tooltip");
+    const html = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, { content: partialBracket, isAnimating: true }),
+      ),
+    );
+    expect(html).not.toContain("streamdown:incomplete-link");
 
     // 闭合后立刻恢复恒等透传
     const closed = "结果是：\n$$\\frac{1}{2}$$";

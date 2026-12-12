@@ -1055,7 +1055,12 @@ const ConversationTimeline = React.memo(
 
     // Layer 4: 帧同步无过冲阻尼追底 + Open-Claude-UI 150ms 防抢夺图钉 + 划选冻结锁
     const autoScrollEnabled = !focusMessageId && settings?.displaySetting.enableAutoScroll !== false;
-    const { isSmoothFollowing, repinBottom } = useSmoothVirtuosoFollow({
+    const {
+      isSmoothFollowing,
+      suppressVirtuosoFollow,
+      handleVirtuosoAtBottomStateChange,
+      repinBottom,
+    } = useSmoothVirtuosoFollow({
       scrollerEl,
       active,
       isGenerating,
@@ -1064,19 +1069,28 @@ const ConversationTimeline = React.memo(
       onPinChange: handleAtBottomStateChange,
     });
 
-    // 用户发出新消息时自动清冷却并重钉底部
-    const lastUserTailIdRef = React.useRef<string | null>(null);
+    // 用户发出新消息时（即使与助手占位消息同批抵达）自动清冷却并重钉底部
+    const lastUserMessageIdRef = React.useRef<string | null>(null);
+    const lastUserSeedConvRef = React.useRef<string | null>(null);
     React.useEffect(() => {
-      const last = selectedNodeMessages[selectedNodeMessages.length - 1]?.message;
-      if (!last) {
-        lastUserTailIdRef.current = null;
+      let latestUserId: string | null = null;
+      for (let i = selectedNodeMessages.length - 1; i >= 0; i -= 1) {
+        const msg = selectedNodeMessages[i]!.message;
+        if (msg.role === "USER") {
+          latestUserId = msg.id;
+          break;
+        }
+      }
+      if (lastUserSeedConvRef.current !== activeId) {
+        lastUserSeedConvRef.current = activeId;
+        lastUserMessageIdRef.current = latestUserId;
         return;
       }
-      if (last.role === "USER" && last.id !== lastUserTailIdRef.current && autoScrollEnabled) {
+      if (latestUserId && latestUserId !== lastUserMessageIdRef.current && autoScrollEnabled) {
         repinBottom();
       }
-      lastUserTailIdRef.current = last.id;
-    }, [selectedNodeMessages, autoScrollEnabled, repinBottom]);
+      lastUserMessageIdRef.current = latestUserId;
+    }, [activeId, selectedNodeMessages, autoScrollEnabled, repinBottom]);
 
     // 加载指示延迟出现:本地请求通常几十 ms 内返回,"加载中"只闪一帧反而像故障。
     // 250ms 内完成则全程只见空白→内容;真慢(远端大会话)才浮现文案。
@@ -1168,6 +1182,7 @@ const ConversationTimeline = React.memo(
       (scrollSeedRef.current.wasEmpty && selectedNodeMessages.length > 0)
     ) {
       scrollSeedRef.current = { activeId, wasEmpty: selectedNodeMessages.length === 0 };
+      isAtBottomRef.current = !focusMessageId;
       setIsAtBottom(!focusMessageId);
       setIsAtTop(selectedNodeMessages.length <= 2);
     }
@@ -1270,13 +1285,13 @@ const ConversationTimeline = React.memo(
               // 阻尼跟底，此处传 false 防止 Virtuoso 离散 "auto" 跳变与 rAF 追底互相打架；
               // 非流式期保留原有行为。
               followOutput={(atBottom) =>
-                isSmoothFollowing || focusMessageId || settings?.displaySetting.enableAutoScroll === false
+                suppressVirtuosoFollow || focusMessageId || settings?.displaySetting.enableAutoScroll === false
                   ? false
                   : atBottom
                     ? "auto"
                     : false
               }
-              atBottomStateChange={handleAtBottomStateChange}
+              atBottomStateChange={handleVirtuosoAtBottomStateChange}
               atTopStateChange={setIsAtTop}
               totalListHeightChanged={handleTotalListHeightChanged}
               rangeChanged={({ startIndex, endIndex }) => {

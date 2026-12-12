@@ -206,9 +206,9 @@ class DocumentFrameCoordinator implements StreamFrameCoordinator {
       if (this.tasks.has(task)) task.write?.(now);
     }
 
-    if ((anyActive || this.layoutDirty) && this.rafId === null && !this.env.isHidden?.()) {
+    if (((this.tasks.size > 0 && anyActive) || this.layoutDirty) && this.rafId === null && !this.env.isHidden?.()) {
       this.ensureLoop();
-    } else if (!anyActive && !this.layoutDirty) {
+    } else if (this.tasks.size === 0 || (!anyActive && !this.layoutDirty)) {
       this.lastFrameTime = null;
     }
   };

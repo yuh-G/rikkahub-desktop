@@ -475,12 +475,18 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     stepMarker(ch);
     if (inFence || backtick > 0) return;
 
-    // 短行内数学定界符保护（排除 `$100` 货币数字起手，超 48 字交由 Layer 3B latex-guard 接管）
+    // 短行内数学定界符保护（排除 `$$` 块公式起闭与 `$100` 货币数字起手，超 48 字交由 Layer 3B latex-guard 接管）
     if (ch === "$") {
+      const prevCh = p > 0 ? source[p - 1]! : "";
       const nextCh = p + 1 < source.length ? source[p + 1]! : "";
+      // 跳过 $$ 块级定界符的两个字符，避免 $$x$$ 闭合后的第二个 $ 被误判为新行内数学起点
+      if (prevCh === "$" || nextCh === "$") {
+        inlineDollarStart = -1;
+        return;
+      }
       if (inlineDollarStart >= 0) {
         inlineDollarStart = -1;
-      } else if (nextCh !== "$" && !/\s/.test(nextCh) && !(nextCh >= "0" && nextCh <= "9")) {
+      } else if (nextCh !== "" && !/\s/.test(nextCh) && !(nextCh >= "0" && nextCh <= "9")) {
         inlineDollarStart = p;
       }
       return;
@@ -618,11 +624,13 @@ export class StreamRevealEngine {
 
     const isPrefixGrowth = nextSource.startsWith(prevSource);
     if (!isPrefixGrowth) {
-      // 正则改写前文、缩短或复用节点重新生成：无痛重锚定并重置增量扫描器。
+      // 正则改写前文、缩短或复用节点重新生成：无痛重锚定并重置增量扫描器（保护字素簇边界）。
       this.scanner.reset();
       this.source = nextSource;
       this.streaming = nextStreaming;
-      this.cursor = nextStreaming ? Math.min(this.cursor, nextSource.length) : nextSource.length;
+      this.cursor = nextStreaming
+        ? clampToGraphemeBoundary(nextSource, Math.min(this.cursor, nextSource.length), false)
+        : nextSource.length;
       this.exact = this.cursor;
       this.lastInputAt = now;
       this.settledAt = null;
@@ -664,6 +672,12 @@ export class StreamRevealEngine {
           this.settleDeadlineMs,
         );
         this.phase = "settling";
+        changed = true;
+      } else if (this.phase === "done") {
+        // 已处于静态完成态但收到前缀追加（如原位编辑追加或迟到快照补齐）：立即同步展示不丢字
+        this.cursor = this.source.length;
+        this.exact = this.cursor;
+        this.settledAt = null;
         changed = true;
       }
     } else if (this.phase !== "done") {

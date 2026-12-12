@@ -386,7 +386,7 @@ export default function Markdown({
           {frozenPrefix.processed}
         </Streamdown>
       ) : null}
-      <div ref={liveTailRef} className="rk-markdown-live-tail contents">
+      <div ref={liveTailRef} className="rk-markdown-live-tail">
         <Streamdown
           plugins={STREAMDOWN_PLUGINS}
           animated={false}

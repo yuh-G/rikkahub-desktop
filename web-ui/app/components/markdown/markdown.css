@@ -271,6 +271,12 @@
 
 /* Layer 3A: W3C CSS Custom Highlight API 24 档非线性墨水阶梯 (18% → 97%)
    零新增 DOM <span>、零 filter: blur()，保持 Windows WebView2 ClearType 亚像素清晰度与原生划选 */
+/* 非主文本色元素覆盖 --rk-stream-ink，防止链接/引用/删除线在 180ms 落墨瞬间发生色相跳变 */
+.rk-stream-fade-scope a { --rk-stream-ink: var(--primary); }
+.rk-stream-fade-scope blockquote,
+.rk-stream-fade-scope del,
+.rk-stream-fade-scope h6 { --rk-stream-ink: var(--muted-foreground); }
+
 .rk-stream-fade-scope::highlight(rk-stream-fade-0),
 .rk-stream-fade-scope *::highlight(rk-stream-fade-0) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 18%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-1),

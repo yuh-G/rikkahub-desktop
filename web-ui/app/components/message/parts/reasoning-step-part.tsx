@@ -25,14 +25,22 @@ const TITLE_DWELL_MS = 420;
 function StatusPhraseSwap({ phraseKey, text }: { phraseKey: string; text: string }) {
   const [current, setCurrent] = React.useState({ key: phraseKey, text });
   const [exiting, setExiting] = React.useState<{ key: string; text: string } | null>(null);
+  const currentRef = React.useRef(current);
+  currentRef.current = current;
   const seqRef = React.useRef(0);
+  const timerRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
-    if (phraseKey === current.key && text === current.text) return;
-    if (phraseKey === current.key) {
+    const prev = currentRef.current;
+    if (phraseKey === prev.key && text === prev.text) return;
+    if (phraseKey === prev.key) {
       // 同语义键仅秒数更新（如 2s → 3s）：原地静默刷新，不重播升降动画
       setCurrent({ key: phraseKey, text });
       return;
+    }
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
     }
     if (prefersReducedMotion()) {
       setExiting(null);
@@ -40,14 +48,24 @@ function StatusPhraseSwap({ phraseKey, text }: { phraseKey: string; text: string
       return;
     }
     seqRef.current += 1;
-    const exitItem = { key: `${current.key}-exit-${seqRef.current}`, text: current.text };
+    const exitItem = { key: `${prev.key}-exit-${seqRef.current}`, text: prev.text };
     setExiting(exitItem);
     setCurrent({ key: phraseKey, text });
-    const timer = window.setTimeout(() => {
-      setExiting((prev) => (prev?.key === exitItem.key ? null : prev));
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setExiting((old) => (old?.key === exitItem.key ? null : old));
     }, MOTION_DURATION_MS.fast + 30);
-    return () => window.clearTimeout(timer);
-  }, [phraseKey, text, current.key, current.text]);
+  }, [phraseKey, text]);
+
+  React.useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    },
+    [],
+  );
 
   return (
     <span className="rk-status-swap flex-1 min-w-0 text-foreground text-xs font-medium">

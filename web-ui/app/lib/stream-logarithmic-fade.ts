@@ -251,6 +251,7 @@ class StreamFadeController {
   private constructor(
     private readonly root: HTMLElement,
     private readonly scheduler: DocumentHighlightScheduler,
+    private readonly onIdleDispose?: () => void,
   ) {
     scheduler.clients.add(this);
     this.observer = new scheduler.window.MutationObserver((records) => {
@@ -266,9 +267,9 @@ class StreamFadeController {
     });
   }
 
-  static create(root: HTMLElement): StreamFadeController | null {
+  static create(root: HTMLElement, onIdleDispose?: () => void): StreamFadeController | null {
     const scheduler = getOrCreateScheduler(root);
-    return scheduler ? new StreamFadeController(root, scheduler) : null;
+    return scheduler ? new StreamFadeController(root, scheduler, onIdleDispose) : null;
   }
 
   update(enabled: boolean, active: boolean, speedCps = 100): void {
@@ -303,6 +304,8 @@ class StreamFadeController {
         changed = true;
         continue;
       }
+      // 忽略本控制器在 root 自身增删 SCOPE_CLASS 产生的 class 变更，避免误清缓存并重入扫描
+      if (record.target === this.root) continue;
       if (!attributeActuallyChanged(record)) continue;
       exclusionMoved = true;
       changed = true;
@@ -464,25 +467,48 @@ class StreamFadeController {
 
     this.characters = [];
     this.root.classList.add(SCOPE_CLASS);
-    this.ensureInkColor();
 
     const now = this.scheduler.window.performance.now();
-    const appended = text.startsWith(previous);
+    let appended = text.startsWith(previous);
     let prefix = appended ? previous.length : 0;
-    if (!appended) {
-      while (prefix < previous.length && prefix < text.length && previous[prefix] === text[prefix]) {
-        prefix += 1;
+    let headShift = 0;
+
+    if (!appended && previous.length > 0 && text.length > 0) {
+      // 处理 frozenPrefix 块晋升导致的头部截断：寻找 previous 尾段锚点在 text 中的位置
+      const anchorLen = Math.min(48, previous.length);
+      const anchor = previous.slice(previous.length - anchorLen);
+      const anchorPos = text.indexOf(anchor);
+      if (anchorPos >= 0) {
+        const candidateShift = previous.length - anchorLen - anchorPos;
+        if (candidateShift > 0 && text.startsWith(previous.slice(candidateShift))) {
+          headShift = candidateShift;
+          prefix = previous.length - headShift;
+          appended = true;
+        }
+      }
+      if (!appended) {
+        while (prefix < previous.length && prefix < text.length && previous[prefix] === text[prefix]) {
+          prefix += 1;
+        }
       }
     }
 
-    const oldestLiveStart = old.reduce(
-      (minStart, ch) =>
-        now - ch.born < FADE_DURATION_MS && ch.end <= prefix ? Math.min(minStart, ch.start) : minStart,
-      Infinity,
-    );
-
     const retainedBySpan = new Map<string, FadeCharacter>();
+    let oldestLiveStart = Infinity;
     for (const ch of old) {
+      const remappedStart = ch.start - headShift;
+      const remappedEnd = ch.end - headShift;
+      if (remappedEnd <= 0 || remappedStart < 0) {
+        if (ch.bucket >= 0) this.scheduler.highlights[ch.bucket]?.delete(ch.range);
+        continue;
+      }
+      if (headShift > 0) {
+        ch.start = remappedStart;
+        ch.end = remappedEnd;
+      }
+      if (now - ch.born < FADE_DURATION_MS && ch.end <= prefix) {
+        oldestLiveStart = Math.min(oldestLiveStart, ch.start);
+      }
       retainedBySpan.set(`${ch.start}:${ch.end}`, ch);
     }
 
@@ -538,10 +564,11 @@ class StreamFadeController {
     }
 
     // 统计本帧新增的非空白字素总数，计算空间微错峰步长 Δτ = min(12ms, 48ms / k)
+    const newStartBoundary = prefix;
     let newVisibleCount = 0;
     if (this.active && appended) {
       for (const s of spans) {
-        if (s.start >= previous.length && s.segment.trim() !== "") {
+        if (s.start >= newStartBoundary && s.segment.trim() !== "") {
           newVisibleCount += 1;
         }
       }
@@ -565,7 +592,7 @@ class StreamFadeController {
       let born: number | null = null;
       if (retained) {
         born = retained.born;
-      } else if (this.active && appended && start >= previous.length) {
+      } else if (this.active && appended && start >= newStartBoundary) {
         const offsetFromTip = newVisibleCount - 1 - newOrdinal;
         born = now - offsetFromTip * staggerStepMs;
         newOrdinal += 1;
@@ -605,12 +632,20 @@ class StreamFadeController {
       if (stale.bucket >= 0) this.scheduler.highlights[stale.bucket]?.delete(stale.range);
     }
 
+    if (this.characters.length > 0) {
+      this.ensureInkColor();
+    }
+
     if (this.paint(now)) {
       this.scheduler.pending.add(this);
       armScheduler(this.scheduler);
     } else {
       this.scheduler.pending.delete(this);
       this.stopIfIdle();
+      if (!this.active) {
+        this.dispose();
+        this.onIdleDispose?.();
+      }
     }
   }
 
@@ -620,7 +655,8 @@ class StreamFadeController {
       if (
         progress >= 1 ||
         !this.root.isConnected ||
-        !this.root.contains(ch.range.startContainer)
+        !this.root.contains(ch.range.startContainer) ||
+        !this.root.contains(ch.range.endContainer)
       ) {
         if (ch.bucket >= 0) this.scheduler.highlights[ch.bucket]?.delete(ch.range);
         return false;
@@ -635,8 +671,9 @@ class StreamFadeController {
       return true;
     });
 
-    if (this.characters.length === 0) {
-      this.restoreInkColor();
+    if (this.characters.length === 0 && !this.active) {
+      this.dispose();
+      this.onIdleDispose?.();
     }
     return this.characters.length > 0;
   }
@@ -691,10 +728,17 @@ export function useStreamLogarithmicFade(
     return () => {
       controllerRef.current?.dispose();
       controllerRef.current = null;
+      committedRef.current = false;
     };
   }, [rootRef]);
 
   React.useLayoutEffect(() => {
+    // 静态历史消息零开销短路：无控制器且非流式时不触发 matchMedia 或 DOM 扫描
+    if (!active && controllerRef.current === null) {
+      committedRef.current = true;
+      return;
+    }
+
     const enabled = typeof window !== "undefined" && !prefersReducedMotion();
     const root = rootRef.current;
 
@@ -707,9 +751,10 @@ export function useStreamLogarithmicFade(
       return;
     }
 
-    // 静态历史消息永不分配控制器、Observer 或 Highlight 桶
     if (controllerRef.current === null && root !== null && active) {
-      controllerRef.current = StreamFadeController.create(root);
+      controllerRef.current = StreamFadeController.create(root, () => {
+        controllerRef.current = null;
+      });
       // 若在消息渲染中途启用，先以当前可读文本种子化，避免对已读文字重播淡入
       if (committedRef.current) {
         controllerRef.current?.update(false, false);

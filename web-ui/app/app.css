@@ -2338,9 +2338,8 @@
       animation-duration: 1s !important;
       animation-iteration-count: infinite !important;
     }
-    /* 只改透明度的呼吸也保留(慢一档):不确定进度条/骨架/输入等待压成一帧会失去"进行中"语义。 */
-    .animate-pulse,
-    .rk-typing-dot {
+    /* 只改透明度的呼吸也保留(慢一档):不确定进度条/骨架压成一帧会失去"进行中"语义。 */
+    .animate-pulse {
       animation-duration: 2.4s !important;
       animation-iteration-count: infinite !important;
     }
@@ -2381,6 +2380,26 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  [data-reduce-motion="true"] .animate-spin {
+    animation-duration: 1s !important;
+    animation-iteration-count: infinite !important;
+  }
+  [data-reduce-motion="true"] .animate-pulse {
+    animation-duration: 2.4s !important;
+    animation-iteration-count: infinite !important;
+  }
+  [data-reduce-motion="true"] .rk-progress-indeterminate {
+    width: 100%;
+    transform: none !important;
+    animation: pulse 2.4s ease-in-out infinite !important;
+  }
+  [data-reduce-motion="true"] .rikkahub-animate-shimmer::after,
+  [data-reduce-motion="true"] .rikkahub-step-shimmer::after {
+    transform: none !important;
+    width: 100% !important;
+    background: color-mix(in oklch, var(--muted-foreground) 8%, transparent) !important;
+    animation: pulse 2.4s ease-in-out infinite !important;
   }
   [data-reduce-motion="true"] .rk-typing-dot {
     transform: none !important;

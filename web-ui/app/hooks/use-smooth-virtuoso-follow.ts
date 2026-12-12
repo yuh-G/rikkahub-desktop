@@ -38,7 +38,10 @@ function ensureGlobalMouseTracker(): void {
   };
   document.addEventListener("mouseup", clearDown, { passive: true });
   document.addEventListener("pointerup", clearDown, { passive: true });
-  document.addEventListener("blur", clearDown, { passive: true });
+  document.addEventListener("pointercancel", clearDown, { passive: true });
+  if (typeof window !== "undefined") {
+    window.addEventListener("blur", clearDown, { passive: true });
+  }
 }
 
 function isUserSelectingInside(scroller: HTMLElement): boolean {
@@ -66,8 +69,12 @@ export interface UseSmoothVirtuosoFollowOptions {
 }
 
 export interface SmoothVirtuosoFollowResult {
-  /** 当前是否由本引擎接管平滑追底（此时 Virtuoso 应传 followOutput={false} 防硬跳打架）。 */
+  /** 当前是否由本引擎接管平滑追底。 */
   isSmoothFollowing: boolean;
+  /** 是否应压制 Virtuoso 原生 followOutput（含用户刚解钉的冷却/离底期间，防 Virtuoso 抢夺回底）。 */
+  suppressVirtuosoFollow: boolean;
+  /** 带 150ms 用户上翻冷却门控的 Virtuoso atBottomStateChange 包装回调，保持双侧单源一致。 */
+  handleVirtuosoAtBottomStateChange: (atBottom: boolean) => void;
   /** 显式重钉底部（点击「回到底部」或用户发送新消息时调用，立即清除冷却锁）。 */
   repinBottom: () => void;
 }
@@ -85,7 +92,9 @@ export function useSmoothVirtuosoFollow({
 
   const pinnedRef = React.useRef(true);
   const lastUserEscapeAtRef = React.useRef(0);
-  const programmaticScrollRef = React.useRef(false);
+  const lastScrollTopRef = React.useRef(0);
+  const lastProgrammaticWriteAtRef = React.useRef(0);
+  const lastWrittenScrollTopRef = React.useRef<number | null>(null);
   const scrollCarryRef = React.useRef(0);
   const remainingRef = React.useRef(0);
   const pendingDyRef = React.useRef(0);
@@ -95,14 +104,47 @@ export function useSmoothVirtuosoFollow({
   const onPinChangeRef = React.useRef(onPinChange);
   onPinChangeRef.current = onPinChange;
 
-  // 同步外部 isAtBottomRef 初值变化（如切会话/初始定位）
-  React.useEffect(() => {
-    if (isAtBottomRef.current !== pinnedRef.current) {
-      // 若用户刚在 150ms 内主动上翻脱钉，绝不让滞后的 Virtuoso 回调覆盖解钉态
+  const setPinnedState = React.useCallback(
+    (next: boolean) => {
+      if (pinnedRef.current === next) return;
+      pinnedRef.current = next;
+      isAtBottomRef.current = next;
+      setPinned(next);
+      if (!next) {
+        scrollCarryRef.current = 0;
+        pendingDyRef.current = 0;
+        setInSettleQuiet(false);
+      }
+      onPinChangeRef.current?.(next);
+    },
+    [isAtBottomRef],
+  );
+
+  // Virtuoso atBottomStateChange 的冷却门控入口：用户刚主动上翻 150ms 内绝不让滞后回调覆盖回 true
+  const handleVirtuosoAtBottomStateChange = React.useCallback(
+    (atBottom: boolean) => {
       const now = typeof performance !== "undefined" ? performance.now() : 0;
-      if (isAtBottomRef.current && now - lastUserEscapeAtRef.current <= USER_ESCAPE_COOLDOWN_MS) {
+      if (atBottom && now - lastUserEscapeAtRef.current <= USER_ESCAPE_COOLDOWN_MS) {
         return;
       }
+      if (!atBottom && isGenerating && pinnedRef.current) {
+        // 流式追底期间内容骤增可瞬时令 Virtuoso 报告 atBottom=false，但若非用户主动上翻则保持图钉由阻尼追底追上
+        const recentlyWritten = now - lastProgrammaticWriteAtRef.current < 120;
+        if (recentlyWritten || now - lastUserEscapeAtRef.current > USER_ESCAPE_COOLDOWN_MS) {
+          return;
+        }
+      }
+      setPinnedState(atBottom);
+    },
+    [isGenerating, setPinnedState],
+  );
+
+  // 切换容器时同步初值（如切会话/搜索聚焦）
+  React.useEffect(() => {
+    if (!scrollerEl) return;
+    lastScrollTopRef.current = scrollerEl.scrollTop;
+    lastWrittenScrollTopRef.current = null;
+    if (isAtBottomRef.current !== pinnedRef.current) {
       pinnedRef.current = isAtBottomRef.current;
       setPinned(isAtBottomRef.current);
     }
@@ -126,22 +168,6 @@ export function useSmoothVirtuosoFollow({
     setInSettleQuiet(false);
   }, [isGenerating, active, enabled]);
 
-  const setPinnedState = React.useCallback(
-    (next: boolean) => {
-      if (pinnedRef.current === next) return;
-      pinnedRef.current = next;
-      isAtBottomRef.current = next;
-      setPinned(next);
-      if (!next) {
-        scrollCarryRef.current = 0;
-        pendingDyRef.current = 0;
-        setInSettleQuiet(false);
-      }
-      onPinChangeRef.current?.(next);
-    },
-    [isAtBottomRef],
-  );
-
   const repinBottom = React.useCallback(() => {
     lastUserEscapeAtRef.current = 0;
     scrollCarryRef.current = 0;
@@ -150,6 +176,8 @@ export function useSmoothVirtuosoFollow({
   }, [setPinnedState]);
 
   const isSmoothFollowing = active && enabled && (isGenerating || inSettleQuiet) && pinned;
+  // 只要处于生成/收尾窗或已被用户解钉，都压制 Virtuoso 原生 followOutput，彻底防抢夺回底
+  const suppressVirtuosoFollow = isSmoothFollowing || isGenerating || inSettleQuiet || !pinned;
   const shouldFollowRef = React.useRef(isSmoothFollowing);
   shouldFollowRef.current = isSmoothFollowing;
 
@@ -202,17 +230,25 @@ export function useSmoothVirtuosoFollow({
     };
 
     const handleScroll = () => {
-      if (programmaticScrollRef.current) {
-        programmaticScrollRef.current = false;
-        return;
-      }
       const now = performance.now();
-      const distance = scrollerEl.scrollHeight - scrollerEl.scrollTop - scrollerEl.clientHeight;
+      const currentTop = scrollerEl.scrollTop;
+      const prevTop = lastScrollTopRef.current;
+      lastScrollTopRef.current = currentTop;
+
+      const isRecentProgrammatic =
+        lastWrittenScrollTopRef.current !== null &&
+        now - lastProgrammaticWriteAtRef.current < 90 &&
+        Math.abs(currentTop - lastWrittenScrollTopRef.current) <= 2.5;
+      if (isRecentProgrammatic) return;
+
+      const distance = scrollerEl.scrollHeight - currentTop - scrollerEl.clientHeight;
       if (distance <= REPIN_BOTTOM_TOLERANCE_PX) {
         if (now - lastUserEscapeAtRef.current > USER_ESCAPE_COOLDOWN_MS) {
           setPinnedState(true);
         }
-      } else if (distance > REPIN_BOTTOM_TOLERANCE_PX + 20) {
+      } else if (currentTop < prevTop - 2) {
+        // 只有真实向上滚离（而非流式内容增高引起的 distance 增大）才解钉，避免阻尼追底自我解钉
+        lastUserEscapeAtRef.current = now;
         setPinnedState(false);
       }
     };
@@ -236,12 +272,14 @@ export function useSmoothVirtuosoFollow({
     };
   }, [scrollerEl, setPinnedState]);
 
-  // 活跃追随期临时关闭 overflow-anchor 并注册 FrameCoordinator 三相追底任务
+  // 活跃追随期临时关闭 overflow-anchor 与平滑滚动拦截，注册 FrameCoordinator 三相追底任务
   React.useEffect(() => {
     if (!scrollerEl || !isSmoothFollowing) return;
 
     const prevOverflowAnchor = scrollerEl.style.overflowAnchor;
+    const prevScrollBehavior = scrollerEl.style.scrollBehavior;
     scrollerEl.style.overflowAnchor = "none";
+    scrollerEl.style.scrollBehavior = "auto";
     idleFramesRef.current = 0;
 
     const coordinator = getStreamFrameCoordinator(scrollerEl.ownerDocument);
@@ -299,30 +337,18 @@ export function useSmoothVirtuosoFollow({
         const step = scrollCarryRef.current;
         scrollCarryRef.current = 0;
 
-        const prevBehavior = scrollerEl.style.scrollBehavior;
-        const computedBehavior = window.getComputedStyle(scrollerEl).scrollBehavior;
-        if (computedBehavior !== "auto") {
-          scrollerEl.style.scrollBehavior = "auto";
-        }
-
-        programmaticScrollRef.current = true;
-        scrollerEl.scrollTop += step;
-        // 若浏览器未触发 scroll 事件（例如已触顶/底），微任务兜底复位标志
-        queueMicrotask(() => {
-          programmaticScrollRef.current = false;
-        });
-
-        if (computedBehavior !== "auto") {
-          scrollerEl.style.scrollBehavior = prevBehavior;
-        }
+        const targetTop = scrollerEl.scrollTop + step;
+        scrollerEl.scrollTop = targetTop;
+        lastProgrammaticWriteAtRef.current = performance.now();
+        lastWrittenScrollTopRef.current = scrollerEl.scrollTop;
+        lastScrollTopRef.current = scrollerEl.scrollTop;
       },
       onVisibilityHidden: () => {
         if (!pinnedRef.current || !shouldFollowRef.current) return;
-        programmaticScrollRef.current = true;
         scrollerEl.scrollTop = scrollerEl.scrollHeight;
-        queueMicrotask(() => {
-          programmaticScrollRef.current = false;
-        });
+        lastProgrammaticWriteAtRef.current = performance.now();
+        lastWrittenScrollTopRef.current = scrollerEl.scrollTop;
+        lastScrollTopRef.current = scrollerEl.scrollTop;
       },
     };
 
@@ -352,8 +378,14 @@ export function useSmoothVirtuosoFollow({
       mo.disconnect();
       unsubscribe();
       scrollerEl.style.overflowAnchor = prevOverflowAnchor;
+      scrollerEl.style.scrollBehavior = prevScrollBehavior;
     };
   }, [scrollerEl, isSmoothFollowing]);
 
-  return { isSmoothFollowing, repinBottom };
+  return {
+    isSmoothFollowing,
+    suppressVirtuosoFollow,
+    handleVirtuosoAtBottomStateChange,
+    repinBottom,
+  };
 }

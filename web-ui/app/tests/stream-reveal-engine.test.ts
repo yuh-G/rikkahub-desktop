@@ -139,7 +139,7 @@ describe("StreamRevealEngine", () => {
     expect(engine.getSnapshot().text).toBe(text);
   });
 
-  test("非前缀变更（如正则改写或重新生成）无痛重锚定不报错", () => {
+  test("非前缀变更（如正则改写或重新生成）无痛重锚定且不劈裂字素簇", () => {
     const engine = new StreamRevealEngine("旧内容一段文字", true, 0);
     engine.step(16, 16);
     engine.step(16, 32);
@@ -148,8 +148,38 @@ describe("StreamRevealEngine", () => {
     expect(changed).toBe(true);
     expect(engine.getSnapshot().cursor).toBeLessThanOrEqual(4);
 
+    // 替换文本在当前游标处恰好命中多码点 Emoji 时，必须退回安全字素边界
+    const emojiEngine = new StreamRevealEngine("1234567890", true, 0);
+    for (let t = 16; t <= 96; t += 16) emojiEngine.step(16, t);
+    emojiEngine.sync("A👨‍👩‍👧‍👦Z", true, 112);
+    const snap = emojiEngine.getSnapshot();
+    expect(["", "A", "A👨‍👩‍👧‍👦", "A👨‍👩‍👧‍👦Z"].includes(snap.text)).toBe(true);
+
     engine.sync("静态替换", false, 80);
     expect(engine.getSnapshot().text).toBe("静态替换");
     expect(engine.getSnapshot().phase).toBe("done");
+  });
+
+  test("静态完成态（phase=done, streaming=false）收到原位追加前缀文本时立即同步不丢字", () => {
+    const engine = new StreamRevealEngine("初始静态文本", false, 0);
+    expect(engine.getSnapshot().text).toBe("初始静态文本");
+    expect(engine.getSnapshot().phase).toBe("done");
+
+    const changed = engine.sync("初始静态文本，补充一段新内容", false, 100);
+    expect(changed).toBe(true);
+    expect(engine.getSnapshot().text).toBe("初始静态文本，补充一段新内容");
+    expect(engine.getSnapshot().phase).toBe("done");
+  });
+
+  test("块级公式 $$x$$ 闭合后紧跟中文不误判为新行内公式起手导致卡顿", () => {
+    const full = "$$x$$。紧随其后的正常正文应该立刻流出。";
+    const engine = new StreamRevealEngine(full, true, 0);
+    let now = 0;
+    for (let i = 0; i < 12; i += 1) {
+      now += 16;
+      engine.step(16, now);
+    }
+    // 192ms 内（远低于 280ms 扣留超时）就应已顺利越过 $$x$$ 流出后续正文
+    expect(engine.getSnapshot().text.length).toBeGreaterThan("$$x$$。".length);
   });
 });

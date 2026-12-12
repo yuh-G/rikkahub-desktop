@@ -146,11 +146,32 @@ export function findIncompleteFormula(text: string): IncompleteFormulaMatch | nu
   return null;
 }
 
+/** 为未闭合公式草稿生成安全反引号围栏（避开正文中已有的最长连续反引号）。 */
+function wrapAsSafeInlineDraft(rawDraft: string): string {
+  // 把多行块级草稿压成单行，防止 inline code 跨越段落分隔线被 CommonMark 截断
+  const singleLine = rawDraft.replace(/\r?\n/g, " ");
+  let maxBackticks = 0;
+  let current = 0;
+  for (let i = 0; i < singleLine.length; i += 1) {
+    if (singleLine[i] === "`") {
+      current += 1;
+      if (current > maxBackticks) maxBackticks = current;
+    } else {
+      current = 0;
+    }
+  }
+  const fence = "`".repeat(maxBackticks + 1);
+  const needsSpacePadding =
+    singleLine.startsWith("`") || singleLine.endsWith("`") || singleLine.startsWith(" ") || singleLine.endsWith(" ");
+  return needsSpacePadding ? `${fence} ${singleLine} ${fence}` : `${fence}${singleLine}${fence}`;
+}
+
 /**
  * 稳定化流式尾部的未闭合 LaTeX 片段：
  * - 无未闭合公式或超长异常残段 → 原样透传；
- * - 刚吐出裸定界符（如尾部仅 `$$` / `\[` / `\(` 且正文 <= 3 字符）→ 暂隐起手符防高度跳闪；
- * - 生长中的半成品公式 → 转义起手定界符以柔和纯文本草稿呈现，闭合符到达同一帧即切回完整 KaTeX。
+ * - 刚吐出裸定界符（如尾部仅 `$$` / `\[` / `\(` 且正文为空）→ 暂隐起手符防高度跳闪；
+ * - 生长中的半成品公式 → 暂以安全行内代码草稿呈现，既阻止 remark-math/KaTeX 红色报错，
+ *   也阻止 Streamdown remend 把 `\[` / `\left[` 误判为未闭合链接而注入 `](streamdown:incomplete-link)`。
  */
 export function stabilizeStreamingLatexTail(tail: string): string {
   const pending = findIncompleteFormula(tail);
@@ -165,15 +186,5 @@ export function stabilizeStreamingLatexTail(tail: string): string {
     return prefix;
   }
 
-  // 转义未闭合定界符，阻止 remark-math / Streamdown remend 对半截公式做错误自动闭合与红色报错渲染
-  const safeOpener =
-    pending.opener === "$$"
-      ? "\\$\\$"
-      : pending.opener === "$"
-        ? "\\$"
-        : pending.opener === "\\["
-          ? "\\\\\\["
-          : "\\\\\\(";
-
-  return `${prefix}${safeOpener}${pending.formula}`;
+  return `${prefix}${wrapAsSafeInlineDraft(`${pending.opener}${pending.formula}`)}`;
 }
