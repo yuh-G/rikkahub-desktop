@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Streamdown, type PluginConfig } from "streamdown";
+import remend, { type RemendOptions } from "remend";
 import { cjk } from "@streamdown/cjk";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -45,6 +46,12 @@ const STREAMDOWN_PLUGINS: PluginConfig = {
 // 新建对象,一样击穿 context memo(已核实 dist 实现)。
 const STREAMDOWN_CONTROLS = { code: false, mermaid: false } as const;
 const STREAMDOWN_LINK_SAFETY = { enabled: true } as const;
+// linkMode:"text-only" 避免未闭合链接产出 streamdown:incomplete-link 触发 rehype-harden 变成 [blocked];
+// katex:false 让未闭合公式完全由 stabilizeStreamingLatexTail 接管,防止 remend 提前补闭合 $$ 引发 KaTeX 报错。
+const STREAMING_REMEND_OPTIONS: RemendOptions = {
+  linkMode: "text-only",
+  katex: false,
+};
 
 // Regex patterns for preprocessing
 const INLINE_LATEX_REGEX = /\\\((.+?)\\\)/g;
@@ -246,7 +253,128 @@ function getNodeText(node: React.ReactNode): string {
   return "";
 }
 
-export default function Markdown({
+type StreamdownComponents = NonNullable<Parameters<typeof Streamdown>[0]["components"]>;
+
+function createMarkdownComponents({
+  displaySetting,
+  isAnimating,
+  citationOrdinalMap,
+  onClickCitation,
+}: {
+  displaySetting: { showLineNumbers?: boolean; codeBlockAutoWrap?: boolean } | undefined;
+  isAnimating: boolean;
+  citationOrdinalMap?: Map<string, number>;
+  onClickCitation?: (id: string) => void;
+}): StreamdownComponents {
+  return {
+    pre: ({ children }) => <>{children}</>,
+    // 表格覆盖(issue #58):替换 Streamdown 内置表格(其复制走 navigator.clipboard.write,
+    // 非安全上下文不可用且无回退)。thead/tbody/tr/th/td 不覆盖,沿用 markdown.css 样式。
+    table: ({ children, className }) => <MarkdownTable className={className}>{children}</MarkdownTable>,
+    code: ({ className, children, ...props }) => {
+      const match = /language-([A-Za-z0-9_-]+)/.exec(className || "");
+      const code = String(children).replace(/\n$/, "");
+      const isBlock = code.includes("\n");
+
+      if (match || isBlock) {
+        const language = match?.[1] || "";
+        return (
+          <CodeBlock
+            language={language}
+            code={code}
+            isAnimating={isAnimating}
+            showLineNumbers={displaySetting?.showLineNumbers ?? false}
+            wrapLines={displaySetting?.codeBlockAutoWrap ?? false}
+          />
+        );
+      }
+
+      return (
+        <code className="inline-code" {...props}>
+          {children}
+        </code>
+      );
+    },
+    a: ({ href, children, ...props }) => {
+      const childText = getNodeText(children).trim();
+
+      // Citation format: [citation,domain](#id) —— preProcess 统一改写成 fragment
+      // 形态以穿过 rehype-harden,这里剥掉 # 还原内部 id。
+      if (childText.startsWith("citation,")) {
+        const domain = childText.substring("citation,".length);
+        const id = (href || "").trim().replace(/^#/, "").replace(/^s/i, "");
+        // Prefer the ordinal (1-based position) from the message's annotation/tool-output
+        // list — that's the user-facing "[1]" / "[2]" label they expect. Falls back to
+        // the raw id (e.g. Android's 6-char hex `8905cd`) if no mapping is available.
+        const ordinal = citationOrdinalMap?.get(id);
+        const displayId = ordinal !== undefined ? String(ordinal) : id.replace(/^s/i, "");
+
+        if (id && onClickCitation) {
+          return (
+            <button
+              type="button"
+              className="citation-badge"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onClickCitation?.(id);
+              }}
+              title={domain}
+            >
+              {displayId || domain.replace(/^s/i, "")}
+            </button>
+          );
+        }
+
+        if (href) {
+          return (
+            <a
+              className="citation-badge"
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={domain}
+              {...props}
+            >
+              {displayId || domain}
+            </a>
+          );
+        }
+      }
+
+      return (
+        <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
+          {children}
+        </a>
+      );
+    },
+  };
+}
+
+/** 已冻结前缀块：以同步 mode="static" 独立 memo 渲染，晋升当帧 0 闪隐，历史块 0ms 跳过。 */
+const FrozenMarkdownChunk = React.memo(function FrozenMarkdownChunk({
+  content,
+  components,
+}: {
+  content: string;
+  components: StreamdownComponents;
+}) {
+  return (
+    <Streamdown
+      plugins={STREAMDOWN_PLUGINS}
+      animated={false}
+      isAnimating={false}
+      mode="static"
+      controls={STREAMDOWN_CONTROLS}
+      linkSafety={STREAMDOWN_LINK_SAFETY}
+      components={components}
+    >
+      {content}
+    </Streamdown>
+  );
+});
+
+const Markdown = React.memo(function Markdown({
   content,
   className,
   onClickCitation,
@@ -260,150 +388,65 @@ export default function Markdown({
   const rawTail = frozenPrefix.raw ? content.slice(frozenPrefix.raw.length) : content;
   // 巨型尾部(无增量通道的生长大块)自适应降频;小尾部与完成态原样逐帧透传
   const activeTail = useAdaptiveTail(rawTail, isAnimating);
-  // 流式中先稳定未闭合 LaTeX 尾帧，再预处理活动尾部；完成态 100% 逐字节恒等透传。
-  const processedTail = React.useMemo(
-    () => preProcess(isAnimating ? stabilizeStreamingLatexTail(activeTail) : activeTail),
-    [activeTail, isAnimating],
-  );
+  // 流式中同步完成 LaTeX 稳定化 + preProcess + remend 截断补全，绕开 Streamdown mode="streaming"
+  // 内部 useEffect + startTransition 在 60/120Hz 高频 rAF 下的低优先级饥饿（避免 15~25fps 断续感）。
+  const renderedTail = React.useMemo(() => {
+    const base = preProcess(isAnimating ? stabilizeStreamingLatexTail(activeTail) : activeTail);
+    return isAnimating ? remend(base, STREAMING_REMEND_OPTIONS) : base;
+  }, [activeTail, isAnimating]);
   // 仅在活动尾部子树启用零 DOM 24 档空间错峰墨水晕开（O(尾部) 恒定开销）
   useStreamLogarithmicFade(liveTailRef, isAnimating, streamSpeedCpsRef);
 
-  // Streamdown 的 custom components 提到 useMemo:流式输出时 Markdown 每个 token delta 都会
-  // re-render,内联的 components 对象每次都是新引用,Streamdown 内部 memo 失效、重建自定义
-  // 组件实例。稳定引用后只在实际依赖(displaySetting/isAnimating/citation 等)变化时才重建。
-  // 返回类型从 Streamdown 自身推断,避免函数参数失去上下文变成隐式 any。
-  const components = React.useMemo<
-    NonNullable<Parameters<typeof Streamdown>[0]["components"]>
-  >(
-    () => ({
-      pre: ({ children }) => <>{children}</>,
-      // 表格覆盖(issue #58):替换 Streamdown 内置表格(其复制走 navigator.clipboard.write,
-      // 非安全上下文不可用且无回退)。thead/tbody/tr/th/td 不覆盖,沿用 markdown.css 样式。
-      table: ({ children, className }) => <MarkdownTable className={className}>{children}</MarkdownTable>,
-      code: ({ className, children, ...props }) => {
-        const match = /language-([A-Za-z0-9_-]+)/.exec(className || "");
-        const code = String(children).replace(/\n$/, "");
-        const isBlock = code.includes("\n");
+  // 已冻结块的自定义组件表不依赖 isAnimating（所有冻结块均已闭合完成），
+  // 保证流式期间及收官切态时冻结块引用零抖动。
+  const frozenComponents = React.useMemo(
+    () =>
+      createMarkdownComponents({
+        displaySetting,
+        isAnimating: false,
+        citationOrdinalMap,
+        onClickCitation,
+      }),
+    [displaySetting, citationOrdinalMap, onClickCitation],
+  );
 
-        if (match || isBlock) {
-          const language = match?.[1] || "";
-          return (
-            <CodeBlock
-              language={language}
-              code={code}
-              isAnimating={isAnimating}
-              showLineNumbers={displaySetting?.showLineNumbers ?? false}
-              wrapLines={displaySetting?.codeBlockAutoWrap ?? false}
-            />
-          );
-        }
-
-        return (
-          <code className="inline-code" {...props}>
-            {children}
-          </code>
-        );
-      },
-      a: ({ href, children, ...props }) => {
-        const childText = getNodeText(children).trim();
-
-        // Citation format: [citation,domain](#id) —— preProcess 统一改写成 fragment
-        // 形态以穿过 rehype-harden,这里剥掉 # 还原内部 id。
-        if (childText.startsWith("citation,")) {
-          const domain = childText.substring("citation,".length);
-          const id = (href || "").trim().replace(/^#/, "").replace(/^s/i, "");
-          // Prefer the ordinal (1-based position) from the message's annotation/tool-output
-          // list — that's the user-facing "[1]" / "[2]" label they expect. Falls back to
-          // the raw id (e.g. Android's 6-char hex `8905cd`) if no mapping is available.
-          const ordinal = citationOrdinalMap?.get(id);
-          const displayId = ordinal !== undefined ? String(ordinal) : id.replace(/^s/i, "");
-
-          if (id && onClickCitation) {
-            return (
-              <button
-                type="button"
-                className="citation-badge"
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onClickCitation?.(id);
-                }}
-                title={domain}
-              >
-                {displayId || domain.replace(/^s/i, "")}
-              </button>
-            );
-          }
-
-          if (href) {
-            return (
-              <a
-                className="citation-badge"
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={domain}
-                {...props}
-              >
-                {displayId || domain}
-              </a>
-            );
-          }
-        }
-
-        return (
-          <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
-            {children}
-          </a>
-        );
-      },
-    }),
-    [
-      displaySetting,
-      isAnimating,
-      citationOrdinalMap,
-      onClickCitation,
-    ],
+  // 活动尾部组件表携带实时 isAnimating（驱动未闭合代码块的行级增量 Shiki 分词）。
+  const liveComponents = React.useMemo(
+    () =>
+      isAnimating
+        ? createMarkdownComponents({
+            displaySetting,
+            isAnimating: true,
+            citationOrdinalMap,
+            onClickCitation,
+          })
+        : frozenComponents,
+    [displaySetting, isAnimating, citationOrdinalMap, onClickCitation, frozenComponents],
   );
 
   return (
     <div className={cn("markdown", className)}>
-      {frozenPrefix.raw ? (
-        <Streamdown
-          plugins={STREAMDOWN_PLUGINS}
-          animated={false}
-          isAnimating={isAnimating}
-          // 冻结前缀走 streaming 形态的块级 memo 通道、关掉 remend(前缀只含完整块):
-          // 晋升时仅新增块真正解析(Block 按 content+index 命中);其余帧前缀字符串不变,
-          // Streamdown 自身 memo 整树跳过。不用 static 形态——它是整文单次 ReactMarkdown,
-          // 每次晋升都会重解析整个前缀。
-          mode="streaming"
-          parseIncompleteMarkdown={false}
-          controls={STREAMDOWN_CONTROLS}
-          linkSafety={STREAMDOWN_LINK_SAFETY}
-          components={components}
-        >
-          {frozenPrefix.processed}
-        </Streamdown>
-      ) : null}
+      {frozenPrefix.chunks.map((chunk, index) => (
+        <FrozenMarkdownChunk key={index} content={chunk} components={frozenComponents} />
+      ))}
       <div ref={liveTailRef} className="rk-markdown-live-tail">
         <Streamdown
           plugins={STREAMDOWN_PLUGINS}
           animated={false}
           isAnimating={isAnimating}
-          // 完成态消息走 static 模式:跳过 remend(流式截断修补,每次渲染对全文扫描,
-          // 实测占单条消息渲染成本的 ~60%)与 useTransition 状态机。历史消息批量挂载
-          // (打开会话首帧 ~10 条)直接受益;流式中的消息保持 streaming 语义不变。
-          // 中途终止的残破 markdown(未闭合围栏等)从“静默修补”变为按原文渲染——与安卓
-          // 端完成态渲染行为一致。
-          mode={isAnimating ? "streaming" : "static"}
+          // 统一走 mode="static" 同步渲染：活动尾部已由上方 remend 补全并受 frozenPrefix
+          // 控制在 <=1.8KB，避免 Streamdown mode="streaming" 的 useEffect + startTransition
+          // 导致高频 rAF 饥饿掉帧与双倍渲染；完成态跳过 remend 与历史消息逐字节一致。
+          mode="static"
           controls={STREAMDOWN_CONTROLS}
           linkSafety={STREAMDOWN_LINK_SAFETY}
-          components={components}
+          components={liveComponents}
         >
-          {processedTail}
+          {renderedTail}
         </Streamdown>
       </div>
     </div>
   );
-}
+});
+
+export default Markdown;

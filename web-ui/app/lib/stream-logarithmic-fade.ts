@@ -20,13 +20,13 @@ import {
   type StreamFrameCoordinator,
 } from "~/lib/stream-frame-coordinator";
 
-export const FADE_DURATION_MS = 180;
+export const FADE_DURATION_MS = 220;
 export const FADE_STEPS = 24;
-const FADE_LOG_K = 5.5;
+const FADE_LOG_K = 4.5;
 const FADE_MIN_TAIL_SIZE = 24;
 const FADE_MAX_TAIL_SIZE = 160;
-const STAGGER_PER_CHAR_MS = 12;
-const STAGGER_BATCH_CAP_MS = 48;
+const STAGGER_PER_CHAR_MS = 14;
+const STAGGER_BATCH_CAP_MS = 56;
 const HIGHLIGHT_PREFIX = "rk-stream-fade-";
 const SCOPE_CLASS = "rk-stream-fade-scope";
 const INK_PROPERTY = "--rk-stream-ink";
@@ -73,10 +73,10 @@ function getSegmenter(): SegmenterLike | null {
   return null;
 }
 
-/** 逆对数/easeOutExpo 归一化显影曲线：前段迅速起笔清晰，尾段柔和落墨。 */
+/** 凹型对数 ease-out 归一化显影曲线：前段柔和迅速浮现，尾段渐近轻柔落墨（零末帧突跳）。 */
 export function reverseLogFadeProgress(progress: number): number {
   const p = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 1;
-  return 1 - Math.log1p(FADE_LOG_K * (1 - p)) / Math.log(1 + FADE_LOG_K);
+  return Math.log1p(FADE_LOG_K * p) / Math.log1p(FADE_LOG_K);
 }
 
 /** 速度自适应尾部窗：高速流不断尾，低速流保底 24 字素。 */

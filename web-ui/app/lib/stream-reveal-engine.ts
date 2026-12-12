@@ -1,12 +1,13 @@
 /**
- * StreamRevealEngine — 零 React 依赖的自适应流式字符缓释与语法边界引擎。
+ * StreamRevealEngine — 零 React 依赖的 PLL 恒速巡航流式缓释与 remend 感知原子边界引擎。
  *
  * 融合要点：
- * 1. 自适应积压压力曲线 + 110ms 目标缓冲窗 + 流中静默宽限衰减 (idleGraceMs = 200ms)
- * 2. LIVE_LAG_UNIT_CEILING = 320 洪峰快进硬顶，恒定控制视觉滞后
+ * 1. PLL 恒速巡航控制器：250ms 抖动吸收水库 + 0.45s 温和比例校正 + 非对称飞轮惯性（加速 260ms / 减速 340ms）
+ *    + 低水位柔性垫层 + 静默宽限平滑排空（270ms 宽限 / 260ms 排空），消除上游突发造成的“骤快→死停”抖动
+ * 2. LIVE_LAG_UNIT_CEILING = 420 极端洪峰快进硬顶，配合高速模型平滑 overdrive 零瞬移追赶
  * 3. 收尾精确斜坡积分排空 (90~260ms) + 单帧 360 字硬顶防主线程 Long Task
  * 4. UAX #29 窗口化字素簇安全切分 (绝不切裂代理对/Emoji ZWJ/组合变音符)
- * 5. 增量 O(1) 均摊 Markdown + RikkaHub [citation...] 边界扫描器 + 扣留期浮点游标解耦
+ * 5. remend 感知增量 O(1) 原子边界扫描器：加粗/行内代码/表格逐字直出不憋段，仅原子保护围栏语言头、引用徽章、短公式与定界符
  */
 
 export type StreamRevealPhase = "idle" | "streaming" | "settling" | "done";
@@ -20,29 +21,33 @@ export interface StreamRevealSnapshot {
   readonly changed: boolean;
 }
 
-const BASE_SPEED_CPS = 28;
-const PRESSURE_EXPONENT = 1.25;
-const PRESSURE_FACTOR = 3.2;
-const MAX_LIVE_SPEED_CPS = 1800;
-const TARGET_BUFFER_SECONDS = 0.11;
-const TRACK_CATCHUP_SECONDS = 0.08;
-const IDLE_GRACE_MS = 200;
-const IDLE_DECAY_MS = 240;
-const ARRIVAL_EMA_ALPHA = 0.22;
-const ARRIVAL_MIN_DT_MS = 16;
-const ARRIVAL_MAX_DT_MS = 800;
+const MIN_LIVE_SPEED_CPS = 18;
+const DEFAULT_SEED_CPS = 68;
+const MAX_LIVE_SPEED_CPS = 1600;
+const TARGET_HORIZON_SECONDS = 0.25;
+const CORRECTION_TAU_SECONDS = 0.45;
+const ADAPT_UP_TAU_MS = 260;
+const ADAPT_DOWN_TAU_MS = 340;
+const IDLE_GRACE_MS = 270;
+const IDLE_DECAY_MS = 260;
+const ARRIVAL_WINDOW_MIN_MS = 64;
+const ARRIVAL_MAX_DT_MS = 900;
+const ARRIVAL_EMA_ALPHA = 0.2;
 
-export const LIVE_LAG_UNIT_CEILING = 320;
-const LIVE_LAG_FAST_FORWARD_TARGET = 220;
+export const LIVE_LAG_UNIT_CEILING = 420;
+const LIVE_LAG_FAST_FORWARD_TARGET = 280;
 
 const SETTLE_MIN_MS = 90;
 const SETTLE_MAX_MS = 260;
 const SETTLE_RAMP_TAU_MS = 70;
 const MAX_SETTLE_UNITS_PER_FRAME = 360;
 
-const HOLD_SILENCE_MS = 280;
-const HOLD_MAX_UNITS = 72;
-const SHORT_MATH_MAX_UNITS = 48;
+const HOLD_SILENCE_MS = 260;
+const HOLD_MAX_UNITS = 56;
+const SHORT_MATH_MAX_UNITS = 18;
+const FENCE_HEADER_MAX_UNITS = 28;
+const SYNTAX_SCAN_BOOST = 3.0;
+const SYNTAX_SCAN_MIN_CPS = 240;
 const RECENT_CLEAN_CAP = 256;
 
 const RUN_CHARS = new Set(["*", "_", "~", "`"]);
@@ -249,19 +254,18 @@ function clusterEndAt(source: string, cursor: number): number {
 }
 
 type MarkerKind = "hash" | "bullet" | "quote" | "ordered" | null;
-interface EmphasisToken {
-  ch: string;
-  len: number;
-}
 
 interface StreamBoundaryScanner {
   cleanUpTo(source: string, desired: number): number;
+  firstCleanAfter(afterIndex: number, maxDesired: number): number | null;
   reset(): void;
 }
 
 /**
- * 增量 O(1) 均摊 Markdown + RikkaHub 引用/短公式边界扫描器。
- * 逐字符前进一次并记录最近 256 个干净切点，每遇换行清空行内状态防跨行锁死。
+ * remend 感知增量 O(1) 均摊原子边界扫描器。
+ *
+ * `<Markdown>` 启用 `remend` 实时补全加粗、斜体、删除线、行内代码与表格，因此不再整段扣留这些行内语法；
+ * 仅原子保护不可半截呈现的语法：定界符连续串、块首标记、围栏语言头、转义对、`[citation/link](...)`、短行内公式。
  */
 function createStreamBoundaryScanner(): StreamBoundaryScanner {
   let pos = 0;
@@ -277,12 +281,13 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
 
   // 行级状态（遇 \n 清空）
   let atLineStart = true;
+  let leadingSpaces = 0;
   let marker: MarkerKind = null;
   let markerPending = false;
-  let inTableRow = false;
+  let fenceHeaderPending = false;
+  let fenceHeaderChar = "";
   let escape = false;
   let backtick = 0;
-  let emphasis: EmphasisToken[] = [];
   let bracket = 0;
   let awaitingParen = false;
   let inUrl = false;
@@ -290,18 +295,20 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
   let runChar = "";
   let runLen = 0;
   let runAtLineStart = false;
+  let runLeadingSpaces = 0;
   let inlineDollarStart = -1;
   let inlineParenMathStart = -1;
   let inlineBracketMathStart = -1;
 
   function resetLine(nextLineStart: number): void {
     atLineStart = true;
+    leadingSpaces = 0;
     marker = null;
     markerPending = false;
-    inTableRow = false;
+    fenceHeaderPending = false;
+    fenceHeaderChar = "";
     escape = false;
     backtick = 0;
-    emphasis = [];
     bracket = 0;
     awaitingParen = false;
     inUrl = false;
@@ -309,6 +316,7 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     runChar = "";
     runLen = 0;
     runAtLineStart = false;
+    runLeadingSpaces = 0;
     inlineDollarStart = -1;
     inlineParenMathStart = -1;
     inlineBracketMathStart = -1;
@@ -320,26 +328,26 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     const ch = runChar;
     const len = runLen;
     const wasAtLineStart = runAtLineStart;
+    const wasLeadingSpaces = runLeadingSpaces;
     runChar = "";
     runLen = 0;
     runAtLineStart = false;
+    runLeadingSpaces = 0;
 
     if (inFence) return;
-    if (ch === "*" && len === 1 && wasAtLineStart && (next === " " || next === "\t")) return;
+
+    // 围栏代码起手行（```javascript / ~~~python）：原子扣留至换行，防止逐字流出 ```java 触发错误 Shiki 语法加载与闪烁
+    if (wasAtLineStart && wasLeadingSpaces < 4 && (ch === "`" || ch === "~") && len >= 3) {
+      if (next !== "\n") {
+        fenceHeaderPending = true;
+        fenceHeaderChar = ch;
+      }
+      return;
+    }
 
     if (ch === "`") {
       if (backtick === 0) backtick = len;
       else if (backtick === len) backtick = 0;
-      return;
-    }
-    if (backtick > 0) return;
-    if (ch === "~" && len < 2) return;
-
-    const top = emphasis[emphasis.length - 1];
-    if (top && top.ch === ch && top.len === len) {
-      emphasis.pop();
-    } else if (emphasis.length < 8) {
-      emphasis.push({ ch, len });
     }
   }
 
@@ -383,6 +391,15 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
       finalizeRun(ch);
       toggleFence(source, p);
       resetLine(p + 1);
+      return;
+    }
+
+    if (fenceHeaderPending) {
+      // 反引号围栏 info-string 不允许再出现反引号（CommonMark）：若出现则说明是单行行内代码，立即解除围栏头扣留
+      if (fenceHeaderChar === "`" && ch === "`") {
+        fenceHeaderPending = false;
+        fenceHeaderChar = "";
+      }
       return;
     }
 
@@ -433,6 +450,7 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
         runChar = ch;
         runLen = 1;
         runAtLineStart = atLineStart;
+        runLeadingSpaces = leadingSpaces;
       }
       if (atLineStart && !inFence && ch === "*") {
         marker = "bullet";
@@ -447,13 +465,16 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     finalizeRun(ch);
 
     if (atLineStart) {
-      if (ch === " " || ch === "\t") return;
+      if (ch === " ") {
+        leadingSpaces += 1;
+        return;
+      }
+      if (ch === "\t") {
+        leadingSpaces += 4;
+        return;
+      }
       atLineStart = false;
       if (!inFence) {
-        if (ch === "|") {
-          inTableRow = true;
-          return;
-        }
         const kind: MarkerKind =
           ch === "#"
             ? "hash"
@@ -475,7 +496,7 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     stepMarker(ch);
     if (inFence || backtick > 0) return;
 
-    // 短行内数学定界符保护（排除 `$$` 块公式起闭与 `$100` 货币数字起手，超 48 字交由 Layer 3B latex-guard 接管）
+    // 短行内数学定界符保护（排除 `$$` 块公式起闭与 `$100` 货币数字起手，超 18 字交由 Layer 3B latex-guard 接管）
     if (ch === "$") {
       const prevCh = p > 0 ? source[p - 1]! : "";
       const nextCh = p + 1 < source.length ? source[p + 1]! : "";
@@ -502,12 +523,15 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
   }
 
   function isClean(k: number): boolean {
-    if (escape || runLen > 0 || markerPending || inTableRow || awaitingParen) return false;
+    if (escape || runLen > 0 || markerPending || awaitingParen) return false;
+    if (fenceHeaderPending && k - lineStart <= FENCE_HEADER_MAX_UNITS) return false;
     if (inFence) return true;
-    if (backtick !== 0 || emphasis.length !== 0 || bracket !== 0 || inUrl) return false;
-    if (inlineDollarStart >= 0 && k - inlineDollarStart <= SHORT_MATH_MAX_UNITS) return false;
-    if (inlineParenMathStart >= 0 && k - inlineParenMathStart <= SHORT_MATH_MAX_UNITS) return false;
-    if (inlineBracketMathStart >= 0 && k - inlineBracketMathStart <= SHORT_MATH_MAX_UNITS) return false;
+    if (backtick === 0 && (bracket !== 0 || inUrl)) return false;
+    if (backtick === 0) {
+      if (inlineDollarStart >= 0 && k - inlineDollarStart <= SHORT_MATH_MAX_UNITS) return false;
+      if (inlineParenMathStart >= 0 && k - inlineParenMathStart <= SHORT_MATH_MAX_UNITS) return false;
+      if (inlineBracketMathStart >= 0 && k - inlineBracketMathStart <= SHORT_MATH_MAX_UNITS) return false;
+    }
     return true;
   }
 
@@ -565,7 +589,24 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     return cleanUpTo(source, desired);
   }
 
-  return { cleanUpTo, reset };
+  function firstCleanAfter(afterIndex: number, maxDesired: number): number | null {
+    let lo = 0;
+    let hi = recent.length - 1;
+    let found: number | null = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const val = recent[mid]!;
+      if (val > afterIndex) {
+        if (val <= maxDesired) found = val;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return found;
+  }
+
+  return { cleanUpTo, firstCleanAfter, reset };
 }
 
 /**
@@ -591,28 +632,43 @@ export class StreamRevealEngine {
   private cursor: number;
   private exact: number;
   private phase: StreamRevealPhase;
-  private arrivalCpsEma = 60;
-  private currentCps = BASE_SPEED_CPS;
+  private arrivalCpsEma = DEFAULT_SEED_CPS;
+  private currentCps = DEFAULT_SEED_CPS;
+  private lastEffectiveCps = DEFAULT_SEED_CPS;
+  private primed = false;
+  private firstStepRevealed = false;
+  private holdingSyntax = false;
+  private arrivalWindowChars = 0;
+  private arrivalWindowStartAt: number;
   private lastInputAt: number;
   private settledAt: number | null = null;
   private settleDeadlineMs = SETTLE_MIN_MS;
-  private settleTargetCps = BASE_SPEED_CPS;
+  private settleTargetCps = DEFAULT_SEED_CPS;
   private readonly scanner = createStreamBoundaryScanner();
 
   constructor(initialSource: string, initialStreaming: boolean, now = 0) {
     this.source = initialSource;
     this.streaming = initialStreaming;
     this.lastInputAt = now;
+    this.arrivalWindowStartAt = now;
     if (initialStreaming) {
       // 新流首帧从 0 起步，让 33ms 后端首批攒字也能丝滑铺出。
       this.cursor = 0;
       this.exact = 0;
       this.phase = initialSource.length > 0 ? "streaming" : "idle";
+      if (initialSource.length > 0) {
+        this.primed = true;
+        const seeded = Math.min(140, Math.max(48, initialSource.length / TARGET_HORIZON_SECONDS));
+        this.currentCps = seeded;
+        this.arrivalCpsEma = seeded;
+        this.lastEffectiveCps = seeded;
+      }
     } else {
       // 历史消息首帧 0ms 直通完整静态文本。
       this.cursor = initialSource.length;
       this.exact = initialSource.length;
       this.phase = "done";
+      this.firstStepRevealed = initialSource.length > 0;
     }
   }
 
@@ -633,6 +689,11 @@ export class StreamRevealEngine {
         : nextSource.length;
       this.exact = this.cursor;
       this.lastInputAt = now;
+      this.arrivalWindowChars = 0;
+      this.arrivalWindowStartAt = now;
+      this.firstStepRevealed = this.cursor > 0;
+      this.holdingSyntax = false;
+      this.primed = nextStreaming && nextSource.length > 0;
       this.settledAt = null;
       this.phase = nextStreaming ? (nextSource.length > 0 ? "streaming" : "idle") : "done";
       return true;
@@ -640,11 +701,29 @@ export class StreamRevealEngine {
 
     const deltaLen = nextSource.length - prevSource.length;
     if (deltaLen > 0) {
-      const dtArr = now - this.lastInputAt;
-      if (dtArr >= ARRIVAL_MIN_DT_MS && dtArr <= ARRIVAL_MAX_DT_MS) {
-        const instantCps = (deltaLen * 1000) / dtArr;
-        this.arrivalCpsEma =
-          this.arrivalCpsEma * (1 - ARRIVAL_EMA_ALPHA) + instantCps * ARRIVAL_EMA_ALPHA;
+      if (!this.primed) {
+        this.primed = true;
+        const seeded = Math.min(140, Math.max(48, nextSource.length / TARGET_HORIZON_SECONDS));
+        this.currentCps = seeded;
+        this.arrivalCpsEma = seeded;
+        this.lastEffectiveCps = seeded;
+        this.arrivalWindowChars = 0;
+        this.arrivalWindowStartAt = now;
+      } else {
+        this.arrivalWindowChars += deltaLen;
+        const winDt = now - this.arrivalWindowStartAt;
+        if (winDt >= ARRIVAL_WINDOW_MIN_MS) {
+          if (winDt <= ARRIVAL_MAX_DT_MS) {
+            const instantCps = Math.min(
+              MAX_LIVE_SPEED_CPS * 1.2,
+              Math.max(MIN_LIVE_SPEED_CPS, (this.arrivalWindowChars * 1000) / winDt),
+            );
+            this.arrivalCpsEma =
+              this.arrivalCpsEma * (1 - ARRIVAL_EMA_ALPHA) + instantCps * ARRIVAL_EMA_ALPHA;
+          }
+          this.arrivalWindowChars = 0;
+          this.arrivalWindowStartAt = now;
+        }
       }
       this.source = nextSource;
       this.lastInputAt = now;
@@ -677,6 +756,7 @@ export class StreamRevealEngine {
         // 已处于静态完成态但收到前缀追加（如原位编辑追加或迟到快照补齐）：立即同步展示不丢字
         this.cursor = this.source.length;
         this.exact = this.cursor;
+        this.holdingSyntax = false;
         this.settledAt = null;
         changed = true;
       }
@@ -707,6 +787,7 @@ export class StreamRevealEngine {
       if (!this.streaming) {
         this.phase = "done";
         this.settledAt = null;
+        this.holdingSyntax = false;
       }
       return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
     }
@@ -714,6 +795,7 @@ export class StreamRevealEngine {
     const isClosed = !this.streaming;
 
     if (isClosed) {
+      this.holdingSyntax = false;
       // 收尾阶段：若已超过 2 倍期限则立刻兜底落位。
       if (this.settledAt !== null && now - this.settledAt > this.settleDeadlineMs * 2) {
         this.cursor = this.source.length;
@@ -725,6 +807,7 @@ export class StreamRevealEngine {
 
       const alpha = 1 - Math.exp(-dtMs / SETTLE_RAMP_TAU_MS);
       this.currentCps = this.currentCps + (this.settleTargetCps - this.currentCps) * alpha;
+      this.lastEffectiveCps = this.currentCps;
       const stepUnits = Math.min(MAX_SETTLE_UNITS_PER_FRAME, (this.currentCps * dtMs) / 1000);
       this.exact = Math.min(this.source.length, Math.max(this.exact, this.cursor) + stepUnits);
 
@@ -742,7 +825,7 @@ export class StreamRevealEngine {
       return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
     }
 
-    // 在线流式态：洪峰快进硬顶保护（任何模型速率下视觉滞后恒可控）。
+    // 在线流式态：极端洪峰快进硬顶保护（如后台唤醒或整段缓存注入）。
     if (backlog > LIVE_LAG_UNIT_CEILING) {
       const jumpTarget = Math.max(this.cursor, this.source.length - LIVE_LAG_FAST_FORWARD_TARGET);
       const safeJump = clampToGraphemeBoundary(this.source, jumpTarget, false);
@@ -752,24 +835,65 @@ export class StreamRevealEngine {
       }
     }
 
-    const effectiveBacklog = this.source.length - this.cursor;
-    const silenceMs = Math.max(0, now - this.lastInputAt);
-    const idleElapsed = Math.max(0, silenceMs - IDLE_GRACE_MS);
-    const effectiveBufferS =
-      TARGET_BUFFER_SECONDS * Math.max(0, 1 - idleElapsed / IDLE_DECAY_MS);
-
-    const pressureCps = BASE_SPEED_CPS + Math.pow(effectiveBacklog, PRESSURE_EXPONENT) * PRESSURE_FACTOR;
-    const trackCps =
-      0.92 * this.arrivalCpsEma +
-      Math.max(0, effectiveBacklog - this.arrivalCpsEma * effectiveBufferS) / TRACK_CATCHUP_SECONDS;
-    const liveCps = Math.max(
-      BASE_SPEED_CPS,
-      Math.min(MAX_LIVE_SPEED_CPS, Math.max(pressureCps, trackCps)),
+    const effectiveBacklog = Math.max(
+      0,
+      this.source.length - Math.min(this.source.length, Math.max(this.exact, this.cursor)),
     );
-    this.currentCps = liveCps;
+    const silenceMs = Math.max(0, now - this.lastInputAt);
 
-    // 推进连续浮点游标（不突破已到达源码末尾）
-    this.exact = Math.min(this.source.length, Math.max(this.exact, this.cursor) + (liveCps * dtMs) / 1000);
+    let liveCps: number;
+    if (silenceMs > IDLE_GRACE_MS) {
+      // 流中静默宽限衰减：上游停顿超 270ms 后平滑排空水库余量，绝不把半句话憋在缓冲区
+      const remainWindowS = Math.max(0.035, (IDLE_DECAY_MS - (silenceMs - IDLE_GRACE_MS)) / 1000);
+      const drainDesired = Math.min(
+        MAX_LIVE_SPEED_CPS,
+        Math.max(this.currentCps, this.arrivalCpsEma * 0.9, effectiveBacklog / remainWindowS),
+      );
+      const alpha = 1 - Math.exp(-dtMs / 95);
+      this.currentCps = Math.min(
+        MAX_LIVE_SPEED_CPS,
+        this.currentCps + (drainDesired - this.currentCps) * alpha,
+      );
+      liveCps = this.currentCps;
+    } else {
+      // PLL 恒速巡航：以到达率 EMA 为前馈基准，叠加温和水位比例校正 + 非对称飞轮惯性
+      const targetLag = this.arrivalCpsEma * TARGET_HORIZON_SECONDS;
+      const lagError = effectiveBacklog - targetLag;
+      const desiredCps = Math.min(
+        MAX_LIVE_SPEED_CPS,
+        Math.max(MIN_LIVE_SPEED_CPS, this.arrivalCpsEma + lagError / CORRECTION_TAU_SECONDS),
+      );
+      const overdrive =
+        targetLag > 8 && effectiveBacklog > targetLag * 2.2
+          ? Math.max(0.32, 1 - (effectiveBacklog - targetLag * 2.2) / (targetLag * 3))
+          : 1;
+      const adaptTau = (desiredCps >= this.currentCps ? ADAPT_UP_TAU_MS : ADAPT_DOWN_TAU_MS) * overdrive;
+      const alpha = 1 - Math.exp(-dtMs / adaptTau);
+      this.currentCps = this.currentCps + (desiredCps - this.currentCps) * alpha;
+
+      // 低水位柔性垫层：仅在累计流长已建立完整水库（source.length > targetLag）后启用，
+      // 避免回复最开头寥寥数字符被误降速，同时在后续块间空隙轻缓收速不撞 0 cps 死墙
+      const cushion =
+        this.source.length > targetLag && targetLag > 2 && effectiveBacklog < targetLag * 0.45
+          ? Math.max(0.38, effectiveBacklog / (targetLag * 0.45))
+          : 1;
+      liveCps = Math.max(MIN_LIVE_SPEED_CPS, Math.min(MAX_LIVE_SPEED_CPS, this.currentCps * cushion));
+    }
+    this.lastEffectiveCps = liveCps;
+
+    // 推进连续浮点游标（不突破已到达源码末尾）；扣留不可见原子语法（如引用徽章、围栏语言头）期间快速扫过语法开销
+    const wasHoldingSyntax = this.holdingSyntax;
+    const exactCps = wasHoldingSyntax
+      ? Math.min(MAX_LIVE_SPEED_CPS, Math.max(SYNTAX_SCAN_MIN_CPS, liveCps * SYNTAX_SCAN_BOOST))
+      : liveCps;
+    this.exact = Math.min(this.source.length, Math.max(this.exact, this.cursor) + (exactCps * dtMs) / 1000);
+
+    // 首字零等待起跑：新流首帧至少推进至首个完整字素（仍经过原子边界扫描器保护起手语法）
+    if (!this.firstStepRevealed && this.cursor === 0 && this.source.length > 0 && dtMs > 0) {
+      this.firstStepRevealed = true;
+      this.exact = Math.max(this.exact, clusterEndAt(this.source, 0));
+    }
+
     const desired = Math.min(this.source.length, Math.floor(this.exact));
 
     if (desired > this.cursor) {
@@ -777,12 +901,27 @@ export class StreamRevealEngine {
       let next = this.scanner.cleanUpTo(this.source, graphemeSafe);
 
       if (next < graphemeSafe) {
-        // 双保险安全阀：超时按距上次来新字的静默时间计算，或单次扣留超 72 字符即安全放行。
+        // 双保险安全阀：超时按距上次来新字的静默时间计算，或单次扣留超 56 字符即安全放行。
         const silenceExceeded = silenceMs > HOLD_SILENCE_MS;
         const heldTooMuch = graphemeSafe - next > HOLD_MAX_UNITS;
         if (silenceExceeded || heldTooMuch) {
           next = graphemeSafe;
+          this.holdingSyntax = false;
+        } else {
+          this.holdingSyntax = true;
         }
+      } else {
+        if (wasHoldingSyntax && next > this.cursor) {
+          const firstClean = this.scanner.firstCleanAfter(this.cursor, graphemeSafe);
+          if (firstClean !== null) {
+            const safeFirst = clampToGraphemeBoundary(this.source, firstClean, false);
+            if (safeFirst > this.cursor) {
+              next = safeFirst;
+              this.exact = Math.max(next, Math.min(this.exact, next + (liveCps * dtMs) / 1000));
+            }
+          }
+        }
+        this.holdingSyntax = false;
       }
 
       if (next > this.cursor) {
@@ -808,6 +947,7 @@ export class StreamRevealEngine {
     const prevPhase = this.phase;
     this.cursor = this.source.length;
     this.exact = this.cursor;
+    this.holdingSyntax = false;
     this.settledAt = null;
     this.phase = this.streaming ? (this.source.length > 0 ? "streaming" : "idle") : "done";
     return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
@@ -824,7 +964,7 @@ export class StreamRevealEngine {
       cursor: this.cursor,
       phase: this.phase,
       isAnimating: this.phase === "streaming" || this.phase === "settling",
-      speedCps: this.currentCps,
+      speedCps: this.lastEffectiveCps,
       changed,
     };
   }

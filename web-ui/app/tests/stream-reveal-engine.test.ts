@@ -27,7 +27,7 @@ describe("StreamRevealEngine", () => {
     expect(frame1.isAnimating).toBe(true);
   });
 
-  test("超高速洪峰触发 LIVE_LAG_UNIT_CEILING=320 快进硬顶，控制视觉滞后上限", () => {
+  test("超高速洪峰触发 LIVE_LAG_UNIT_CEILING=420 快进硬顶，控制视觉滞后上限", () => {
     const huge = "你好世界".repeat(300); // 1200 字
     const engine = new StreamRevealEngine("", true, 0);
     engine.sync(huge, true, 33);
@@ -179,7 +179,76 @@ describe("StreamRevealEngine", () => {
       now += 16;
       engine.step(16, now);
     }
-    // 192ms 内（远低于 280ms 扣留超时）就应已顺利越过 $$x$$ 流出后续正文
+    // 192ms 内（远低于 260ms 扣留超时）就应已顺利越过 $$x$$ 流出后续正文
     expect(engine.getSnapshot().text.length).toBeGreaterThan("$$x$$。".length);
+  });
+
+  test("PLL 恒速巡航：面对 224ms 突发抖动分块保持零卡顿与平稳流速", () => {
+    const chunk = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸"; // 20 chars
+    let source = chunk;
+    const engine = new StreamRevealEngine(source, true, 0);
+    const speeds: number[] = [];
+    let midStalls = 0;
+
+    for (let t = 16; t <= 2200; t += 16) {
+      if (t % 224 === 0) {
+        source += chunk;
+        engine.sync(source, true, t);
+      }
+      const snap = engine.step(16, t);
+      if (t >= 500 && t <= 2000) {
+        if (snap.cursor >= source.length) midStalls += 1;
+        speeds.push(snap.speedCps);
+      }
+    }
+
+    const minSpeed = Math.min(...speeds);
+    const maxSpeed = Math.max(...speeds);
+    expect(midStalls).toBe(0);
+    expect(maxSpeed / minSpeed).toBeLessThan(1.3);
+  });
+
+  test("remend 感知原子边界：长加粗句与表格行逐字丝滑流出，不整段憋住再瞬抛", () => {
+    const bold = "**这是一段很长的加粗重点句子，应当逐字丝滑流出而不是整句憋住**";
+    const engine = new StreamRevealEngine(bold, true, 0);
+    let sawPartialBold = false;
+    for (let t = 16; t <= 160; t += 16) {
+      const snap = engine.step(16, t);
+      if (snap.text.length > 4 && snap.text.length < bold.length) {
+        sawPartialBold = true;
+      }
+    }
+    expect(sawPartialBold).toBe(true);
+
+    const tableRow = "| 参数项 | 数值说明与对比 | 备注信息说明 |";
+    const tableEngine = new StreamRevealEngine(tableRow, true, 0);
+    let sawPartialRow = false;
+    for (let t = 16; t <= 160; t += 16) {
+      const snap = tableEngine.step(16, t);
+      if (snap.text.length > 4 && snap.text.length < tableRow.length) {
+        sawPartialRow = true;
+      }
+    }
+    expect(sawPartialRow).toBe(true);
+  });
+
+  test("围栏代码头行原子保护：```javascript 在换行前不露出 ```java 误导高亮", () => {
+    const engine = new StreamRevealEngine("前文\n```java", true, 0);
+    let now = 0;
+    for (let i = 0; i < 6; i += 1) {
+      now += 16;
+      engine.step(16, now);
+    }
+    // 换行前不能暴露半截 ```java 语言名
+    expect(engine.getSnapshot().text).toBe("前文\n");
+
+    now += 33;
+    engine.sync("前文\n```javascript\nconst a = 1;", true, now);
+    for (let i = 0; i < 12; i += 1) {
+      now += 16;
+      const snap = engine.step(16, now);
+      expect(snap.text.endsWith("```java")).toBe(false);
+    }
+    expect(engine.getSnapshot().text).toContain("```javascript\n");
   });
 });

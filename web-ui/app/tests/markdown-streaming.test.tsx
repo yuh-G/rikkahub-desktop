@@ -59,6 +59,14 @@ describe("流式前缀冻结(渲染级)", () => {
     expect(countRoots(html)).toBe(1);
     expect(visibleText(html)).toContain("第19段");
   });
+
+  test("流式未闭合链接与未闭合加粗由同步 remend 补全且零 streamdown:incomplete-link 泄露", () => {
+    const html = render("同步验证 **加粗进行中 与 [未闭合链接](https://example.com/pa", true);
+    expect(html).not.toContain("streamdown:incomplete-link");
+    expect(html).not.toContain("[blocked]");
+    expect(html).toContain("加粗进行中");
+    expect(html).toContain("未闭合链接");
+  });
 });
 
 describe("表格覆盖(issue #58 治本)", () => {

@@ -151,8 +151,10 @@ const EMPTY_SUGGESTIONS: string[] = [];
 // 新的组件类型,Header/Footer 被反复卸载重挂 → 尺寸重测(skipAnimationFrameIn-
 // ResizeObserver 下同帧同步)→ rangeChanged → setState → 再渲染 → 又是新类型……
 // 嵌套更新超 50 次即 React #185 白屏(桌面端快速切换会话高发,崩溃栈实锤 rangeChanged)。
-const VirtuosoListPadding = () => <div className="h-4" />;
-const VIRTUOSO_COMPONENTS = { Header: VirtuosoListPadding, Footer: VirtuosoListPadding };
+const VirtuosoListHeader = () => <div className="h-4" />;
+// 40px (~1.67 行) 底部呼吸跑道：让新换出的 24px 行首帧就完整可见不裁切，同时配合过阻尼二阶弹簧优雅上滑
+const VirtuosoListFooter = () => <div className="h-10" />;
+const VIRTUOSO_COMPONENTS = { Header: VirtuosoListHeader, Footer: VirtuosoListFooter };
 const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
 // 工作台面板宽度(占横向组宽的百分比)。注意 react-resizable-panels v4 的数字按像素
 // 解析,百分比必须传字符串(如 "36%")。

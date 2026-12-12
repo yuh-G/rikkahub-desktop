@@ -107,11 +107,14 @@ describe("advanceFrozenPrefix", () => {
     expect(next.attemptedTailLength).toBe(0);
   });
 
-  test("processed 是各晋升段预处理产物的累积", () => {
+  test("processed 是各晋升段预处理产物的累积，且 chunks 记录各次增量晋升分片", () => {
     const upper = (s: string) => s.replaceAll("字", "X");
     let prefix = EMPTY_FROZEN_PREFIX;
     prefix = advanceFrozenPrefix(prefix, paragraphs(10), upper);
+    expect(prefix.chunks.length).toBe(1);
     prefix = advanceFrozenPrefix(prefix, paragraphs(20), upper);
+    expect(prefix.chunks.length).toBe(2);
+    expect(prefix.chunks.join("")).toBe(prefix.processed);
     expect(prefix.processed).toBe(upper(prefix.raw));
   });
 });

@@ -26,6 +26,8 @@ export interface FrozenPrefix {
   raw: string;
   /** 前缀的预处理产物(随晋升增量累积,避免每次晋升重扫整个前缀)。 */
   processed: string;
+  /** 按每次晋升切分的只读预处理块数组，供同步静态分块渲染实现零 transition 闪隐与 O(1) 晋升。 */
+  readonly chunks: readonly string[];
   /**
    * 上次晋升尝试失败时的尾部长度(0 = 无失败记录)。生长中的巨型单块(流式表格/
    * 长代码围栏)尾部超阈值却永远切不出可晋升块,若每帧都重试,等于每帧对整个尾部
@@ -35,10 +37,15 @@ export interface FrozenPrefix {
   attemptedTailLength: number;
 }
 
-export const EMPTY_FROZEN_PREFIX: FrozenPrefix = { raw: "", processed: "", attemptedTailLength: 0 };
+export const EMPTY_FROZEN_PREFIX: FrozenPrefix = {
+  raw: "",
+  processed: "",
+  chunks: [],
+  attemptedTailLength: 0,
+};
 
-/** 活动尾部超过该长度才尝试晋升:太小则晋升过频(每次晋升要对尾部做一次块切分)。 */
-export const STREAM_TAIL_PROMOTE_THRESHOLD = 3072;
+/** 活动尾部超过该长度才尝试晋升:保持 liveTail 轻盈(1~2 段, <0.6ms 同步解析),同时避免晋升过频。 */
+export const STREAM_TAIL_PROMOTE_THRESHOLD = 1800;
 /** 永不晋升的尾部块数(见文件头"保守锚点")。 */
 export const STREAM_PROMOTE_HOLDBACK_BLOCKS = 2;
 /** 晋升尝试失败后,尾部需再增长这么多才重试(见 attemptedTailLength)。 */
@@ -209,9 +216,11 @@ export function advanceFrozenPrefix(
   if (!tail.startsWith(promoted)) {
     return { ...base, attemptedTailLength: tail.length };
   }
+  const promotedProcessed = preProcess(promoted);
   return {
     raw: base.raw + promoted,
-    processed: base.processed + preProcess(promoted),
+    processed: base.processed + promotedProcessed,
+    chunks: [...base.chunks, promotedProcessed],
     attemptedTailLength: 0,
   };
 }
