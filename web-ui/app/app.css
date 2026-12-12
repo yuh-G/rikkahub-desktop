@@ -2049,6 +2049,46 @@
   [data-state="closed"].animate-out {
     animation-fill-mode: forwards;
   }
+}
+
+/* 覆盖 tw-animate-css 默认的 enter/exit 关键帧:原版无条件携带 filter: blur(var(--tw-enter-blur, 0)),
+   迫使 Chromium/WebView2 为所有弹窗、设置模态与菜单分配离屏 SkImageFilter 渲染表面,并在动画结束退回
+   filter:none 时引发 ClearType 亚像素文字重栅格化跳变。全站仅用纯 GPU 合成的 opacity + transform。 */
+@keyframes enter {
+  from {
+    opacity: var(--tw-enter-opacity, 1);
+    transform: translate3d(
+        var(--tw-enter-translate-x, 0),
+        var(--tw-enter-translate-y, 0),
+        0
+      )
+      scale3d(
+        var(--tw-enter-scale, 1),
+        var(--tw-enter-scale, 1),
+        var(--tw-enter-scale, 1)
+      )
+      rotate(var(--tw-enter-rotate, 0));
+  }
+}
+
+@keyframes exit {
+  to {
+    opacity: var(--tw-exit-opacity, 1);
+    transform: translate3d(
+        var(--tw-exit-translate-x, 0),
+        var(--tw-exit-translate-y, 0),
+        0
+      )
+      scale3d(
+        var(--tw-exit-scale, 1),
+        var(--tw-exit-scale, 1),
+        var(--tw-exit-scale, 1)
+      )
+      rotate(var(--tw-exit-rotate, 0));
+  }
+}
+
+@layer utilities {
 
   @media (prefers-reduced-motion: reduce) {
     *,

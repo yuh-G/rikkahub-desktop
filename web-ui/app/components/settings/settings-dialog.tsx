@@ -22,6 +22,8 @@ import { windowDragRegionProps } from "~/components/window-controls";
 import { useIsDesktop } from "~/hooks/use-mobile";
 import { areHotkeysPaused } from "~/lib/hotkey-events";
 import { DEFAULT_KEYBINDINGS, formatToken, normalizeTokens } from "~/lib/hotkeys";
+import { prefersReducedMotion } from "~/lib/motion";
+import { cn } from "~/lib/utils";
 import { onStartupPending, onWebAuthRequired } from "~/services/api";
 import { useSettingsStore } from "~/stores/app-store";
 import {
@@ -102,7 +104,7 @@ export function SettingsDialog() {
           event.preventDefault();
           active.focus({ preventScroll: true });
         }}
-        className="flex h-[min(720px,calc(100svh-48px))] w-[min(1060px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] sm:max-w-none"
+        className="flex h-[min(720px,calc(100svh-48px))] w-[min(1060px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.97] sm:max-w-none"
         style={{
           // 居中基准 = 整视口(遮罩全屏覆盖后,面板不再从顶带下缘起算,回到标准视口居中)。
           // 居中偏移交给基础类的 translate-x/y-[-50%](tailwind v4 是独立 translate 属性,
@@ -125,6 +127,25 @@ function SettingsDialogBody() {
   const Page = SETTINGS_PAGES[pageKey];
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
   useSettingsSearchFocus(pageKey);
+
+  // 首开帧把模态壳体(毛玻璃遮罩 + 左栏 + 页头)优先交由 GPU 合成线程启动进场动画,
+  // 下一帧再并发挂载右侧重设置分页,避免首帧同步挂载数百节点吃掉 ease-out 前半程;
+  // 同时首开帧不叠内层 .rk-content-enter,消除外层模态与内层内容的双重淡入割裂感。
+  const [pageMounted, setPageMounted] = React.useState(() => prefersReducedMotion());
+  React.useEffect(() => {
+    if (pageMounted) return;
+    const raf = window.requestAnimationFrame(() => {
+      React.startTransition(() => setPageMounted(true));
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [pageMounted]);
+
+  const initialPageKeyRef = React.useRef(pageKey);
+  const hasSwitchedPageRef = React.useRef(false);
+  if (initialPageKeyRef.current !== pageKey) {
+    hasSwitchedPageRef.current = true;
+  }
+  const animatePageSwitch = hasSwitchedPageRef.current;
 
   return (
     <>
@@ -168,8 +189,10 @@ function SettingsDialogBody() {
             </Button>
           }
         />
-        {settings ? (
-          // key=页键:切一级或二级时滚动位置归零,"新页从顶部开始";新页挂载即播一次淡入。
+        {!pageMounted ? (
+          <div className="min-h-0 flex-1" />
+        ) : settings ? (
+          // key=页键:切一级或二级时滚动位置归零,"新页从顶部开始";仅弹窗内切页播进场动效,首开随整窗一体浮现。
           // 停靠页(SETTINGS_DOCKED_PAGES,双栏各自内滚)不走 Radix ScrollArea:其内容
           // 包裹层是 display:table(table 的子元素拿不到受约束高度,栏内滚动链必断),
           // 改用普通定高容器,栏内滚动自己管;普通页维持 Radix 整页滚动。overflow-y-auto
@@ -180,12 +203,18 @@ function SettingsDialogBody() {
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={sub ? "tabpanel" : undefined}
-              className="rk-content-enter flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8"
+              className={cn(
+                "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8",
+                animatePageSwitch && "rk-content-enter",
+              )}
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>
           ) : (
-            <ScrollArea key={pageKey} className="rk-content-enter min-h-0 flex-1">
+            <ScrollArea
+              key={pageKey}
+              className={cn("min-h-0 flex-1", animatePageSwitch && "rk-content-enter")}
+            >
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
                 role={sub ? "tabpanel" : undefined}
