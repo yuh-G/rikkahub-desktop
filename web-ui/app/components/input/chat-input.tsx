@@ -18,7 +18,9 @@ import type { ComposerPicker, ComposerPickerRequest, SlashCommandComposer } from
 import { parseSlashCommand, type SlashCommandDto } from "~/lib/slash-commands";
 import { useChatInputStore, useSettingsStore } from "~/stores";
 import { Button } from "~/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
+import { Collapse } from "~/components/ui/collapse";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
+import { IconSwap, PresenceSurface } from "~/components/ui/motion";
 import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { resolveFileUrl } from "~/lib/files";
@@ -312,10 +314,27 @@ function ChatInputInner({
   const chatInputHeight = useSettingsStore(
     (state) => state.settings?.displaySetting.chatInputHeight ?? null,
   );
-  const [dragHeight, setDragHeight] = React.useState<number | null>(null);
-  const dragStartRef = React.useRef<{ startY: number; startHeight: number } | null>(null);
-  // 拖拽中用 dragHeight，否则用持久化值；都为 null 时回退默认 60。
-  const effectiveHeight = dragHeight ?? chatInputHeight;
+  // 拖拽中完全由 ref 直写 textarea.style.minHeight + rAF 节流(零 React 重渲染),
+  // 结束时提交一次并更新 persistedHeightDraft 保持连续直至 SSE 回推。
+  const [resizing, setResizing] = React.useState(false);
+  const [committedHeight, setCommittedHeight] = React.useState<number | null>(null);
+  const dragStartRef = React.useRef<{
+    startY: number;
+    startHeight: number;
+    currentHeight: number;
+    rafId: number;
+  } | null>(null);
+  React.useEffect(() => {
+    setCommittedHeight(null);
+  }, [chatInputHeight]);
+  React.useEffect(
+    () => () => {
+      if (dragStartRef.current?.rafId) cancelAnimationFrame(dragStartRef.current.rafId);
+      document.body.style.cursor = "";
+    },
+    [],
+  );
+  const effectiveHeight = committedHeight ?? chatInputHeight;
   const inputMinHeight = effectiveHeight ?? 60;
   const inputMaxHeight = Math.max(
     inputMinHeight,
@@ -324,8 +343,9 @@ function ChatInputInner({
   const onResizePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     const startHeight = effectiveHeight ?? 60;
-    dragStartRef.current = { startY: event.clientY, startHeight };
-    setDragHeight(startHeight);
+    dragStartRef.current = { startY: event.clientY, startHeight, currentHeight: startHeight, rafId: 0 };
+    setResizing(true);
+    document.body.style.cursor = "ns-resize";
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const onResizePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -335,19 +355,46 @@ function ChatInputInner({
     const next = start.startHeight - (event.clientY - start.startY);
     const min = 60;
     const max = typeof window !== "undefined" ? window.innerHeight * 0.7 : 600;
-    setDragHeight(Math.round(Math.min(Math.max(next, min), max)));
+    start.currentHeight = Math.round(Math.min(Math.max(next, min), max));
+    if (!start.rafId) {
+      start.rafId = requestAnimationFrame(() => {
+        if (!dragStartRef.current) return;
+        dragStartRef.current.rafId = 0;
+        const h = dragStartRef.current.currentHeight;
+        if (textareaRef.current) {
+          textareaRef.current.style.minHeight = `${h}px`;
+          textareaRef.current.style.maxHeight = `${Math.max(h, max)}px`;
+        }
+      });
+    }
   };
   const onResizePointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragStartRef.current) return;
+    const drag = dragStartRef.current;
+    if (!drag) return;
+    if (drag.rafId) cancelAnimationFrame(drag.rafId);
     dragStartRef.current = null;
-    const finalHeight = dragHeight;
+    setResizing(false);
+    document.body.style.cursor = "";
+    const finalHeight = drag.currentHeight;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
-    if (finalHeight != null && finalHeight !== chatInputHeight) {
+    setCommittedHeight(finalHeight);
+    if (finalHeight !== chatInputHeight) {
       void api
         .post("settings/display", { chatInputHeight: finalHeight })
         .catch((err) => console.warn("[chat-input] save height failed", err));
+    }
+  };
+  const onResizeDoubleClick = () => {
+    setCommittedHeight(60);
+    if (textareaRef.current) {
+      textareaRef.current.style.minHeight = "60px";
+    }
+    if (chatInputHeight != null && chatInputHeight !== 60) {
+      void api
+        .post("settings/display", { chatInputHeight: null })
+        .catch((err) => console.warn("[chat-input] reset height failed", err));
     }
   };
 
@@ -821,35 +868,46 @@ function ChatInputInner({
         {/* 可拖拽的上沿手柄：上下拖改变输入框高度（左右锁定）。对标微信等桌面聊天
             应用，让用户按需放大/收起输入区，尺寸跨会话与重启保留。 */}
         <div
-          className="flex h-3 cursor-ns-resize touch-none items-center justify-center"
+          className="group/resize flex h-3 cursor-ns-resize touch-none items-center justify-center"
           onPointerDown={onResizePointerDown}
           onPointerMove={onResizePointerMove}
           onPointerUp={onResizePointerUp}
+          onPointerCancel={onResizePointerUp}
+          onDoubleClick={onResizeDoubleClick}
           role="separator"
           aria-orientation="horizontal"
           aria-label={t("resize_handle")}
+          title={t("resize_handle")}
         >
-          <div className="h-1 w-10 rounded-full bg-border/70 transition-colors hover:bg-primary/50" />
+          <div
+            className={cn(
+              "h-1 w-10 rounded-full transition-[background-color,transform] duration-(--ds-duration-micro) ease-(--ds-ease-swift)",
+              resizing
+                ? "scale-x-125 bg-primary/70"
+                : "bg-border/70 group-hover/resize:scale-x-110 group-hover/resize:bg-primary/50",
+            )}
+          />
         </div>
 
-        {/* 消息发送队列贴片:Codex 同款「附着」形态——不属于输入框,而是贴在输入卡上沿
-            外侧的一层:mx-2 左右内缩、-mb-3 让卡片盖住贴片下沿,读作「卡片上方压了一张
-            便签」。--ds-queue-surface 半透明叠色负责与卡片/对话区的色差。必须在卡外而非
-            卡内:卡内满宽会读作「输入框自己长出一截」(用户反馈「与编辑框合为一体」的
-            根因)。父级仅在队列非空时给出插槽(空插槽会留下一条空贴片),面板自身的队空
-            守卫是第二道防线。 */}
-        {queueSlot ? (
-          <div className="mx-2 -mb-3 rounded-t-[var(--ds-chat-composer-radius)] bg-[var(--ds-queue-surface)] px-3 pb-4.5 pt-1.5">
-            {queueSlot}
-          </div>
-        ) : null}
+        {/* 消息发送队列贴片:附着在输入卡上沿外侧,通过 Collapse 平滑探出与收回。 */}
+        <Collapse open={Boolean(queueSlot)}>
+          {queueSlot ? (
+            <div className="mx-2 -mb-3 rounded-t-[var(--ds-chat-composer-radius)] bg-[var(--ds-queue-surface)] px-3 pb-4.5 pt-1.5">
+              {queueSlot}
+            </div>
+          ) : null}
+        </Collapse>
 
         {/* @container/composer:输入卡自身作为容器查询基准。分栏时窗格变窄,工具条要按
             「卡片实际宽度」而非视口宽度收起标签——视口断点(sm:/lg:)在分栏下永远为真,
             正是「元素挤在一起」的根因(issue:分栏排版元素重叠)。 */}
         <div className="chat-input-box @container/composer relative flex flex-col gap-2 rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-surface-input)] p-3">
-          {/* 斜杠指令推荐列表:锚定输入卡片上方,随输入实时过滤(方案 §4.2)。 */}
-          {slash.menuOpen ? (
+          {/* 斜杠指令推荐列表:锚定输入卡片上方,随输入实时过滤(方案 §4.2),进退场均平滑。 */}
+          <PresenceSurface
+            show={slash.menuOpen && slash.matches.length > 0}
+            preset="floating-pill"
+            className="absolute bottom-full left-0 z-20 mb-2 w-full max-w-[420px]"
+          >
             <SlashCommandMenu
               id={SLASH_MENU_ID}
               commands={slash.matches}
@@ -858,13 +916,13 @@ function ChatInputInner({
               onHover={slash.setSelectedIndex}
               onPick={slash.pick}
             />
-          ) : null}
+          </PresenceSurface>
           {/* 待确认记忆提醒角标:浮在输入框右上角外沿,像消息提醒。仅有待确认项时渲染。 */}
           <div className="absolute -top-4 right-2 z-10">
             <MemoryBadge />
           </div>
 
-          {isEditing ? (
+          <Collapse open={isEditing}>
             <div className="flex items-center justify-between rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
               <span className="text-primary">{t("chat.editing_tip")}</span>
               <Button
@@ -878,7 +936,7 @@ function ChatInputInner({
                 {t("chat.cancel_edit")}
               </Button>
             </div>
-          ) : null}
+          </Collapse>
 
           {uploading ? (
             <div className="flex flex-wrap gap-2 px-2 pt-1">
@@ -1042,6 +1100,7 @@ function ChatInputInner({
                     <File className="size-4" />
                     {t("chat.upload_document")}
                   </DropdownMenuItem>
+                  {(onExportConversation || onCompressConversation) ? <DropdownMenuSeparator /> : null}
                   {onExportConversation && (
                     <DropdownMenuItem
                       onClick={() => {
@@ -1091,7 +1150,8 @@ function ChatInputInner({
                       ? "bg-[var(--ds-brand-primary)]/15 text-[var(--ds-brand-primary)]"
                       : "text-[var(--ds-icon)] hover:text-foreground",
                   )}
-                  title={t("voice.start")}
+                  title={voiceModeActive ? t("voice.end_title") : t("voice.start")}
+                  aria-label={voiceModeActive ? t("voice.end_title") : t("voice.start")}
                   aria-pressed={voiceModeActive}
                 >
                   <PhoneCall className="size-4" />
@@ -1127,13 +1187,15 @@ function ChatInputInner({
                 className="size-8 rounded-full text-muted-foreground hover:text-foreground"
                 title={t("optimize.title")}
               >
-                {optimizing ? (
-                  <LoaderCircle className="size-4 animate-spin" />
-                ) : (
-                  <Sparkles className="size-4" />
-                )}
+                <IconSwap activeKey={optimizing ? "loading" : "idle"}>
+                  {optimizing ? (
+                    <LoaderCircle className="size-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="size-4" />
+                  )}
+                </IconSwap>
               </Button>
-              {originalBeforeOptimize !== null ? (
+              <PresenceSurface show={originalBeforeOptimize !== null} preset="scale">
                 <Button
                   type="button"
                   variant="ghost"
@@ -1141,14 +1203,14 @@ function ChatInputInner({
                   className="h-8 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
                   title={t("optimize.undo_title")}
                   onClick={() => {
-                    onValueChange(originalBeforeOptimize);
+                    if (originalBeforeOptimize !== null) onValueChange(originalBeforeOptimize);
                     setOriginalBeforeOptimize(null);
                   }}
                 >
                   <Undo2 className="size-3.5" />
                   {t("optimize.undo")}
                 </Button>
-              ) : null}
+              </PresenceSurface>
               <ModelList disabled={!canSwitchModel} openRequest={pickerRequest} />
               {/* cpd-action-btn:语音/发送合一——空文本=麦克风(常驻底色),有文本=
                   品牌色上箭头,录音=红底声纹条,生成中=红底停止。状态切换带宽度/配色过渡。
@@ -1177,7 +1239,20 @@ function ChatInputInner({
                           : t("chat.type_to_send")
                         : hasParsingAttachments
                           ? t("chat.parsing_send_blocked")
-                          : undefined
+                          : t("chat.send")
+                }
+                aria-label={
+                  isGenerating
+                    ? isEmpty
+                      ? t("chat.stop_generating_esc")
+                      : t("chat.queue_send")
+                    : asrListening
+                      ? t("asr.stop")
+                      : isEmpty
+                        ? asrConfigured
+                          ? t("asr.start")
+                          : t("chat.type_to_send")
+                        : t("chat.send")
                 }
                 onClick={() => {
                   if (isGenerating || !isEmpty) void handlePrimaryAction();
@@ -1203,7 +1278,7 @@ function ChatInputInner({
                     <Square className="size-4" />
                   </span>
                 ) : asrListening ? (
-                  <span className="cpd-voice-bars" key="bars">
+                  <span className="cpd-voice-bars rikkahub-icon-in" key="bars">
                     <span />
                     <span />
                     <span />
@@ -1227,13 +1302,13 @@ function ChatInputInner({
         </div>
         {/* 建议问题 chips:置于输入卡下方,pill-bg 胶囊 + 品牌色 */}
         {suggestions.length > 0 ? (
-          <div className="flex gap-1.5 overflow-x-auto px-1 pt-2">
+          <div className="rikkahub-animate-fade-in flex gap-1.5 overflow-x-auto px-1 pt-2">
             {suggestions.map((suggestion, index) => (
               <button
                 key={`${suggestion}-${index}`}
                 type="button"
                 disabled={!canUseQuickMessage}
-                className="inline-flex h-6 shrink-0 items-center rounded-full bg-[var(--ds-pill-bg)] px-2.5 text-xs font-medium text-[var(--ds-brand-primary)] transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-6 shrink-0 items-center rounded-full bg-[var(--ds-pill-bg)] px-2.5 text-xs font-medium text-[var(--ds-brand-primary)] transition-opacity hover:opacity-80 active:opacity-70 active:duration-0 disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={() => {
                   handleSuggestionSelect(suggestion);
                 }}
@@ -1244,7 +1319,7 @@ function ChatInputInner({
           </div>
         ) : null}
         <p className="mt-2 text-center text-xs text-muted-foreground">{sendHint}</p>
-        {error ? <p className="mt-1 text-center text-xs text-destructive">{error}</p> : null}
+        {error ? <p className="rikkahub-animate-fade-in mt-1 text-center text-xs text-destructive">{error}</p> : null}
       </div>
     </div>
   );
@@ -1269,6 +1344,7 @@ function QuickMessageButton({
   disabled = false,
   onSelect,
 }: QuickMessageButtonProps) {
+  const { t } = useTranslation("input");
   if (quickMessages.length === 0) {
     return null;
   }
@@ -1281,6 +1357,7 @@ function QuickMessageButton({
           variant="ghost"
           size="icon"
           disabled={disabled}
+          aria-label={t("chat.quick_message_default_title")}
           className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-foreground"
         >
           <Zap className="size-4" />

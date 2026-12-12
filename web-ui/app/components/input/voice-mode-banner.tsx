@@ -8,6 +8,7 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { RotateCcw, X } from "lucide-react";
 
+import { IconSwap } from "~/components/ui/motion";
 import { cn } from "~/lib/utils";
 import { useVoiceModeState } from "~/lib/voice/voice-mode";
 
@@ -73,18 +74,20 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
       <div className="rikkahub-animate-scale-in ds-inset-overlay vm-pill relative flex items-center gap-3 rounded-full border border-white/10 px-4 py-2 shadow-[0_8px_30px_rgb(0,0,0,0.12)]">
         {/* 阶段可视化:聆听=声波,朗读=声环,转写/连接=呼吸点,出错=红点。 */}
         <span className={cn("flex shrink-0 items-center", accent)}>
-          {phase === "listening" ? (
-            <VoiceWave />
-          ) : phase === "speaking" ? (
-            <SpeakRipple />
-          ) : (
-            <span
-              className={cn(
-                "size-1.5 rounded-full",
-                phase === "error" ? "bg-destructive" : "bg-current vm-breathe",
-              )}
-            />
-          )}
+          <IconSwap activeKey={phase}>
+            {phase === "listening" ? (
+              <VoiceWave />
+            ) : phase === "speaking" ? (
+              <SpeakRipple />
+            ) : (
+              <span
+                className={cn(
+                  "size-1.5 rounded-full",
+                  phase === "error" ? "bg-destructive" : "bg-current vm-breathe",
+                )}
+              />
+            )}
+          </IconSwap>
         </span>
 
         <div className="flex min-w-0 flex-col">
@@ -100,7 +103,7 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
           <button
             type="button"
             onClick={onRetry}
-            className="ml-1 flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+            className="ml-1 flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[12px] text-muted-foreground transition-[color,background-color,opacity] hover:bg-foreground/5 hover:text-foreground active:opacity-70 active:duration-0"
           >
             <RotateCcw className="size-3" />
             {t("voice.retry")}
@@ -111,7 +114,7 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
           onClick={onEnd}
           aria-label={t("voice.end")}
           title={t("voice.end")}
-          className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+          className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-[color,background-color,opacity] hover:bg-foreground/5 hover:text-foreground active:opacity-70 active:duration-0"
         >
           <X className="size-3.5" />
         </button>

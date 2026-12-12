@@ -13,12 +13,14 @@ import { cn } from "~/lib/utils";
 import { getAudioPlaybackKey, stopAudio, useAudioPlaybackKey } from "~/lib/global-audio";
 import { ttsController, useIsTtsActiveForKey } from "~/lib/tts/tts-controller";
 import { prepareSpeechText } from "~/lib/tts/text-filter";
+import { COPY_FEEDBACK_MS } from "~/components/ui/copy-button";
+import { IconSwap } from "~/components/ui/motion";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import api from "~/services/api";
 import { useCurrentModel } from "~/hooks/use-current-model";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
 import { ChatMessageAvatarRow } from "./chat-message-avatar-row";
 import { MessageParts } from "./message-part";
@@ -424,6 +426,7 @@ function ContextGauge({ usedTokens, limitTokens }: { usedTokens: number; limitTo
               strokeWidth="2"
               strokeDasharray={`${(circumference * percent) / 100} ${circumference}`}
               strokeLinecap="round"
+              className="transition-[stroke-dasharray] duration-(--ds-duration-base) ease-(--ds-ease-soft)"
             />
           </svg>
         </span>
@@ -638,7 +641,7 @@ const ChatMessageActionsRow = React.memo(
         await copyTextToClipboard(text);
         setCopied(true);
         if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
+        copyTimerRef.current = window.setTimeout(() => setCopied(false), COPY_FEEDBACK_MS);
       } catch {
         toast.error(t("chat_message.copy_failed"));
       }
@@ -796,8 +799,6 @@ const ChatMessageActionsRow = React.memo(
       (message.role === "USER" || message.role === "ASSISTANT") &&
       hasEditableContent(message.parts);
     const actionDisabled = loading || switchingBranch || regenerating || deleting || forking;
-    const actionButtonClass =
-      "transition-[color,background-color,border-color,box-shadow,transform] hover:shadow-sm active:shadow-inner";
 
     return (
       <div
@@ -809,7 +810,6 @@ const ChatMessageActionsRow = React.memo(
         <Button
           aria-label={t("chat_message.copy_message")}
           disabled={actionDisabled}
-          className={actionButtonClass}
           onClick={() => {
             void handleCopy();
           }}
@@ -818,18 +818,19 @@ const ChatMessageActionsRow = React.memo(
           type="button"
           variant="ghost"
         >
-          {copied ? (
-            <Check key="done" className="rikkahub-icon-in size-3.5 text-success" />
-          ) : (
-            <Copy key="idle" className="size-3.5" />
-          )}
+          <IconSwap activeKey={copied ? "done" : "idle"}>
+            {copied ? (
+              <Check className="size-3.5 text-success" />
+            ) : (
+              <Copy className="size-3.5" />
+            )}
+          </IconSwap>
         </Button>
 
         {canEdit && (
           <Button
             aria-label={t("chat_message.edit_message")}
             disabled={actionDisabled}
-            className={actionButtonClass}
             onClick={() => {
               void onEdit?.(message);
             }}
@@ -846,7 +847,6 @@ const ChatMessageActionsRow = React.memo(
           <Button
             aria-label={t("chat_message.regenerate")}
             disabled={actionDisabled}
-            className={actionButtonClass}
             onClick={() => {
               void handleRegenerate();
             }}
@@ -864,19 +864,19 @@ const ChatMessageActionsRow = React.memo(
             <Button
               aria-label={speaking ? t("chat_message.stop_reading") : t("chat_message.read_aloud")}
               disabled={actionDisabled}
-              className={actionButtonClass}
               onClick={handleSpeak}
               size="icon-xs"
               title={speaking ? t("chat_message.stop_reading") : t("chat_message.read_aloud")}
               type="button"
               variant="ghost"
             >
-              {speaking ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
+              <IconSwap activeKey={speaking ? "stop" : "speak"}>
+                {speaking ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
+              </IconSwap>
             </Button>
             <Button
               aria-label={t("chat_message.translate")}
               disabled={actionDisabled || translating}
-              className={actionButtonClass}
               onClick={() => {
                 void handleTranslate();
               }}
@@ -895,7 +895,6 @@ const ChatMessageActionsRow = React.memo(
             <Button
               aria-label={t("chat_message.previous_branch")}
               disabled={actionDisabled || node.selectIndex <= 0}
-              className={actionButtonClass}
               onClick={() => {
                 void handleSwitchBranch(node.selectIndex - 1);
               }}
@@ -906,13 +905,12 @@ const ChatMessageActionsRow = React.memo(
             >
               <ChevronLeft className="size-3.5" />
             </Button>
-            <span className="text-mini text-muted-foreground">
+            <span className="text-mini tabular-nums text-muted-foreground">
               {node.selectIndex + 1}/{node.messages.length}
             </span>
             <Button
               aria-label={t("chat_message.next_branch")}
               disabled={actionDisabled || node.selectIndex >= node.messages.length - 1}
-              className={actionButtonClass}
               onClick={() => {
                 void handleSwitchBranch(node.selectIndex + 1);
               }}
@@ -931,7 +929,6 @@ const ChatMessageActionsRow = React.memo(
             <Button
               aria-label={t("chat_message.more_actions")}
               disabled={actionDisabled}
-              className={actionButtonClass}
               size="icon-xs"
               type="button"
               variant="ghost"
@@ -958,16 +955,19 @@ const ChatMessageActionsRow = React.memo(
               </DropdownMenuItem>
             )}
             {onDelete && (
-              <DropdownMenuItem
-                variant="destructive"
-                disabled={actionDisabled}
-                onSelect={() => {
-                  void handleDelete();
-                }}
-              >
-                <Trash2 className="size-3.5" />
-                {t("chat_message.delete")}
-              </DropdownMenuItem>
+              <>
+                {(onShare || onFork) ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={actionDisabled}
+                  onSelect={() => {
+                    void handleDelete();
+                  }}
+                >
+                  <Trash2 className="size-3.5" />
+                  {t("chat_message.delete")}
+                </DropdownMenuItem>
+              </>
             )}
           </DropdownMenuContent>
         </DropdownMenu>
@@ -1159,13 +1159,13 @@ export const ChatMessage = React.memo(
           <div
             data-export-ignore="true"
             className={cn(
-              "absolute -left-9 top-0 flex size-6 items-center justify-center rounded-full border-2 transition-colors",
+              "absolute -left-9 top-0 flex size-6 items-center justify-center rounded-full border-2 transition-[background-color,border-color,opacity,scale] duration-(--ds-duration-fast) ease-(--ds-ease-soft) starting:scale-75 starting:opacity-0",
               selected
                 ? "border-primary bg-primary text-primary-foreground"
                 : "border-border bg-background",
             )}
           >
-            {selected ? <Check className="size-4" /> : null}
+            {selected ? <Check className="rikkahub-icon-in size-4" /> : null}
           </div>
         ) : null}
         <div className="flex w-full flex-col gap-2">
@@ -1209,7 +1209,7 @@ export const ChatMessage = React.memo(
         {showActions && (
           <div
             data-message-actions
-            className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
+            className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100"
           >
             <ChatMessageActionsRow
               node={node}

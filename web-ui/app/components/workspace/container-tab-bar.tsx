@@ -32,7 +32,7 @@ import {
   ContextMenuTrigger,
 } from "~/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
-import { cn } from "~/lib/utils";
+import { cn, scrollBehavior } from "~/lib/utils";
 import { WorkspaceTrustDialog } from "~/components/workspace/workspace-create-dialogs";
 import api from "~/services/api";
 import {
@@ -530,18 +530,20 @@ function ContainerTab({
   // 反圆角左右各溢 13px,不论左邻是谁都照画:非焦点标签本身是透明的(只有 hover 才着色),
   // 溢出盖住的是画布而非邻居内容——这就是"面板边缘收束进标签"的那道曲线,少了就成直角台阶。
   const cornerClip = active ? "inset(-2px -15px -2px -15px)" : undefined;
+  const tabRef = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    // I3:仅在激活态切换时平滑滚入视野(不再放在内联 ref 回调里每次重渲染误触发)
+    if (active) tabRef.current?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: scrollBehavior() });
+  }, [active]);
   return (
     <ContextMenu>
       <Tooltip delayDuration={800}>
         <TooltipTrigger asChild>
           <ContextMenuTrigger asChild>
     <button
+      ref={tabRef}
       type="button"
       draggable
-      ref={(node) => {
-        // I3:激活标签滚入视野(超过容量收缩下限后靠横向滚动兜底)
-        if (node && active) node.scrollIntoView({ inline: "nearest", block: "nearest" });
-      }}
       onClick={onActivate}
       onAuxClick={(event) => {
         if (event.button === 1 && closable) onClose();
@@ -567,7 +569,7 @@ function ContainerTab({
     >
       <div
         className={cn(
-          "group relative flex h-7 w-full items-center gap-1.5 pl-2.5 pr-1.5 text-compact font-medium transition-colors",
+          "group relative flex h-7 w-full items-center gap-1.5 pl-2.5 pr-1.5 text-compact font-medium transition-[color,background-color,opacity] active:opacity-80 active:duration-0",
           active
             ? "rounded-t-[10px] bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)]"
             : "rounded-[10px] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
@@ -591,7 +593,7 @@ function ContainerTab({
               event.stopPropagation();
               onClose();
             }}
-            className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-full opacity-0 transition-[opacity,background-color] group-hover:opacity-100 hover:bg-[var(--ds-on-surface)]"
+            className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-full opacity-0 transition-[opacity,background-color] group-hover:opacity-100 hover:bg-[var(--ds-on-surface)] active:opacity-70 active:duration-0"
           >
             <X className="size-3.5" strokeWidth={1.75} />
           </span>

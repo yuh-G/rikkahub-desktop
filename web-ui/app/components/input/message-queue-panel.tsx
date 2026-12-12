@@ -59,7 +59,9 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
     try {
       await fn();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("queue.save"));
+      toast.error(
+        err instanceof Error ? err.message : t("common:conversation_sidebar.action_failed_retry"),
+      );
     } finally {
       setBusy(false);
     }
@@ -198,8 +200,9 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
                           <button
                             type="button"
                             disabled={busy}
+                            aria-label={t("queue.edit")}
                             onClick={() => startEdit(item.id, item.preview)}
-                            className="flex size-5 items-center justify-center rounded text-[var(--ds-icon)] transition-colors hover:bg-accent hover:text-foreground"
+                            className="flex size-5 items-center justify-center rounded text-[var(--ds-icon)] transition-[color,background-color,opacity] hover:bg-accent hover:text-foreground active:opacity-70 active:duration-0"
                           >
                             <Pencil className="size-3" />
                           </button>
@@ -212,12 +215,13 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
                         <button
                           type="button"
                           disabled={busy}
+                          aria-label={t("queue.remove")}
                           onClick={() =>
                             void run(() =>
                               api.delete(`conversations/${conversationId}/queue/${encodeURIComponent(item.id)}`),
                             )
                           }
-                          className="flex size-5 items-center justify-center rounded text-[var(--ds-icon)] transition-colors hover:bg-destructive/10 hover:text-destructive"
+                          className="flex size-5 items-center justify-center rounded text-[var(--ds-icon)] transition-[color,background-color,opacity] hover:bg-destructive/10 hover:text-destructive active:opacity-70 active:duration-0"
                         >
                           <Trash2 className="size-3" />
                         </button>

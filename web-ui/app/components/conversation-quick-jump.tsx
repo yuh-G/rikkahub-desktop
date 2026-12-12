@@ -84,7 +84,7 @@ const QuickJumpRow = React.memo(function QuickJumpRow({
     <button
       type="button"
       data-jump-index={index}
-      className="flex w-8 items-center justify-start gap-1 transition-colors"
+      className="group/tick flex w-8 items-center justify-start gap-1 transition-colors active:opacity-70 active:duration-0"
       aria-label={t("quick_jump.jump_to_message", {
         index: index + 1,
         role: roleLabel,
@@ -99,9 +99,9 @@ const QuickJumpRow = React.memo(function QuickJumpRow({
     >
       <span
         className={cn(
-          "h-1.5 w-5 rounded-full transition-colors",
+          "h-1.5 w-5 origin-right rounded-full transition-[background-color,transform] duration-(--ds-duration-micro) ease-(--ds-ease-swift) group-hover/tick:scale-x-125",
           getRoleLineClass(item.role),
-          isActive && "bg-foreground/80",
+          isActive && "scale-x-110 bg-foreground/80",
         )}
       />
       <span
@@ -132,11 +132,18 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
     index: number;
     left: number;
     top: number;
+    tracked: boolean;
   } | null>(null);
 
   const handleHover = React.useCallback((index: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect();
-    setHovered({ index, left: rect.left - 8, top: rect.top + rect.height / 2 });
+    setHovered((prev) => ({
+      index,
+      left: rect.left - 8,
+      top: rect.top + rect.height / 2,
+      // 首次悬停立即就位(不从 y=0 飞来);在相邻刻度间滑动时丝滑纵向跟随。
+      tracked: prev !== null,
+    }));
   }, []);
 
   const clearHover = React.useCallback(() => setHovered(null), []);
@@ -197,11 +204,16 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
       </div>
       {hovered && hoveredItem ? (
         <div
-          className="pointer-events-none fixed z-50 max-w-64 -translate-x-full -translate-y-1/2 rounded-md bg-foreground px-3 py-1.5 text-left text-xs text-balance text-background shadow-elevated"
-          style={{ left: hovered.left, top: hovered.top }}
+          className={cn(
+            "pointer-events-none fixed top-0 left-0 z-50 max-w-64 rounded-[10px] bg-[var(--ds-surface-100)] px-3 py-2 text-left text-xs text-balance text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-200)]",
+            hovered.tracked && "transition-transform duration-(--ds-duration-micro) ease-(--ds-ease-swift)",
+          )}
+          style={{
+            transform: `translate3d(${hovered.left}px, ${hovered.top}px, 0) translate(-100%, -50%)`,
+          }}
         >
-          <div className="space-y-0.5">
-            <div className="text-mini text-background/75">
+          <div className="rikkahub-animate-fade-in space-y-0.5">
+            <div className="text-mini tabular-nums text-[var(--ds-text-tertiary)]">
               {hovered.index + 1}/{items.length} · {getRoleLabel(hoveredItem.role, t)}
             </div>
             <div>{hoveredItem.preview?.trim() || t("quick_jump.no_preview")}</div>

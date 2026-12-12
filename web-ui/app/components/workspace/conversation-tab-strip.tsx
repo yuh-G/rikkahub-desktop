@@ -14,7 +14,7 @@ import {
   ContextMenuTrigger,
 } from "~/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
-import { cn } from "~/lib/utils";
+import { cn, scrollBehavior } from "~/lib/utils";
 import { conversationTitleOrEmpty } from "~/lib/display";
 import { useContainerTabsStore, type ContainerKey } from "~/stores/container-tabs-store";
 import { useConversationStore } from "~/stores/conversation-store";
@@ -139,6 +139,11 @@ export function ConversationTabStrip({
     }
   };
 
+  const activeTabRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: scrollBehavior() });
+  }, [activeConversation]);
+
   // 无标签 = 本列的"新对话"态:整行不渲染,首屏保持干净。
   if (tabs.length === 0) return null;
 
@@ -173,16 +178,13 @@ export function ConversationTabStrip({
               <TooltipTrigger asChild>
                 <ContextMenuTrigger asChild>
                   <div
-                    ref={(node) => {
-                      // I3:激活标签滚入视野(inline nearest 幂等,可见时零开销)
-                      if (node && active) node.scrollIntoView({ inline: "nearest", block: "nearest" });
-                    }}
+                    ref={active ? activeTabRef : undefined}
                     // 本元素自带"换焦点 + 改路由"语义,父级的"点非聚焦列即聚焦"捕获处理器
                     // 要让开它:否则 mousedown 先切到本列旧会话、click 再切到目标会话,
                     // 中间闪一帧别的内容。
                     data-tab-nav="1"
                     className={cn(
-                      "group relative flex h-[26px] min-w-14 shrink basis-44 cursor-pointer select-none items-center gap-1 rounded-lg px-2.5 text-compact transition-colors",
+                      "group relative flex h-[26px] min-w-14 shrink basis-44 cursor-pointer select-none items-center gap-1 rounded-lg px-2.5 text-compact transition-[color,background-color,opacity] active:opacity-80 active:duration-0",
                       active
                         ? "bg-[var(--ds-on-surface)] font-medium text-[var(--ds-text-primary)] shadow-[inset_0_0_0_0.5px_var(--ds-divider)]"
                         : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
@@ -219,7 +221,7 @@ export function ConversationTabStrip({
                         handleClose(conversationId);
                       }}
                       className={cn(
-                        "flex size-4 shrink-0 items-center justify-center rounded-sm transition-[opacity,background-color] hover:bg-[var(--ds-on-surface-active)]",
+                        "flex size-4 shrink-0 items-center justify-center rounded-sm transition-[opacity,background-color] hover:bg-[var(--ds-on-surface-active)] active:opacity-70 active:duration-0",
                         active ? "opacity-60 hover:opacity-100" : "opacity-0 group-hover:opacity-60",
                       )}
                     >

@@ -132,6 +132,8 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import i18n from "~/i18n";
+import { PresenceSurface } from "~/components/ui/motion";
+import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
 import { TtsPlayBar } from "~/components/tts-play-bar";
 
 interface SelectedNodeMessage {
@@ -178,8 +180,20 @@ interface EditDraft {
 // 常态下折叠按钮在侧栏头部(前端重构A1,明暗切换同步迁往侧栏底部)。
 function CollapsedSidebarTrigger() {
   const { isMobile, state } = useSidebar();
-  if (!isMobile && state !== "collapsed") return null;
-  return <SidebarTrigger className="pointer-events-auto relative z-50 mb-1" />;
+  const visible = isMobile || state === "collapsed";
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 items-end overflow-hidden transition-[width,opacity,transform] ease-(--ds-ease-soft)",
+        visible
+          ? "w-7 scale-100 opacity-100 duration-(--ds-duration-base)"
+          : "pointer-events-none w-0 scale-90 opacity-0 duration-(--ds-duration-fast)",
+      )}
+      inert={!visible || undefined}
+    >
+      <SidebarTrigger className="pointer-events-auto relative z-50 mb-1" />
+    </div>
+  );
 }
 
 function createHomeDraftId() {
@@ -1278,8 +1292,12 @@ const ConversationTimeline = React.memo(
 
         {!detailLoading && !detailError && activeId && selectedNodeMessages.length > 0 ? (
           <>
-            {shareSelecting ? (
-              <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border bg-background/95 p-1 shadow-lg transition-[opacity,translate] duration-(--ds-duration-base) ease-(--ds-ease-soft) starting:translate-y-2 starting:opacity-0">
+            <PresenceSurface
+              show={shareSelecting}
+              preset="floating-pill"
+              className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2"
+            >
+              <div className="flex items-center gap-1 rounded-full border bg-background/95 p-1 shadow-lg backdrop-blur">
                 <Button
                   variant="ghost"
                   size="icon"
@@ -1309,31 +1327,36 @@ const ConversationTimeline = React.memo(
                   <Check className="size-4" />
                 </Button>
               </div>
-            ) : null}
-            {showJumpToBottom && !shareSelecting ? (
-              <Button
-                aria-label={t("conversations.scroll_to_bottom", "滚动到底部")}
-                className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-[opacity,scale,background-color,box-shadow] duration-(--ds-duration-fast) ease-(--ds-ease-soft) starting:scale-90 starting:opacity-0 hover:shadow-lg dark:bg-background dark:hover:bg-muted"
-                onClick={() => {
-                  // 距离超过 3 屏改瞬时:平滑滚动跨大段未测量条目会中途卡死(实测),
-                  // 且长距离平滑动画本身也无导向价值
-                  const el = scrollerElRef.current;
-                  const far =
-                    el instanceof HTMLElement &&
-                    el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 3;
-                  virtuosoRef.current?.scrollToIndex({
-                    index: selectedNodeMessages.length - 1,
-                    behavior: far ? "auto" : scrollBehavior(),
-                    align: "end",
-                  });
-                }}
-                size="icon"
-                type="button"
-                variant="outline"
-              >
-                <ArrowDown className="size-4" />
-              </Button>
-            ) : null}
+            </PresenceSurface>
+            <Button
+              aria-label={t("conversations.scroll_to_bottom", "滚动到底部")}
+              aria-hidden={!(showJumpToBottom && !shareSelecting)}
+              tabIndex={showJumpToBottom && !shareSelecting ? 0 : -1}
+              className={cn(
+                "absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-[opacity,transform,background-color,box-shadow] ease-(--ds-ease-soft) hover:shadow-lg dark:bg-background dark:hover:bg-muted",
+                showJumpToBottom && !shareSelecting
+                  ? "translate-y-0 scale-100 opacity-100 duration-(--ds-duration-fast)"
+                  : "pointer-events-none translate-y-2 scale-90 opacity-0 duration-(--ds-duration-micro)",
+              )}
+              onClick={() => {
+                // 距离超过 3 屏改瞬时:平滑滚动跨大段未测量条目会中途卡死(实测),
+                // 且长距离平滑动画本身也无导向价值
+                const el = scrollerElRef.current;
+                const far =
+                  el instanceof HTMLElement &&
+                  el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 3;
+                virtuosoRef.current?.scrollToIndex({
+                  index: selectedNodeMessages.length - 1,
+                  behavior: far ? "auto" : scrollBehavior(),
+                  align: "end",
+                });
+              }}
+              size="icon"
+              type="button"
+              variant="outline"
+            >
+              <ArrowDown className="size-4" />
+            </Button>
             {canQuickJump ? (
               <QuickJumpOverlay
                 ref={quickJumpRangeRef}
@@ -2207,6 +2230,25 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   );
   const overlayTop = dragPayload?.kind === "conversation" && hasTabStrip ? "top-9" : "top-0";
 
+  // 新对话(居中) → 正式对话(沉底):用一次性 GPU FLIP 让输入区从屏幕中央顺滑落到底部,
+  // 交代空间延续性,零布局抖动;减少动态效果下直接跳过。
+  const composerDockRef = React.useRef<HTMLDivElement>(null);
+  const composerDockRectRef = React.useRef<{ top: number; wasNewChat: boolean } | null>(null);
+  React.useLayoutEffect(() => {
+    const node = composerDockRef.current;
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    const prev = composerDockRectRef.current;
+    composerDockRectRef.current = { top: rect.top, wasNewChat: isNewChat };
+    if (!prev || prev.wasNewChat === isNewChat || prefersReducedMotion()) return;
+    const deltaY = prev.top - rect.top;
+    if (Math.abs(deltaY) < 12 || typeof node.animate !== "function") return;
+    node.animate(
+      [{ transform: `translate3d(0, ${deltaY}px, 0)` }, { transform: "translate3d(0, 0, 0)" }],
+      { duration: MOTION_DURATION_MS.base, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }, [isNewChat]);
+
   return (
     <PaneContainerProvider container={container}>
     <div
@@ -2284,7 +2326,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
               />
         </div>
 
-        <div>
+        <div ref={composerDockRef}>
           {isNewChat ? (
             <div className="rk-content-enter rk-content-enter--conversation">
               {activeWorkspace ? (
@@ -2302,10 +2344,10 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           <EngineStatusBar conversationId={activeId} />
           {/* 插件界面(P5.5):对话框卡、状态条目、挂件。同样按窗格订阅。 */}
           <EnginePluginPanel conversationId={activeId} />
-          {/* 语音模式横幅(免提对话循环;关闭时不渲染)。 */}
-          {voiceActive && activeId ? (
+          {/* 语音模式横幅(免提对话循环;进退场均有动画)。 */}
+          <PresenceSurface show={Boolean(voiceActive && activeId)} preset="scale">
             <VoiceModeBanner onEnd={() => voiceMode.stop()} onRetry={handleToggleVoiceMode} />
-          ) : null}
+          </PresenceSurface>
           <ChatInputArea
             draftKey={draftKey}
             slashCommands={slashCommands}
@@ -2386,7 +2428,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
               )}
             >
               {dropZone === zone ? (
-                <span className="rounded-full bg-[var(--ds-surface-100)] px-2.5 py-1 text-mini font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-elevation-100)]">
+                <span className="rikkahub-animate-scale-in rounded-full bg-[var(--ds-surface-100)] px-2.5 py-1 text-mini font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-elevation-100)]">
                   {t(
                     zone === "center"
                       ? "workspace.tabs.drop_hint_merge"

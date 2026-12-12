@@ -16,6 +16,8 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { Button } from "~/components/ui/button";
+import { COPY_FEEDBACK_MS } from "~/components/ui/copy-button";
+import { IconSwap } from "~/components/ui/motion";
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { cn } from "~/lib/utils";
 
@@ -46,7 +48,7 @@ export function MarkdownTable({ children, className, ...props }: MarkdownTablePr
     try {
       await copyTextToClipboard(tableToTsv(table));
       setIsCopied(true);
-      timeoutRef.current = window.setTimeout(() => setIsCopied(false), 2000);
+      timeoutRef.current = window.setTimeout(() => setIsCopied(false), COPY_FEEDBACK_MS);
     } catch {
       toast.error(t("code_block.clipboard_not_available"));
     }
@@ -66,7 +68,9 @@ export function MarkdownTable({ children, className, ...props }: MarkdownTablePr
           type="button"
           variant="ghost"
         >
-          {isCopied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+          <IconSwap activeKey={isCopied ? "done" : "idle"}>
+            {isCopied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+          </IconSwap>
         </Button>
       </div>
       <div className="overflow-x-auto">

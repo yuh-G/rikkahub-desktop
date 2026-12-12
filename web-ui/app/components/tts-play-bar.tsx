@@ -15,8 +15,10 @@ import { useTranslation } from "react-i18next";
 import { FastForward, Pause, Play, Rewind, X } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
+import { MOTION_TRANSITION } from "~/lib/motion";
 import { ttsController, useTtsPlaybackState } from "~/lib/tts/tts-controller";
 import { Button } from "~/components/ui/button";
+import { IconSwap } from "~/components/ui/motion";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
 import { cn } from "~/lib/utils";
 
@@ -28,26 +30,77 @@ export function TtsPlayBar() {
   const visible = state.status !== "Idle" && state.status !== "Ended";
   const [speedOpen, setSpeedOpen] = React.useState(false);
 
-  // Drag state
-  const [offset, setOffset] = React.useState({ x: 0, y: 0 });
-  const dragRef = React.useRef<{ startX: number; startY: number; ox: number; oy: number } | null>(
-    null,
-  );
+  // 拖拽全程用 ref 直写 GPU translate3d(零 React 重渲染),并钳制在视口安全边距内。
+  const dragBoxRef = React.useRef<HTMLDivElement>(null);
+  const offsetRef = React.useRef({ x: 0, y: 0 });
+  const dragRef = React.useRef<{
+    startX: number;
+    startY: number;
+    ox: number;
+    oy: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!visible) return;
+    // 每次重新打开时确保位移未超出当前视口(例如窗口缩小后)。
+    const node = dragBoxRef.current;
+    if (!node) return;
+    const margin = 16;
+    const rect = node.getBoundingClientRect();
+    if (
+      rect.left < margin ||
+      rect.right > window.innerWidth - margin ||
+      rect.top < margin ||
+      rect.bottom > window.innerHeight - margin
+    ) {
+      offsetRef.current = { x: 0, y: 0 };
+      node.style.transform = "translate3d(0px, 0px, 0)";
+    }
+  }, [visible]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest("button, [role=button]")) return;
-    dragRef.current = { startX: e.clientX, startY: e.clientY, ox: offset.x, oy: offset.y };
+    const node = dragBoxRef.current;
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    const ox = offsetRef.current.x;
+    const oy = offsetRef.current.y;
+    const margin = 16;
+    const baseLeft = rect.left - ox;
+    const baseTop = rect.top - oy;
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      ox,
+      oy,
+      minX: margin - baseLeft,
+      maxX: window.innerWidth - margin - (baseLeft + rect.width),
+      minY: margin - baseTop,
+      maxY: window.innerHeight - margin - (baseTop + rect.height),
+    };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (!dragRef.current) return;
-    setOffset({
-      x: dragRef.current.ox + (e.clientX - dragRef.current.startX),
-      y: dragRef.current.oy + (e.clientY - dragRef.current.startY),
-    });
+    const d = dragRef.current;
+    const node = dragBoxRef.current;
+    if (!d || !node) return;
+    const rawX = d.ox + (e.clientX - d.startX);
+    const rawY = d.oy + (e.clientY - d.startY);
+    const x = Math.min(Math.max(rawX, d.minX), d.maxX);
+    const y = Math.min(Math.max(rawY, d.minY), d.maxY);
+    offsetRef.current = { x, y };
+    node.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   };
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent) => {
+    if (!dragRef.current) return;
     dragRef.current = null;
+    if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    }
   };
 
   const totalChunks = Math.max(1, state.totalChunks);
@@ -80,21 +133,24 @@ export function TtsPlayBar() {
   return (
     <AnimatePresence>
       {visible && (
-        // 进出场归 motion(从下方 16px 浮上来,离场更快);拖拽位移放在内层普通 div 上——
-        // 写在 motion.div 的 style.transform 里会被它生成的 transform 覆盖,条就拖不动。
+        // 进出场归 motion(从下方 14px 浮上来,离场更快);拖拽位移写在独立内层 div 上避免被 motion 覆盖。
         <motion.div
           key="tts-play-bar"
-          initial={{ opacity: 0, y: 16, scale: 0.96 }}
-          animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.24, ease: [0.22, 1, 0.36, 1] } }}
-          exit={{ opacity: 0, y: 12, scale: 0.96, transition: { duration: 0.18, ease: [0.32, 0, 0.67, 0] } }}
+          initial={{ opacity: 0, y: 14, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1, transition: MOTION_TRANSITION.enterBase }}
+          exit={{ opacity: 0, y: 10, scale: 0.96, transition: MOTION_TRANSITION.exitBase }}
           className="pointer-events-none fixed inset-x-0 bottom-28 z-40 flex justify-center"
         >
-          <div style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}>
+          <div
+            ref={dragBoxRef}
+            style={{ transform: `translate3d(${offsetRef.current.x}px, ${offsetRef.current.y}px, 0)` }}
+          >
           <div
             className="pointer-events-auto flex cursor-grab items-center gap-2 rounded-full border border-border/60 bg-background/95 px-4 py-2.5 shadow-lg backdrop-blur active:cursor-grabbing"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
           >
             {/* Progress rings. Number is OUTSIDE the rings to avoid overlap at 2+ digits. */}
             <div className="flex items-center gap-1.5">
@@ -109,7 +165,9 @@ export function TtsPlayBar() {
                     strokeWidth="2"
                     className="text-muted-foreground/20"
                   />
+                  {/* key={currentChunk}:切段时外环从 0 干净起跑,不出现从 100% 倒退回 0 的回卷残影。 */}
                   <circle
+                    key={currentChunk}
                     cx="28"
                     cy="28"
                     r={OUTER_R}
@@ -119,7 +177,7 @@ export function TtsPlayBar() {
                     strokeDasharray={outerC}
                     strokeDashoffset={outerC * (1 - chunkFraction)}
                     strokeLinecap="round"
-                    className="text-primary transition-[stroke-dashoffset] duration-250 ease-linear"
+                    className="text-primary transition-[stroke-dashoffset] duration-(--ds-duration-fast) ease-linear"
                   />
                   <circle
                     cx="28"
@@ -182,11 +240,13 @@ export function TtsPlayBar() {
                 title={isPlaying || isBuffering ? t("tts_bar.pause") : t("tts_bar.resume")}
                 aria-label={isPlaying || isBuffering ? t("tts_bar.pause") : t("tts_bar.resume")}
               >
-                {isPlaying || isBuffering ? (
-                  <Pause key="pause" className="rikkahub-icon-in size-5" />
-                ) : (
-                  <Play key="play" className="rikkahub-icon-in size-5 translate-x-[1px]" />
-                )}
+                <IconSwap activeKey={isPlaying || isBuffering ? "pause" : "play"}>
+                  {isPlaying || isBuffering ? (
+                    <Pause className="size-5" />
+                  ) : (
+                    <Play className="size-5 translate-x-[1px]" />
+                  )}
+                </IconSwap>
               </Button>
               <Button
                 type="button"
@@ -222,8 +282,8 @@ export function TtsPlayBar() {
                           setSpeedOpen(false);
                         }}
                         className={cn(
-                          "rounded px-2 py-1 text-left text-sm tabular-nums hover:bg-muted",
-                          Math.abs(s - state.speed) < 0.01 && "bg-primary/10 text-primary",
+                          "ds-menu-item px-2 py-1 text-left text-sm tabular-nums",
+                          Math.abs(s - state.speed) < 0.01 && "bg-primary/10 text-primary font-medium",
                         )}
                       >
                         ×{s.toFixed(1)}

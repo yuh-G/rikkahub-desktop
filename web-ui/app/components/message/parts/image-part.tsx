@@ -4,8 +4,11 @@ import { toast } from "sonner";
 
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
+import { IconSwap } from "~/components/ui/motion";
+import { Skeleton } from "~/components/ui/skeleton";
 import { resolveFileUrl } from "~/lib/files";
 import { fileExtensionFromMime } from "~/lib/image-download";
+import { cn } from "~/lib/utils";
 
 interface ImagePartProps {
   url: string;
@@ -14,32 +17,32 @@ interface ImagePartProps {
 
 function OcrStatus({ metadata }: { metadata?: Record<string, unknown> | null }) {
   const status = typeof metadata?.ocrStatus === "string" ? metadata.ocrStatus : "";
-  if (!status) return null;
-  if (status === "pending") {
-    return (
-      <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-        <LoaderCircle className="size-3 animate-spin" />
-        <span>正在 OCR 识别图片...</span>
-      </div>
-    );
-  }
-  if (status === "done") {
-    return (
-      <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-        <CheckCircle2 className="size-3 text-success" />
-        <span>OCR 已完成</span>
-      </div>
-    );
-  }
-  if (status === "failed") {
-    return (
-      <div className="mt-1 flex items-center gap-1.5 text-xs text-destructive">
-        <TriangleAlert className="size-3" />
-        <span>OCR 识别失败</span>
-      </div>
-    );
-  }
-  return null;
+  if (status !== "pending" && status !== "done" && status !== "failed") return null;
+  return (
+    <div
+      className={cn(
+        "rikkahub-animate-fade-in mt-1 flex items-center gap-1.5 text-xs",
+        status === "failed" ? "text-destructive" : "text-muted-foreground",
+      )}
+    >
+      <IconSwap activeKey={status}>
+        {status === "pending" ? (
+          <LoaderCircle className="size-3 animate-spin" />
+        ) : status === "done" ? (
+          <CheckCircle2 className="size-3 text-success" />
+        ) : (
+          <TriangleAlert className="size-3" />
+        )}
+      </IconSwap>
+      <span>
+        {status === "pending"
+          ? "正在 OCR 识别图片..."
+          : status === "done"
+            ? "OCR 已完成"
+            : "OCR 识别失败"}
+      </span>
+    </div>
+  );
 }
 
 async function downloadImage(url: string) {
@@ -77,17 +80,14 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
     <>
       <div className="relative my-2 max-w-md">
         {!loaded && (
-          <div className="flex h-48 items-center justify-center rounded-md border border-muted bg-muted/30">
-            <div className="text-sm text-muted-foreground">Loading image...</div>
-          </div>
+          <Skeleton className="h-48 w-64 rounded-md border border-border/40" />
         )}
         <button
           type="button"
-          className={
-            loaded
-              ? "block cursor-zoom-in rounded-md text-left transition hover:brightness-95"
-              : "hidden"
-          }
+          className={cn(
+            "block cursor-zoom-in rounded-md text-left transition-[opacity,filter] duration-(--ds-duration-fast) ease-(--ds-ease-soft) hover:brightness-95 active:opacity-80 active:duration-0",
+            loaded ? "opacity-100" : "pointer-events-none absolute inset-0 opacity-0",
+          )}
           onClick={() => setPreviewOpen(true)}
           aria-label="预览图片"
         >
@@ -100,19 +100,10 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
             style={{ maxHeight: "500px", width: "auto" }}
           />
         </button>
-        {!loaded ? (
-          <img
-            src={imageUrl}
-            alt="Message attachment"
-            className="hidden"
-            onLoad={() => setLoaded(true)}
-            onError={() => setError(true)}
-          />
-        ) : null}
         <OcrStatus metadata={metadata} />
       </div>
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-        <DialogContent className="max-h-[92vh] max-w-[92vw] border-0 bg-background/95 p-0 shadow-2xl">
+        <DialogContent showCloseButton={false} className="max-h-[92vh] max-w-[92vw] border-0 bg-background/95 p-0 shadow-2xl">
           <DialogTitle className="sr-only">图片预览</DialogTitle>
           <div className="flex items-center justify-end gap-2 border-b px-3 py-2">
             <Button

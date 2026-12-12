@@ -64,8 +64,9 @@ function ChainOfThought<T>({
     if (controlledExpanded === undefined) setInnerExpanded(next);
   };
   const canCollapse = steps.length > collapsedVisibleCount;
-  const visibleSteps = expanded || !canCollapse ? steps : steps.slice(-collapsedVisibleCount);
   const hiddenCount = Math.max(steps.length - collapsedVisibleCount, 0);
+  const hiddenSteps = canCollapse ? steps.slice(0, hiddenCount) : [];
+  const tailSteps = canCollapse ? steps.slice(hiddenCount) : steps;
 
   return (
     <Card
@@ -79,13 +80,16 @@ function ChainOfThought<T>({
         <button
           type="button"
           className={cn(
-            "text-primary hover:bg-muted/60 focus-visible:ring-ring/50 mb-1 flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs outline-none focus-visible:ring-[3px]",
+            "text-primary hover:bg-muted/60 focus-visible:ring-ring/50 mb-1 flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs outline-none transition-colors active:opacity-70 active:duration-0 focus-visible:ring-[3px]",
           )}
           onClick={toggleExpanded}
         >
           <span className="flex w-6 items-center justify-center">
             <ChevronDown
-              className={cn("size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", expanded && "-rotate-180")}
+              className={cn(
+                "size-4 transition-transform ease-(--ds-ease-soft)",
+                expanded ? "rotate-180 duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
+              )}
             />
           </span>
           <span>
@@ -97,12 +101,22 @@ function ChainOfThought<T>({
       )}
 
       <div>
-        {/* 不用窗口内下标当 key:renderStep 返回的元素自带稳定 key(toolCallId 等),
-            滑动窗口前移时已有步骤按身份匹配存活,运行中步骤的内部状态不被重建清空。 */}
-        {visibleSteps.map((step, index) =>
-          renderStep(step, index, {
-            isFirst: index === 0,
-            isLast: index === visibleSteps.length - 1,
+        {/* 隐藏的前序步骤放进 Collapse,与尾步分离:尾步(通常包含运行中步骤)恒留在外层不重挂载,
+            前序步骤展开/收起则平滑过渡高度,不再 1 帧突变。 */}
+        {canCollapse ? (
+          <Collapse open={expanded}>
+            {hiddenSteps.map((step, index) =>
+              renderStep(step, index, {
+                isFirst: index === 0,
+                isLast: false,
+              }),
+            )}
+          </Collapse>
+        ) : null}
+        {tailSteps.map((step, index) =>
+          renderStep(step, hiddenCount + index, {
+            isFirst: (!canCollapse || !expanded) && index === 0,
+            isLast: index === tailSteps.length - 1,
           }),
         )}
       </div>
@@ -203,15 +217,15 @@ function ChainOfThoughtStepContent({
   const indicator = onClick ? (
     <ChevronRight
       className={cn(
-        "text-muted-foreground size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
-        expanded && "rotate-90",
+        "text-muted-foreground size-4 transition-transform ease-(--ds-ease-soft)",
+        expanded ? "rotate-90 duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
       )}
     />
   ) : hasContent ? (
     <ChevronDown
       className={cn(
-        "text-muted-foreground size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)",
-        expanded && "-rotate-180",
+        "text-muted-foreground size-4 transition-transform ease-(--ds-ease-soft)",
+        expanded ? "rotate-180 duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
       )}
     />
   ) : null;

@@ -103,7 +103,10 @@ export function ReasoningStepPart({
           )
         }
         label={
-          <span className="text-foreground text-xs font-medium">
+          <span
+            key={showThinkingTitle ? thinkingTitle : "default"}
+            className="rikkahub-animate-fade-in text-foreground text-xs font-medium"
+          >
             {showThinkingTitle
               ? thinkingTitle
               : duration !== null
@@ -113,7 +116,7 @@ export function ReasoningStepPart({
         }
         extra={
           showThinkingTitle && duration !== null ? (
-            <span className="text-muted-foreground text-xs">{duration}s</span>
+            <span className="text-muted-foreground text-xs tabular-nums">{duration}s</span>
           ) : undefined
         }
         contentVisible={expandState !== ReasoningCardState.Collapsed}

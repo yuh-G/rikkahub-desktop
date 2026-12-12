@@ -1069,21 +1069,28 @@ export const ConversationSidebar = React.memo(
                 })}
               </SidebarMenu>
             </InfiniteScrollArea>
-            {showBackToTop && (
-              <div className="pointer-events-none absolute right-0 bottom-4 left-0 flex justify-center">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="icon-sm"
-                  className="pointer-events-auto shadow-sm"
-                  aria-label={t("conversation_sidebar.back_to_top")}
-                  title={t("conversation_sidebar.back_to_top")}
-                  onClick={handleBackToTop}
-                >
-                  <ArrowUp className="size-4" />
-                </Button>
-              </div>
-            )}
+            <div
+              className={cn(
+                "pointer-events-none absolute right-0 bottom-4 left-0 flex justify-center transition-[opacity,transform] ease-(--ds-ease-soft)",
+                showBackToTop
+                  ? "translate-y-0 scale-100 opacity-100 duration-(--ds-duration-fast)"
+                  : "translate-y-2 scale-90 opacity-0 duration-(--ds-duration-micro)",
+              )}
+            >
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon-sm"
+                tabIndex={showBackToTop ? 0 : -1}
+                aria-hidden={!showBackToTop}
+                className={cn("shadow-sm", showBackToTop ? "pointer-events-auto" : "pointer-events-none")}
+                aria-label={t("conversation_sidebar.back_to_top")}
+                title={t("conversation_sidebar.back_to_top")}
+                onClick={handleBackToTop}
+              >
+                <ArrowUp className="size-4" />
+              </Button>
+            </div>
           </SidebarGroup>
         </SidebarContent>
         <SidebarFooter>
