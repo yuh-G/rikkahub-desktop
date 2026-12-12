@@ -152,7 +152,7 @@ export const MessageParts = React.memo(
     return (
       <>
         {loading && parts.length === 0 ? <TypingIndicator className="px-1 py-2" /> : null}
-        {groupedParts.map((block) => {
+        {groupedParts.map((block, blockIndex) => {
           if (block.type === "pendingTool") {
             // pending tool 从思考链中抽出，渲染独立 attention 卡片。ToolStepPart
             // 内部对 ask_user 已有专属醒目卡片；其它 pending tool 由我们在这里
@@ -202,6 +202,10 @@ export const MessageParts = React.memo(
                 }
                 steps={block.steps}
                 renderStep={(step, stepIndex, { isFirst, isLast }) => {
+                  // 后继到达门控：链内仍有后续步骤，或链外已有正文/后续块挂载时，才触发上一步预览自动收起，
+                  // 消除多步衔接 100~600ms 空窗里的提前塌缩与高度仰卧起坐。
+                  const hasSuccessor =
+                    stepIndex < block.steps.length - 1 || blockIndex < groupedParts.length - 1;
                   if (step.type === "reasoning") {
                     const stepKey = step.reasoning.createdAt ?? `part-${step.partIndex}`;
                     return (
@@ -209,6 +213,7 @@ export const MessageParts = React.memo(
                         key={stepKey}
                         reasoning={step.reasoning}
                         messageLoading={loading}
+                        hasSuccessor={hasSuccessor}
                         isFirst={isFirst}
                         isLast={isLast}
                       />
@@ -235,6 +240,7 @@ export const MessageParts = React.memo(
                         key={stepKey}
                         tool={step.tool}
                         loading={loading}
+                        hasSuccessor={hasSuccessor}
                         messageCreatedAt={messageCreatedAt}
                         messageFinishedAt={messageFinishedAt}
                         isFirst={isFirst}

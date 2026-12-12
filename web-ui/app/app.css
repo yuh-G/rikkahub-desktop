@@ -1638,11 +1638,12 @@
 }
 
 @keyframes rikkahub-progress-shimmer {
-  0% {
-    transform: translateX(-120%);
+  0%, 15% {
+    transform: translateX(-115%);
+    animation-timing-function: cubic-bezier(0.714, 0.121, 0.211, 0.888);
   }
-  100% {
-    transform: translateX(220%);
+  85%, 100% {
+    transform: translateX(215%);
   }
 }
 
@@ -1655,15 +1656,23 @@
   content: "";
   position: absolute;
   inset: 0;
-  width: 45%;
+  width: 60%;
+  /* 9 停对称高斯钟形色标 (16% / 46% / 83% / 100% / 83% / 46% / 16%) + 105deg 倾角，消除线性硬边 */
+  --rk-shimmer-peak: color-mix(in oklch, var(--primary) 20%, transparent);
   background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in oklch, var(--primary) 22%, transparent),
-    transparent
+    105deg,
+    transparent 10%,
+    color-mix(in srgb, var(--rk-shimmer-peak) 16%, transparent) 22%,
+    color-mix(in srgb, var(--rk-shimmer-peak) 46%, transparent) 34%,
+    color-mix(in srgb, var(--rk-shimmer-peak) 83%, transparent) 43%,
+    var(--rk-shimmer-peak) 50%,
+    color-mix(in srgb, var(--rk-shimmer-peak) 83%, transparent) 57%,
+    color-mix(in srgb, var(--rk-shimmer-peak) 46%, transparent) 66%,
+    color-mix(in srgb, var(--rk-shimmer-peak) 16%, transparent) 78%,
+    transparent 90%
   );
-  transform: translateX(-120%);
-  animation: rikkahub-progress-shimmer var(--ds-loop) ease-in-out infinite;
+  transform: translateX(-115%);
+  animation: rikkahub-progress-shimmer 2s linear infinite;
   pointer-events: none;
 }
 
@@ -1702,21 +1711,161 @@
   animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) both;
 }
 
-/* 打字指示器:三点透明度波,不做位移(bounce 的上下跳在阅读区里太抢眼)。 */
+/* 打字指示器:Open-Claude-UI 1.8s 三相位驻留波形 (0.2857 基底 → 1.0 峰值平台 → 35% 静息留白) */
 @keyframes rk-typing-dot {
-  0%, 100% {
-    opacity: 0.3;
+  0%, 5% {
+    opacity: 0.2857;
+    transform: scale(0.92);
+    animation-timing-function: cubic-bezier(0.165, 0.84, 0.44, 1);
   }
-  40% {
+  15%, 25% {
     opacity: 1;
+    transform: scale(1);
+    animation-timing-function: cubic-bezier(0.165, 0.84, 0.44, 1);
+  }
+  65%, 100% {
+    opacity: 0.2857;
+    transform: scale(0.92);
   }
 }
 /* 放进 components 层:不在层里的 animation 简写会压过 utilities 的 [animation-delay:…],
-   三个点就同步闪了;backwards 让延迟期间停在 0.3 而不是全亮。 */
+   三个点就同步闪了;backwards 让延迟期间停在 0.2857 而不是全亮。 */
 @layer components {
   .rk-typing-dot {
-    animation: rk-typing-dot var(--ds-loop) ease-in-out infinite backwards;
+    animation: rk-typing-dot 1.8s linear infinite backwards;
   }
+}
+
+/* Layer 5: Open-Claude-UI 思考状态行同格双层交叠升降 (.timeline-status-layer) */
+@keyframes rk-status-enter-quiet {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes rk-status-exit-quiet {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+.rk-status-swap {
+  display: inline-grid;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.rk-status-layer {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rk-status-enter-quiet {
+  animation: rk-status-enter-quiet var(--ds-duration-base) var(--ds-ease-rise) both;
+}
+
+.rk-status-exit-quiet {
+  animation: rk-status-exit-quiet var(--ds-duration-fast) var(--ds-ease-fall) both;
+  pointer-events: none;
+}
+
+/* Layer 5: MessageActions 9 变量非对称意图揭示契约 (100ms 延迟 / 120ms 进 / 60ms 极速退 + 弹层保活) */
+.rk-message-actions-reveal {
+  opacity: 0;
+  scale: 0.98;
+  transform-origin: top;
+  transition-property: opacity, scale;
+  transition-duration: var(--ds-duration-crisp);
+  transition-timing-function: var(--ds-ease-snap);
+  transition-delay: 0ms;
+}
+
+.group\/message:hover .rk-message-actions-reveal,
+.group\/message:focus-within .rk-message-actions-reveal,
+.rk-message-actions-reveal:has([data-state="open"]),
+.rk-message-actions-reveal:has([aria-expanded="true"]) {
+  opacity: 1;
+  scale: 1;
+  transition-duration: var(--ds-duration-micro);
+  transition-timing-function: var(--ds-ease-snap);
+  transition-delay: 100ms;
+}
+
+/* 键盘聚焦与下拉菜单展开态：0ms 立即保持可见，不让交互失焦 */
+.group\/message:focus-within .rk-message-actions-reveal,
+.rk-message-actions-reveal:has([data-state="open"]),
+.rk-message-actions-reveal:has([aria-expanded="true"]) {
+  transition-delay: 0ms;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .rk-message-actions-reveal {
+    opacity: 1;
+    scale: 1;
+    transition: none;
+  }
+}
+
+/* Layer 5: 消息角色差异化入场 (用户短促落位 180ms vs 助手温润上浮 220ms) + 封顶错峰级联 */
+@keyframes rk-msg-enter-user {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes rk-msg-enter-assistant {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.rk-msg-enter-user {
+  transform-origin: bottom right;
+  animation: rk-msg-enter-user var(--ds-duration-fast) var(--ds-ease-soft) both;
+}
+
+.rk-msg-enter-assistant {
+  animation: rk-msg-enter-assistant 220ms cubic-bezier(0.165, 0.84, 0.44, 1) both;
+}
+
+@keyframes rk-stagger-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.rk-stagger-item {
+  animation: rk-stagger-in var(--ds-duration-fast) var(--ds-ease-soft) backwards;
+  animation-delay: calc(var(--rk-stagger-base, 40ms) + min(var(--rk-stagger-i, 0), 8) * 30ms);
 }
 
 .rikkahub-animate-shimmer {
@@ -2200,11 +2349,57 @@
       transform: none !important;
       animation: pulse 2.4s ease-in-out infinite !important;
     }
-    .rikkahub-animate-shimmer::after {
+    .rikkahub-animate-shimmer::after,
+    .rikkahub-step-shimmer::after {
       transform: none !important;
-      background: color-mix(in oklch, var(--muted-foreground) 8%, transparent);
+      width: 100% !important;
+      background: color-mix(in oklch, var(--muted-foreground) 8%, transparent) !important;
       animation: pulse 2.4s ease-in-out infinite !important;
     }
+    .rk-typing-dot {
+      transform: none !important;
+      opacity: 0.55;
+      animation: none !important;
+    }
+    .rk-status-enter-quiet,
+    .rk-status-exit-quiet,
+    .rk-msg-enter-user,
+    .rk-msg-enter-assistant,
+    .rk-stagger-item {
+      animation: none !important;
+    }
+    .rk-message-actions-reveal,
+    .rk-scroll-fade-mask {
+      transition: none !important;
+    }
+  }
+
+  /* 双轨降低动效：应用根级 [data-reduce-motion="true"] 与 OS 媒体查询完全等价 */
+  [data-reduce-motion="true"] *,
+  [data-reduce-motion="true"] ::before,
+  [data-reduce-motion="true"] ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  [data-reduce-motion="true"] .rk-typing-dot {
+    transform: none !important;
+    opacity: 0.55;
+    animation: none !important;
+  }
+  [data-reduce-motion="true"] .rk-status-enter-quiet,
+  [data-reduce-motion="true"] .rk-status-exit-quiet,
+  [data-reduce-motion="true"] .rk-msg-enter-user,
+  [data-reduce-motion="true"] .rk-msg-enter-assistant,
+  [data-reduce-motion="true"] .rk-stagger-item,
+  [data-reduce-motion="true"] .rk-content-enter,
+  [data-reduce-motion="true"] .rk-content-enter--conversation,
+  [data-reduce-motion="true"] [data-settings-flash] {
+    animation: none !important;
+  }
+  [data-reduce-motion="true"] .rk-message-actions-reveal,
+  [data-reduce-motion="true"] .rk-scroll-fade-mask {
+    transition: none !important;
   }
 }
 

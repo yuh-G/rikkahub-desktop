@@ -133,6 +133,7 @@ function useWorkspaceActionView(
   loading: boolean | undefined,
   messageCreatedAt?: string,
   messageFinishedAt?: string | null,
+  hasSuccessor = true,
 ): WorkspaceActionView {
   const { t } = useTranslation("message");
   const [drawerOpen, setDrawerOpen] = React.useState(false);
@@ -140,16 +141,19 @@ function useWorkspaceActionView(
   const model = React.useMemo(() => buildWorkspaceActionModel(tool), [tool]);
   const veto = React.useMemo(() => readToolAttribution(tool)?.blockedBy ?? null, [tool]);
   const running = Boolean(loading) && !model.finished;
+  // 记录是否亲历过运行态：历史已完成步骤首帧保持折叠；实时跑完的步骤在后继未到达前暂保展开防高度跳动
+  const sawRunningRef = React.useRef(running);
+  if (running) sawRunningRef.current = true;
   // 域3-1:运行耗时。起点=工具卡自己的建卡戳(终局戳=结果落地,issue #59:不再随
   // 整条消息的流式墙钟涨),无戳的历史数据回退消息级 createdAt→finishedAt 旧口径。
   // live=running(消息级 loading,不带 output 门——bash 流式中已有输出仍在跑)。
   const elapsedSeconds = useToolElapsedSeconds(tool, messageCreatedAt, messageFinishedAt, running);
-  // 自动折叠(2.0.0 内测,与思维链一致):执行中保持展开,终局后自动收起,压住长会话
-  // 纵向空间;历史消息挂载时 running=false 直接收起。用户点过 chevron 后(userExpanded
-  // 非 null)以用户选择为准,不再自动干预。
+  // 自动折叠(2.0.0 内测 + 后继门控):执行中保持展开，终局后待后继到达或回合结束再优雅收起；
+  // 历史消息挂载时 sawRunning=false 直接收起。用户点过 chevron 后(userExpanded 非 null)以用户为准。
   const [userExpanded, setUserExpanded] = React.useState<boolean | null>(null);
+  const holdForSuccessor = sawRunningRef.current && Boolean(loading) && !hasSuccessor;
   // 被插件否决的那一行很短,默认展开,不点开就能看到是谁拒的。
-  const expanded = userExpanded ?? (running || veto !== null);
+  const expanded = userExpanded ?? (running || holdForSuccessor || veto !== null);
 
   const path = str(model.args, "path") ?? "";
   const command = str(model.args, "command") ?? "";
@@ -452,6 +456,7 @@ export function WorkspaceActionCard({
 export function WorkspaceActionStep({
   tool,
   loading,
+  hasSuccessor = true,
   messageCreatedAt,
   messageFinishedAt,
   isFirst,
@@ -459,12 +464,19 @@ export function WorkspaceActionStep({
 }: {
   tool: UIToolPart;
   loading?: boolean;
+  hasSuccessor?: boolean;
   messageCreatedAt?: string;
   messageFinishedAt?: string | null;
   isFirst?: boolean;
   isLast?: boolean;
 }) {
-  const view = useWorkspaceActionView(tool, loading, messageCreatedAt, messageFinishedAt);
+  const view = useWorkspaceActionView(
+    tool,
+    loading,
+    messageCreatedAt,
+    messageFinishedAt,
+    hasSuccessor,
+  );
   const { t, model, running, expanded, setUserExpanded, title, TitleIcon } = view;
 
   const hasBody =

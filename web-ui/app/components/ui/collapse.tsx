@@ -11,7 +11,7 @@ import * as React from "react";
 import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 
-const COLLAPSE_FALLBACK_MS = MOTION_DURATION_MS.fast + 120;
+const COLLAPSE_FALLBACK_MS = MOTION_DURATION_MS.collapse + 120;
 
 export function Collapse({
   open,
@@ -84,8 +84,8 @@ export function Collapse({
   return (
     <div
       className={cn(
-        "grid transition-[grid-template-rows] ease-(--ds-ease-soft)",
-        expanded ? "duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
+        "grid transition-[grid-template-rows] ease-(--ds-ease-expand)",
+        expanded ? "duration-(--ds-duration-expand)" : "duration-(--ds-duration-collapse)",
         className,
       )}
       style={{ gridTemplateRows: expanded ? "1fr" : "0fr" }}

@@ -9,8 +9,8 @@ function TypingIndicator({ className, ...props }: React.ComponentProps<"div">) {
       {...props}
     >
       <span className="size-1.5 rk-typing-dot rounded-full bg-muted-foreground/60" />
-      <span className="size-1.5 rk-typing-dot rounded-full bg-muted-foreground/60 [animation-delay:200ms]" />
-      <span className="size-1.5 rk-typing-dot rounded-full bg-muted-foreground/60 [animation-delay:400ms]" />
+      <span className="size-1.5 rk-typing-dot rounded-full bg-muted-foreground/60 [animation-delay:150ms]" />
+      <span className="size-1.5 rk-typing-dot rounded-full bg-muted-foreground/60 [animation-delay:300ms]" />
     </div>
   );
 }

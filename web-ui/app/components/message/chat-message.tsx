@@ -1210,7 +1210,7 @@ export const ChatMessage = React.memo(
         {showActions && (
           <div
             data-message-actions
-            className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100"
+            className="rk-message-actions-reveal"
           >
             <ChatMessageActionsRow
               node={node}

@@ -13,6 +13,59 @@ import { useSettingsStore } from "~/stores";
 
 import { ControlledChainOfThoughtStep } from "../chain-of-thought";
 
+import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
+
+const TITLE_DWELL_MS = 420;
+
+/**
+ * Open-Claude-UI 同格双层交叠升降状态行（grid-area: 1 / 1）：
+ * 旧状态 180ms 上滑退场 (--ds-ease-fall)，新状态 240ms 上浮入场 (--ds-ease-rise)，
+ * 右侧耗时秒表横坐标零抖动。
+ */
+function StatusPhraseSwap({ phraseKey, text }: { phraseKey: string; text: string }) {
+  const [current, setCurrent] = React.useState({ key: phraseKey, text });
+  const [exiting, setExiting] = React.useState<{ key: string; text: string } | null>(null);
+  const seqRef = React.useRef(0);
+
+  React.useEffect(() => {
+    if (phraseKey === current.key && text === current.text) return;
+    if (phraseKey === current.key) {
+      // 同语义键仅秒数更新（如 2s → 3s）：原地静默刷新，不重播升降动画
+      setCurrent({ key: phraseKey, text });
+      return;
+    }
+    if (prefersReducedMotion()) {
+      setExiting(null);
+      setCurrent({ key: phraseKey, text });
+      return;
+    }
+    seqRef.current += 1;
+    const exitItem = { key: `${current.key}-exit-${seqRef.current}`, text: current.text };
+    setExiting(exitItem);
+    setCurrent({ key: phraseKey, text });
+    const timer = window.setTimeout(() => {
+      setExiting((prev) => (prev?.key === exitItem.key ? null : prev));
+    }, MOTION_DURATION_MS.fast + 30);
+    return () => window.clearTimeout(timer);
+  }, [phraseKey, text, current.key, current.text]);
+
+  return (
+    <span className="rk-status-swap flex-1 min-w-0 text-foreground text-xs font-medium">
+      {exiting ? (
+        <span key={exiting.key} aria-hidden className="rk-status-layer rk-status-exit-quiet">
+          {exiting.text}
+        </span>
+      ) : null}
+      <span
+        key={current.key}
+        className={exiting ? "rk-status-layer rk-status-enter-quiet" : "rk-status-layer"}
+      >
+        {current.text}
+      </span>
+    </span>
+  );
+}
+
 interface ReasoningStepPartProps {
   reasoning: UIReasoningPart;
   /** 消息级生成态(服务端实时真值)。思考卡的活动态由此驱动——此前用
@@ -20,6 +73,8 @@ interface ReasoningStepPartProps {
    *  "正在思考"而永远转圈/永不折叠/秒数永增;finishedAt 为 null 只代表
    *  "从未收到终局",不代表"此刻还在跑"。 */
   messageLoading?: boolean;
+  /** 后继步骤或正文是否已到达：流式多步衔接空窗期间保持预览展开，直到后继到达或回合结束再优雅折叠。 */
+  hasSuccessor?: boolean;
   isFirst?: boolean;
   isLast?: boolean;
 }
@@ -33,6 +88,7 @@ enum ReasoningCardState {
 export function ReasoningStepPart({
   reasoning,
   messageLoading,
+  hasSuccessor = false,
   isFirst,
   isLast,
 }: ReasoningStepPartProps) {
@@ -44,11 +100,35 @@ export function ReasoningStepPart({
     ReasoningCardState.Collapsed,
   );
   // 标题只在流式中展示:完成态(历史消息批量挂载)跳过全文逐行扫描。
-  const thinkingTitle = React.useMemo(
+  const rawThinkingTitle = React.useMemo(
     () => (loading ? extractThinkingTitle(reasoning.reasoning) : null),
     [loading, reasoning.reasoning],
   );
-  const showThinkingTitle = loading && thinkingTitle != null;
+
+  // 420ms 标题最小驻留节流：防止高频加粗小标题闪换；终局（loading→false）立即切换不等待
+  const [throttledTitle, setThrottledTitle] = React.useState<string | null>(rawThinkingTitle);
+  const lastTitleSwapRef = React.useRef(0);
+  React.useEffect(() => {
+    if (!loading) {
+      setThrottledTitle(null);
+      return;
+    }
+    if (rawThinkingTitle === throttledTitle) return;
+    const now = performance.now();
+    const elapsed = now - lastTitleSwapRef.current;
+    if (throttledTitle === null || elapsed >= TITLE_DWELL_MS) {
+      lastTitleSwapRef.current = now;
+      setThrottledTitle(rawThinkingTitle);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      lastTitleSwapRef.current = performance.now();
+      setThrottledTitle(rawThinkingTitle);
+    }, TITLE_DWELL_MS - elapsed);
+    return () => window.clearTimeout(timer);
+  }, [loading, rawThinkingTitle, throttledTitle]);
+
+  const showThinkingTitle = loading && throttledTitle != null;
 
   React.useEffect(() => {
     if (loading) {
@@ -59,14 +139,17 @@ export function ReasoningStepPart({
       return;
     }
 
-    // 只收起流式期间系统给的预览态;用户自己点开的(Expanded)保持原样,不在读到一半时被收走。
+    // 后继门控自动折叠：若整条消息仍在生成且尚未出现后继步骤/正文，先托住预览态防高度仰卧起坐；
+    // 一旦后继到达或回合结束再优雅收起。用户主动点开的 Expanded 始终保持原样。
+    if (messageLoading && !hasSuccessor) return;
+
     setExpandState((state) => {
       if (state !== ReasoningCardState.Preview) return state;
       return (displaySetting?.autoCloseThinking ?? true)
         ? ReasoningCardState.Collapsed
         : ReasoningCardState.Expanded;
     });
-  }, [loading, reasoning.reasoning, displaySetting?.autoCloseThinking]);
+  }, [loading, messageLoading, hasSuccessor, reasoning.reasoning, displaySetting?.autoCloseThinking]);
 
   const onExpandedChange = (nextExpanded: boolean) => {
     if (loading) {
@@ -89,6 +172,17 @@ export function ReasoningStepPart({
     expandState === ReasoningCardState.Preview ||
     (expandState === ReasoningCardState.Collapsed && lastOpenStateRef.current === ReasoningCardState.Preview);
 
+  const labelKey = showThinkingTitle
+    ? `title:${throttledTitle}`
+    : loading
+      ? "live:default"
+      : "done:default";
+  const labelText = showThinkingTitle
+    ? throttledTitle
+    : duration !== null
+      ? t("message_parts.thinking_seconds", { seconds: duration })
+      : t("message_parts.deep_thinking");
+
   return (
     <div data-part="reasoning" data-reasoning-loading={loading || undefined}>
       <ControlledChainOfThoughtStep
@@ -104,21 +198,10 @@ export function ReasoningStepPart({
             <Think className="h-4 w-4 text-primary" />
           )
         }
-        label={
-          <span
-            key={showThinkingTitle ? thinkingTitle : "default"}
-            className="rikkahub-animate-fade-in text-foreground text-xs font-medium"
-          >
-            {showThinkingTitle
-              ? thinkingTitle
-              : duration !== null
-                ? t("message_parts.thinking_seconds", { seconds: duration })
-                : t("message_parts.deep_thinking")}
-          </span>
-        }
+        label={<StatusPhraseSwap phraseKey={labelKey} text={labelText} />}
         extra={
           showThinkingTitle && duration !== null ? (
-            <span className="text-muted-foreground text-xs tabular-nums">{duration}s</span>
+            <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{duration}s</span>
           ) : undefined
         }
         contentVisible={expandState !== ReasoningCardState.Collapsed}

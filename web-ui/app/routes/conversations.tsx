@@ -692,6 +692,7 @@ const QuickJumpOverlay = React.forwardRef<
 function MessageRow({
   messageId,
   nodeId,
+  role,
   knownIds,
   className,
   children,
@@ -699,13 +700,20 @@ function MessageRow({
 }: {
   messageId: string;
   nodeId: string;
+  role: string;
   knownIds: Set<string>;
   className?: string;
   children: React.ReactNode;
   id: string;
 }) {
-  const [enter] = React.useState<"up" | "fade" | null>(() =>
-    knownIds.has(messageId) ? null : knownIds.has(nodeId) ? "fade" : "up",
+  const [enter] = React.useState<"user" | "assistant" | "fade" | null>(() =>
+    knownIds.has(messageId)
+      ? null
+      : knownIds.has(nodeId)
+        ? "fade"
+        : role === "USER"
+          ? "user"
+          : "assistant",
   );
   React.useEffect(() => {
     knownIds.add(messageId);
@@ -716,7 +724,8 @@ function MessageRow({
       id={id}
       className={cn(
         className,
-        enter === "up" && "rikkahub-animate-fade-in-up",
+        enter === "user" && "rk-msg-enter-user",
+        enter === "assistant" && "rk-msg-enter-assistant",
         enter === "fade" && "rikkahub-animate-fade-in",
       )}
     >
@@ -1293,6 +1302,7 @@ const ConversationTimeline = React.memo(
                     id={getConversationMessageAnchorId(message.id)}
                     messageId={message.id}
                     nodeId={node.id}
+                    role={message.role}
                     knownIds={knownMessageIds}
                     className={cn("mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24", contentClassName)}
                   >
