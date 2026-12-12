@@ -128,15 +128,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <style
           dangerouslySetInnerHTML={{
             __html: [
-              "#rikkahub-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:44px;background:oklch(.992 .002 240);color:oklch(.18 .005 240)}",
-              ".dark #rikkahub-splash{background:oklch(.12 .006 240);color:oklch(.93 .006 240)}",
+              "#rikkahub-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:44px;background:#f2eee6;color:#181b19}",
+              ".dark #rikkahub-splash{background:#191a1a;color:rgba(255,255,255,.9)}",
               "#rikkahub-splash .sp-brand{display:flex;align-items:center;gap:16px;transform:translateY(-6%)}",
               "#rikkahub-splash .sp-brand svg{width:38px;height:54px}",
               '#rikkahub-splash .sp-brand span{font:650 48px/1 system-ui,"Segoe UI",-apple-system,sans-serif;letter-spacing:-.02em}',
               "#rikkahub-splash .sp-dots{display:flex;gap:7px}",
-              "#rikkahub-splash .sp-dots i{width:9px;height:9px;border-radius:9999px;background:oklch(.55 .01 240);animation:rikkahub-splash-bounce 1s infinite}",
-              ".dark #rikkahub-splash .sp-dots i{background:oklch(.65 .01 240)}",
-              "@keyframes rikkahub-splash-bounce{0%,100%{transform:translateY(-30%);animation-timing-function:cubic-bezier(.8,0,1,1)}50%{transform:none;animation-timing-function:cubic-bezier(0,0,.2,1)}}",
+              "#rikkahub-splash .sp-dots i{width:7px;height:7px;border-radius:9999px;background:rgba(24,27,25,.42);animation:rikkahub-splash-pulse 1.6s ease-in-out infinite backwards}",
+              ".dark #rikkahub-splash .sp-dots i{background:rgba(255,255,255,.48)}",
+              "@keyframes rikkahub-splash-pulse{0%,100%{opacity:.3}40%{opacity:1}}",
+              "@media (prefers-reduced-motion:reduce){#rikkahub-splash .sp-dots i{animation-duration:2.4s}}",
             ].join("\n"),
           }}
         />
@@ -156,13 +157,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
 // only when a newer version exists. Errors and "already latest" are swallowed completely.
 function SilentUpdateChecker() {
   const [update, setUpdate] = React.useState<UpdateInfo | null>(null);
+  const [open, setOpen] = React.useState(false);
 
   React.useEffect(() => {
     let cancelled = false;
     api
       .get<UpdateInfo>("update/check")
       .then((info) => {
-        if (!cancelled && info.isNewer && !info.isSkipped) setUpdate(info);
+        if (!cancelled && info.isNewer && !info.isSkipped) {
+          setUpdate(info);
+          setOpen(true);
+        }
       })
       .catch(() => {
         /* network error — silently ignore */
@@ -172,8 +177,9 @@ function SilentUpdateChecker() {
     };
   }, []);
 
+  // 保持组件挂载,让 Dialog 完整播完 180ms 退场动效,不直接 return null 截断关闭过渡。
   if (!update) return null;
-  return <UpdateDialog info={update} open={true} onClose={() => setUpdate(null)} />;
+  return <UpdateDialog info={update} open={open} onClose={() => setOpen(false)} />;
 }
 
 // 专题8:语言上报——乐观写 store(settings 镜像随之落盘)+ POST 后端;等值跳过,
@@ -377,8 +383,7 @@ function AppContent() {
     <ThemeProvider defaultTheme="light">
       {/* motion 驱动的动画(播放条、图片入场)跟随系统"减少动态效果";CSS 动画由 app.css 统一处理。 */}
       <MotionConfig reducedMotion="user">
-      {/* G7 全局 Tooltip 配置:500ms 出场延迟,300ms 内连续悬停免延迟(浏览器原生手感)。
-          sidebar 子树内嵌的 Provider(0ms)就近覆盖,不受影响。 */}
+      {/* G7 全局 Tooltip 配置:500ms 出场延迟,300ms 内连续悬停免延迟(浏览器原生手感)。 */}
       <TooltipProvider delayDuration={500} skipDelayDuration={300}>
       {/* 路由不在外层串行等待旧页退场:一次提交里旧页换新页,新内容的局部边界
           自己播 .rk-content-enter,避免 AnimatePresence mode="wait" 的空白帧。 */}
@@ -428,7 +433,7 @@ export function HydrateFallback() {
       </div>
       <div className="sp-dots">
         {[0, 1, 2].map((i) => (
-          <i key={i} style={{ animationDelay: `${i * 0.15}s` }} />
+          <i key={i} style={{ animationDelay: `${i * 0.22}s` }} />
         ))}
       </div>
     </div>

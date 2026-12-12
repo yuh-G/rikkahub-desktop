@@ -1445,9 +1445,7 @@
     border-radius: 9999px;
     border: 2px solid transparent;
     background-clip: content-box;
-    transition:
-      background-color 0.2s ease,
-      width 0.2s ease;
+    transition: background-color var(--ds-motion-micro);
   }
 
   *:hover::-webkit-scrollbar-thumb {
@@ -1568,7 +1566,7 @@
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: content-box;
-  transition: background-color 0.2s ease;
+  transition: background-color var(--ds-motion-micro);
 }
 
 .styled-scrollbar:hover::-webkit-scrollbar-thumb {
@@ -1617,16 +1615,18 @@
   }
 }
 
-@keyframes rikkahub-breathe {
-  0%,
+@keyframes rikkahub-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
   100% {
-    opacity: 0.85;
-    transform: scale(1);
+    transform: translateX(280%);
   }
-  50% {
-    opacity: 1;
-    transform: scale(1.03);
-  }
+}
+
+.rk-progress-indeterminate {
+  width: 38%;
+  animation: rikkahub-progress-indeterminate var(--ds-loop) var(--ds-ease-swift) infinite;
 }
 
 @keyframes rikkahub-progress-shimmer {
@@ -1781,6 +1781,10 @@
 .ds-menu-item:hover,
 .ds-menu-item[data-highlighted] {
   background-color: var(--ds-on-surface);
+}
+.ds-menu-item:not([data-disabled]):active {
+  opacity: 0.72;
+  transition-duration: 0ms;
 }
 .ds-menu-item > svg {
   color: var(--ds-icon);
@@ -2039,8 +2043,13 @@
 }
 
 /* 减少动态效果:所有过渡与动画压到一瞬(用 .01ms 而非 none,Radix Presence 才能照常收到
-   animationend 卸载浮层)。转圈保留——它承载"还在进行"的信息,不是装饰。 */
+   animationend 卸载浮层)。转圈与低频呼吸保留——它们承载"还在进行"的信息,不是装饰。 */
 @layer utilities {
+  /* 关闭中的 tw-animate-css 浮层锁住尾帧,避免 animationend 到 React 卸载之间闪回 1 帧全不透明。 */
+  [data-state="closed"].animate-out {
+    animation-fill-mode: forwards;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *,
     ::before,
@@ -2053,10 +2062,21 @@
       animation-duration: 1s !important;
       animation-iteration-count: infinite !important;
     }
-    /* 只改透明度的呼吸也保留(慢一档):不确定进度条压成一帧会定格成满条,读成"已完成"。 */
-    .animate-pulse {
+    /* 只改透明度的呼吸也保留(慢一档):不确定进度条/骨架/输入等待压成一帧会失去"进行中"语义。 */
+    .animate-pulse,
+    .rk-typing-dot {
       animation-duration: 2.4s !important;
       animation-iteration-count: infinite !important;
+    }
+    .rk-progress-indeterminate {
+      width: 100%;
+      transform: none !important;
+      animation: pulse 2.4s ease-in-out infinite !important;
+    }
+    .rikkahub-animate-shimmer::after {
+      transform: none !important;
+      background: color-mix(in oklch, var(--muted-foreground) 8%, transparent);
+      animation: pulse 2.4s ease-in-out infinite !important;
     }
   }
 }
@@ -2077,7 +2097,7 @@
    Chromium 会重新对齐并栅格化整页,最后一帧反而跳一下(1.25 DPR 截图差分实测)。
    只为当前显示的一份会话保留这个状态;隐藏实例摘掉类,不持有合成动画。 */
 .rk-content-enter {
-  animation: rk-content-fade 140ms ease-out;
+  animation: rk-content-fade var(--ds-duration-fast) var(--ds-ease-soft) both;
 }
 .rk-content-enter--conversation {
   animation: rk-conversation-enter var(--ds-duration-fast) var(--ds-ease-soft) both;
@@ -2090,7 +2110,8 @@
   to { opacity: 1; transform: translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rk-content-enter { animation: none; }
+  .rk-content-enter,
+  .rk-content-enter--conversation { animation: none; }
 }
 
 /* 抽屉(vaul):它在运行时注入不分层的 0.5s 动画样式,工具类压不过;这里按它的选择器再加

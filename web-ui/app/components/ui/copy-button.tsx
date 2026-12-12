@@ -6,9 +6,13 @@ import * as React from "react";
 import { Check, Copy } from "lucide-react";
 import { toast } from "sonner";
 
+import i18n from "~/i18n";
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
+import { IconSwap } from "~/components/ui/motion";
+
+export const COPY_FEEDBACK_MS = 1600;
 
 export function CopyButton({
   text,
@@ -34,11 +38,11 @@ export function CopyButton({
     try {
       await copyTextToClipboard(text);
       setIsCopied(true);
-      timeoutRef.current = window.setTimeout(() => setIsCopied(false), 2000);
+      timeoutRef.current = window.setTimeout(() => setIsCopied(false), COPY_FEEDBACK_MS);
     } catch {
-      toast.error(label);
+      toast.error(i18n.t("message:chat_message.copy_failed"));
     }
-  }, [text, isCopied, label]);
+  }, [text, isCopied]);
 
   React.useEffect(() => () => window.clearTimeout(timeoutRef.current), []);
 
@@ -55,11 +59,13 @@ export function CopyButton({
       type="button"
       variant="ghost"
     >
-      {isCopied ? (
-        <Check key="done" className={cn("rikkahub-icon-in size-3.5 text-success", iconClassName)} />
-      ) : (
-        <Copy key="idle" className={cn("size-3.5", iconClassName)} />
-      )}
+      <IconSwap activeKey={isCopied ? "done" : "idle"}>
+        {isCopied ? (
+          <Check className={cn("size-3.5 text-success", iconClassName)} />
+        ) : (
+          <Copy className={cn("size-3.5", iconClassName)} />
+        )}
+      </IconSwap>
     </Button>
   );
 }

@@ -28,8 +28,8 @@ function PopoverContent({
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          // 参考项目 DsPopover+DsMenu 材质:18px 圆角、menu-bg、层叠投影,入场 scale 0.96
-          "ds-menu text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.96] data-[state=open]:zoom-in-[0.96] z-50 w-72 origin-(--radix-popover-content-transform-origin) p-4 outline-hidden duration-(--ds-duration-fast) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-micro) data-[state=closed]:ease-(--ds-ease-exit)",
+          // 参考项目 DsPopover+DsMenu 材质:18px 圆角、menu-bg、层叠投影,入场 scale 0.96 + 4px 方向轻滑
+          "ds-menu text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.96] data-[state=open]:zoom-in-[0.96] data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 z-50 w-72 origin-(--radix-popover-content-transform-origin) p-4 outline-hidden duration-(--ds-duration-fast) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-micro) data-[state=closed]:ease-(--ds-ease-exit)",
           className
         )}
         {...props}

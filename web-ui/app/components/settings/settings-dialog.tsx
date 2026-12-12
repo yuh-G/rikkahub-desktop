@@ -102,7 +102,7 @@ export function SettingsDialog() {
           event.preventDefault();
           active.focus({ preventScroll: true });
         }}
-        className="flex h-[min(720px,calc(100svh-48px))] w-[min(1060px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] sm:max-w-none motion-reduce:animate-none"
+        className="flex h-[min(720px,calc(100svh-48px))] w-[min(1060px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] sm:max-w-none"
         style={{
           // 居中基准 = 整视口(遮罩全屏覆盖后,面板不再从顶带下缘起算,回到标准视口居中)。
           // 居中偏移交给基础类的 translate-x/y-[-50%](tailwind v4 是独立 translate 属性,

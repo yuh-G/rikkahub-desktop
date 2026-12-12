@@ -82,7 +82,10 @@ function withTransitionsSuppressed(root: HTMLElement, apply: () => void): void {
   root.classList.add("rk-theme-switching");
   apply();
   void window.getComputedStyle(root).opacity;
-  requestAnimationFrame(() => root.classList.remove("rk-theme-switching"));
+  // 双 rAF 确保新配色已提交并绘制一帧后再恢复过渡,避免 useEffect 时序下首帧未落盘导致元素混色渐变。
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => root.classList.remove("rk-theme-switching"));
+  });
 }
 
 function isThemeMode(value: unknown): value is ThemeMode {

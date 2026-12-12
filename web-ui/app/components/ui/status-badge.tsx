@@ -44,7 +44,7 @@ function StatusBadgeButton({
       aria-pressed={pressed}
       className={cn(
         statusBadgeVariants({ tone: pressed ? tone : "neutral" }),
-        "cursor-pointer outline-none transition-[background-color,color,opacity] hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
+        "cursor-pointer outline-none transition-[background-color,color,opacity] hover:opacity-80 active:opacity-70 active:duration-0 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
         className
       )}
       {...props}

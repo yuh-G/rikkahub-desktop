@@ -23,11 +23,45 @@ import * as React from "react";
 
 import { SidebarBrandRow } from "~/components/sidebar-brand";
 import { WindowControlsBar, titlebarOverlayDragRegionProps } from "~/components/window-controls";
+import { MOTION_DURATION_MS } from "~/lib/motion";
 import { useSettingsDialogStore } from "~/stores/settings-dialog-store";
 
 export function TitleBarOverlay() {
   const open = useSettingsDialogStore((state) => state.open);
-  if (!open) return null;
+  // 与 Radix [data-settings-overlay] 退场同生共死:设置关闭后的 180ms 淡出期间遮罩仍在 DOM,
+  // 真实顶带按 app.css 规则仍保持 hidden;若替身在 open=false 当帧就卸载,顶带与 [-口×] 会整整
+  // 消失 180ms 后再跳回。监听 DOM 移除(附兜底定时器),确保替身在遮罩彻底卸载的那一帧同步撤场。
+  const [rendered, setRendered] = React.useState(open);
+
+  React.useLayoutEffect(() => {
+    if (open) {
+      setRendered(true);
+      return undefined;
+    }
+    if (!rendered || typeof document === "undefined") return undefined;
+    const hasOverlay = () => Boolean(document.querySelector("[data-settings-overlay]"));
+    if (!hasOverlay()) {
+      setRendered(false);
+      return undefined;
+    }
+    const observer = new MutationObserver(() => {
+      if (!hasOverlay()) {
+        observer.disconnect();
+        setRendered(false);
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    const fallback = window.setTimeout(() => {
+      observer.disconnect();
+      setRendered(false);
+    }, MOTION_DURATION_MS.fast + 80);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(fallback);
+    };
+  }, [open, rendered]);
+
+  if (!rendered) return null;
 
   return (
     <div

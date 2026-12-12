@@ -106,11 +106,15 @@ function SegmentedTrack({
         <div
           aria-hidden
           className={cn(
-            "pointer-events-none absolute rounded-[var(--ds-radius-pill)] bg-[var(--ds-surface-100)] shadow-[var(--ds-elevation-100)]",
+            "pointer-events-none absolute top-0 left-0 rounded-[var(--ds-radius-pill)] bg-[var(--ds-surface-100)] shadow-[var(--ds-elevation-100)]",
             indicator.animated &&
-              "transition-[left,width] duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
+              "transition-[transform,width] duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
           )}
-          style={{ left: indicator.left, top: indicator.top, width: indicator.width, height: indicator.height }}
+          style={{
+            transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+            width: indicator.width,
+            height: indicator.height,
+          }}
         />
       )}
       {children}
@@ -121,7 +125,7 @@ function SegmentedTrack({
 function itemClassName(size: SegmentedSize, stretch: boolean, selected: boolean) {
   return cn(
     "relative z-[1] inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[var(--ds-radius-pill)] text-xs font-medium leading-none outline-none",
-    "transition-colors duration-(--ds-duration-fast) ease-(--ds-ease-swift) focus-visible:ring-2 focus-visible:ring-ring/50",
+    "transition-[color,opacity] duration-(--ds-duration-fast) ease-(--ds-ease-swift) active:opacity-70 active:duration-0 focus-visible:ring-2 focus-visible:ring-ring/50",
     "disabled:cursor-not-allowed disabled:opacity-40",
     ITEM_SIZE[size],
     stretch && "flex-1",

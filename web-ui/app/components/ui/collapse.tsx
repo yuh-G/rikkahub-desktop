@@ -8,9 +8,10 @@
 
 import * as React from "react";
 
+import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 
-const COLLAPSE_FALLBACK_MS = 400;
+const COLLAPSE_FALLBACK_MS = MOTION_DURATION_MS.fast + 120;
 
 export function Collapse({
   open,
@@ -41,6 +42,12 @@ export function Collapse({
     window.clearTimeout(fallbackRef.current);
     setSettled(false);
     if (open) {
+      if (prefersReducedMotion()) {
+        setMounted(true);
+        setExpanded(true);
+        setSettled(true);
+        return undefined;
+      }
       // 收起途中又点开:元素还在,直接反向,从当前高度接上。
       if (mountedRef.current || keepMounted) {
         setExpanded(true);
@@ -57,9 +64,14 @@ export function Collapse({
         cancelAnimationFrame(inner);
       };
     }
+    if (prefersReducedMotion()) {
+      setExpanded(false);
+      if (!keepMounted) setMounted(false);
+      return undefined;
+    }
     setExpanded(false);
     if (!keepMounted) {
-      // transitionend 不来(元素不可见、被虚拟列表回收)时的兜底,防止一直挂着。
+      // transitionend 不来(元素不可见、被虚拟列表回收、或双帧未启动时就被快速关掉)时的兜底。
       fallbackRef.current = window.setTimeout(() => setMounted(false), COLLAPSE_FALLBACK_MS);
     }
     return undefined;
@@ -89,7 +101,14 @@ export function Collapse({
         setMounted(false);
       }}
     >
-      <div className={cn("min-h-0", open && settled ? "overflow-visible" : "overflow-hidden", innerClassName)}>
+      <div
+        className={cn(
+          "min-h-0 transition-opacity ease-(--ds-ease-soft)",
+          expanded ? "opacity-100 duration-(--ds-duration-base)" : "opacity-0 duration-(--ds-duration-micro)",
+          open && settled ? "overflow-visible" : "overflow-hidden",
+          innerClassName,
+        )}
+      >
         {children}
       </div>
     </div>
