@@ -1,0 +1,155 @@
+import { describe, expect, test } from "bun:test";
+import {
+  clampToGraphemeBoundary,
+  LIVE_LAG_UNIT_CEILING,
+  StreamRevealEngine,
+} from "../lib/stream-reveal-engine";
+
+describe("StreamRevealEngine", () => {
+  test("历史消息挂载（streaming=false）0ms 直通完整文本且无 rAF 工作", () => {
+    const engine = new StreamRevealEngine("这是一段历史消息内容。", false, 0);
+    const snap = engine.getSnapshot();
+    expect(snap.text).toBe("这是一段历史消息内容。");
+    expect(snap.phase).toBe("done");
+    expect(snap.isAnimating).toBe(false);
+    expect(engine.hasWork()).toBe(false);
+  });
+
+  test("新流首批挂载（streaming=true）从 0 平滑铺出，而非首帧砸进整批文本", () => {
+    const initial = "第一句话在 33ms 后端攒批里已经到了三十多个字符，应该丝滑逐帧展开。";
+    const engine = new StreamRevealEngine(initial, true, 0);
+    expect(engine.getSnapshot().text).toBe("");
+    expect(engine.hasWork()).toBe(true);
+
+    const frame1 = engine.step(16, 16);
+    expect(frame1.text.length).toBeGreaterThan(0);
+    expect(frame1.text.length).toBeLessThan(initial.length);
+    expect(frame1.isAnimating).toBe(true);
+  });
+
+  test("超高速洪峰触发 LIVE_LAG_UNIT_CEILING=320 快进硬顶，控制视觉滞后上限", () => {
+    const huge = "你好世界".repeat(300); // 1200 字
+    const engine = new StreamRevealEngine("", true, 0);
+    engine.sync(huge, true, 33);
+
+    const snap = engine.step(16, 49);
+    expect(huge.length - snap.cursor).toBeLessThanOrEqual(LIVE_LAG_UNIT_CEILING);
+    expect(snap.cursor).toBeGreaterThan(0);
+  });
+
+  test("流结束进入 settling 相位，在 90~260ms 内匀速滑完并保持 isAnimating=true 直到收官", () => {
+    const text = "这是一段中等长度的中文回答，用于测试流式收尾排空的丝滑过渡与相位契约。";
+    const engine = new StreamRevealEngine(text, true, 0);
+    // 先跑几帧露出前一小段
+    let now = 0;
+    for (let i = 0; i < 4; i += 1) {
+      now += 16;
+      engine.step(16, now);
+    }
+    expect(engine.getSnapshot().cursor).toBeLessThan(text.length);
+
+    // 结束流式
+    engine.sync(text, false, now);
+    expect(engine.getSnapshot().phase).toBe("settling");
+    expect(engine.getSnapshot().isAnimating).toBe(true);
+
+    const startSettle = now;
+    let frames = 0;
+    while (engine.hasWork() && frames < 40) {
+      now += 16;
+      const snap = engine.step(16, now);
+      frames += 1;
+      if (snap.cursor < text.length) {
+        expect(snap.phase).toBe("settling");
+        expect(snap.isAnimating).toBe(true);
+      }
+    }
+    const elapsed = now - startSettle;
+    expect(engine.getSnapshot().text).toBe(text);
+    expect(engine.getSnapshot().phase).toBe("done");
+    expect(engine.getSnapshot().isAnimating).toBe(false);
+    expect(elapsed).toBeGreaterThanOrEqual(48);
+    expect(elapsed).toBeLessThanOrEqual(320);
+  });
+
+  test("UAX #29 字素簇安全：绝不劈开家庭 Emoji 👨‍👩‍👧‍👦、肤色修饰符或孤立高代理项", () => {
+    const family = "Hi 👨‍👩‍👧‍👦 ok";
+    // 家庭 Emoji 从 index 3 开始，长度 11 个 UTF-16 code units (3..14)
+    for (let cut = 4; cut < 14; cut += 1) {
+      const safe = clampToGraphemeBoundary(family, cut, false);
+      expect(safe).toBe(3);
+    }
+    expect(clampToGraphemeBoundary(family, 14, false)).toBe(14);
+
+    // 末尾孤立高代理项在未闭合流时被退回
+    const dangling = "A\uD83D";
+    expect(clampToGraphemeBoundary(dangling, dangling.length, false)).toBe(1);
+    expect(clampToGraphemeBoundary(dangling, dangling.length, true)).toBe(2);
+  });
+
+  test("RikkaHub [citation,domain](#8905) 原子显现：未闭合期间暂扣，闭合即整块释放，超 280ms 静默自动放行", () => {
+    const engine = new StreamRevealEngine("参考资料", true, 0);
+    let now = 0;
+    for (let i = 0; i < 6; i += 1) {
+      now += 16;
+      engine.step(16, now);
+    }
+    expect(engine.getSnapshot().text).toBe("参考资料");
+
+    // 推送半截引用语法（未闭合括号）
+    now += 33;
+    engine.sync("参考资料[citation,example.com](#890", true, now);
+    now += 16;
+    const held = engine.step(16, now);
+    expect(held.text).toBe("参考资料");
+
+    // 闭合括号到达后继续推进帧：绝不露出半截原文，到达闭合点即一次性原子显现整段引用
+    now += 33;
+    engine.sync("参考资料[citation,example.com](#8905)", true, now);
+    let released = engine.getSnapshot();
+    for (let i = 0; i < 12 && released.text !== "参考资料[citation,example.com](#8905)"; i += 1) {
+      now += 16;
+      released = engine.step(16, now);
+      expect(
+        released.text === "参考资料" || released.text === "参考资料[citation,example.com](#8905)",
+      ).toBe(true);
+    }
+    expect(released.text).toBe("参考资料[citation,example.com](#8905)");
+
+    // 测试静默超时安全阀（永远不闭合时超 280ms 强制放行绝不假死）
+    const engine2 = new StreamRevealEngine("正文[未闭合引用", true, 0);
+    for (let t = 16; t <= 80; t += 16) {
+      engine2.step(16, t);
+    }
+    expect(engine2.getSnapshot().text).toBe("正文");
+    // 模拟上游静默超过 280ms 后强制放行
+    const forced = engine2.step(16, 360);
+    expect(forced.text.length).toBeGreaterThan("正文".length);
+  });
+
+  test("流中静默宽限衰减：网络卡顿时不把缓冲区里的半句话憋住", () => {
+    const text = "这是一段在流式途中突然遇到网络停顿的中文句子。";
+    const engine = new StreamRevealEngine(text, true, 0);
+    let now = 0;
+    // 持续停顿 600ms（streaming 仍为 true），最终应平滑滑完已到达的全部文本
+    for (let i = 0; i < 45; i += 1) {
+      now += 16;
+      engine.step(16, now);
+    }
+    expect(engine.getSnapshot().text).toBe(text);
+  });
+
+  test("非前缀变更（如正则改写或重新生成）无痛重锚定不报错", () => {
+    const engine = new StreamRevealEngine("旧内容一段文字", true, 0);
+    engine.step(16, 16);
+    engine.step(16, 32);
+
+    const changed = engine.sync("全新生成", true, 64);
+    expect(changed).toBe(true);
+    expect(engine.getSnapshot().cursor).toBeLessThanOrEqual(4);
+
+    engine.sync("静态替换", false, 80);
+    expect(engine.getSnapshot().text).toBe("静态替换");
+    expect(engine.getSnapshot().phase).toBe("done");
+  });
+});

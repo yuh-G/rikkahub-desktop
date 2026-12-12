@@ -1,0 +1,817 @@
+/**
+ * StreamRevealEngine — 零 React 依赖的自适应流式字符缓释与语法边界引擎。
+ *
+ * 融合要点：
+ * 1. 自适应积压压力曲线 + 110ms 目标缓冲窗 + 流中静默宽限衰减 (idleGraceMs = 200ms)
+ * 2. LIVE_LAG_UNIT_CEILING = 320 洪峰快进硬顶，恒定控制视觉滞后
+ * 3. 收尾精确斜坡积分排空 (90~260ms) + 单帧 360 字硬顶防主线程 Long Task
+ * 4. UAX #29 窗口化字素簇安全切分 (绝不切裂代理对/Emoji ZWJ/组合变音符)
+ * 5. 增量 O(1) 均摊 Markdown + RikkaHub [citation...] 边界扫描器 + 扣留期浮点游标解耦
+ */
+
+export type StreamRevealPhase = "idle" | "streaming" | "settling" | "done";
+
+export interface StreamRevealSnapshot {
+  readonly text: string;
+  readonly cursor: number;
+  readonly phase: StreamRevealPhase;
+  readonly isAnimating: boolean;
+  readonly speedCps: number;
+  readonly changed: boolean;
+}
+
+const BASE_SPEED_CPS = 28;
+const PRESSURE_EXPONENT = 1.25;
+const PRESSURE_FACTOR = 3.2;
+const MAX_LIVE_SPEED_CPS = 1800;
+const TARGET_BUFFER_SECONDS = 0.11;
+const TRACK_CATCHUP_SECONDS = 0.08;
+const IDLE_GRACE_MS = 200;
+const IDLE_DECAY_MS = 240;
+const ARRIVAL_EMA_ALPHA = 0.22;
+const ARRIVAL_MIN_DT_MS = 16;
+const ARRIVAL_MAX_DT_MS = 800;
+
+export const LIVE_LAG_UNIT_CEILING = 320;
+const LIVE_LAG_FAST_FORWARD_TARGET = 220;
+
+const SETTLE_MIN_MS = 90;
+const SETTLE_MAX_MS = 260;
+const SETTLE_RAMP_TAU_MS = 70;
+const MAX_SETTLE_UNITS_PER_FRAME = 360;
+
+const HOLD_SILENCE_MS = 280;
+const HOLD_MAX_UNITS = 72;
+const SHORT_MATH_MAX_UNITS = 48;
+const RECENT_CLEAN_CAP = 256;
+
+const RUN_CHARS = new Set(["*", "_", "~", "`"]);
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+type GraphemeSegmenterLike = {
+  segment(input: string): Iterable<{ index: number; segment: string }> & {
+    containing?(index: number): { index: number; segment: string } | undefined;
+  };
+};
+
+let cachedSegmenter: GraphemeSegmenterLike | null | undefined;
+
+function getGraphemeSegmenter(): GraphemeSegmenterLike | null {
+  if (cachedSegmenter !== undefined) return cachedSegmenter;
+  if (typeof Intl !== "undefined" && typeof (Intl as { Segmenter?: unknown }).Segmenter === "function") {
+    try {
+      cachedSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      return cachedSegmenter;
+    } catch {
+      cachedSegmenter = null;
+      return null;
+    }
+  }
+  cachedSegmenter = null;
+  return null;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isRegionalIndicator(cp: number): boolean {
+  return cp >= 0x1f1e6 && cp <= 0x1f1ff;
+}
+
+function isCombiningOrModifier(cp: number): boolean {
+  return (
+    cp === 0x200d || // ZWJ
+    cp === 0xfe0f || // VS16
+    cp === 0xfe0e || // VS15
+    (cp >= 0x0300 && cp <= 0x036f) || // Combining Diacritical Marks
+    (cp >= 0x1f3fb && cp <= 0x1f3ff) || // Emoji skin tone modifiers
+    (cp >= 0xe0020 && cp <= 0xe007f) // Tag characters
+  );
+}
+
+/** 回退版字素簇安全切点（无 Intl.Segmenter 时保护代理对、ZWJ、肤色修饰符与国旗）。 */
+function fallbackGraphemeClamp(source: string, desired: number, isClosed: boolean): number {
+  let idx = Math.max(0, Math.min(desired, source.length));
+  if (idx === 0) return 0;
+
+  // 若恰好落在低代理项上，退回高代理项起点。
+  if (idx < source.length && isLowSurrogate(source.charCodeAt(idx)) && isHighSurrogate(source.charCodeAt(idx - 1))) {
+    idx -= 1;
+  }
+
+  // 未闭合流末尾出现孤立高代理项或悬挂 ZWJ 时，退回不展示残缺半字。
+  if (!isClosed && idx === source.length) {
+    while (idx > 0) {
+      const lastCode = source.charCodeAt(idx - 1);
+      if (isHighSurrogate(lastCode)) {
+        idx -= 1;
+        continue;
+      }
+      if (lastCode === 0x200d) {
+        idx -= 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  // 若下一个码点是 ZWJ / 变体选择符 / 修饰符，则退回整个字素簇之前。
+  if (idx < source.length && idx > 0) {
+    const nextCp = source.codePointAt(idx);
+    if (nextCp !== undefined && isCombiningOrModifier(nextCp)) {
+      let back = idx;
+      while (back > 0) {
+        const prevCode = source.charCodeAt(back - 1);
+        const step = back >= 2 && isLowSurrogate(prevCode) && isHighSurrogate(source.charCodeAt(back - 2)) ? 2 : 1;
+        const prevCp = source.codePointAt(back - step) ?? 0;
+        back -= step;
+        if (!isCombiningOrModifier(prevCp)) {
+          if (back > 0 && source.charCodeAt(back - 1) === 0x200d) {
+            back -= 1;
+            continue;
+          }
+          break;
+        }
+      }
+      idx = back;
+    } else if (nextCp !== undefined && isRegionalIndicator(nextCp)) {
+      // 国旗成对出现：若前面连续奇数个区域指示符，退回一个。
+      let riCount = 0;
+      let scan = idx;
+      while (scan >= 2) {
+        const cp = source.codePointAt(scan - 2) ?? 0;
+        if (!isRegionalIndicator(cp)) break;
+        riCount += 1;
+        scan -= 2;
+      }
+      if (riCount % 2 === 1) idx -= 2;
+    }
+  }
+
+  return Math.max(0, idx);
+}
+
+/**
+ * UAX #29 窗口化字素簇安全切分：保证返回位置 `<= desired` 且绝不劈开代理对/Emoji ZWJ/组合字符。
+ */
+export function clampToGraphemeBoundary(source: string, desired: number, isClosed: boolean): number {
+  const clamped = Math.max(0, Math.min(Math.floor(desired), source.length));
+  if (clamped === 0) return 0;
+  if (isClosed && clamped >= source.length) return source.length;
+
+  const segmenter = getGraphemeSegmenter();
+  if (!segmenter) {
+    return fallbackGraphemeClamp(source, clamped, isClosed);
+  }
+
+  // 在未闭合流尾部先保护孤立高代理项或悬挂 ZWJ（可能马上到达下一段 Emoji）。
+  let target = clamped;
+  if (!isClosed && target === source.length) {
+    const tailCode = source.charCodeAt(target - 1);
+    if (isHighSurrogate(tailCode) || tailCode === 0x200d) {
+      target -= 1;
+      if (target === 0) return 0;
+    }
+  }
+
+  // 局部窗口化分割（最多回看 64、前看 16 code units），严格保持 O(1) 耗时。
+  let winStart = Math.max(0, target - 64);
+  if (winStart > 0 && isLowSurrogate(source.charCodeAt(winStart))) {
+    winStart -= 1;
+  }
+  let winEnd = Math.min(source.length, target + 16);
+  if (winEnd < source.length && isLowSurrogate(source.charCodeAt(winEnd))) {
+    winEnd += 1;
+  }
+
+  const slice = source.slice(winStart, winEnd);
+  const localTarget = target - winStart;
+
+  // 若 localTarget 恰好落在某字素簇内部（不是该簇起点），退回该簇起点。
+  const segments = segmenter.segment(slice);
+  if (typeof segments.containing === "function") {
+    if (localTarget < slice.length) {
+      const seg = segments.containing(localTarget);
+      if (seg && seg.index < localTarget) {
+        return winStart + seg.index;
+      }
+    }
+    // 未闭合流且落在尾部：若尾字素以 ZWJ 或孤立区域指示符结尾，退回该簇起点。
+    if (!isClosed && target === source.length && localTarget > 0) {
+      const lastSeg = segments.containing(localTarget - 1);
+      if (lastSeg) {
+        const s = lastSeg.segment;
+        const lastChar = s.charCodeAt(s.length - 1);
+        const firstCp = s.codePointAt(0) ?? 0;
+        if (lastChar === 0x200d || (s.length === 2 && isRegionalIndicator(firstCp))) {
+          return winStart + lastSeg.index;
+        }
+      }
+    }
+    return target;
+  }
+
+  let safeLocal = 0;
+  for (const seg of segments) {
+    const segEnd = seg.index + seg.segment.length;
+    if (segEnd <= localTarget) {
+      safeLocal = segEnd;
+    } else {
+      break;
+    }
+  }
+  return winStart + safeLocal;
+}
+
+/** 返回包含 cursor 的字素簇终点，避免扣留上限比单个复杂 Emoji 更短时死锁。 */
+function clusterEndAt(source: string, cursor: number): number {
+  if (cursor >= source.length) return source.length;
+  const segmenter = getGraphemeSegmenter();
+  if (!segmenter) {
+    const code = source.charCodeAt(cursor);
+    return isHighSurrogate(code) && cursor + 1 < source.length ? cursor + 2 : cursor + 1;
+  }
+  const winEnd = Math.min(source.length, cursor + 32);
+  const segs = segmenter.segment(source.slice(cursor, winEnd));
+  if (typeof segs.containing === "function") {
+    const seg = segs.containing(0);
+    if (seg) return cursor + seg.segment.length;
+  }
+  for (const seg of segs) {
+    return cursor + seg.segment.length;
+  }
+  return cursor + 1;
+}
+
+type MarkerKind = "hash" | "bullet" | "quote" | "ordered" | null;
+interface EmphasisToken {
+  ch: string;
+  len: number;
+}
+
+interface StreamBoundaryScanner {
+  cleanUpTo(source: string, desired: number): number;
+  reset(): void;
+}
+
+/**
+ * 增量 O(1) 均摊 Markdown + RikkaHub 引用/短公式边界扫描器。
+ * 逐字符前进一次并记录最近 256 个干净切点，每遇换行清空行内状态防跨行锁死。
+ */
+function createStreamBoundaryScanner(): StreamBoundaryScanner {
+  let pos = 0;
+  let lastClean = 0;
+  let recent: number[] = [];
+  let forgotten = false;
+
+  // 块级状态（跨行）
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let lineStart = 0;
+
+  // 行级状态（遇 \n 清空）
+  let atLineStart = true;
+  let marker: MarkerKind = null;
+  let markerPending = false;
+  let inTableRow = false;
+  let escape = false;
+  let backtick = 0;
+  let emphasis: EmphasisToken[] = [];
+  let bracket = 0;
+  let awaitingParen = false;
+  let inUrl = false;
+  let urlDepth = 0;
+  let runChar = "";
+  let runLen = 0;
+  let runAtLineStart = false;
+  let inlineDollarStart = -1;
+  let inlineParenMathStart = -1;
+  let inlineBracketMathStart = -1;
+
+  function resetLine(nextLineStart: number): void {
+    atLineStart = true;
+    marker = null;
+    markerPending = false;
+    inTableRow = false;
+    escape = false;
+    backtick = 0;
+    emphasis = [];
+    bracket = 0;
+    awaitingParen = false;
+    inUrl = false;
+    urlDepth = 0;
+    runChar = "";
+    runLen = 0;
+    runAtLineStart = false;
+    inlineDollarStart = -1;
+    inlineParenMathStart = -1;
+    inlineBracketMathStart = -1;
+    lineStart = nextLineStart;
+  }
+
+  function finalizeRun(next: string): void {
+    if (runLen === 0) return;
+    const ch = runChar;
+    const len = runLen;
+    const wasAtLineStart = runAtLineStart;
+    runChar = "";
+    runLen = 0;
+    runAtLineStart = false;
+
+    if (inFence) return;
+    if (ch === "*" && len === 1 && wasAtLineStart && (next === " " || next === "\t")) return;
+
+    if (ch === "`") {
+      if (backtick === 0) backtick = len;
+      else if (backtick === len) backtick = 0;
+      return;
+    }
+    if (backtick > 0) return;
+    if (ch === "~" && len < 2) return;
+
+    const top = emphasis[emphasis.length - 1];
+    if (top && top.ch === ch && top.len === len) {
+      emphasis.pop();
+    } else if (emphasis.length < 8) {
+      emphasis.push({ ch, len });
+    }
+  }
+
+  function toggleFence(source: string, lineEnd: number): void {
+    const match = FENCE_LINE_RE.exec(source.slice(lineStart, lineEnd));
+    if (!match) return;
+    const [, run, rest] = match;
+    if (!inFence) {
+      if (run[0] !== "`" || !rest.includes("`")) {
+        inFence = true;
+        fenceChar = run[0]!;
+        fenceLen = run.length;
+      }
+    } else if (run[0] === fenceChar && run.length >= fenceLen && rest.trim() === "") {
+      inFence = false;
+      fenceChar = "";
+      fenceLen = 0;
+    }
+  }
+
+  function stepMarker(ch: string): void {
+    if (!markerPending) return;
+    const space = ch === " " || ch === "\t";
+    switch (marker) {
+      case "hash":
+        if (ch !== "#" && !space) markerPending = false;
+        return;
+      case "ordered":
+        if (ch === "." || ch === ")") marker = "bullet";
+        else if (!/\d/.test(ch)) markerPending = false;
+        return;
+      default:
+        if (!space) markerPending = false;
+    }
+  }
+
+  function step(source: string, p: number): void {
+    const ch = source[p]!;
+
+    if (ch === "\n") {
+      finalizeRun(ch);
+      toggleFence(source, p);
+      resetLine(p + 1);
+      return;
+    }
+
+    if (awaitingParen) {
+      awaitingParen = false;
+      bracket = Math.max(0, bracket - 1);
+      if (ch === "(") {
+        inUrl = true;
+        urlDepth = 0;
+        return;
+      }
+    }
+
+    if (escape) {
+      escape = false;
+      if (!inFence && backtick === 0) {
+        if (ch === "(" && inlineParenMathStart < 0) inlineParenMathStart = p - 1;
+        else if (ch === ")" && inlineParenMathStart >= 0) inlineParenMathStart = -1;
+        else if (ch === "[" && inlineBracketMathStart < 0) inlineBracketMathStart = p - 1;
+        else if (ch === "]" && inlineBracketMathStart >= 0) inlineBracketMathStart = -1;
+      }
+      stepMarker(ch);
+      atLineStart = false;
+      return;
+    }
+
+    if (inUrl) {
+      if (ch === "(") urlDepth += 1;
+      else if (ch === ")") {
+        if (urlDepth > 0) urlDepth -= 1;
+        else inUrl = false;
+      }
+      return;
+    }
+
+    if (!inFence && ch === "\\") {
+      finalizeRun(ch);
+      escape = true;
+      atLineStart = false;
+      return;
+    }
+
+    if (RUN_CHARS.has(ch)) {
+      if (runLen > 0 && runChar === ch) {
+        runLen += 1;
+      } else {
+        finalizeRun(ch);
+        runChar = ch;
+        runLen = 1;
+        runAtLineStart = atLineStart;
+      }
+      if (atLineStart && !inFence && ch === "*") {
+        marker = "bullet";
+        markerPending = true;
+      } else {
+        stepMarker(ch);
+      }
+      atLineStart = false;
+      return;
+    }
+
+    finalizeRun(ch);
+
+    if (atLineStart) {
+      if (ch === " " || ch === "\t") return;
+      atLineStart = false;
+      if (!inFence) {
+        if (ch === "|") {
+          inTableRow = true;
+          return;
+        }
+        const kind: MarkerKind =
+          ch === "#"
+            ? "hash"
+            : ch === ">"
+              ? "quote"
+              : ch === "-" || ch === "+"
+                ? "bullet"
+                : /\d/.test(ch)
+                  ? "ordered"
+                  : null;
+        if (kind) {
+          marker = kind;
+          markerPending = true;
+          return;
+        }
+      }
+    }
+
+    stepMarker(ch);
+    if (inFence || backtick > 0) return;
+
+    // 短行内数学定界符保护（排除 `$100` 货币数字起手，超 48 字交由 Layer 3B latex-guard 接管）
+    if (ch === "$") {
+      const nextCh = p + 1 < source.length ? source[p + 1]! : "";
+      if (inlineDollarStart >= 0) {
+        inlineDollarStart = -1;
+      } else if (nextCh !== "$" && !/\s/.test(nextCh) && !(nextCh >= "0" && nextCh <= "9")) {
+        inlineDollarStart = p;
+      }
+      return;
+    }
+
+    if (ch === "[") {
+      bracket += 1;
+      return;
+    }
+    if (ch === "]" && bracket > 0) {
+      awaitingParen = true;
+    }
+  }
+
+  function isClean(k: number): boolean {
+    if (escape || runLen > 0 || markerPending || inTableRow || awaitingParen) return false;
+    if (inFence) return true;
+    if (backtick !== 0 || emphasis.length !== 0 || bracket !== 0 || inUrl) return false;
+    if (inlineDollarStart >= 0 && k - inlineDollarStart <= SHORT_MATH_MAX_UNITS) return false;
+    if (inlineParenMathStart >= 0 && k - inlineParenMathStart <= SHORT_MATH_MAX_UNITS) return false;
+    if (inlineBracketMathStart >= 0 && k - inlineBracketMathStart <= SHORT_MATH_MAX_UNITS) return false;
+    return true;
+  }
+
+  function recentCleanUpTo(desired: number): number | null {
+    let lo = 0;
+    let hi = recent.length - 1;
+    let found: number | null = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (recent[mid]! <= desired) {
+        found = recent[mid]!;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return found ?? (forgotten ? null : 0);
+  }
+
+  function reset(): void {
+    pos = 0;
+    lastClean = 0;
+    recent = [];
+    forgotten = false;
+    inFence = false;
+    fenceChar = "";
+    fenceLen = 0;
+    resetLine(0);
+  }
+
+  function cleanUpTo(source: string, desired: number): number {
+    if (source.length < pos) reset();
+    const limit = Math.min(desired, source.length);
+    for (let p = pos; p < limit; p += 1) {
+      step(source, p);
+      const k = p + 1;
+      if (runLen > 0 && k < source.length && source[k] !== runChar) {
+        finalizeRun(source[k]!);
+      }
+      if (isClean(k)) {
+        lastClean = k;
+        recent.push(k);
+        if (recent.length > RECENT_CLEAN_CAP * 2) {
+          recent = recent.slice(-RECENT_CLEAN_CAP);
+          forgotten = true;
+        }
+      }
+    }
+    if (limit > pos) pos = limit;
+    if (lastClean <= desired) return lastClean;
+
+    const known = recentCleanUpTo(desired);
+    if (known !== null) return known;
+    reset();
+    return cleanUpTo(source, desired);
+  }
+
+  return { cleanUpTo, reset };
+}
+
+/**
+ * 计算收尾阶段精确稳态目标速度（计入指数爬坡起步面积，确保在 deadlineMs 内既平滑加速又准点落地）。
+ */
+export function computeCompletionDrainRate(
+  backlog: number,
+  initialCps: number,
+  deadlineMs: number,
+): number {
+  if (backlog <= 0) return 0;
+  const deadlineS = Math.max(0.01, deadlineMs / 1000);
+  const tauS = SETTLE_RAMP_TAU_MS / 1000;
+  const rampAreaS = tauS * (1 - Math.exp(-deadlineS / tauS));
+  const denom = Math.max(0.001, deadlineS - rampAreaS);
+  const required = (backlog - Math.max(0, initialCps) * rampAreaS) / denom;
+  return Math.max(initialCps, backlog / deadlineS, required);
+}
+
+export class StreamRevealEngine {
+  private source: string;
+  private streaming: boolean;
+  private cursor: number;
+  private exact: number;
+  private phase: StreamRevealPhase;
+  private arrivalCpsEma = 60;
+  private currentCps = BASE_SPEED_CPS;
+  private lastInputAt: number;
+  private settledAt: number | null = null;
+  private settleDeadlineMs = SETTLE_MIN_MS;
+  private settleTargetCps = BASE_SPEED_CPS;
+  private readonly scanner = createStreamBoundaryScanner();
+
+  constructor(initialSource: string, initialStreaming: boolean, now = 0) {
+    this.source = initialSource;
+    this.streaming = initialStreaming;
+    this.lastInputAt = now;
+    if (initialStreaming) {
+      // 新流首帧从 0 起步，让 33ms 后端首批攒字也能丝滑铺出。
+      this.cursor = 0;
+      this.exact = 0;
+      this.phase = initialSource.length > 0 ? "streaming" : "idle";
+    } else {
+      // 历史消息首帧 0ms 直通完整静态文本。
+      this.cursor = initialSource.length;
+      this.exact = initialSource.length;
+      this.phase = "done";
+    }
+  }
+
+  /** 同步最新权威文本与流式标志，返回是否需要立即重绘（例如非前缀重置）。 */
+  sync(nextSource: string, nextStreaming: boolean, now: number): boolean {
+    const prevSource = this.source;
+    const prevStreaming = this.streaming;
+    let changed = false;
+
+    const isPrefixGrowth = nextSource.startsWith(prevSource);
+    if (!isPrefixGrowth) {
+      // 正则改写前文、缩短或复用节点重新生成：无痛重锚定并重置增量扫描器。
+      this.scanner.reset();
+      this.source = nextSource;
+      this.streaming = nextStreaming;
+      this.cursor = nextStreaming ? Math.min(this.cursor, nextSource.length) : nextSource.length;
+      this.exact = this.cursor;
+      this.lastInputAt = now;
+      this.settledAt = null;
+      this.phase = nextStreaming ? (nextSource.length > 0 ? "streaming" : "idle") : "done";
+      return true;
+    }
+
+    const deltaLen = nextSource.length - prevSource.length;
+    if (deltaLen > 0) {
+      const dtArr = now - this.lastInputAt;
+      if (dtArr >= ARRIVAL_MIN_DT_MS && dtArr <= ARRIVAL_MAX_DT_MS) {
+        const instantCps = (deltaLen * 1000) / dtArr;
+        this.arrivalCpsEma =
+          this.arrivalCpsEma * (1 - ARRIVAL_EMA_ALPHA) + instantCps * ARRIVAL_EMA_ALPHA;
+      }
+      this.source = nextSource;
+      this.lastInputAt = now;
+    }
+
+    this.streaming = nextStreaming;
+
+    if (nextStreaming) {
+      this.settledAt = null;
+      this.phase = nextSource.length > 0 ? "streaming" : "idle";
+      if (!prevStreaming && deltaLen === 0 && this.cursor >= nextSource.length) {
+        // 刚刚重新开始流式且暂无新字，保持现状即可。
+      }
+    } else if (this.cursor < this.source.length) {
+      if (prevStreaming || this.phase === "streaming" || this.phase === "idle") {
+        const remaining = this.source.length - this.cursor;
+        this.settledAt = now;
+        this.settleDeadlineMs = Math.max(
+          SETTLE_MIN_MS,
+          Math.min(SETTLE_MAX_MS, 90 + 0.85 * remaining),
+        );
+        this.settleTargetCps = computeCompletionDrainRate(
+          remaining,
+          this.currentCps,
+          this.settleDeadlineMs,
+        );
+        this.phase = "settling";
+        changed = true;
+      }
+    } else if (this.phase !== "done") {
+      this.phase = "done";
+      this.settledAt = null;
+      changed = true;
+    }
+
+    return changed;
+  }
+
+  /** 是否还有待推进工作（决定是否占用 FrameCoordinator rAF 席位）。 */
+  hasWork(): boolean {
+    if (this.phase === "done") return false;
+    if (this.cursor < this.source.length) return true;
+    return this.phase === "settling";
+  }
+
+  /** 推进一帧，返回最新展示快照。 */
+  step(growthDtMs: number, now: number): StreamRevealSnapshot {
+    const prevCursor = this.cursor;
+    const prevPhase = this.phase;
+    const dtMs = Math.max(0, growthDtMs);
+    const backlog = this.source.length - this.cursor;
+
+    if (backlog <= 0) {
+      if (!this.streaming) {
+        this.phase = "done";
+        this.settledAt = null;
+      }
+      return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
+    }
+
+    const isClosed = !this.streaming;
+
+    if (isClosed) {
+      // 收尾阶段：若已超过 2 倍期限则立刻兜底落位。
+      if (this.settledAt !== null && now - this.settledAt > this.settleDeadlineMs * 2) {
+        this.cursor = this.source.length;
+        this.exact = this.cursor;
+        this.phase = "done";
+        this.settledAt = null;
+        return this.snapshot(true);
+      }
+
+      const alpha = 1 - Math.exp(-dtMs / SETTLE_RAMP_TAU_MS);
+      this.currentCps = this.currentCps + (this.settleTargetCps - this.currentCps) * alpha;
+      const stepUnits = Math.min(MAX_SETTLE_UNITS_PER_FRAME, (this.currentCps * dtMs) / 1000);
+      this.exact = Math.min(this.source.length, Math.max(this.exact, this.cursor) + stepUnits);
+
+      const desired = Math.min(this.source.length, Math.floor(this.exact));
+      if (desired >= this.source.length) {
+        this.cursor = this.source.length;
+        this.exact = this.cursor;
+        this.phase = "done";
+        this.settledAt = null;
+      } else {
+        const safe = clampToGraphemeBoundary(this.source, desired, true);
+        if (safe > this.cursor) this.cursor = safe;
+        this.phase = this.cursor >= this.source.length ? "done" : "settling";
+      }
+      return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
+    }
+
+    // 在线流式态：洪峰快进硬顶保护（任何模型速率下视觉滞后恒可控）。
+    if (backlog > LIVE_LAG_UNIT_CEILING) {
+      const jumpTarget = Math.max(this.cursor, this.source.length - LIVE_LAG_FAST_FORWARD_TARGET);
+      const safeJump = clampToGraphemeBoundary(this.source, jumpTarget, false);
+      if (safeJump > this.cursor) {
+        this.cursor = safeJump;
+        this.exact = Math.max(this.exact, safeJump);
+      }
+    }
+
+    const effectiveBacklog = this.source.length - this.cursor;
+    const silenceMs = Math.max(0, now - this.lastInputAt);
+    const idleElapsed = Math.max(0, silenceMs - IDLE_GRACE_MS);
+    const effectiveBufferS =
+      TARGET_BUFFER_SECONDS * Math.max(0, 1 - idleElapsed / IDLE_DECAY_MS);
+
+    const pressureCps = BASE_SPEED_CPS + Math.pow(effectiveBacklog, PRESSURE_EXPONENT) * PRESSURE_FACTOR;
+    const trackCps =
+      0.92 * this.arrivalCpsEma +
+      Math.max(0, effectiveBacklog - this.arrivalCpsEma * effectiveBufferS) / TRACK_CATCHUP_SECONDS;
+    const liveCps = Math.max(
+      BASE_SPEED_CPS,
+      Math.min(MAX_LIVE_SPEED_CPS, Math.max(pressureCps, trackCps)),
+    );
+    this.currentCps = liveCps;
+
+    // 推进连续浮点游标（不突破已到达源码末尾）
+    this.exact = Math.min(this.source.length, Math.max(this.exact, this.cursor) + (liveCps * dtMs) / 1000);
+    const desired = Math.min(this.source.length, Math.floor(this.exact));
+
+    if (desired > this.cursor) {
+      const graphemeSafe = clampToGraphemeBoundary(this.source, desired, false);
+      let next = this.scanner.cleanUpTo(this.source, graphemeSafe);
+
+      if (next < graphemeSafe) {
+        // 双保险安全阀：超时按距上次来新字的静默时间计算，或单次扣留超 72 字符即安全放行。
+        const silenceExceeded = silenceMs > HOLD_SILENCE_MS;
+        const heldTooMuch = graphemeSafe - next > HOLD_MAX_UNITS;
+        if (silenceExceeded || heldTooMuch) {
+          next = graphemeSafe;
+        }
+      }
+
+      if (next > this.cursor) {
+        this.cursor = next;
+      }
+    }
+
+    // 扣留期浮点游标解耦上限：允许 exact 继续前进探测闭合定界符，同时限制单次释放幅度。
+    const exactCeiling = Math.max(
+      this.cursor + HOLD_MAX_UNITS + 1,
+      clusterEndAt(this.source, this.cursor),
+    );
+    if (this.exact > exactCeiling) {
+      this.exact = exactCeiling;
+    }
+
+    return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
+  }
+
+  /** 立刻对齐至最新完整文本（用于页面隐藏、reduced-motion 或强制同步）。 */
+  flush(): StreamRevealSnapshot {
+    const prevCursor = this.cursor;
+    const prevPhase = this.phase;
+    this.cursor = this.source.length;
+    this.exact = this.cursor;
+    this.settledAt = null;
+    this.phase = this.streaming ? (this.source.length > 0 ? "streaming" : "idle") : "done";
+    return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
+  }
+
+  getSnapshot(): StreamRevealSnapshot {
+    return this.snapshot(false);
+  }
+
+  private snapshot(changed: boolean): StreamRevealSnapshot {
+    const text = this.cursor >= this.source.length ? this.source : this.source.slice(0, this.cursor);
+    return {
+      text,
+      cursor: this.cursor,
+      phase: this.phase,
+      isAnimating: this.phase === "streaming" || this.phase === "settling",
+      speedCps: this.currentCps,
+      changed,
+    };
+  }
+}

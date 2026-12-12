@@ -159,9 +159,17 @@
   --ds-ease-swift: cubic-bezier(0.33, 1, 0.68, 1);
   --ds-ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
   --ds-ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
+  --ds-ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
+  --ds-ease-expand: cubic-bezier(0.19, 1, 0.22, 1);
+  --ds-ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ds-ease-rise: cubic-bezier(0.3, 0.7, 0.4, 1);
+  --ds-ease-fall: cubic-bezier(0, 0, 0.2, 1);
   --ds-duration-instant: 0ms;
+  --ds-duration-crisp: 60ms;
   --ds-duration-micro: 120ms;
+  --ds-duration-collapse: 160ms;
   --ds-duration-fast: 180ms;
+  --ds-duration-expand: 200ms;
   --ds-duration-base: 240ms;
   --ds-duration-slow: 350ms;
   --ds-loop: 1.6s;
