@@ -109,7 +109,10 @@ function SettingsPage({
     onLocation({ section, sub: resolved });
     navigate(`/settings${withSettingsLocation("", section, resolved)}`, { replace: true });
   };
-  const pageKey = settingsPageKey(location.section, location.sub);
+  const targetPageKey = settingsPageKey(location.section, location.sub);
+  const pageKey = React.useDeferredValue(targetPageKey);
+  const isPagePending = pageKey !== targetPageKey;
+  const renderedHasSub = pageKey.includes("/");
   useSettingsSearchFocus(pageKey);
   // 钻进内容 / 退回导航只换显示的一屏;切二级时内容按页键重新挂载、从顶部开始。
   const openContent = (section: SettingsTabId, sub: string | null) => {
@@ -199,16 +202,25 @@ function SettingsPage({
             <div
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
-              role={location.sub ? "tabpanel" : undefined}
-              className="rk-content-enter mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8"
+              role={renderedHasSub ? "tabpanel" : undefined}
+              className={cn(
+                "rk-content-enter mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8 transition-opacity duration-(--ds-duration-micro)",
+                isPagePending && "opacity-75",
+              )}
             >
               <Page settings={settings} onSettings={setSettings} />
             </div>
           ) : (
-            <ScrollArea key={pageKey} className="rk-content-enter h-full">
+            <ScrollArea
+              key={pageKey}
+              className={cn(
+                "rk-content-enter h-full transition-opacity duration-(--ds-duration-micro)",
+                isPagePending && "opacity-75",
+              )}
+            >
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
-                role={location.sub ? "tabpanel" : undefined}
+                role={renderedHasSub ? "tabpanel" : undefined}
                 className="mx-auto w-full max-w-5xl px-6 pt-1 pb-8"
               >
                 <Page settings={settings} onSettings={setSettings} />

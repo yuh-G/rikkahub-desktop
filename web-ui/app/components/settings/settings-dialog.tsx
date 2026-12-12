@@ -123,9 +123,14 @@ function SettingsDialogBody() {
   const section = useSettingsDialogStore((state) => state.section);
   const sub = useSettingsDialogStore(currentSettingsSub);
   const { settings, setSettings } = useSettingsSnapshot();
-  const pageKey = settingsPageKey(section, sub);
+  const targetPageKey = settingsPageKey(section, sub);
+  // 左栏高亮与顶部分段滑块紧跟 section/sub 即时响应(<2ms);右侧重页面经 useDeferredValue
+  // 并发准备且随时可打断,过渡期间旧页保持在屏微暗衔接,不卡死点击、不闪空白灰底。
+  const pageKey = React.useDeferredValue(targetPageKey);
+  const isPagePending = pageKey !== targetPageKey;
   const Page = SETTINGS_PAGES[pageKey];
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
+  const renderedHasSub = pageKey.includes("/");
   useSettingsSearchFocus(pageKey);
 
   // 首开帧把模态壳体(毛玻璃遮罩 + 左栏 + 页头)优先交由 GPU 合成线程启动进场动画,
@@ -202,10 +207,11 @@ function SettingsDialogBody() {
             <div
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
-              role={sub ? "tabpanel" : undefined}
+              role={renderedHasSub ? "tabpanel" : undefined}
               className={cn(
-                "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8",
+                "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8 transition-opacity duration-(--ds-duration-micro)",
                 animatePageSwitch && "rk-content-enter",
+                isPagePending && "opacity-75",
               )}
             >
               <Page settings={settings} onSettings={setSettings} />
@@ -213,11 +219,15 @@ function SettingsDialogBody() {
           ) : (
             <ScrollArea
               key={pageKey}
-              className={cn("min-h-0 flex-1", animatePageSwitch && "rk-content-enter")}
+              className={cn(
+                "min-h-0 flex-1 transition-opacity duration-(--ds-duration-micro)",
+                animatePageSwitch && "rk-content-enter",
+                isPagePending && "opacity-75",
+              )}
             >
               <div
                 id={SETTINGS_PAGE_PANEL_ID}
-                role={sub ? "tabpanel" : undefined}
+                role={renderedHasSub ? "tabpanel" : undefined}
                 className="min-h-full px-6 pt-1 pb-8"
               >
                 <Page settings={settings} onSettings={setSettings} />

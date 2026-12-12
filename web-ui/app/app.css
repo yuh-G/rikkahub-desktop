@@ -2132,10 +2132,9 @@
 
 /* 内容进场:旧内容在同一次 React 提交里移除,只让新的、仍然可交互的 DOM 进场;
    不拍旧快照、不加遮罩,也没有新旧文字重叠的阶段。只动 opacity/transform 这两个合成属性。
-   设置/详情/插件视图:140ms 纯淡入;会话:180ms 淡入并上移 6px,不回弹。
-   会话用 both 保持 translateY(0) 的最终合成状态:若结束瞬间退回 transform:none,分数 DPR 下
-   Chromium 会重新对齐并栅格化整页,最后一帧反而跳一下(1.25 DPR 截图差分实测)。
-   只为当前显示的一份会话保留这个状态;隐藏实例摘掉类,不持有合成动画。 */
+   设置/详情/弹窗标签页:从 0.35 高底色伴随 3px 克制微升落定(消除切页跌回 0% 纯灰底的闪切感);
+   会话:180ms 淡入并微升 4px(配合 RetainedTimelines 旧槽交叉淡出)。
+   均用 both 保持 translate3d(0,0,0) 最终合成层:避免结束退回 transform:none 时在分数 DPR 下触发重栅格化跳变。 */
 .rk-content-enter {
   animation: rk-content-fade var(--ds-duration-fast) var(--ds-ease-soft) both;
 }
@@ -2143,11 +2142,22 @@
   animation: rk-conversation-enter var(--ds-duration-fast) var(--ds-ease-soft) both;
 }
 @keyframes rk-content-fade {
-  from { opacity: 0; }
+  from {
+    opacity: 0.35;
+    transform: translate3d(0, 3px, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
 }
 @keyframes rk-conversation-enter {
-  from { opacity: 0; transform: translate3d(0, 4px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .rk-content-enter,
