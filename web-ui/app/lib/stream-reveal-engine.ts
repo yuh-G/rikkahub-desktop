@@ -638,6 +638,7 @@ export class StreamRevealEngine {
   private primed = false;
   private firstStepRevealed = false;
   private holdingSyntax = false;
+  private revealScale = 1;
   private arrivalWindowChars = 0;
   private arrivalWindowStartAt: number;
   private lastInputAt: number;
@@ -672,6 +673,15 @@ export class StreamRevealEngine {
     }
   }
 
+  /** 设置滚动跟随层回传的闭环背压倍率（[0.55, 1]），仅作用于在线 PLL 流速。 */
+  setRevealScale(scale: number): void {
+    if (!Number.isFinite(scale)) {
+      this.revealScale = 1;
+      return;
+    }
+    this.revealScale = Math.min(1, Math.max(0.55, scale));
+  }
+
   /** 同步最新权威文本与流式标志，返回是否需要立即重绘（例如非前缀重置）。 */
   sync(nextSource: string, nextStreaming: boolean, now: number): boolean {
     const prevSource = this.source;
@@ -693,6 +703,7 @@ export class StreamRevealEngine {
       this.arrivalWindowStartAt = now;
       this.firstStepRevealed = this.cursor > 0;
       this.holdingSyntax = false;
+      this.revealScale = 1;
       this.primed = nextStreaming && nextSource.length > 0;
       this.settledAt = null;
       this.phase = nextStreaming ? (nextSource.length > 0 ? "streaming" : "idle") : "done";
@@ -878,6 +889,7 @@ export class StreamRevealEngine {
           ? Math.max(0.38, effectiveBacklog / (targetLag * 0.45))
           : 1;
       liveCps = Math.max(MIN_LIVE_SPEED_CPS, Math.min(MAX_LIVE_SPEED_CPS, this.currentCps * cushion));
+      liveCps = Math.max(MIN_LIVE_SPEED_CPS, liveCps * this.revealScale);
     }
     this.lastEffectiveCps = liveCps;
 
@@ -948,6 +960,7 @@ export class StreamRevealEngine {
     this.cursor = this.source.length;
     this.exact = this.cursor;
     this.holdingSyntax = false;
+    this.revealScale = 1;
     this.settledAt = null;
     this.phase = this.streaming ? (this.source.length > 0 ? "streaming" : "idle") : "done";
     return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);

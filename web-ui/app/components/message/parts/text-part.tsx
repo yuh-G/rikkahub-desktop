@@ -27,6 +27,7 @@ export const TextPart = React.memo(function TextPart({
         className="message-markdown"
         isAnimating={smooth.isAnimating}
         streamSpeedCpsRef={smooth.speedCpsRef}
+        followSignal={smooth.followSignal}
         onClickCitation={onClickCitation}
         citationOrdinalMap={citationOrdinalMap}
       />

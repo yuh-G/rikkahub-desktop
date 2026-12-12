@@ -1,5 +1,6 @@
 import * as React from "react";
 import { prefersReducedMotion } from "~/lib/motion";
+import { createStreamFollowSignal, type StreamFollowSignal } from "~/lib/stream-follow-signal";
 import { getStreamFrameCoordinator, type FrameTask } from "~/lib/stream-frame-coordinator";
 import { StreamRevealEngine, type StreamRevealPhase } from "~/lib/stream-reveal-engine";
 
@@ -18,6 +19,8 @@ export interface SmoothStreamTextResult {
   phase: StreamRevealPhase;
   /** 实时流速引用（chars/s），供 Layer 3 墨水晕开动态调节尾部窗口长度。 */
   speedCpsRef: React.MutableRefObject<number>;
+  /** 零渲染流式进度信令对象，供滚动域提词器做字符相位前馈与闭环背压。 */
+  followSignal: StreamFollowSignal;
 }
 
 /**
@@ -36,6 +39,7 @@ export function useSmoothStreamText(
   const bypass = !enabled || typeof window === "undefined" || prefersReducedMotion();
 
   const speedCpsRef = React.useRef(60);
+  const followSignalRef = React.useRef<StreamFollowSignal>(createStreamFollowSignal());
   const engineRef = React.useRef<StreamRevealEngine | null>(null);
   if (!engineRef.current) {
     const now = typeof performance !== "undefined" ? performance.now() : 0;
@@ -65,9 +69,15 @@ export function useSmoothStreamText(
       simulate: (_dtMs, growthDtMs, now) => {
         const engine = engineRef.current;
         if (!engine) return false;
+        const signal = followSignalRef.current;
+        engine.setRevealScale(signal.revealScale);
         const snap = engine.step(growthDtMs, now);
         speedCpsRef.current = snap.speedCps;
+        signal.units = snap.cursor;
+        signal.speedCps = snap.speedCps;
+        signal.active = snap.isAnimating;
         if (snap.changed) {
+          signal.lastAdvanceAt = now;
           pendingViewRef.current = { text: snap.text, phase: snap.phase };
         }
         return engine.hasWork();
@@ -82,6 +92,8 @@ export function useSmoothStreamText(
         }
         const engine = engineRef.current;
         if (engine && !engine.hasWork()) {
+          followSignalRef.current.active = false;
+          followSignalRef.current.revealScale = 1;
           stopLoop();
         }
       },
@@ -90,6 +102,11 @@ export function useSmoothStreamText(
         if (!engine) return;
         const snap = engine.flush();
         speedCpsRef.current = snap.speedCps;
+        const signal = followSignalRef.current;
+        signal.units = snap.cursor;
+        signal.speedCps = snap.speedCps;
+        signal.active = false;
+        signal.revealScale = 1;
         pendingViewRef.current = null;
         stopLoop();
         if (snap.changed) {
@@ -108,6 +125,11 @@ export function useSmoothStreamText(
       engine.sync(rawText, streaming, now);
       const snap = engine.flush();
       speedCpsRef.current = snap.speedCps;
+      const signal = followSignalRef.current;
+      signal.units = snap.cursor;
+      signal.speedCps = snap.speedCps;
+      signal.active = false;
+      signal.revealScale = 1;
       setView((prev) =>
         prev.text === snap.text && prev.phase === snap.phase
           ? prev
@@ -119,7 +141,15 @@ export function useSmoothStreamText(
     const immediateChange = engine.sync(rawText, streaming, now);
     const snap = engine.getSnapshot();
     speedCpsRef.current = snap.speedCps;
+    const signal = followSignalRef.current;
+    signal.units = snap.cursor;
+    signal.speedCps = snap.speedCps;
+    signal.active = snap.isAnimating;
+    if (!snap.isAnimating) {
+      signal.revealScale = 1;
+    }
     if (immediateChange) {
+      signal.lastAdvanceAt = now;
       setView((prev) =>
         prev.text === snap.text && prev.phase === snap.phase
           ? prev
@@ -139,14 +169,24 @@ export function useSmoothStreamText(
     }
   }, [rawText, streaming, bypass, stopLoop]);
 
-  React.useEffect(() => stopLoop, [stopLoop]);
+  React.useEffect(
+    () => () => {
+      followSignalRef.current.active = false;
+      followSignalRef.current.revealScale = 1;
+      stopLoop();
+    },
+    [stopLoop],
+  );
 
   if (bypass) {
+    followSignalRef.current.active = false;
+    followSignalRef.current.revealScale = 1;
     return {
       text: rawText,
       isAnimating: streaming,
       phase: streaming ? (rawText.length > 0 ? "streaming" : "idle") : "done",
       speedCpsRef,
+      followSignal: followSignalRef.current,
     };
   }
 
@@ -155,5 +195,6 @@ export function useSmoothStreamText(
     isAnimating: view.phase === "streaming" || view.phase === "settling",
     phase: view.phase,
     speedCpsRef,
+    followSignal: followSignalRef.current,
   };
 }

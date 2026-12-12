@@ -18,6 +18,7 @@ import {
   type FrozenPrefix,
 } from "./frozen-prefix";
 import { getStreamFrameCoordinator, type FrameTask } from "~/lib/stream-frame-coordinator";
+import { registerStreamFollowSource, type StreamFollowSignal } from "~/lib/stream-follow-signal";
 import { useStreamLogarithmicFade } from "~/lib/stream-logarithmic-fade";
 import { stabilizeStreamingLatexTail } from "./latex-guard";
 import "katex/dist/katex.min.css";
@@ -241,6 +242,8 @@ type MarkdownProps = {
   isAnimating?: boolean;
   /** 实时缓释速率引用（chars/s），供尾部墨水晕开动态调节尾部窗口。 */
   streamSpeedCpsRef?: React.MutableRefObject<number>;
+  /** 滚动域提词器信令对象，注册后用于字符相位前馈与滞后闭环背压。 */
+  followSignal?: StreamFollowSignal;
 };
 
 function getNodeText(node: React.ReactNode): string {
@@ -381,6 +384,7 @@ const Markdown = React.memo(function Markdown({
   citationOrdinalMap,
   isAnimating = false,
   streamSpeedCpsRef,
+  followSignal,
 }: MarkdownProps) {
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
   const liveTailRef = React.useRef<HTMLDivElement | null>(null);
@@ -396,6 +400,11 @@ const Markdown = React.memo(function Markdown({
   }, [activeTail, isAnimating]);
   // 仅在活动尾部子树启用零 DOM 24 档空间错峰墨水晕开（O(尾部) 恒定开销）
   useStreamLogarithmicFade(liveTailRef, isAnimating, streamSpeedCpsRef);
+
+  React.useEffect(() => {
+    if (!followSignal || !isAnimating || !liveTailRef.current) return;
+    return registerStreamFollowSource(liveTailRef.current, followSignal);
+  }, [followSignal, isAnimating]);
 
   // 已冻结块的自定义组件表不依赖 isAnimating（所有冻结块均已闭合完成），
   // 保证流式期间及收官切态时冻结块引用零抖动。

@@ -251,4 +251,29 @@ describe("StreamRevealEngine", () => {
     }
     expect(engine.getSnapshot().text).toContain("```javascript\n");
   });
+
+  test("闭环背压倍率：setRevealScale(0.55) 稳态推进不超过未缩放运行的 65%", () => {
+    const chunk = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
+    let source = chunk.repeat(4);
+    const baseline = new StreamRevealEngine(source, true, 0);
+    const throttled = new StreamRevealEngine(source, true, 0);
+    throttled.setRevealScale(0.55);
+
+    let now = 0;
+    for (let f = 1; f <= 30; f += 1) {
+      now += 16;
+      if (f % 6 === 0) {
+        source += chunk;
+        baseline.sync(source, true, now);
+        throttled.sync(source, true, now);
+      }
+      baseline.step(16, now);
+      throttled.step(16, now);
+    }
+
+    const baseCursor = baseline.getSnapshot().cursor;
+    const throttledCursor = throttled.getSnapshot().cursor;
+    expect(baseCursor).toBeGreaterThan(20);
+    expect(throttledCursor).toBeLessThanOrEqual(Math.ceil(baseCursor * 0.65));
+  });
 });
