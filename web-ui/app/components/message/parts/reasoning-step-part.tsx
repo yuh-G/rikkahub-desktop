@@ -7,6 +7,7 @@ import type { ReasoningPart as UIReasoningPart } from "~/types";
 import Think from "~/assets/think.svg?react";
 import { extractThinkingTitle } from "~/lib/utils";
 import { useElapsedSeconds } from "~/hooks/use-elapsed-since";
+import { useSmoothContainerFollow } from "~/hooks/use-smooth-container-follow";
 import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
 
 import { useSettingsStore } from "~/stores";
@@ -16,6 +17,13 @@ import { ControlledChainOfThoughtStep } from "../chain-of-thought";
 import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
 
 const TITLE_DWELL_MS = 420;
+const REASONING_PREVIEW_TRAJECTORY_CONFIG = {
+  runwayPx: 24,
+  runwayGuardPx: 2,
+  minLagFloorPx: 12,
+  seedCharsPerLine: 46,
+  seedLineHeightPx: 16.5,
+} as const;
 
 /**
  * Open-Claude-UI 同格双层交叠升降状态行（grid-area: 1 / 1）：
@@ -190,6 +198,17 @@ export function ReasoningStepPart({
     expandState === ReasoningCardState.Preview ||
     (expandState === ReasoningCardState.Collapsed && lastOpenStateRef.current === ReasoningCardState.Preview);
 
+  const [previewScrollerEl, setPreviewScrollerEl] = React.useState<HTMLElement | null>(null);
+  useSmoothContainerFollow({
+    scrollerEl: preview ? previewScrollerEl : null,
+    streaming: loading || smooth.isAnimating,
+    enabled: preview,
+    seedAtBottomOnMount: true,
+    repinTolerancePx: 24,
+    settleQuietMs: 450,
+    trajectoryConfig: REASONING_PREVIEW_TRAJECTORY_CONFIG,
+  });
+
   const labelKey = showThinkingTitle
     ? `title:${throttledTitle}`
     : loading
@@ -224,22 +243,21 @@ export function ReasoningStepPart({
         }
         contentVisible={expandState !== ReasoningCardState.Collapsed}
       >
-        {/* bug3 根修之三:预览窗贴底改纯 CSS(column-reverse 天然锚定底部,内容用单一
-            子元素包裹保持视觉顺序)。旧实现用效果器每个 delta 帧读 scrollHeight 再写
-            scrollTop——对刚变更的大子树(思维链含代码块时是数千个 span)每帧强制一次
-            同步 reflow,是"思维链流式卡、正文流式不卡"的思维链独有放大器。顺带修正
-            旧行为的一个小毛病:用户在预览窗里往上翻阅时不再被每帧强行拽回底部。 */}
+        {/* 预览窗由统一的 FrameCoordinator 提词器引擎驱动恒速上滑，彻底替代 flex-col-reverse
+            的逐行 1 帧硬跳；读写严格分离在 Phase 1/3 零强制 reflow，且内层滚轮回看不误解外层主对话。 */}
         <div
+          ref={setPreviewScrollerEl}
           className={
-            preview ? "styled-scrollbar relative flex max-h-24 flex-col-reverse overflow-y-auto" : undefined
+            preview ? "styled-scrollbar relative max-h-24 overflow-y-auto overscroll-contain" : undefined
           }
         >
-          <div>
+          <div className={preview ? "pb-5" : undefined}>
             <Markdown
               content={smooth.text}
               className="reasoning-markdown text-xs !leading-[1.03125rem] [&_*]:!leading-[1.03125rem] [&_li]:mt-1 [&_ol]:my-2 [&_p+p]:mt-2 [&_p]:my-1 [&_ul]:my-2"
               isAnimating={smooth.isAnimating}
               streamSpeedCpsRef={smooth.speedCpsRef}
+              followSignal={smooth.followSignal}
             />
           </div>
         </div>
