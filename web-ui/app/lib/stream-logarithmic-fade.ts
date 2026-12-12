@@ -1,0 +1,722 @@
+/**
+ * Layer 3A: 零 DOM 24 档空间错峰墨水晕开（基于 W3C CSS Custom Highlight API）。
+ *
+ * 核心特征：
+ * 1. 0 新增 DOM <span>，仅在活动尾部 liveTailRef（display: contents）上维护原生 Range，
+ *    绝不撕裂拖拽划选，也不触发 Windows WebView2 ClearType 字体粗细跳变（零 filter: blur()）；
+ * 2. 24 档非线性墨水阶梯（18% 起墨 → 97%，180ms 逆对数/easeOutExpo 曲线）；
+ * 3. 同帧新入多字素采用空间微错峰诞生时间戳 Δτ = min(12ms, 48ms / k)，呈现笔尖墨水波前；
+ * 4. 速度自适应尾部窗 clamp(speedCps * 180ms, 24..160) + oldestLiveStart 在途保活；
+ * 5. 增量 TextNodeEntry[] + ineligiblePrefix 前缀和 + 二分定位 + MutationObserver 脏检查；
+ * 6. 主题色自动同步与用完即撤（characters 归零立即清除内联 --rk-stream-ink）；
+ * 7. 双轨 prefersReducedMotion / 低帧率 isLowFps / 不支持 CSS.highlights 时零开销降级。
+ */
+
+import * as React from "react";
+import { prefersReducedMotion } from "~/lib/motion";
+import {
+  getStreamFrameCoordinator,
+  type FrameTask,
+  type StreamFrameCoordinator,
+} from "~/lib/stream-frame-coordinator";
+
+export const FADE_DURATION_MS = 180;
+export const FADE_STEPS = 24;
+const FADE_LOG_K = 5.5;
+const FADE_MIN_TAIL_SIZE = 24;
+const FADE_MAX_TAIL_SIZE = 160;
+const STAGGER_PER_CHAR_MS = 12;
+const STAGGER_BATCH_CAP_MS = 48;
+const HIGHLIGHT_PREFIX = "rk-stream-fade-";
+const SCOPE_CLASS = "rk-stream-fade-scope";
+const INK_PROPERTY = "--rk-stream-ink";
+
+const EXCLUDED_SELECTOR =
+  'pre,code,.inline-code,.code-block,math,.katex,.katex-display,mjx-container,svg,script,style,textarea,input,button,select,[role="button"],.citation-badge,table,[contenteditable],[hidden],[aria-hidden="true"],[aria-live]';
+
+// 严禁观测 "style"：避免本控制器写 --rk-stream-ink 触发自我重入死循环
+const EXCLUDED_ATTRIBUTES = [
+  "hidden",
+  "aria-hidden",
+  "aria-live",
+  "role",
+  "contenteditable",
+  "class",
+];
+const APPEARANCE_ATTRIBUTES = [
+  "class",
+  "style",
+  "data-theme",
+  "data-color-scheme",
+  "data-appearance",
+];
+
+type SegmenterLike = {
+  segment(input: string): Iterable<{ index: number; segment: string }> & {
+    containing?(index: number): { index: number; segment: string } | undefined;
+  };
+};
+
+let cachedSegmenter: SegmenterLike | null | undefined;
+function getSegmenter(): SegmenterLike | null {
+  if (cachedSegmenter !== undefined) return cachedSegmenter;
+  if (typeof Intl !== "undefined" && typeof (Intl as { Segmenter?: unknown }).Segmenter === "function") {
+    try {
+      cachedSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      return cachedSegmenter;
+    } catch {
+      cachedSegmenter = null;
+      return null;
+    }
+  }
+  cachedSegmenter = null;
+  return null;
+}
+
+/** 逆对数/easeOutExpo 归一化显影曲线：前段迅速起笔清晰，尾段柔和落墨。 */
+export function reverseLogFadeProgress(progress: number): number {
+  const p = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 1;
+  return 1 - Math.log1p(FADE_LOG_K * (1 - p)) / Math.log(1 + FADE_LOG_K);
+}
+
+/** 速度自适应尾部窗：高速流不断尾，低速流保底 24 字素。 */
+export function computeFadeTailSize(speedCps: number): number {
+  const speed = Number.isFinite(speedCps) ? Math.max(0, speedCps) : 0;
+  return Math.min(
+    FADE_MAX_TAIL_SIZE,
+    Math.max(FADE_MIN_TAIL_SIZE, Math.ceil((speed * FADE_DURATION_MS) / 1000)),
+  );
+}
+
+interface FadeCharacter {
+  start: number;
+  end: number;
+  born: number;
+  range: Range;
+  bucket: number;
+}
+
+interface TextNodeEntry {
+  node: Text;
+  start: number;
+  end: number;
+  eligible: boolean;
+}
+
+interface PreservedStyle {
+  value: string;
+  priority: string;
+}
+
+interface DocumentHighlightScheduler {
+  highlights: Highlight[];
+  clients: Set<StreamFadeController>;
+  pending: Set<StreamFadeController>;
+  unsubscribeTask: (() => void) | null;
+  registry: HighlightRegistry;
+  window: Window & typeof globalThis;
+  coordinator: StreamFrameCoordinator;
+  unwatchAppearance: () => void;
+}
+
+const documentSchedulers = new WeakMap<Document, DocumentHighlightScheduler>();
+
+function attributeActuallyChanged(record: MutationRecord): boolean {
+  const attr = record.attributeName;
+  if (attr === null) return true;
+  return record.oldValue !== (record.target as Element).getAttribute(attr);
+}
+
+function watchDocumentAppearance(scheduler: DocumentHighlightScheduler): () => void {
+  const win = scheduler.window;
+  const doc = win.document;
+  const invalidate = () => {
+    for (const client of scheduler.clients) client.invalidateInkColor();
+  };
+  const observer = new win.MutationObserver((records) => {
+    if (records.some(attributeActuallyChanged)) invalidate();
+  });
+  const targets = doc.body ? [doc.documentElement, doc.body] : [doc.documentElement];
+  for (const el of targets) {
+    observer.observe(el, {
+      attributes: true,
+      attributeFilter: APPEARANCE_ATTRIBUTES,
+      attributeOldValue: true,
+    });
+  }
+  const mq =
+    typeof win.matchMedia === "function" ? win.matchMedia("(prefers-color-scheme: dark)") : null;
+  mq?.addEventListener("change", invalidate);
+  return () => {
+    observer.disconnect();
+    mq?.removeEventListener("change", invalidate);
+  };
+}
+
+function getOrCreateScheduler(root: HTMLElement): DocumentHighlightScheduler | null {
+  const doc = root.ownerDocument;
+  const win = doc.defaultView as (Window & typeof globalThis) | null;
+  if (!win) return null;
+  if (
+    typeof win.Highlight !== "function" ||
+    !win.CSS?.highlights ||
+    typeof win.CSS.supports !== "function" ||
+    !win.CSS.supports("color", "color-mix(in srgb, currentColor 18%, transparent)")
+  ) {
+    return null;
+  }
+
+  let scheduler = documentSchedulers.get(doc);
+  if (!scheduler) {
+    const highlights = Array.from({ length: FADE_STEPS }, () => new win.Highlight());
+    for (let i = 0; i < highlights.length; i += 1) {
+      win.CSS.highlights.set(`${HIGHLIGHT_PREFIX}${i}`, highlights[i]!);
+    }
+    scheduler = {
+      highlights,
+      clients: new Set(),
+      pending: new Set(),
+      unsubscribeTask: null,
+      registry: win.CSS.highlights,
+      window: win,
+      coordinator: getStreamFrameCoordinator(doc),
+      unwatchAppearance: () => {},
+    };
+    scheduler.unwatchAppearance = watchDocumentAppearance(scheduler);
+    documentSchedulers.set(doc, scheduler);
+  }
+  return scheduler;
+}
+
+function armScheduler(scheduler: DocumentHighlightScheduler): void {
+  if (scheduler.unsubscribeTask !== null || scheduler.pending.size === 0) return;
+  const task: FrameTask = {
+    simulate: () => scheduler.pending.size > 0,
+    write: (now) => {
+      if (scheduler.coordinator.isLowFps) {
+        for (const client of [...scheduler.pending]) {
+          client.clearActiveFade();
+          scheduler.pending.delete(client);
+        }
+      } else {
+        for (const client of [...scheduler.pending]) {
+          if (!client.paint(now)) {
+            scheduler.pending.delete(client);
+          }
+        }
+      }
+      if (scheduler.pending.size === 0 && scheduler.unsubscribeTask) {
+        const unsub = scheduler.unsubscribeTask;
+        scheduler.unsubscribeTask = null;
+        unsub();
+      }
+    },
+    onVisibilityHidden: () => {
+      for (const client of [...scheduler.pending]) {
+        client.clearActiveFade();
+        scheduler.pending.delete(client);
+      }
+      if (scheduler.unsubscribeTask) {
+        const unsub = scheduler.unsubscribeTask;
+        scheduler.unsubscribeTask = null;
+        unsub();
+      }
+    },
+  };
+  scheduler.unsubscribeTask = scheduler.coordinator.subscribe(task);
+}
+
+class StreamFadeController {
+  private previous = "";
+  private characters: FadeCharacter[] = [];
+  private enabled = false;
+  private active = false;
+  private speedCps = 100;
+  private disposed = false;
+  private readonly observer: MutationObserver;
+  private nodes: TextNodeEntry[] = [];
+  private ineligiblePrefix: number[] = [0];
+  private excludedElements = new WeakMap<Element, { parent: Element | null; excluded: boolean }>();
+  private ownExcluded = new WeakMap<Element, boolean>();
+  private domRevision = 0;
+  private structureRevision = 0;
+  private scannedStructureRevision = -1;
+  private reconciledRevision = -1;
+  private reconciledEnabled = false;
+  private reconciledActive = false;
+  private reconciledTailSize = 0;
+  private rootInkSet = false;
+  private originalRootInk: PreservedStyle | null = null;
+
+  private constructor(
+    private readonly root: HTMLElement,
+    private readonly scheduler: DocumentHighlightScheduler,
+  ) {
+    scheduler.clients.add(this);
+    this.observer = new scheduler.window.MutationObserver((records) => {
+      this.onDomMutation(records);
+    });
+    this.observer.observe(root, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: EXCLUDED_ATTRIBUTES,
+      attributeOldValue: true,
+    });
+  }
+
+  static create(root: HTMLElement): StreamFadeController | null {
+    const scheduler = getOrCreateScheduler(root);
+    return scheduler ? new StreamFadeController(root, scheduler) : null;
+  }
+
+  update(enabled: boolean, active: boolean, speedCps = 100): void {
+    this.enabled = enabled;
+    this.active = active;
+    this.speedCps = speedCps;
+    this.reconcile();
+  }
+
+  invalidateInkColor(): void {
+    if (this.disposed || !this.rootInkSet) return;
+    this.restoreInkColor();
+    this.domRevision += 1;
+    this.reconcile();
+  }
+
+  clearActiveFade(): void {
+    this.clearRanges();
+    this.restoreInkColor();
+  }
+
+  private onDomMutation(records: MutationRecord[]): void {
+    let changed = false;
+    let exclusionMoved = false;
+    for (const record of records) {
+      if (record.type === "childList") {
+        this.structureRevision += 1;
+        changed = true;
+        continue;
+      }
+      if (record.type === "characterData") {
+        changed = true;
+        continue;
+      }
+      if (!attributeActuallyChanged(record)) continue;
+      exclusionMoved = true;
+      changed = true;
+    }
+    if (!changed) return;
+    if (exclusionMoved) {
+      this.excludedElements = new WeakMap();
+      this.ownExcluded = new WeakMap();
+      this.structureRevision += 1;
+    }
+    this.domRevision += 1;
+    this.reconcile();
+  }
+
+  private isElementExcluded(element: Element): boolean {
+    const cached = this.excludedElements.get(element);
+    if (cached !== undefined && cached.parent === element.parentElement) return cached.excluded;
+    const parent = element.parentElement;
+    const inherited = parent && parent !== this.root ? this.isElementExcluded(parent) : false;
+    let own = this.ownExcluded.get(element);
+    if (own === undefined) {
+      own = element.matches(EXCLUDED_SELECTOR);
+      this.ownExcluded.set(element, own);
+    }
+    const excluded = inherited || own;
+    this.excludedElements.set(element, { parent, excluded });
+    return excluded;
+  }
+
+  private scanNodes(): void {
+    this.excludedElements = new WeakMap();
+    const nodes: TextNodeEntry[] = [];
+    const walker = this.root.ownerDocument.createTreeWalker(this.root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const text = node as Text;
+      const parent = text.parentElement;
+      const eligible = parent !== null && !this.isElementExcluded(parent);
+      nodes.push({ node: text, start: 0, end: 0, eligible });
+    }
+    this.nodes = nodes;
+    this.scannedStructureRevision = this.structureRevision;
+  }
+
+  private readText(): string {
+    if (this.scannedStructureRevision !== this.structureRevision) {
+      this.scanNodes();
+    } else {
+      for (const entry of this.nodes) {
+        if (!this.root.contains(entry.node)) {
+          this.scanNodes();
+          break;
+        }
+      }
+    }
+    const nodes = this.nodes;
+    const prefix = this.ineligiblePrefix;
+    if (prefix.length < nodes.length + 1) prefix.length = nodes.length + 1;
+    prefix[0] = 0;
+    let text = "";
+    let offset = 0;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const entry = nodes[i]!;
+      const data = entry.node.data;
+      entry.start = offset;
+      offset += data.length;
+      entry.end = offset;
+      text += data;
+      prefix[i + 1] = prefix[i]! + (entry.eligible ? 0 : 1);
+    }
+    prefix.length = nodes.length + 1;
+    return text;
+  }
+
+  private firstNodeEndingAfter(offset: number): number {
+    let low = 0;
+    let high = this.nodes.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (this.nodes[mid]!.end > offset) high = mid;
+      else low = mid + 1;
+    }
+    return low;
+  }
+
+  private lastNodeStartingBefore(offset: number): number {
+    let low = -1;
+    let high = this.nodes.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (this.nodes[mid]!.start < offset) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  }
+
+  private clearRanges(): void {
+    for (const ch of this.characters) {
+      if (ch.bucket >= 0) this.scheduler.highlights[ch.bucket]?.delete(ch.range);
+    }
+    this.characters = [];
+  }
+
+  private ensureInkColor(): void {
+    if (this.rootInkSet) return;
+    // liveTailRef 采用 display: contents，优先读取其外层 .markdown 的计算墨色
+    const colorTarget = this.root.parentElement ?? this.root;
+    const computedColor = this.scheduler.window.getComputedStyle(colorTarget).color || "currentColor";
+    this.originalRootInk = {
+      value: this.root.style.getPropertyValue(INK_PROPERTY),
+      priority: this.root.style.getPropertyPriority(INK_PROPERTY),
+    };
+    this.root.style.setProperty(INK_PROPERTY, computedColor);
+    this.rootInkSet = true;
+  }
+
+  private restoreInkColor(): void {
+    if (!this.rootInkSet) return;
+    if (this.originalRootInk && this.originalRootInk.value !== "") {
+      this.root.style.setProperty(
+        INK_PROPERTY,
+        this.originalRootInk.value,
+        this.originalRootInk.priority,
+      );
+    } else {
+      this.root.style.removeProperty(INK_PROPERTY);
+    }
+    this.originalRootInk = null;
+    this.rootInkSet = false;
+  }
+
+  private reconcile(): void {
+    if (this.disposed) return;
+    const tailSize = computeFadeTailSize(this.speedCps);
+    const domChanged = this.domRevision !== this.reconciledRevision;
+    const paramsChanged =
+      this.enabled !== this.reconciledEnabled ||
+      this.active !== this.reconciledActive ||
+      (tailSize !== this.reconciledTailSize && this.characters.length > 0);
+    if (!domChanged && !paramsChanged) return;
+
+    this.reconciledRevision = this.domRevision;
+    this.reconciledEnabled = this.enabled;
+    this.reconciledActive = this.active;
+    this.reconciledTailSize = tailSize;
+
+    const text = this.readText();
+    const previous = this.previous;
+    this.previous = text;
+    const old = this.characters;
+
+    if (!this.enabled || this.scheduler.coordinator.isLowFps) {
+      this.clearRanges();
+      this.root.classList.remove(SCOPE_CLASS);
+      this.restoreInkColor();
+      this.scheduler.pending.delete(this);
+      this.stopIfIdle();
+      return;
+    }
+
+    this.characters = [];
+    this.root.classList.add(SCOPE_CLASS);
+    this.ensureInkColor();
+
+    const now = this.scheduler.window.performance.now();
+    const appended = text.startsWith(previous);
+    let prefix = appended ? previous.length : 0;
+    if (!appended) {
+      while (prefix < previous.length && prefix < text.length && previous[prefix] === text[prefix]) {
+        prefix += 1;
+      }
+    }
+
+    const oldestLiveStart = old.reduce(
+      (minStart, ch) =>
+        now - ch.born < FADE_DURATION_MS && ch.end <= prefix ? Math.min(minStart, ch.start) : minStart,
+      Infinity,
+    );
+
+    const retainedBySpan = new Map<string, FadeCharacter>();
+    for (const ch of old) {
+      retainedBySpan.set(`${ch.start}:${ch.end}`, ch);
+    }
+
+    const windowStart = Math.max(
+      0,
+      Math.min(
+        text.length - FADE_MAX_TAIL_SIZE * 2,
+        oldestLiveStart < Infinity ? oldestLiveStart : text.length,
+      ),
+    );
+    const tailText = windowStart > 0 ? text.slice(windowStart) : text;
+    const segmenter = getSegmenter();
+
+    // 收集本帧窗口内的尾部字素段（从后往前取，再对本帧新增字素施加从左到右的空间微错峰）
+    const spans: Array<{ start: number; end: number; segment: string }> = [];
+    let end = text.length;
+    if (segmenter) {
+      const segments = segmenter.segment(tailText);
+      if (typeof segments.containing === "function") {
+        for (
+          let count = 0;
+          count < FADE_MAX_TAIL_SIZE && end > 0 && (count < tailSize || end > oldestLiveStart);
+          count += 1
+        ) {
+          const localEnd = end - windowStart;
+          if (localEnd <= 0) break;
+          const seg = segments.containing(localEnd - 1);
+          if (!seg) break;
+          const start = seg.index + windowStart;
+          spans.push({ start, end, segment: seg.segment });
+          end = start;
+        }
+      } else {
+        const all = [...segments];
+        for (let idx = all.length - 1; idx >= 0 && spans.length < FADE_MAX_TAIL_SIZE; idx -= 1) {
+          const seg = all[idx]!;
+          const start = seg.index + windowStart;
+          const segEnd = start + seg.segment.length;
+          if (spans.length >= tailSize && segEnd <= oldestLiveStart) break;
+          spans.push({ start, end: segEnd, segment: seg.segment });
+        }
+      }
+    } else {
+      for (
+        let count = 0;
+        count < FADE_MAX_TAIL_SIZE && end > 0 && (count < tailSize || end > oldestLiveStart);
+        count += 1
+      ) {
+        const start = end - 1;
+        spans.push({ start, end, segment: text[start]! });
+        end = start;
+      }
+    }
+
+    // 统计本帧新增的非空白字素总数，计算空间微错峰步长 Δτ = min(12ms, 48ms / k)
+    let newVisibleCount = 0;
+    if (this.active && appended) {
+      for (const s of spans) {
+        if (s.start >= previous.length && s.segment.trim() !== "") {
+          newVisibleCount += 1;
+        }
+      }
+    }
+    const staggerStepMs =
+      newVisibleCount > 1
+        ? Math.min(STAGGER_PER_CHAR_MS, STAGGER_BATCH_CAP_MS / newVisibleCount)
+        : 0;
+
+    // 按从左到右顺序处理：越靠前的新字越早诞生（领先晕开），最末笔尖字素最柔（18% 起墨）
+    let newOrdinal = 0;
+    const nodes = this.nodes;
+    const ineligible = this.ineligiblePrefix;
+
+    for (let i = spans.length - 1; i >= 0; i -= 1) {
+      const { start, end: segEnd, segment } = spans[i]!;
+      if (segment.trim() === "") continue;
+      const spanKey = `${start}:${segEnd}`;
+      const retained = segEnd <= prefix ? retainedBySpan.get(spanKey) : undefined;
+
+      let born: number | null = null;
+      if (retained) {
+        born = retained.born;
+      } else if (this.active && appended && start >= previous.length) {
+        const offsetFromTip = newVisibleCount - 1 - newOrdinal;
+        born = now - offsetFromTip * staggerStepMs;
+        newOrdinal += 1;
+      }
+
+      if (born === null || now - born >= FADE_DURATION_MS) continue;
+
+      const first = this.firstNodeEndingAfter(start);
+      const last = this.lastNodeStartingBefore(segEnd);
+      if (
+        last >= first &&
+        first < nodes.length &&
+        nodes[last]!.end > start &&
+        ineligible[last + 1] === ineligible[first]
+      ) {
+        const firstPart = nodes[first]!;
+        const lastPart = nodes[last]!;
+        const range = retained?.range ?? this.root.ownerDocument.createRange();
+        const startOffset = start - firstPart.start;
+        const endOffset = segEnd - lastPart.start;
+        if (range.startContainer !== firstPart.node || range.startOffset !== startOffset) {
+          range.setStart(firstPart.node, startOffset);
+        }
+        if (range.endContainer !== lastPart.node || range.endOffset !== endOffset) {
+          range.setEnd(lastPart.node, endOffset);
+        }
+        if (retained) {
+          retainedBySpan.delete(spanKey);
+          this.characters.push(retained);
+        } else {
+          this.characters.push({ start, end: segEnd, born, range, bucket: -1 });
+        }
+      }
+    }
+
+    for (const stale of retainedBySpan.values()) {
+      if (stale.bucket >= 0) this.scheduler.highlights[stale.bucket]?.delete(stale.range);
+    }
+
+    if (this.paint(now)) {
+      this.scheduler.pending.add(this);
+      armScheduler(this.scheduler);
+    } else {
+      this.scheduler.pending.delete(this);
+      this.stopIfIdle();
+    }
+  }
+
+  paint(now: number): boolean {
+    this.characters = this.characters.filter((ch) => {
+      const progress = (now - ch.born) / FADE_DURATION_MS;
+      if (
+        progress >= 1 ||
+        !this.root.isConnected ||
+        !this.root.contains(ch.range.startContainer)
+      ) {
+        if (ch.bucket >= 0) this.scheduler.highlights[ch.bucket]?.delete(ch.range);
+        return false;
+      }
+      const eased = reverseLogFadeProgress(progress);
+      const bucket = Math.min(FADE_STEPS - 1, Math.max(0, Math.round(eased * (FADE_STEPS - 1))));
+      if (bucket !== ch.bucket) {
+        if (ch.bucket >= 0) this.scheduler.highlights[ch.bucket]?.delete(ch.range);
+        this.scheduler.highlights[bucket]!.add(ch.range);
+        ch.bucket = bucket;
+      }
+      return true;
+    });
+
+    if (this.characters.length === 0) {
+      this.restoreInkColor();
+    }
+    return this.characters.length > 0;
+  }
+
+  private stopIfIdle(): void {
+    if (this.scheduler.pending.size !== 0 || this.scheduler.unsubscribeTask === null) return;
+    const unsub = this.scheduler.unsubscribeTask;
+    this.scheduler.unsubscribeTask = null;
+    unsub();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.observer.disconnect();
+    this.clearRanges();
+    this.restoreInkColor();
+    this.nodes = [];
+    this.scannedStructureRevision = -1;
+    this.root.classList.remove(SCOPE_CLASS);
+    this.scheduler.pending.delete(this);
+    this.scheduler.clients.delete(this);
+    this.stopIfIdle();
+
+    if (this.scheduler.clients.size === 0) {
+      for (let i = 0; i < this.scheduler.highlights.length; i += 1) {
+        const name = `${HIGHLIGHT_PREFIX}${i}`;
+        if (this.scheduler.registry.get(name) === this.scheduler.highlights[i]) {
+          this.scheduler.registry.delete(name);
+        }
+      }
+      this.scheduler.unwatchAppearance();
+      documentSchedulers.delete(this.root.ownerDocument);
+    }
+  }
+}
+
+/**
+ * 在活动尾部容器上启用零 DOM 24 档空间错峰墨水晕开。
+ * 历史消息（active=false）零分配、零 Observer、零 rAF 占用；
+ * 流结束（active: true → false）后允许最后一批尾部字素用 180ms 自然落墨再彻底回收。
+ */
+export function useStreamLogarithmicFade(
+  rootRef: React.RefObject<HTMLElement | null>,
+  active: boolean,
+  speedCpsRef?: React.MutableRefObject<number>,
+): void {
+  const controllerRef = React.useRef<StreamFadeController | null>(null);
+  const committedRef = React.useRef(false);
+
+  React.useLayoutEffect(() => {
+    return () => {
+      controllerRef.current?.dispose();
+      controllerRef.current = null;
+    };
+  }, [rootRef]);
+
+  React.useLayoutEffect(() => {
+    const enabled = typeof window !== "undefined" && !prefersReducedMotion();
+    const root = rootRef.current;
+
+    if (!enabled) {
+      if (controllerRef.current) {
+        controllerRef.current.dispose();
+        controllerRef.current = null;
+      }
+      committedRef.current = true;
+      return;
+    }
+
+    // 静态历史消息永不分配控制器、Observer 或 Highlight 桶
+    if (controllerRef.current === null && root !== null && active) {
+      controllerRef.current = StreamFadeController.create(root);
+      // 若在消息渲染中途启用，先以当前可读文本种子化，避免对已读文字重播淡入
+      if (committedRef.current) {
+        controllerRef.current?.update(false, false);
+      }
+    }
+
+    controllerRef.current?.update(enabled, active, speedCpsRef?.current ?? 100);
+    committedRef.current = true;
+  });
+}

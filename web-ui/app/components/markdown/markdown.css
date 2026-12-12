@@ -268,3 +268,54 @@
 .markdown .citation-badge {
   @apply inline-flex items-center justify-center rounded-full bg-primary/15 px-1.5 py-1 text-micro leading-none font-mono text-primary no-underline cursor-pointer hover:bg-primary/25 transition-colors;
 }
+
+/* Layer 3A: W3C CSS Custom Highlight API 24 档非线性墨水阶梯 (18% → 97%)
+   零新增 DOM <span>、零 filter: blur()，保持 Windows WebView2 ClearType 亚像素清晰度与原生划选 */
+.rk-stream-fade-scope::highlight(rk-stream-fade-0),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-0) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 18%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-1),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-1) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 21.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-2),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-2) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 25%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-3),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-3) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 28.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-4),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-4) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 32%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-5),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-5) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 35.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-6),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-6) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 39%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-7),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-7) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 42.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-8),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-8) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 46%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-9),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-9) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 49.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-10),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-10) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 53%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-11),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-11) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 56.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-12),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-12) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 60%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-13),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-13) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 63.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-14),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-14) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 67%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-15),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-15) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 70.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-16),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-16) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 74%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-17),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-17) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 77.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-18),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-18) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 81%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-19),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-19) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 84.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-20),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-20) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 88%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-21),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-21) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 91%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-22),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-22) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 94%, transparent); background-color: transparent; }
+.rk-stream-fade-scope::highlight(rk-stream-fade-23),
+.rk-stream-fade-scope *::highlight(rk-stream-fade-23) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 97%, transparent); background-color: transparent; }
