@@ -144,13 +144,7 @@ function useAdaptiveTail(tail: string, isAnimating: boolean): string {
 
   if (!taskRef.current) {
     taskRef.current = {
-      simulate: (_dtMs, _growthDtMs, now) => {
-        if (!dirtyRef.current || intervalRef.current === 0) return false;
-        if (now - lastCommitRef.current >= intervalRef.current) {
-          return true;
-        }
-        return true;
-      },
+      simulate: () => dirtyRef.current && intervalRef.current > 0,
       write: (now) => {
         if (!dirtyRef.current || intervalRef.current === 0) {
           unsubRef.current?.();

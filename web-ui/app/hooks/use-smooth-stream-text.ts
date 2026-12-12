@@ -79,6 +79,7 @@ export function useSmoothStreamText(
         if (snap.changed) {
           signal.lastAdvanceAt = now;
           pendingViewRef.current = { text: snap.text, phase: snap.phase };
+          getStreamFrameCoordinator().markLayoutDirty();
         }
         return engine.hasWork();
       },
@@ -150,6 +151,7 @@ export function useSmoothStreamText(
     }
     if (immediateChange) {
       signal.lastAdvanceAt = now;
+      getStreamFrameCoordinator().markLayoutDirty();
       setView((prev) =>
         prev.text === snap.text && prev.phase === snap.phase
           ? prev

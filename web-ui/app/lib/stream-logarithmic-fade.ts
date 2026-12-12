@@ -2,11 +2,11 @@
  * Layer 3A: 零 DOM 24 档空间错峰墨水晕开（基于 W3C CSS Custom Highlight API）。
  *
  * 核心特征：
- * 1. 0 新增 DOM <span>，仅在活动尾部 liveTailRef（display: contents）上维护原生 Range，
+ * 1. 0 新增 DOM <span>，仅在活动尾部 liveTailRef（.rk-markdown-live-tail 容器）上维护原生 Range，
  *    绝不撕裂拖拽划选，也不触发 Windows WebView2 ClearType 字体粗细跳变（零 filter: blur()）；
- * 2. 24 档非线性墨水阶梯（18% 起墨 → 97%，180ms 逆对数/easeOutExpo 曲线）；
- * 3. 同帧新入多字素采用空间微错峰诞生时间戳 Δτ = min(12ms, 48ms / k)，呈现笔尖墨水波前；
- * 4. 速度自适应尾部窗 clamp(speedCps * 180ms, 24..160) + oldestLiveStart 在途保活；
+ * 2. 24 档非线性墨水阶梯（14% 起墨 → 97.5%，220ms 凹型对数 log1p(4.5p)/log1p(4.5) 曲线）；
+ * 3. 同帧新入多字素采用空间微错峰诞生时间戳 Δτ = min(14ms, 56ms / k)，呈现笔尖墨水波前；
+ * 4. 速度自适应尾部窗 clamp(speedCps * 220ms, 24..160) + oldestLiveStart 在途保活；
  * 5. 增量 TextNodeEntry[] + ineligiblePrefix 前缀和 + 二分定位 + MutationObserver 脏检查；
  * 6. 主题色自动同步与用完即撤（characters 归零立即清除内联 --rk-stream-ink）；
  * 7. 双轨 prefersReducedMotion / 低帧率 isLowFps / 不支持 CSS.highlights 时零开销降级。
@@ -410,7 +410,7 @@ class StreamFadeController {
 
   private ensureInkColor(): void {
     if (this.rootInkSet) return;
-    // liveTailRef 采用 display: contents，优先读取其外层 .markdown 的计算墨色
+    // 优先读取外层 .markdown 的计算墨色，避免受尾部容器自身样式干扰
     const colorTarget = this.root.parentElement ?? this.root;
     const computedColor = this.scheduler.window.getComputedStyle(colorTarget).color || "currentColor";
     this.originalRootInk = {
@@ -563,7 +563,7 @@ class StreamFadeController {
       }
     }
 
-    // 统计本帧新增的非空白字素总数，计算空间微错峰步长 Δτ = min(12ms, 48ms / k)
+    // 统计本帧新增的非空白字素总数，计算空间微错峰步长 Δτ = min(14ms, 56ms / k)
     const newStartBoundary = prefix;
     let newVisibleCount = 0;
     if (this.active && appended) {
@@ -578,7 +578,7 @@ class StreamFadeController {
         ? Math.min(STAGGER_PER_CHAR_MS, STAGGER_BATCH_CAP_MS / newVisibleCount)
         : 0;
 
-    // 按从左到右顺序处理：越靠前的新字越早诞生（领先晕开），最末笔尖字素最柔（18% 起墨）
+    // 按从左到右顺序处理：越靠前的新字越早诞生（领先晕开），最末笔尖字素最柔（14% 起墨）
     let newOrdinal = 0;
     const nodes = this.nodes;
     const ineligible = this.ineligiblePrefix;
@@ -714,7 +714,7 @@ class StreamFadeController {
 /**
  * 在活动尾部容器上启用零 DOM 24 档空间错峰墨水晕开。
  * 历史消息（active=false）零分配、零 Observer、零 rAF 占用；
- * 流结束（active: true → false）后允许最后一批尾部字素用 180ms 自然落墨再彻底回收。
+ * 流结束（active: true → false）后允许最后一批尾部字素用 220ms 自然落墨再彻底回收。
  */
 export function useStreamLogarithmicFade(
   rootRef: React.RefObject<HTMLElement | null>,

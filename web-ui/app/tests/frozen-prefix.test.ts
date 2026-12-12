@@ -4,11 +4,13 @@ import { describe, expect, test } from "bun:test";
 
 import {
   advanceFrozenPrefix,
+  createFenceScan,
   EMPTY_FROZEN_PREFIX,
+  scanUnclosedFence,
   STREAM_PROMOTE_HOLDBACK_BLOCKS,
   STREAM_PROMOTE_RETRY_GROWTH,
   STREAM_TAIL_PROMOTE_THRESHOLD,
-  tailRenderIntervalMs,
+  streamTailRenderIntervalMs,
 } from "~/components/markdown/frozen-prefix";
 
 const identity = (s: string) => s;
@@ -107,25 +109,38 @@ describe("advanceFrozenPrefix", () => {
     expect(next.attemptedTailLength).toBe(0);
   });
 
-  test("processed 是各晋升段预处理产物的累积，且 chunks 记录各次增量晋升分片", () => {
+  test("chunks 记录各次增量晋升的预处理分片，拼接结果与整段预处理一致", () => {
     const upper = (s: string) => s.replaceAll("字", "X");
     let prefix = EMPTY_FROZEN_PREFIX;
     prefix = advanceFrozenPrefix(prefix, paragraphs(10), upper);
     expect(prefix.chunks.length).toBe(1);
     prefix = advanceFrozenPrefix(prefix, paragraphs(20), upper);
     expect(prefix.chunks.length).toBe(2);
-    expect(prefix.chunks.join("")).toBe(prefix.processed);
-    expect(prefix.processed).toBe(upper(prefix.raw));
+    expect(prefix.chunks.join("")).toBe(upper(prefix.raw));
   });
 });
 
-describe("tailRenderIntervalMs(巨型尾部自适应节奏档位)", () => {
-  test("小尾部逐帧(0),8KB/32KB 分档降频,档位单调不减", () => {
-    expect(tailRenderIntervalMs(0)).toBe(0);
-    expect(tailRenderIntervalMs(8 * 1024 - 1)).toBe(0);
-    expect(tailRenderIntervalMs(8 * 1024)).toBe(160);
-    expect(tailRenderIntervalMs(32 * 1024 - 1)).toBe(160);
-    expect(tailRenderIntervalMs(32 * 1024)).toBe(320);
-    expect(tailRenderIntervalMs(1024 * 1024)).toBe(320);
+describe("streamTailRenderIntervalMs & scanUnclosedFence(巨型尾部自适应节奏档位)", () => {
+  test("普通散文 <=12KB 保持 0ms 满帧，未闭合代码围栏与低帧率按档降频", () => {
+    expect(streamTailRenderIntervalMs(0, false, false)).toBe(0);
+    expect(streamTailRenderIntervalMs(12 * 1024 - 1, false, false)).toBe(0);
+    expect(streamTailRenderIntervalMs(12 * 1024, false, false)).toBe(33);
+    expect(streamTailRenderIntervalMs(24 * 1024, false, false)).toBe(66);
+    expect(streamTailRenderIntervalMs(8 * 1024, false, true)).toBe(66);
+
+    expect(streamTailRenderIntervalMs(8 * 1024 - 1, true, false)).toBe(0);
+    expect(streamTailRenderIntervalMs(8 * 1024, true, false)).toBe(33);
+    expect(streamTailRenderIntervalMs(24 * 1024, true, false)).toBe(66);
+    expect(streamTailRenderIntervalMs(4 * 1024, true, true)).toBe(66);
+  });
+
+  test("scanUnclosedFence 增量识别未闭合与已闭合代码围栏（支持 ``` 与 ~~~）", () => {
+    const scan = createFenceScan();
+    expect(scanUnclosedFence(scan, "普通散文\n第二行")).toBe(false);
+    expect(scanUnclosedFence(scan, "普通散文\n第二行\n```ts\nconst a = 1;")).toBe(true);
+    expect(scanUnclosedFence(scan, "普通散文\n第二行\n```ts\nconst a = 1;\n```\n结尾")).toBe(false);
+    // 非前缀重置时同样正确识别波浪号围栏
+    expect(scanUnclosedFence(scan, "~~~python\nprint(1)")).toBe(true);
+    expect(scanUnclosedFence(scan, "~~~python\nprint(1)\n~~~")).toBe(false);
   });
 });

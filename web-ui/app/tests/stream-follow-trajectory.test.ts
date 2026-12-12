@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  createStreamFollowSignal,
+  pickStreamFollowSource,
+  registerStreamFollowScroller,
+  registerStreamFollowSource,
+} from "../lib/stream-follow-signal";
+import {
   computeFollowRevealScale,
   computeFollowStep,
   computeFollowTrajectoryStep,
@@ -225,6 +231,245 @@ describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)"
       const scale = computeFollowRevealScale((capacity * i) / 20, capacity);
       expect(scale).toBeLessThanOrEqual(prev + 1e-9);
       prev = scale;
+    }
+  });
+
+  test("首屏 1000 字未溢出 → 首次溢出折行：列宽模型不被污染且首行即开始平滑滑行", () => {
+    const tracker = new FollowRevealPhaseTracker();
+    // 首屏未溢出（floor=0）期间累积 1000 字
+    for (let u = 10; u <= 1000; u += 10) {
+      const snap = tracker.advance(0, u);
+      expect(snap.phase).toBe(0);
+    }
+    // 首次溢出到 floor=18，随后继续正常 44 字/行、24px/行折行
+    tracker.advance(18, 1005);
+    expect(tracker.currentCharsPerLine).toBeLessThan(65);
+    expect(tracker.currentCharsPerLine).toBeGreaterThanOrEqual(30);
+
+    // 端到端冷启动测试：floor=0 持续 1000 字，溢出后第 1 个完整折行起 15 帧内即连续平滑推进
+    const controller = new FollowTrajectoryController();
+    const dtMs = 16.67;
+    const speedCps = 72;
+    const charsPerLine = 44;
+    const lineHeight = 24;
+    let floor = 0;
+    let scrollTop = 0;
+    let revealedFloat = 0;
+    controller.reset(0, 0);
+
+    // 先在首屏（floor=0）吐 900 字
+    while (revealedFloat < 900) {
+      revealedFloat += (speedCps * dtMs) / 1000;
+      const out = controller.step({
+        dtMs,
+        floorPx: 0,
+        scrollTopPx: scrollTop,
+        revealedUnits: Math.floor(revealedFloat),
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+    }
+    expect(scrollTop).toBe(0);
+
+    // 触发首次溢出 + 第一行完整折行
+    let overflowBase = Math.floor(revealedFloat);
+    let wrappedAfterOverflow = 0;
+    floor = lineHeight;
+    const deltasFirst15Frames: number[] = [];
+    for (let f = 1; f <= 15; f += 1) {
+      revealedFloat += (speedCps * dtMs) / 1000;
+      const units = Math.floor(revealedFloat);
+      const nextWrapped = Math.floor((units - overflowBase) / charsPerLine);
+      if (nextWrapped > wrappedAfterOverflow) {
+        floor += (nextWrapped - wrappedAfterOverflow) * lineHeight;
+        wrappedAfterOverflow = nextWrapped;
+      }
+      const prevTop = scrollTop;
+      const out = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: units,
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+      deltasFirst15Frames.push(scrollTop - prevTop);
+    }
+
+    const totalMoved = deltasFirst15Frames.reduce((a, b) => a + b, 0);
+    expect(totalMoved).toBeGreaterThan(4);
+    expect(Math.max(...deltasFirst15Frames)).toBeLessThanOrEqual(2);
+  });
+
+  test("15 秒思维链静默 + -96px 折叠收缩 + 正文首段流出：不触发速度清零与断流", () => {
+    const controller = new FollowTrajectoryController();
+    const dtMs = 16.67;
+    const speedCps = 75;
+    const charsPerLine = 44;
+    const lineHeight = 24;
+    let floor = 600;
+    let scrollTop = 600;
+    controller.reset(scrollTop, floor);
+
+    // 模拟思维链在 max-h-24 内停留 15 秒，外层 floor 保持 600 不变
+    for (let t = 0; t < 15000; t += 100) {
+      const out = controller.step({
+        dtMs: 32,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: null,
+        speedCps: 0,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+    }
+
+    // 正文首字到达同时思维链 10 帧线性折叠 -96px
+    let revealedFloat = 0;
+    for (let f = 1; f <= 10; f += 1) {
+      floor -= 9.6;
+      revealedFloat += (speedCps * dtMs) / 1000;
+      const out = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: Math.floor(revealedFloat),
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+    }
+
+    // 折叠结束后的正文连续折行 2s：立刻恢复丝滑恒速推进
+    const baseUnits = Math.floor(revealedFloat);
+    let wrapped = 0;
+    const deltas: number[] = [];
+    for (let f = 1; f <= 120; f += 1) {
+      revealedFloat += (speedCps * dtMs) / 1000;
+      const units = Math.floor(revealedFloat);
+      const nextWrapped = Math.floor((units - baseUnits) / charsPerLine);
+      if (nextWrapped > wrapped) {
+        floor += (nextWrapped - wrapped) * lineHeight;
+        wrapped = nextWrapped;
+      }
+      const prevTop = scrollTop;
+      const out = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: units,
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+      if (f >= 45) deltas.push(scrollTop - prevTop);
+    }
+
+    expect(deltas.every((d) => d > 0.1)).toBe(true);
+    expect(Math.max(...deltas)).toBeLessThanOrEqual(1.6);
+  });
+
+  test("内层紧凑容器配置（思维链 96px 预览窗 runwayPx=24, lineHeight=16.5）：恒速滑行且滞后受限", () => {
+    const controller = new FollowTrajectoryController({
+      runwayPx: 24,
+      runwayGuardPx: 2,
+      minLagFloorPx: 12,
+      seedCharsPerLine: 46,
+      seedLineHeightPx: 16.5,
+    });
+    const dtMs = 16.67;
+    const speedCps = 65;
+    const charsPerLine = 46;
+    const lineHeight = 16.5;
+    let floor = 120;
+    let scrollTop = 120;
+    let revealedFloat = 0;
+    let wrapped = 0;
+    controller.reset(scrollTop, floor);
+
+    const deltas: number[] = [];
+    for (let f = 1; f <= 180; f += 1) {
+      revealedFloat += (speedCps * dtMs) / 1000;
+      const units = Math.floor(revealedFloat);
+      const nextWrapped = Math.floor(units / charsPerLine);
+      if (nextWrapped > wrapped) {
+        floor += (nextWrapped - wrapped) * lineHeight;
+        wrapped = nextWrapped;
+      }
+      const prevTop = scrollTop;
+      const out = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: units,
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+      expect(floor - scrollTop).toBeLessThanOrEqual(22 + 1e-6);
+      if (f >= 45) deltas.push(scrollTop - prevTop);
+    }
+
+    expect(deltas.filter((d) => d < 0.05).length).toBe(0);
+    expect(Math.max(...deltas)).toBeLessThanOrEqual(1.2);
+  });
+
+  test("stream-follow-signal 最近溢出容器归属：内层未溢出由外层拾取，内层溢出后自动交接内层独占", () => {
+    const makeEl = (opts: {
+      scrollHeight: number;
+      clientHeight: number;
+      children?: Set<unknown>;
+    }) => {
+      const el = {
+        scrollHeight: opts.scrollHeight,
+        clientHeight: opts.clientHeight,
+        contains(other: unknown) {
+          return other === el || Boolean(opts.children?.has(other));
+        },
+      };
+      return el as unknown as HTMLElement;
+    };
+
+    const leaf = makeEl({ scrollHeight: 40, clientHeight: 40 });
+    const inner = makeEl({
+      scrollHeight: 80,
+      clientHeight: 96,
+      children: new Set([leaf]),
+    });
+    const outer = makeEl({
+      scrollHeight: 1200,
+      clientHeight: 800,
+      children: new Set([inner, leaf]),
+    });
+
+    const signal = createStreamFollowSignal();
+    signal.active = true;
+    signal.lastAdvanceAt = 100;
+
+    const unsubOuter = registerStreamFollowScroller(outer);
+    const unsubInner = registerStreamFollowScroller(inner);
+    const unsubSource = registerStreamFollowSource(leaf, signal);
+    try {
+      // 阶段 1：内层预览框尚未溢出（80 <= 96），外层主时间线拾取信源
+      expect(pickStreamFollowSource(outer)).toBe(signal);
+      expect(pickStreamFollowSource(inner)).toBe(signal);
+
+      // 阶段 2：内层预览框已溢出（160 > 96），内层独占信源，外层自动让出
+      (inner as unknown as { scrollHeight: number }).scrollHeight = 160;
+      expect(pickStreamFollowSource(inner)).toBe(signal);
+      expect(pickStreamFollowSource(outer)).toBeNull();
+    } finally {
+      unsubSource();
+      unsubInner();
+      unsubOuter();
     }
   });
 });
