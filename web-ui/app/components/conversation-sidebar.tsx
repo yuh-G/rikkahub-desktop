@@ -1071,7 +1071,7 @@ export const ConversationSidebar = React.memo(
             </InfiniteScrollArea>
             <div
               className={cn(
-                "pointer-events-none absolute right-0 bottom-4 left-0 flex justify-center transition-[opacity,transform] ease-(--ds-ease-soft)",
+                "pointer-events-none absolute right-0 bottom-4 left-0 flex justify-center transition-[opacity,translate,scale] ease-(--ds-ease-soft)",
                 showBackToTop
                   ? "translate-y-0 scale-100 opacity-100 duration-(--ds-duration-fast)"
                   : "translate-y-2 scale-90 opacity-0 duration-(--ds-duration-micro)",

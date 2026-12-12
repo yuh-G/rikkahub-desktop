@@ -184,7 +184,7 @@ function CollapsedSidebarTrigger() {
   return (
     <div
       className={cn(
-        "flex shrink-0 items-end overflow-hidden transition-[width,opacity,transform] ease-(--ds-ease-soft)",
+        "flex shrink-0 items-end overflow-hidden transition-[width,opacity,scale] ease-(--ds-ease-soft)",
         visible
           ? "w-7 scale-100 opacity-100 duration-(--ds-duration-base)"
           : "pointer-events-none w-0 scale-90 opacity-0 duration-(--ds-duration-fast)",
@@ -1333,7 +1333,7 @@ const ConversationTimeline = React.memo(
               aria-hidden={!(showJumpToBottom && !shareSelecting)}
               tabIndex={showJumpToBottom && !shareSelecting ? 0 : -1}
               className={cn(
-                "absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-[opacity,transform,background-color,box-shadow] ease-(--ds-ease-soft) hover:shadow-lg dark:bg-background dark:hover:bg-muted",
+                "absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-[opacity,translate,scale,background-color,box-shadow] ease-(--ds-ease-soft) hover:shadow-lg dark:bg-background dark:hover:bg-muted",
                 showJumpToBottom && !shareSelecting
                   ? "translate-y-0 scale-100 opacity-100 duration-(--ds-duration-fast)"
                   : "pointer-events-none translate-y-2 scale-90 opacity-0 duration-(--ds-duration-micro)",
@@ -2231,22 +2231,45 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const overlayTop = dragPayload?.kind === "conversation" && hasTabStrip ? "top-9" : "top-0";
 
   // 新对话(居中) → 正式对话(沉底):用一次性 GPU FLIP 让输入区从屏幕中央顺滑落到底部,
-  // 交代空间延续性,零布局抖动;减少动态效果下直接跳过。
+  // 交代空间延续性,零布局抖动;减少动态效果下直接跳过。用 ResizeObserver 保持起跳点准确,
+  // 并在再次触发或卸载时取消在飞 WAAPI 动画确保随时可打断。
   const composerDockRef = React.useRef<HTMLDivElement>(null);
   const composerDockRectRef = React.useRef<{ top: number; wasNewChat: boolean } | null>(null);
+  const composerDockAnimRef = React.useRef<Animation | null>(null);
+  React.useEffect(() => {
+    const node = composerDockRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const syncTop = () => {
+      if (composerDockAnimRef.current?.playState === "running") return;
+      const cur = composerDockRectRef.current;
+      if (cur && cur.wasNewChat === isNewChat) {
+        cur.top = node.getBoundingClientRect().top;
+      }
+    };
+    const ro = new ResizeObserver(syncTop);
+    ro.observe(node);
+    if (node.parentElement) ro.observe(node.parentElement);
+    return () => ro.disconnect();
+  }, [isNewChat]);
   React.useLayoutEffect(() => {
     const node = composerDockRef.current;
     if (!node) return;
+    composerDockAnimRef.current?.cancel();
+    composerDockAnimRef.current = null;
     const rect = node.getBoundingClientRect();
     const prev = composerDockRectRef.current;
     composerDockRectRef.current = { top: rect.top, wasNewChat: isNewChat };
     if (!prev || prev.wasNewChat === isNewChat || prefersReducedMotion()) return;
     const deltaY = prev.top - rect.top;
     if (Math.abs(deltaY) < 12 || typeof node.animate !== "function") return;
-    node.animate(
+    composerDockAnimRef.current = node.animate(
       [{ transform: `translate3d(0, ${deltaY}px, 0)` }, { transform: "translate3d(0, 0, 0)" }],
       { duration: MOTION_DURATION_MS.base, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
     );
+    return () => {
+      composerDockAnimRef.current?.cancel();
+      composerDockAnimRef.current = null;
+    };
   }, [isNewChat]);
 
   return (

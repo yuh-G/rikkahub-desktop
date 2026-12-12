@@ -158,6 +158,9 @@ export function MemoryBadge() {
     </Button>
   );
 
+  const stablePendingCount =
+    useStableDialogData(snapshot && snapshot.pendingCount > 0 ? snapshot.pendingCount : null) ?? 0;
+
   return (
     <>
       <PresenceSurface show={hasPending} preset="scale">
@@ -169,7 +172,7 @@ export function MemoryBadge() {
               onClick={() => setIsOpen(true)}
             >
               <Brain className="h-3 w-3 shrink-0" />
-              <span className="tabular-nums">{snapshot?.pendingCount ?? 0}</span>
+              <span className="tabular-nums">{stablePendingCount}</span>
               <span className="w-px h-3 bg-primary-foreground/30" />
               <span className="font-normal opacity-90 whitespace-nowrap">
                 {t("memory.pending_inline")}
@@ -177,7 +180,7 @@ export function MemoryBadge() {
             </Badge>
           </TooltipTrigger>
           <TooltipContent side="top" className="text-xs">
-            {t("memory.pending_tooltip", { n: snapshot?.pendingCount ?? 0 })}
+            {t("memory.pending_tooltip", { n: stablePendingCount })}
           </TooltipContent>
         </Tooltip>
       </PresenceSurface>
@@ -197,7 +200,7 @@ export function MemoryBadge() {
                 <div className="text-xs font-medium text-muted-foreground">
                   {t("memory.batch_label")}
                   <span className="ml-1.5 tabular-nums text-primary">
-                    ({selected.size}/{livePending.length})
+                    ({selected.size}/{dialogPending.length})
                   </span>
                 </div>
                 <Button

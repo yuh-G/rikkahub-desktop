@@ -67,6 +67,8 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
 
   React.useEffect(() => {
     if (!open) {
+      // 立即作废所有在途搜索请求,防止慢响应在 resetTimer 之后把旧结果写回已关闭的弹窗。
+      requestIdRef.current += 1;
       // 等 Dialog 180ms 退场动效播完再清内容,避免关闭途中画面瞬间闪白。
       const resetTimer = window.setTimeout(() => {
         setQuery("");
@@ -80,6 +82,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
 
     const keyword = query.trim();
     if (!keyword) {
+      requestIdRef.current += 1;
       setResults([]);
       setError(null);
       setSearching(false);
@@ -164,7 +167,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
               } else if (event.key === "ArrowUp" && results.length > 0) {
                 event.preventDefault();
                 setActiveIndex((idx) => (idx - 1 + results.length) % results.length);
-              } else if (event.key === "Enter" && results[activeIndex]) {
+              } else if (event.key === "Enter" && !searching && results[activeIndex]) {
                 event.preventDefault();
                 selectResult(results[activeIndex]!);
               }

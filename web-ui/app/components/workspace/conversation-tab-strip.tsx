@@ -222,7 +222,9 @@ export function ConversationTabStrip({
                       }}
                       className={cn(
                         "flex size-4 shrink-0 items-center justify-center rounded-sm transition-[opacity,background-color] hover:bg-[var(--ds-on-surface-active)] active:opacity-70 active:duration-0",
-                        active ? "opacity-60 hover:opacity-100" : "opacity-0 group-hover:opacity-60",
+                        active
+                          ? "opacity-60 hover:opacity-100"
+                          : "opacity-0 group-hover:opacity-60 [@media(hover:none)]:opacity-60",
                       )}
                     >
                       <X className="size-3" strokeWidth={1.75} />

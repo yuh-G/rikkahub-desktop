@@ -24,6 +24,7 @@ import { IconSwap, PresenceSurface } from "~/components/ui/motion";
 import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { resolveFileUrl } from "~/lib/files";
+import { useStableDialogData } from "~/lib/motion";
 import { DOCUMENT_UPLOAD_ACCEPT, uploadFilesToDraft } from "~/lib/upload";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
@@ -277,7 +278,7 @@ function ChatInputInner({
   getOptimizeContext,
   conversationId,
   draftKey,
-  queueSlot,
+  queueSlot: queueSlotProp,
   className,
 }: ChatInputProps) {
   const { t } = useTranslation("input");
@@ -329,11 +330,15 @@ function ChatInputInner({
   }, [chatInputHeight]);
   React.useEffect(
     () => () => {
-      if (dragStartRef.current?.rafId) cancelAnimationFrame(dragStartRef.current.rafId);
-      document.body.style.cursor = "";
+      if (dragStartRef.current) {
+        if (dragStartRef.current.rafId) cancelAnimationFrame(dragStartRef.current.rafId);
+        document.body.style.cursor = "";
+        dragStartRef.current = null;
+      }
     },
     [],
   );
+  const queueSlot = useStableDialogData(queueSlotProp ?? null);
   const effectiveHeight = committedHeight ?? chatInputHeight;
   const inputMinHeight = effectiveHeight ?? 60;
   const inputMaxHeight = Math.max(
@@ -881,7 +886,7 @@ function ChatInputInner({
         >
           <div
             className={cn(
-              "h-1 w-10 rounded-full transition-[background-color,transform] duration-(--ds-duration-micro) ease-(--ds-ease-swift)",
+              "h-1 w-10 rounded-full transition-[background-color,scale] duration-(--ds-duration-micro) ease-(--ds-ease-swift)",
               resizing
                 ? "scale-x-125 bg-primary/70"
                 : "bg-border/70 group-hover/resize:scale-x-110 group-hover/resize:bg-primary/50",
@@ -890,7 +895,7 @@ function ChatInputInner({
         </div>
 
         {/* 消息发送队列贴片:附着在输入卡上沿外侧,通过 Collapse 平滑探出与收回。 */}
-        <Collapse open={Boolean(queueSlot)}>
+        <Collapse open={Boolean(queueSlotProp)}>
           {queueSlot ? (
             <div className="mx-2 -mb-3 rounded-t-[var(--ds-chat-composer-radius)] bg-[var(--ds-queue-surface)] px-3 pb-4.5 pt-1.5">
               {queueSlot}

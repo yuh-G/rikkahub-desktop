@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { RotateCcw, X } from "lucide-react";
 
 import { IconSwap } from "~/components/ui/motion";
+import { useStableDialogData } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 import { useVoiceModeState } from "~/lib/voice/voice-mode";
 
@@ -59,31 +60,34 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
               ? t("voice.speaking")
               : "";
 
+  const activePhase = useStableDialogData(subtitle ? phase : null) ?? phase;
+  const stableSubtitle = useStableDialogData(subtitle || null) ?? subtitle;
+
   // 阶段色:仅一点克制的色彩提示,主体保持单色(苹果式的"少即是多")。
   const accent =
-    phase === "listening"
+    activePhase === "listening"
       ? "text-emerald-500"
-      : phase === "speaking"
+      : activePhase === "speaking"
         ? "text-[var(--ds-brand-primary)]"
-        : phase === "error"
+        : activePhase === "error"
           ? "text-destructive"
           : "text-muted-foreground";
 
   return (
     <div className="mb-2 flex justify-center" data-testid="voice-mode-banner">
-      <div className="rikkahub-animate-scale-in ds-inset-overlay vm-pill relative flex items-center gap-3 rounded-full border border-white/10 px-4 py-2 shadow-[0_8px_30px_rgb(0,0,0,0.12)]">
+      <div className="ds-inset-overlay vm-pill relative flex items-center gap-3 rounded-full border border-white/10 px-4 py-2 shadow-[0_8px_30px_rgb(0,0,0,0.12)]">
         {/* 阶段可视化:聆听=声波,朗读=声环,转写/连接=呼吸点,出错=红点。 */}
         <span className={cn("flex shrink-0 items-center", accent)}>
-          <IconSwap activeKey={phase}>
-            {phase === "listening" ? (
+          <IconSwap activeKey={activePhase}>
+            {activePhase === "listening" ? (
               <VoiceWave />
-            ) : phase === "speaking" ? (
+            ) : activePhase === "speaking" ? (
               <SpeakRipple />
             ) : (
               <span
                 className={cn(
                   "size-1.5 rounded-full",
-                  phase === "error" ? "bg-destructive" : "bg-current vm-breathe",
+                  activePhase === "error" ? "bg-destructive" : "bg-current vm-breathe",
                 )}
               />
             )}
@@ -91,7 +95,7 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
         </span>
 
         <div className="flex min-w-0 flex-col">
-          <span key={phase} className="rikkahub-animate-fade-in text-[13px] font-medium leading-4 text-foreground/90">{subtitle}</span>
+          <span key={activePhase} className="rikkahub-animate-fade-in text-[13px] font-medium leading-4 text-foreground/90">{stableSubtitle}</span>
           {state.transcript ? (
             <span className="mt-0.5 line-clamp-1 text-[12px] leading-4 text-muted-foreground/80">
               {state.transcript}

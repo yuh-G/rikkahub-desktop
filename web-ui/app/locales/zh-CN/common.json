@@ -195,6 +195,7 @@
     "not_selected": "未选择",
     "waiting_seconds": "已等待 {{seconds}} 秒",
     "cancel": "取消",
+    "close": "关闭",
     "cancelled": "已取消生成",
     "select": "选择",
     "selected_count": "已选 {{count}} 张",

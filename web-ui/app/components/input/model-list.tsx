@@ -98,7 +98,7 @@ function ModelMenuItem({
             "ml-auto flex size-5 shrink-0 items-center justify-center rounded-full transition-opacity active:opacity-70 active:duration-0",
             favorite
               ? "!text-[var(--ds-brand-primary)]"
-              : "opacity-0 group-hover/model:opacity-60 hover:!opacity-100",
+              : "opacity-0 group-hover/model:opacity-60 group-data-[highlighted]/model:opacity-60 hover:!opacity-100 [@media(hover:none)]:opacity-60",
           )}
           onPointerDown={(event) => {
             // 阻断 Radix 的 item 选中,收藏切换不关闭菜单、不切模型。

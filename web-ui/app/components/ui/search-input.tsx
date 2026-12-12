@@ -40,7 +40,7 @@ function SearchInput({
       <PresenceSurface
         show={Boolean(value)}
         preset="scale"
-        className="absolute top-1/2 right-2 -translate-y-1/2"
+        className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center"
       >
         <button
           type="button"

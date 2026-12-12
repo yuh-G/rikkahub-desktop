@@ -3,7 +3,7 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 
-import { MOTION_EASE, MOTION_TRANSITION } from "~/lib/motion";
+import { MOTION_TRANSITION, prefersReducedMotion } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 
 /**
@@ -52,12 +52,16 @@ export function ViewTransition({
   children: React.ReactNode;
   className?: string;
 }) {
+  const mountedRef = React.useRef(false);
+  React.useEffect(() => {
+    mountedRef.current = true;
+  }, []);
   const offset = direction === 0 ? 0 : direction > 0 ? 10 : -10;
   return (
     <motion.div
       key={viewKey}
       className={className}
-      initial={offset === 0 ? { opacity: 0 } : { opacity: 0, x: offset }}
+      initial={mountedRef.current ? (offset === 0 ? { opacity: 0 } : { opacity: 0, x: offset }) : false}
       animate={{ opacity: 1, x: 0 }}
       transition={MOTION_TRANSITION.enterFast}
     >
@@ -68,7 +72,7 @@ export function ViewTransition({
 
 /**
  * 校验失败/密码错误的克制微抖动(类似 macOS 登录框):仅在 triggerKey 递增时轻抖一次,
- * 振幅 4px,260ms 阻尼衰减;系统"减少动态效果"开启时由 MotionConfig 自动静默。
+ * 振幅 4px,260ms 阻尼衰减;保持稳定 DOM(不卸载子输入框、不丢焦点),尊重系统"减少动态效果"。
  */
 export function ErrorShake({
   triggerKey,
@@ -79,16 +83,28 @@ export function ErrorShake({
   children: React.ReactNode;
   className?: string;
 }) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (triggerKey <= 0 || prefersReducedMotion()) return;
+    const el = ref.current;
+    if (!el || typeof el.animate !== "function") return;
+    const anim = el.animate(
+      [
+        { transform: "translateX(0)" },
+        { transform: "translateX(-4px)" },
+        { transform: "translateX(4px)" },
+        { transform: "translateX(-2.5px)" },
+        { transform: "translateX(2.5px)" },
+        { transform: "translateX(0)" },
+      ],
+      { duration: 260, easing: "cubic-bezier(0.33, 1, 0.68, 1)" },
+    );
+    return () => anim.cancel();
+  }, [triggerKey]);
   return (
-    <motion.div
-      key={triggerKey}
-      className={className}
-      initial={false}
-      animate={triggerKey > 0 ? { x: [0, -4, 4, -2.5, 2.5, 0] } : undefined}
-      transition={{ duration: 0.26, ease: MOTION_EASE.swift }}
-    >
+    <div ref={ref} className={className}>
       {children}
-    </motion.div>
+    </div>
   );
 }
 

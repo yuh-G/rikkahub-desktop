@@ -99,7 +99,7 @@ const QuickJumpRow = React.memo(function QuickJumpRow({
     >
       <span
         className={cn(
-          "h-1.5 w-5 origin-right rounded-full transition-[background-color,transform] duration-(--ds-duration-micro) ease-(--ds-ease-swift) group-hover/tick:scale-x-125",
+          "h-1.5 w-5 origin-right rounded-full transition-[background-color,scale] duration-(--ds-duration-micro) ease-(--ds-ease-swift) group-hover/tick:scale-x-125",
           getRoleLineClass(item.role),
           isActive && "scale-x-110 bg-foreground/80",
         )}

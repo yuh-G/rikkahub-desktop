@@ -39,18 +39,18 @@ export function TitleBarOverlay() {
       return undefined;
     }
     if (!rendered || typeof document === "undefined") return undefined;
-    const hasOverlay = () => Boolean(document.querySelector("[data-settings-overlay]"));
-    if (!hasOverlay()) {
+    const overlay = document.querySelector("[data-settings-overlay]");
+    if (!overlay) {
       setRendered(false);
       return undefined;
     }
     const observer = new MutationObserver(() => {
-      if (!hasOverlay()) {
+      if (!overlay.isConnected) {
         observer.disconnect();
         setRendered(false);
       }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(overlay.parentElement ?? document.body, { childList: true });
     const fallback = window.setTimeout(() => {
       observer.disconnect();
       setRendered(false);

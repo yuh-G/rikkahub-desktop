@@ -27,7 +27,7 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Textarea } from "~/components/ui/textarea";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
 import { getModelDisplayName } from "~/lib/display";
-import { MOTION_DURATION, MOTION_EASE, useStableDialogData } from "~/lib/motion";
+import { MOTION_DURATION, MOTION_EASE, MOTION_TRANSITION, useStableDialogData } from "~/lib/motion";
 import api, { appendWebAuthQuery } from "~/services/api";
 import { cn } from "~/lib/utils";
 import { useSettingsStore } from "~/stores/app-store";
@@ -558,7 +558,7 @@ export default function ImagesPage() {
                       />
                       <button
                         type="button"
-                        className="absolute top-1 right-1 rounded-full bg-background/90 p-1 opacity-0 shadow transition-[opacity,transform] duration-(--ds-duration-fast) ease-(--ds-ease-swift) group-hover:opacity-100 focus-visible:opacity-100 active:scale-90 [@media(hover:none)]:opacity-100"
+                        className="absolute top-1 right-1 rounded-full bg-background/90 p-1 opacity-0 shadow transition-[opacity,scale] duration-(--ds-duration-fast) ease-(--ds-ease-swift) group-hover:opacity-100 focus-visible:opacity-100 active:scale-90 [@media(hover:none)]:opacity-100"
                         onClick={() =>
                           setReferenceImages((current) =>
                             current.filter((item) => item.id !== image.id),
@@ -706,15 +706,19 @@ export default function ImagesPage() {
                   key={image.id}
                   layout="position"
                   initial={{ opacity: 0, scale: 0.96, y: 8 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.96 }}
-                  // 错峰封顶 8 张(约 0.24s):图多时最后一张不再等好几秒才出现。
-                  transition={{
-                    duration: MOTION_DURATION.base,
-                    delay: Math.min(index, 8) * 0.03,
-                    ease: MOTION_EASE.soft,
-                    layout: { duration: MOTION_DURATION.base, ease: MOTION_EASE.soft },
+                  animate={{
+                    opacity: 1,
+                    scale: 1,
+                    y: 0,
+                    // 错峰封顶 8 张(约 0.24s):仅作用于入场,退场立即响应不继承延迟。
+                    transition: {
+                      duration: MOTION_DURATION.base,
+                      delay: Math.min(index, 8) * 0.03,
+                      ease: MOTION_EASE.soft,
+                    },
                   }}
+                  exit={{ opacity: 0, scale: 0.96, transition: MOTION_TRANSITION.exitFast }}
+                  transition={{ layout: MOTION_TRANSITION.layout }}
                   className={cn(
                     "group overflow-hidden rounded-xl border bg-card shadow-sm transition-[box-shadow,border-color] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:shadow-card",
                     selectionMode && "cursor-pointer",
@@ -818,7 +822,7 @@ export default function ImagesPage() {
                   href={appendWebAuthQuery(activePreview.url)}
                   download={activePreview.fileName || `image-${activePreview.id}`}
                   rel="noreferrer"
-                  className="flex size-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-[background-color,transform] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-black/75 active:scale-95"
+                  className="flex size-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-[background-color,scale] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-black/75 active:scale-95"
                   aria-label={t("image_page.download_selected")}
                 >
                   <Download className="size-4" />
@@ -826,8 +830,8 @@ export default function ImagesPage() {
                 <button
                   type="button"
                   onClick={() => setPreviewImage(null)}
-                  aria-label={t("image_page.cancel")}
-                  className="flex size-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-[background-color,transform] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-black/75 active:scale-95"
+                  aria-label={t("image_page.close")}
+                  className="flex size-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-[background-color,scale] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-black/75 active:scale-95"
                 >
                   <X className="size-4" />
                 </button>

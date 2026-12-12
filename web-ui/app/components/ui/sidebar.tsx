@@ -233,7 +233,7 @@ function Sidebar({
       <div
         data-slot="sidebar-container"
         className={cn(
-          "fixed z-10 hidden w-(--sidebar-width) transition-[transform,width] ease-(--ds-ease-soft) md:flex",
+          "fixed z-10 hidden w-(--sidebar-width) transition-[translate,width] ease-(--ds-ease-soft) md:flex",
           state === "expanded" ? "duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
           // variant=sidebar(默认,首页唯一使用者):卡片态——自顶带下沿起、底留 8px、左留 8px,
           // 收起时通过 GPU translateX 连同 8px 外边距一起滑出(不触碰 left 布局属性)。

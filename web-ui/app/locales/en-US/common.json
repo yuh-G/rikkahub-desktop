@@ -195,6 +195,7 @@
     "not_selected": "Not selected",
     "waiting_seconds": "Waiting {{seconds}}s",
     "cancel": "Cancel",
+    "close": "Close",
     "cancelled": "Generation cancelled",
     "select": "Select",
     "selected_count": "{{count}} selected",

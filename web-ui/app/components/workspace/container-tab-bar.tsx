@@ -593,7 +593,7 @@ function ContainerTab({
               event.stopPropagation();
               onClose();
             }}
-            className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-full opacity-0 transition-[opacity,background-color] group-hover:opacity-100 hover:bg-[var(--ds-on-surface)] active:opacity-70 active:duration-0"
+            className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-full opacity-0 transition-[opacity,background-color] group-hover:opacity-100 hover:bg-[var(--ds-on-surface)] active:opacity-70 active:duration-0 [@media(hover:none)]:opacity-60"
           >
             <X className="size-3.5" strokeWidth={1.75} />
           </span>

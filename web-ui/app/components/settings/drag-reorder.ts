@@ -30,6 +30,8 @@
 // DropdownMenu 包着的复杂复合体;这里零依赖、不碰行内部结构,表面积最小。
 import * as React from "react";
 
+import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
+
 /** 拖拽会话的 DOM 侧状态(不动 React 状态:60fps 的指针事件里 setState 会掉帧)。 */
 type DragSession = {
   /** 被拖行的元素。 */
@@ -175,7 +177,7 @@ export function startRowDrag(event: React.PointerEvent, onCommit: (from: number,
   // 阈值内不动 DOM:先挂监听,越过 6px 才正式起拖(点一下把手 = 普通点击)。
   // 6px 对齐成熟库的起拖激活距离(dnd-kit PointerSensor distance 5~8):给「点按」
   // 留足容错,避免一碰把手就觉得「已经开始换位了」。
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = prefersReducedMotion();
   const startY = event.clientY;
   let started = false;
 
@@ -212,7 +214,7 @@ export function startRowDrag(event: React.PointerEvent, onCommit: (from: number,
     if (!reduced && Math.abs(settleDelta) > 1 && typeof s.dragEl.animate === "function") {
       s.dragEl.animate(
         [{ transform: `translateY(${settleDelta}px)` }, { transform: "translateY(0)" }],
-        { duration: 180, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        { duration: MOTION_DURATION_MS.fast, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
       );
     }
     if (commit && toIndex !== s.from) onCommit(s.from, toIndex);
