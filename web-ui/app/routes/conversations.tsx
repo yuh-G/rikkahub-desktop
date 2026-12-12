@@ -47,6 +47,7 @@ import { useAvailableCommands } from "~/hooks/use-available-commands";
 import { useConversationList } from "~/hooks/use-conversation-list";
 import { emitHotkeyAction, onHotkeyAction, type HotkeyBusAction } from "~/lib/hotkey-events";
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
+import { useSmoothVirtuosoFollow } from "~/hooks/use-smooth-virtuoso-follow";
 import { createClientCommandExecutors, type SlashCommandComposer, type SlashCommandExecutor } from "~/lib/client-commands";
 import { extractErrorMessage } from "~/lib/error";
 import type { SlashCommandDto } from "~/lib/slash-commands";
@@ -872,9 +873,14 @@ const ConversationTimeline = React.memo(
     }
 
     const virtuosoRef = React.useRef<VirtuosoHandle>(null);
-    // "回到底部"按钮的滚动距离判定用(复现实测:平滑滚动跨越大段未测量的巨型条目时
+    // "回到底部"按钮的滚动距离判定与平滑追底挂载用(复现实测:平滑滚动跨越大段未测量的巨型条目时
     // 会因尺寸修正中途卡死,永远到不了底;远距离改瞬时跳转,近距离保留平滑动画)
     const scrollerElRef = React.useRef<HTMLElement | Window | null>(null);
+    const [scrollerEl, setScrollerEl] = React.useState<HTMLElement | null>(null);
+    const handleScrollerRef = React.useCallback((el: HTMLElement | Window | null) => {
+      scrollerElRef.current = el;
+      setScrollerEl(el instanceof HTMLElement ? el : null);
+    }, []);
     // I-2:滚到已加载顶部时向上翻页(去重/到头判断在 loadOlderConversationNodes 内)
     const handleStartReached = React.useCallback(() => {
       if (activeId) void loadOlderConversationNodes(activeId);
@@ -1038,6 +1044,31 @@ const ConversationTimeline = React.memo(
     // ?msg= 指向当前显示的会话;隐藏着的保活实例不认它(否则会去它自己的消息里找、找不到还拉全量)。
     const focusMessageId = active ? searchParams.get("msg") : null;
 
+    // Layer 4: 帧同步无过冲阻尼追底 + Open-Claude-UI 150ms 防抢夺图钉 + 划选冻结锁
+    const autoScrollEnabled = !focusMessageId && settings?.displaySetting.enableAutoScroll !== false;
+    const { isSmoothFollowing, repinBottom } = useSmoothVirtuosoFollow({
+      scrollerEl,
+      active,
+      isGenerating,
+      enabled: autoScrollEnabled,
+      isAtBottomRef,
+      onPinChange: handleAtBottomStateChange,
+    });
+
+    // 用户发出新消息时自动清冷却并重钉底部
+    const lastUserTailIdRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+      const last = selectedNodeMessages[selectedNodeMessages.length - 1]?.message;
+      if (!last) {
+        lastUserTailIdRef.current = null;
+        return;
+      }
+      if (last.role === "USER" && last.id !== lastUserTailIdRef.current && autoScrollEnabled) {
+        repinBottom();
+      }
+      lastUserTailIdRef.current = last.id;
+    }, [selectedNodeMessages, autoScrollEnabled, repinBottom]);
+
     // 加载指示延迟出现:本地请求通常几十 ms 内返回,"加载中"只闪一帧反而像故障。
     // 250ms 内完成则全程只见空白→内容;真慢(远端大会话)才浮现文案。
     const [showLoadingHint, setShowLoadingHint] = React.useState(false);
@@ -1129,7 +1160,7 @@ const ConversationTimeline = React.memo(
     ) {
       scrollSeedRef.current = { activeId, wasEmpty: selectedNodeMessages.length === 0 };
       setIsAtBottom(!focusMessageId);
-      setIsAtTop(false);
+      setIsAtTop(selectedNodeMessages.length <= 2);
     }
 
     // 轮次条条目身份保持(D 族支柱③):以消息对象为键的 WeakMap 缓存 ——
@@ -1196,99 +1227,101 @@ const ConversationTimeline = React.memo(
             />
           )
         ) : (
-          <Virtuoso
-            key={`${activeId ?? "home"}:${listRemountEpoch}`}
-            ref={virtuosoRef}
-            scrollerRef={(el) => {
-              scrollerElRef.current = el;
-            }}
-            className="h-full"
-            data={selectedNodeMessages}
-            // I-2:顶部插入的滚动锚定。prepend 时 store 原子地同步减小 offset 与增长
-            // messages,Virtuoso 保持视口稳定;offset=0(绝大多数会话)时行为与旧版一致。
-            firstItemIndex={nodesOffset}
-            startReached={handleStartReached}
-            initialTopMostItemIndex={initialLocation}
-            // 未测量条目的高度估算基准。首帧挂载条数 ≈ 视口高 ÷ 估算值,它直接决定
-            // 打开会话的首帧渲染量:旧值 120 在 900px 视口下首帧挂 ~8 条,而长消息
-            // 会话单条实测 1500px+,等于首帧多画 4-8 倍——"打开卡 0.5-1s"的主因之一。
-            // 取偏大的 600:长消息会话首帧只挂 1-2 条;短消息会话低估的部分由实测后
-            // 同帧渐进补挂(见下方 skipAnimationFrameInResizeObserver),两类会话都
-            // 不吃亏。真实高度测得后照常精确修正。
-            defaultItemHeight={600}
-            // 尺寸测量不等下一帧(官方对新浏览器的推荐配置):Virtuoso 缺省把
-            // ResizeObserver 回调推迟到 rAF,挂载稳定期的"渲染→测量"要迭代多轮,
-            // 每轮至少一帧,纯帧等待就 100-200ms(性能探针实测)。关掉后同帧完成。
-            // 前提:rangeChanged 绝不重渲染本组件(见 QuickJumpOverlay),否则
-            // "测量→回调→重渲染→再测量"同步嵌套会击穿 React 更新深度上限(#185)。
-            skipAnimationFrameInResizeObserver
-            computeItemKey={(_, item) => item.message.id}
-            // "auto" 瞬时贴底(D 族支柱④):流式每 chunk 都触发 followOutput,"smooth"
-            // 会让上一帧尚未完成的平滑滚动被反复打断重启,视觉上持续抖动;瞬时贴底
-            // 无动画可打断。点击"回到底部"按钮的平滑滚动不受影响(走 scrollToIndex)。
-            // 专题9:enableAutoScroll 关闭时不跟底(对齐安卓 ChatList 的同名开关);
-            // 进入会话的一次性滚底与"回到底部"按钮不受影响,只停生成期间的强制跟随。
-            followOutput={(atBottom) =>
-              focusMessageId || settings?.displaySetting.enableAutoScroll === false
-                ? false
-                : atBottom
-                  ? "auto"
-                  : false
-            }
-            atBottomStateChange={handleAtBottomStateChange}
-            atTopStateChange={setIsAtTop}
-            totalListHeightChanged={handleTotalListHeightChanged}
-            rangeChanged={({ startIndex, endIndex }) => {
-              // I-2:firstItemIndex 使回调下标携带全局偏移;轮次条用已加载数组的本地坐标。
-              // 只走命令式通道更新快速跳转条,绝不 setState 重渲染本组件(根治 #185
-              // 白屏正反馈,见 QuickJumpOverlay 注释)。
-              quickJumpRangeRef.current?.setRange(startIndex - nodesOffset, endIndex - nodesOffset);
-            }}
-            increaseViewportBy={overscanExpanded ? 800 : 0}
-            components={VIRTUOSO_COMPONENTS}
-            itemContent={(index, { node, message }) => {
-              const model = message.modelId
-                ? (modelById.get(message.modelId) ?? fallbackModel)
-                : fallbackModel;
-              // I-2:index 携带 firstItemIndex 全局偏移,换算回已加载数组的本地下标
-              const localIndex = index - nodesOffset;
-              const isLastLoaded = localIndex === selectedNodeMessages.length - 1;
-              // 压缩发生点分割线:压缩完成时服务端在"当时的最新消息"上落
-              // compaction_boundary 注解,线画在该消息下方(两模式统一)。
-              const dividerBelow = isCompactionBoundaryMessage(message);
-              return (
-                <MessageRow
-                  id={getConversationMessageAnchorId(message.id)}
-                  messageId={message.id}
-                  nodeId={node.id}
-                  knownIds={knownMessageIds}
-                  className={cn("mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24", contentClassName)}
-                >
-                  <ChatMessage
-                    node={node}
-                    message={message}
-                    loading={isGenerating && isLastLoaded}
-                    awaitingApproval={awaitingApproval}
-                    isLastMessage={isLastLoaded}
-                    assistant={assistant}
-                    model={model}
-                    onEdit={onEdit}
-                    onDelete={onDelete}
-                    onFork={onFork}
-                    onRegenerate={onRegenerate}
-                    onSelectBranch={onSelectBranch}
-                    onTranslate={onTranslate}
-                    onToolApproval={onToolApproval}
-                    selecting={shareSelecting}
-                    selected={shareSelectedIds.has(message.id)}
-                    onToggleSelect={handleToggleSelect}
-                    onShare={handleShare}
-                  />
-                  {dividerBelow ? <CompactionDivider /> : null}
-                </MessageRow>
-              );
-            }}
-          />
+          <div
+            className="rk-scroll-fade-mask h-full w-full"
+            data-fade-top={!isAtTop ? "true" : "false"}
+            data-fade-bottom={!isAtBottom && !isSmoothFollowing ? "true" : "false"}
+          >
+            <Virtuoso
+              key={`${activeId ?? "home"}:${listRemountEpoch}`}
+              ref={virtuosoRef}
+              scrollerRef={handleScrollerRef}
+              className="h-full"
+              data={selectedNodeMessages}
+              // I-2:顶部插入的滚动锚定。prepend 时 store 原子地同步减小 offset 与增长
+              // messages,Virtuoso 保持视口稳定;offset=0(绝大多数会话)时行为与旧版一致。
+              firstItemIndex={nodesOffset}
+              startReached={handleStartReached}
+              initialTopMostItemIndex={initialLocation}
+              // 未测量条目的高度估算基准。首帧挂载条数 ≈ 视口高 ÷ 估算值,它直接决定
+              // 打开会话的首帧渲染量:旧值 120 在 900px 视口下首帧挂 ~8 条,而长消息
+              // 会话单条实测 1500px+,等于首帧多画 4-8 倍——"打开卡 0.5-1s"的主因之一。
+              // 取偏大的 600:长消息会话首帧只挂 1-2 条;短消息会话低估的部分由实测后
+              // 同帧渐进补挂(见下方 skipAnimationFrameInResizeObserver),两类会话都
+              // 不吃亏。真实高度测得后照常精确修正。
+              defaultItemHeight={600}
+              // 尺寸测量不等下一帧(官方对新浏览器的推荐配置):Virtuoso 缺省把
+              // ResizeObserver 回调推迟到 rAF,挂载稳定期的"渲染→测量"要迭代多轮,
+              // 每轮至少一帧,纯帧等待就 100-200ms(性能探针实测)。关掉后同帧完成。
+              // 前提:rangeChanged 绝不重渲染本组件(见 QuickJumpOverlay),否则
+              // "测量→回调→重渲染→再测量"同步嵌套会击穿 React 更新深度上限(#185)。
+              skipAnimationFrameInResizeObserver
+              computeItemKey={(_, item) => item.message.id}
+              // 流式激活且贴底时由 useSmoothVirtuosoFollow 在 FrameCoordinator 中 60/120fps
+              // 阻尼跟底，此处传 false 防止 Virtuoso 离散 "auto" 跳变与 rAF 追底互相打架；
+              // 非流式期保留原有行为。
+              followOutput={(atBottom) =>
+                isSmoothFollowing || focusMessageId || settings?.displaySetting.enableAutoScroll === false
+                  ? false
+                  : atBottom
+                    ? "auto"
+                    : false
+              }
+              atBottomStateChange={handleAtBottomStateChange}
+              atTopStateChange={setIsAtTop}
+              totalListHeightChanged={handleTotalListHeightChanged}
+              rangeChanged={({ startIndex, endIndex }) => {
+                // I-2:firstItemIndex 使回调下标携带全局偏移;轮次条用已加载数组的本地坐标。
+                // 只走命令式通道更新快速跳转条,绝不 setState 重渲染本组件(根治 #185
+                // 白屏正反馈,见 QuickJumpOverlay 注释)。
+                quickJumpRangeRef.current?.setRange(startIndex - nodesOffset, endIndex - nodesOffset);
+              }}
+              increaseViewportBy={overscanExpanded ? 800 : 0}
+              components={VIRTUOSO_COMPONENTS}
+              itemContent={(index, { node, message }) => {
+                const model = message.modelId
+                  ? (modelById.get(message.modelId) ?? fallbackModel)
+                  : fallbackModel;
+                // I-2:index 携带 firstItemIndex 全局偏移,换算回已加载数组的本地下标
+                const localIndex = index - nodesOffset;
+                const isLastLoaded = localIndex === selectedNodeMessages.length - 1;
+                // 压缩发生点分割线:压缩完成时服务端在"当时的最新消息"上落
+                // compaction_boundary 注解,线画在该消息下方(两模式统一)。
+                const dividerBelow = isCompactionBoundaryMessage(message);
+                return (
+                  <MessageRow
+                    id={getConversationMessageAnchorId(message.id)}
+                    messageId={message.id}
+                    nodeId={node.id}
+                    knownIds={knownMessageIds}
+                    className={cn("mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24", contentClassName)}
+                  >
+                    <ChatMessage
+                      node={node}
+                      message={message}
+                      loading={isGenerating && isLastLoaded}
+                      awaitingApproval={awaitingApproval}
+                      isLastMessage={isLastLoaded}
+                      assistant={assistant}
+                      model={model}
+                      onEdit={onEdit}
+                      onDelete={onDelete}
+                      onFork={onFork}
+                      onRegenerate={onRegenerate}
+                      onSelectBranch={onSelectBranch}
+                      onTranslate={onTranslate}
+                      onToolApproval={onToolApproval}
+                      selecting={shareSelecting}
+                      selected={shareSelectedIds.has(message.id)}
+                      onToggleSelect={handleToggleSelect}
+                      onShare={handleShare}
+                    />
+                    {dividerBelow ? <CompactionDivider /> : null}
+                  </MessageRow>
+                );
+              }}
+            />
+          </div>
         )}
 
         {!detailLoading && !detailError && activeId && selectedNodeMessages.length > 0 ? (
@@ -1340,8 +1373,8 @@ const ConversationTimeline = React.memo(
                   : "pointer-events-none translate-y-2 scale-90 opacity-0 duration-(--ds-duration-micro)",
               )}
               onClick={() => {
-                // 距离超过 3 屏改瞬时:平滑滚动跨大段未测量条目会中途卡死(实测),
-                // 且长距离平滑动画本身也无导向价值
+                // 显式回底立刻清冷却并重钉底部；距离超过 3 屏改瞬时防 Virtuoso 未测量条目卡死
+                repinBottom();
                 const el = scrollerElRef.current;
                 const far =
                   el instanceof HTMLElement &&

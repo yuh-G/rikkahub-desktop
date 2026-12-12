@@ -1739,6 +1739,82 @@
   pointer-events: none;
 }
 
+/* Layer 4: Open-Claude-UI 精确 28px + 7 档幂律 (y ≈ x^1.5) 视口边缘羽化遮罩
+   纯 GPU mask-image 合成，跨浅/深/花色主题零色差；贴底流式时底边 0px 保持最后一行 100% 锐利 */
+@property --rk-scroll-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --rk-scroll-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.rk-scroll-fade-mask {
+  --rk-scroll-fade-size: 28px;
+  --rk-scroll-fade-top: 0px;
+  --rk-scroll-fade-bottom: 0px;
+  transition:
+    --rk-scroll-fade-top var(--ds-duration-fast) var(--ds-ease-soft),
+    --rk-scroll-fade-bottom var(--ds-duration-fast) var(--ds-ease-soft);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #0000000d calc(var(--rk-scroll-fade-top) * 0.15),
+    #00000026 calc(var(--rk-scroll-fade-top) * 0.3),
+    #0000004d calc(var(--rk-scroll-fade-top) * 0.45),
+    #00000080 calc(var(--rk-scroll-fade-top) * 0.6),
+    #000000b3 calc(var(--rk-scroll-fade-top) * 0.75),
+    #000000d9 calc(var(--rk-scroll-fade-top) * 0.87),
+    #000 var(--rk-scroll-fade-top),
+    #000 calc(100% - var(--rk-scroll-fade-bottom)),
+    #000000d9 calc(100% - var(--rk-scroll-fade-bottom) * 0.87),
+    #000000b3 calc(100% - var(--rk-scroll-fade-bottom) * 0.75),
+    #00000080 calc(100% - var(--rk-scroll-fade-bottom) * 0.6),
+    #0000004d calc(100% - var(--rk-scroll-fade-bottom) * 0.45),
+    #00000026 calc(100% - var(--rk-scroll-fade-bottom) * 0.3),
+    #0000000d calc(100% - var(--rk-scroll-fade-bottom) * 0.15),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #0000000d calc(var(--rk-scroll-fade-top) * 0.15),
+    #00000026 calc(var(--rk-scroll-fade-top) * 0.3),
+    #0000004d calc(var(--rk-scroll-fade-top) * 0.45),
+    #00000080 calc(var(--rk-scroll-fade-top) * 0.6),
+    #000000b3 calc(var(--rk-scroll-fade-top) * 0.75),
+    #000000d9 calc(var(--rk-scroll-fade-top) * 0.87),
+    #000 var(--rk-scroll-fade-top),
+    #000 calc(100% - var(--rk-scroll-fade-bottom)),
+    #000000d9 calc(100% - var(--rk-scroll-fade-bottom) * 0.87),
+    #000000b3 calc(100% - var(--rk-scroll-fade-bottom) * 0.75),
+    #00000080 calc(100% - var(--rk-scroll-fade-bottom) * 0.6),
+    #0000004d calc(100% - var(--rk-scroll-fade-bottom) * 0.45),
+    #00000026 calc(100% - var(--rk-scroll-fade-bottom) * 0.3),
+    #0000000d calc(100% - var(--rk-scroll-fade-bottom) * 0.15),
+    transparent
+  );
+}
+
+.rk-scroll-fade-mask[data-fade-top="true"] {
+  --rk-scroll-fade-top: var(--rk-scroll-fade-size);
+}
+
+.rk-scroll-fade-mask[data-fade-bottom="true"] {
+  --rk-scroll-fade-bottom: var(--rk-scroll-fade-size);
+}
+
+/* 新粗野主义主题保留硬朗边界，自动豁免边缘羽化 */
+[data-theme="mx-brutalist"] .rk-scroll-fade-mask {
+  --rk-scroll-fade-size: 0px;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 /* 主题切换走 CSS 变量瞬间切换。曾用 `html.theme-transition *` 给所有元素加 0.3s 过渡
    来"平滑"切换,但长会话下 DOM 有数万节点,每个都做 transition 会让 style recalc
    风暴,切主题时整个应用卡死。专业应用(IDE / 设计工具)切主题本就是瞬间的,干脆。 */
