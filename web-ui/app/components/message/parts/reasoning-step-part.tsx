@@ -7,6 +7,7 @@ import type { ReasoningPart as UIReasoningPart } from "~/types";
 import Think from "~/assets/think.svg?react";
 import { extractThinkingTitle } from "~/lib/utils";
 import { useElapsedSeconds } from "~/hooks/use-elapsed-since";
+import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
 
 import { useSettingsStore } from "~/stores";
 
@@ -36,6 +37,7 @@ export function ReasoningStepPart({
   isLast,
 }: ReasoningStepPartProps) {
   const loading = Boolean(messageLoading) && reasoning.finishedAt == null;
+  const smooth = useSmoothStreamText(reasoning.reasoning, { streaming: loading });
   const { t } = useTranslation("message");
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
   const [expandState, setExpandState] = React.useState<ReasoningCardState>(
@@ -133,9 +135,10 @@ export function ReasoningStepPart({
         >
           <div>
             <Markdown
-              content={reasoning.reasoning}
+              content={smooth.text}
               className="reasoning-markdown text-xs !leading-[1.03125rem] [&_*]:!leading-[1.03125rem] [&_li]:mt-1 [&_ol]:my-2 [&_p+p]:mt-2 [&_p]:my-1 [&_ul]:my-2"
-              isAnimating={loading}
+              isAnimating={smooth.isAnimating}
+              streamSpeedCpsRef={smooth.speedCpsRef}
             />
           </div>
         </div>

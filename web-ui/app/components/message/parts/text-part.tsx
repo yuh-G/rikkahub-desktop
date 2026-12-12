@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import Markdown from "~/components/markdown/markdown";
+import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
 
 interface TextPartProps {
   text: string;
@@ -17,13 +18,15 @@ export const TextPart = React.memo(function TextPart({
   onClickCitation,
   citationOrdinalMap,
 }: TextPartProps) {
-  if (!text) return null;
+  const smooth = useSmoothStreamText(text, { streaming: Boolean(isAnimating) });
+  if (!text && !smooth.text) return null;
   return (
     <div data-part="text">
       <Markdown
-        content={text}
+        content={smooth.text}
         className="message-markdown"
-        isAnimating={isAnimating}
+        isAnimating={smooth.isAnimating}
+        streamSpeedCpsRef={smooth.speedCpsRef}
         onClickCitation={onClickCitation}
         citationOrdinalMap={citationOrdinalMap}
       />

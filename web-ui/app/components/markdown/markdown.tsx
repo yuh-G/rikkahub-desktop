@@ -9,10 +9,14 @@ import { CodeBlock } from "./code-block";
 import { MarkdownTable } from "./table";
 import {
   advanceFrozenPrefix,
+  createFenceScan,
   EMPTY_FROZEN_PREFIX,
-  tailRenderIntervalMs,
+  scanUnclosedFence,
+  streamTailRenderIntervalMs,
+  type FenceScan,
   type FrozenPrefix,
 } from "./frozen-prefix";
+import { getStreamFrameCoordinator, type FrameTask } from "~/lib/stream-frame-coordinator";
 import "katex/dist/katex.min.css";
 import "./markdown.css";
 import "streamdown/styles.css";
@@ -103,42 +107,103 @@ function preProcess(content: string): string {
   );
 }
 
-// 巨型活动尾部的自适应重渲节奏:档位与依据见 frozen-prefix.ts tailRenderIntervalMs。
-// 逐帧档(间隔 0)直接透传 prop,不经 state;节流档把最新尾部暂存 ref,按间隔批量
-// 提交——生成结束(isAnimating=false)或尾部缩回小体量(块晋升)即回到透传。
+// 巨型活动尾部的自适应帧同步节奏：
+// - 普通散文/列表(<=12KB) 0ms 同步直通返回 tail，零 setState 与 1 帧延迟；
+// - 巨型未闭合代码块或超大表格(>8KB/12KB) 经 FrameCoordinator 按 33ms/66ms 帧边界批量提交，
+//   闭合或结束同一帧立刻同步直通。
 function useAdaptiveTail(tail: string, isAnimating: boolean): string {
+  const fenceScanRef = React.useRef<FenceScan | null>(null);
+  if (!fenceScanRef.current) fenceScanRef.current = createFenceScan();
+  const inUnclosedFence = isAnimating && scanUnclosedFence(fenceScanRef.current, tail);
+  const isLowFps =
+    typeof document !== "undefined" ? getStreamFrameCoordinator().isLowFps : false;
+  const intervalMs = isAnimating
+    ? streamTailRenderIntervalMs(tail.length, inUnclosedFence, isLowFps)
+    : 0;
+
   const [displayed, setDisplayed] = React.useState(tail);
   const tailRef = React.useRef(tail);
   tailRef.current = tail;
+  const intervalRef = React.useRef(intervalMs);
+  intervalRef.current = intervalMs;
   const lastCommitRef = React.useRef(0);
-  const timerRef = React.useRef<number | null>(null);
+  const wasThrottledRef = React.useRef(false);
+  const dirtyRef = React.useRef(false);
+  const unsubRef = React.useRef<(() => void) | null>(null);
+  const taskRef = React.useRef<FrameTask | null>(null);
 
-  const intervalMs = isAnimating ? tailRenderIntervalMs(tail.length) : 0;
+  if (!taskRef.current) {
+    taskRef.current = {
+      simulate: (_dtMs, _growthDtMs, now) => {
+        if (!dirtyRef.current || intervalRef.current === 0) return false;
+        if (now - lastCommitRef.current >= intervalRef.current) {
+          return true;
+        }
+        return true;
+      },
+      write: (now) => {
+        if (!dirtyRef.current || intervalRef.current === 0) {
+          unsubRef.current?.();
+          unsubRef.current = null;
+          return;
+        }
+        if (now - lastCommitRef.current >= intervalRef.current) {
+          dirtyRef.current = false;
+          lastCommitRef.current = now;
+          setDisplayed(tailRef.current);
+          unsubRef.current?.();
+          unsubRef.current = null;
+        }
+      },
+    };
+  }
 
   React.useEffect(() => {
-    if (intervalMs === 0) return;
-    const commit = () => {
-      timerRef.current = null;
-      lastCommitRef.current = performance.now();
-      setDisplayed(tailRef.current);
-    };
-    const sinceLast = performance.now() - lastCommitRef.current;
-    if (sinceLast >= intervalMs) {
-      commit();
+    if (intervalMs === 0) {
+      wasThrottledRef.current = false;
+      dirtyRef.current = false;
+      unsubRef.current?.();
+      unsubRef.current = null;
       return;
     }
-    if (timerRef.current === null) {
-      timerRef.current = window.setTimeout(commit, intervalMs - sinceLast);
+
+    const now = typeof performance !== "undefined" ? performance.now() : 0;
+    // 刚进入大块节流态的上升沿立即同步，避免闪回旧缓存
+    if (!wasThrottledRef.current) {
+      wasThrottledRef.current = true;
+      lastCommitRef.current = now;
+      dirtyRef.current = false;
+      setDisplayed(tail);
+      return;
+    }
+
+    if (now - lastCommitRef.current >= intervalMs) {
+      dirtyRef.current = false;
+      lastCommitRef.current = now;
+      setDisplayed(tail);
+      return;
+    }
+
+    dirtyRef.current = true;
+    if (!unsubRef.current && taskRef.current) {
+      unsubRef.current = getStreamFrameCoordinator().subscribe(taskRef.current);
+    } else {
+      getStreamFrameCoordinator().wake();
     }
   }, [tail, intervalMs]);
+
   React.useEffect(
     () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      unsubRef.current?.();
+      unsubRef.current = null;
     },
     [],
   );
 
-  return intervalMs === 0 ? tail : displayed;
+  if (intervalMs === 0 || !wasThrottledRef.current) {
+    return tail;
+  }
+  return displayed;
 }
 
 // 流式前缀冻结:每帧渲染成本从 O(全文) 降到 O(活动尾部)。纯函数核心与保守锚点见
@@ -165,6 +230,8 @@ type MarkdownProps = {
    */
   citationOrdinalMap?: Map<string, number>;
   isAnimating?: boolean;
+  /** 实时缓释速率引用（chars/s），供尾部墨水晕开动态调节尾部窗口。 */
+  streamSpeedCpsRef?: React.MutableRefObject<number>;
 };
 
 function getNodeText(node: React.ReactNode): string {

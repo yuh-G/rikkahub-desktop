@@ -20,6 +20,7 @@ import { Collapse } from "~/components/ui/collapse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import api from "~/services/api";
 import { useCurrentModel } from "~/hooks/use-current-model";
+import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
 import { ChatMessageAvatarRow } from "./chat-message-avatar-row";
@@ -1271,6 +1272,35 @@ const TranslationBlock = React.memo(
     const { t } = useTranslation("message");
     const [collapsed, setCollapsed] = React.useState(false);
     const isLoading = content.trim() === "" || content.trim() === TRANSLATING_SENTINEL;
+    const realContent = isLoading ? "" : content;
+
+    // 只有经历过“正在翻译...”哨兵态的新翻译流才启用缓释；历史已有翻译首帧 0ms 静态直出。
+    const sawSentinelRef = React.useRef(isLoading);
+    if (isLoading) sawSentinelRef.current = true;
+    const [isLiveTranslating, setIsLiveTranslating] = React.useState(isLoading);
+    const prevContentRef = React.useRef(realContent);
+
+    React.useEffect(() => {
+      if (isLoading) {
+        setIsLiveTranslating(true);
+        prevContentRef.current = "";
+        return;
+      }
+      if (!sawSentinelRef.current) return;
+      if (realContent !== prevContentRef.current) {
+        prevContentRef.current = realContent;
+        setIsLiveTranslating(true);
+      }
+      const timer = window.setTimeout(() => {
+        setIsLiveTranslating(false);
+      }, 600);
+      return () => window.clearTimeout(timer);
+    }, [isLoading, realContent]);
+
+    const smooth = useSmoothStreamText(realContent, {
+      streaming: isLiveTranslating,
+      enabled: sawSentinelRef.current,
+    });
 
     return (
       <div className={cn("w-full px-1", alignRight ? "text-right" : "text-left")}>
@@ -1316,10 +1346,12 @@ const TranslationBlock = React.memo(
                 {t("chat_message.translating")}
               </div>
             ) : null}
-            {content.trim() && content.trim() !== TRANSLATING_SENTINEL ? (
+            {smooth.text.trim() ? (
               <Markdown
-                content={content}
+                content={smooth.text}
                 className="message-markdown"
+                isAnimating={smooth.isAnimating}
+                streamSpeedCpsRef={smooth.speedCpsRef}
                 onClickCitation={onClickCitation}
                 citationOrdinalMap={citationOrdinalMap}
               />

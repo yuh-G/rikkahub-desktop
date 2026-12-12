@@ -63,6 +63,123 @@ export function tailRenderIntervalMs(tailLength: number): number {
   return 0;
 }
 
+interface FenceState {
+  inFence: boolean;
+  fenceChar: string;
+  fenceLen: number;
+}
+
+export interface FenceScan extends FenceState {
+  source: string;
+  consumed: number;
+  sawMarker: boolean;
+}
+
+function applyFenceLine(state: FenceState, line: string): void {
+  const text = line.endsWith("\r") ? line.slice(0, -1) : line;
+  let indent = 0;
+  while (indent < text.length && text[indent] === " " && indent < 4) {
+    indent += 1;
+  }
+  if (indent >= 4) return;
+  const rest = text.slice(indent);
+  const firstChar = rest[0];
+  if (firstChar !== "`" && firstChar !== "~") return;
+  let count = 0;
+  while (count < rest.length && rest[count] === firstChar) {
+    count += 1;
+  }
+  if (count < 3) return;
+  const afterFence = rest.slice(count);
+  if (!state.inFence) {
+    if (firstChar !== "`" || !afterFence.includes("`")) {
+      state.inFence = true;
+      state.fenceChar = firstChar;
+      state.fenceLen = count;
+    }
+  } else if (firstChar === state.fenceChar && count >= state.fenceLen && afterFence.trim() === "") {
+    state.inFence = false;
+    state.fenceChar = "";
+    state.fenceLen = 0;
+  }
+}
+
+export function createFenceScan(): FenceScan {
+  return { inFence: false, fenceChar: "", fenceLen: 0, source: "", consumed: 0, sawMarker: false };
+}
+
+function hasFenceMarkerFrom(text: string, from: number): boolean {
+  const start = Math.max(0, from - 2);
+  return text.indexOf("```", start) !== -1 || text.indexOf("~~~", start) !== -1;
+}
+
+/** 增量 O(Δ) 检测生长中的活动尾部是否位于未闭合代码围栏内。 */
+export function scanUnclosedFence(scan: FenceScan, text: string): boolean {
+  if (!text.startsWith(scan.source)) {
+    scan.inFence = false;
+    scan.fenceChar = "";
+    scan.fenceLen = 0;
+    scan.consumed = 0;
+    scan.sawMarker = false;
+  }
+
+  if (!scan.sawMarker) {
+    if (!hasFenceMarkerFrom(text, scan.consumed)) {
+      scan.consumed = text.lastIndexOf("\n") + 1;
+      scan.source = text;
+      return false;
+    }
+    scan.sawMarker = true;
+  }
+
+  let start = scan.consumed;
+  const len = text.length;
+  while (start < len) {
+    const end = text.indexOf("\n", start);
+    if (end === -1) break;
+    applyFenceLine(scan, text.slice(start, end));
+    start = end + 1;
+  }
+  scan.consumed = start;
+  scan.source = text;
+
+  const tailState: FenceState = {
+    inFence: scan.inFence,
+    fenceChar: scan.fenceChar,
+    fenceLen: scan.fenceLen,
+  };
+  applyFenceLine(tailState, text.slice(start));
+  return tailState.inFence;
+}
+
+/** 一次性检测给定文本尾部是否存在未闭合代码围栏（支持 ``` 与 ~~~）。 */
+export function hasUnclosedCodeFence(text: string): boolean {
+  if (!text.includes("```") && !text.includes("~~~")) return false;
+  return scanUnclosedFence(createFenceScan(), text);
+}
+
+/**
+ * 流式活动尾部的细粒度重渲间隔：
+ * - 普通散文 <= 12KB 保持 0ms 满帧同步直通；
+ * - 巨型未闭合代码块或超长表格走 33ms(~30fps) / 66ms(~15fps) 帧同步降频，取代旧 160ms/320ms 跳帧。
+ */
+export function streamTailRenderIntervalMs(
+  tailLength: number,
+  inUnclosedFence: boolean,
+  isLowFps = false,
+): number {
+  if (inUnclosedFence) {
+    if (tailLength >= 24 * 1024) return 66;
+    if (isLowFps && tailLength >= 4 * 1024) return 66;
+    if (tailLength >= 8 * 1024) return 33;
+    return 0;
+  }
+  if (tailLength >= 24 * 1024) return 66;
+  if (isLowFps && tailLength >= 8 * 1024) return 66;
+  if (tailLength >= 12 * 1024) return 33;
+  return 0;
+}
+
 /**
  * 纯函数推进:(旧前缀, 最新全文, 预处理器) → 新前缀。
  * 幂等——同一 content 重复推进得到相同结果,渲染期双调(StrictMode)安全。
