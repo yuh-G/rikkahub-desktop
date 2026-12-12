@@ -474,12 +474,12 @@ export default function ImagesPage() {
               {t("image_page.model_settings")}
             </SettingsLink>
           </div>
-          <div className="grid grid-cols-[1fr_auto_auto] gap-2">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-2">
             <Select
               value={settings?.imageGenerationModelId || ""}
               onValueChange={(value) => void selectModel(value)}
             >
-              <SelectTrigger className="h-8 w-full text-xs">
+              <SelectTrigger className="h-8 w-full min-w-0 text-xs">
                 <SelectValue placeholder={t("image_page.select_image_model")} />
               </SelectTrigger>
               <SelectContent>

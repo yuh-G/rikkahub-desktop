@@ -72,7 +72,7 @@ function InfiniteScrollArea({
       data-slot="infinite-scroll-area"
       id={scrollTargetId}
       onScroll={handleScroll}
-      className={cn("styled-scrollbar min-h-0 flex-1 overflow-y-auto", className)}
+      className={cn("styled-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden", className)}
       {...props}
     >
       {children}
