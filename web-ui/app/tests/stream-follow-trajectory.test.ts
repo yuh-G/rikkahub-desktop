@@ -124,7 +124,6 @@ describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)"
         targetVelocityPxPerMs: 0.08,
         minLagPx: 30,
         maxLagPx: 60,
-        paintFloorPx: targetPx,
       });
       const maxDeltaV = FOLLOW_TRAJECTORY_ACCELERATION * Math.min(dtMs, 32) + 1e-9;
       expect(Math.abs(step.velocityPxPerMs - prevVel)).toBeLessThanOrEqual(maxDeltaV);
@@ -458,9 +457,9 @@ describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)"
     const unsubInner = registerStreamFollowScroller(inner);
     const unsubSource = registerStreamFollowSource(leaf, signal);
     try {
-      // 阶段 1：内层预览框尚未溢出（80 <= 96），外层主时间线拾取信源
+      // 阶段 1：内层预览框尚未溢出（80 <= 96），由外层主时间线独占信源，内层绝不覆写其背压倍率
       expect(pickStreamFollowSource(outer)).toBe(signal);
-      expect(pickStreamFollowSource(inner)).toBe(signal);
+      expect(pickStreamFollowSource(inner)).toBeNull();
 
       // 阶段 2：内层预览框已溢出（160 > 96），内层独占信源，外层自动让出
       (inner as unknown as { scrollHeight: number }).scrollHeight = 160;
@@ -471,5 +470,62 @@ describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)"
       unsubInner();
       unsubOuter();
     }
+  });
+
+  test("终端输出模式（revealedUnits=null, runwayPx=24, lineHeight=20）：保留完整 [0,20] 滑行走廊，不单帧 +20px 硬跳", () => {
+    const controller = new FollowTrajectoryController({
+      runwayPx: 24,
+      runwayGuardPx: 4,
+      minLagFloorPx: 14,
+      seedCharsPerLine: 64,
+      seedLineHeightPx: 20,
+    });
+    const dtMs = 16.67;
+    let floor = 200;
+    let scrollTop = 200;
+    controller.reset(scrollTop, floor);
+
+    // 模拟每 160ms 新增一行 20px 日志（无字符信源）
+    let maxFrameDelta = 0;
+    let movedFrames = 0;
+    for (let f = 1; f <= 60; f += 1) {
+      if (f === 1 || f % 10 === 0) {
+        floor += 20;
+      }
+      const prevTop = scrollTop;
+      const out = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: null,
+        speedCps: 60,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+      const delta = scrollTop - prevTop;
+      if (delta > maxFrameDelta) maxFrameDelta = delta;
+      if (delta > 0.1) movedFrames += 1;
+      expect(scrollTop).toBeLessThanOrEqual(floor + 1e-6);
+    }
+
+    expect(maxFrameDelta).toBeLessThan(6);
+    expect(movedFrames).toBeGreaterThan(30);
+
+    // 输出暂停后 30 帧（~500ms）内由过阻尼弹簧自然无过冲落底
+    for (let f = 1; f <= 30; f += 1) {
+      const out = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: null,
+        speedCps: 60,
+        terminal: false,
+        reducedMotion: false,
+      });
+      expect(out.scrollTopPx).toBeLessThanOrEqual(floor + 1e-6);
+      scrollTop = out.scrollTopPx;
+    }
+    expect(floor - scrollTop).toBeLessThan(1.5);
   });
 });

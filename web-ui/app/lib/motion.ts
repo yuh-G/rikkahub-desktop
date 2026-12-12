@@ -7,7 +7,7 @@ export const MOTION_DURATION = {
   crisp: 0.06, // --ds-duration-crisp    (60ms): 极速离场/按压/操作栏退场
   micro: 0.12, // --ds-duration-micro    (120ms): hover/操作栏入场/小图标换态
   collapse: 0.16, // --ds-duration-collapse (160ms): Grid 折叠收起
-  fast: 0.18, // --ds-duration-fast     (180ms): 浮层入场/状态行退场/用户消息/字素晕开
+  fast: 0.18, // --ds-duration-fast     (180ms): 浮层入场/状态行退场/用户消息
   expand: 0.2, // --ds-duration-expand   (200ms): Grid 0fr↔1fr 展开标准档
   base: 0.24, // --ds-duration-base     (240ms): 对话框入场/状态行入场/滑块/侧栏/新消息
   slow: 0.35, // --ds-duration-slow     (350ms): 抽屉/拖拽让位
@@ -35,8 +35,6 @@ export const MOTION_EASE = {
   snap: [0.32, 0.72, 0, 1] as const,
   /** Grid 0fr↔1fr 展开专用: 首帧零迟滞 */
   expand: [0.19, 1, 0.22, 1] as const,
-  /** 前 30ms 完成 ~72%, 极长柔和收尾: 字素显影/高频微交互 */
-  outExpo: [0.16, 1, 0.3, 1] as const,
   /** 状态行 240ms 平稳抬升入场 */
   rise: [0.3, 0.7, 0.4, 1] as const,
   /** 状态行 180ms 利落上滑退场 */

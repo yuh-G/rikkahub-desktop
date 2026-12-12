@@ -161,7 +161,6 @@
   --ds-ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
   --ds-ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
   --ds-ease-expand: cubic-bezier(0.19, 1, 0.22, 1);
-  --ds-ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ds-ease-rise: cubic-bezier(0.3, 0.7, 0.4, 1);
   --ds-ease-fall: cubic-bezier(0, 0, 0.2, 1);
   --ds-duration-instant: 0ms;
@@ -1820,7 +1819,7 @@
   }
 }
 
-/* Layer 5: 消息角色差异化入场 (用户短促落位 180ms vs 助手温润上浮 220ms) + 封顶错峰级联 */
+/* Layer 5: 消息角色差异化入场 (用户短促落位 180ms vs 助手温润上浮 220ms) */
 @keyframes rk-msg-enter-user {
   from {
     opacity: 0;

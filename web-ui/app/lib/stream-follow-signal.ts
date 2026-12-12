@@ -66,7 +66,27 @@ function isOwnedByNestedOverflowingScroller(outer: Element, targetEl: Element): 
   return false;
 }
 
+function hasRegisteredAncestorScroller(inner: Element): boolean {
+  for (const candidate of activeScrollers) {
+    if (candidate !== inner && candidate.contains(inner)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function pickStreamFollowSource(scroller: Element): StreamFollowSignal | null {
+  // 尚未溢出的内层子容器不得提前认领信源，避免覆盖外层主时间线的闭环背压倍率
+  const candidate = scroller as HTMLElement;
+  if (
+    typeof candidate.scrollHeight === "number" &&
+    typeof candidate.clientHeight === "number" &&
+    candidate.scrollHeight <= candidate.clientHeight + 1 &&
+    hasRegisteredAncestorScroller(scroller)
+  ) {
+    return null;
+  }
+
   let picked: StreamFollowSignal | null = null;
   for (const entry of activeSources) {
     if (!entry.signal.active) continue;
@@ -97,13 +117,18 @@ export function isEventConsumedByNestedScroller(
       if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
         if (deltaY === undefined) return true;
         if (deltaY < 0) {
-          if (el.scrollTop > 0 || style?.overscrollBehaviorY === "contain") {
+          if (
+            el.scrollTop > 0 ||
+            style?.overscrollBehaviorY === "contain" ||
+            style?.overscrollBehaviorY === "none"
+          ) {
             return true;
           }
         } else if (deltaY > 0) {
           if (
             el.scrollTop + el.clientHeight < el.scrollHeight - 1 ||
-            style?.overscrollBehaviorY === "contain"
+            style?.overscrollBehaviorY === "contain" ||
+            style?.overscrollBehaviorY === "none"
           ) {
             return true;
           }

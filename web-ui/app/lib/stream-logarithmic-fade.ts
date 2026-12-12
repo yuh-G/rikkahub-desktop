@@ -289,6 +289,10 @@ class StreamFadeController {
   clearActiveFade(): void {
     this.clearRanges();
     this.restoreInkColor();
+    if (!this.active) {
+      this.dispose();
+      this.onIdleDispose?.();
+    }
   }
 
   private onDomMutation(records: MutationRecord[]): void {

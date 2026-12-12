@@ -95,7 +95,13 @@ export function useSmoothVirtuosoFollow({
       if (atBottom && now - lastUserEscapeAtRef.current <= USER_ESCAPE_COOLDOWN_MS) {
         return;
       }
-      if (!atBottom && (isGenerating || inSettleQuietRef.current) && pinnedRef.current) {
+      if (
+        !atBottom &&
+        enabled &&
+        active &&
+        (isGenerating || inSettleQuietRef.current) &&
+        pinnedRef.current
+      ) {
         // 提词器轨迹滞后带期间 Virtuoso 会报告 atBottom=false，只要非用户主动上翻就保持图钉交由引擎平滑推进
         const recentlyWritten = now - lastProgrammaticWriteAtRef.current < 120;
         if (recentlyWritten || now - lastUserEscapeAtRef.current > USER_ESCAPE_COOLDOWN_MS) {
@@ -104,7 +110,7 @@ export function useSmoothVirtuosoFollow({
       }
       setPinnedState(atBottom);
     },
-    [isGenerating, lastProgrammaticWriteAtRef, lastUserEscapeAtRef, pinnedRef, setPinnedState],
+    [active, enabled, isGenerating, lastProgrammaticWriteAtRef, lastUserEscapeAtRef, pinnedRef, setPinnedState],
   );
 
   const suppressVirtuosoFollow = isSmoothFollowing || isGenerating || inSettleQuiet || !pinned;

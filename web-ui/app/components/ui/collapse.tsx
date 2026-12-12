@@ -1,5 +1,5 @@
 // 高度展开/收起的统一实现:grid-template-rows 0fr↔1fr 插值(无需测量高度、可中途反向)。
-// 展开 base、收起 fast,同一条 soft 曲线;与 chevron 用同一组时长。
+// 展开 200ms (--ds-duration-expand)、收起 160ms (--ds-duration-collapse),走 --ds-ease-expand 首帧零迟滞曲线。
 //
 // 收起后默认卸载内容(终端输出、长译文、历史思考这类大子树收起时不该留在 DOM 里),挂载节奏是:
 // 展开 = 先以 0fr 挂上 → 下一帧切 1fr;收起 = 先过渡到 0fr → transitionend 再卸载。

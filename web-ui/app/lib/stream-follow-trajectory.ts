@@ -25,7 +25,6 @@ export const FOLLOW_SPRING_DAMPING = 24;
 export const FOLLOW_SPRING_MASS = 1;
 export const FOLLOW_SPRING_SUBSTEPS = 4;
 export const FOLLOW_SPRING_HANDOFF_OFFSET_PX = 24;
-export const FOLLOW_SPRING_HANDOFF_LAG_PX = FOLLOW_MAX_LAG_PX + FOLLOW_SPRING_HANDOFF_OFFSET_PX;
 export const FOLLOW_BACKPRESSURE_MIN_SCALE = 0.55;
 export const FOLLOW_BACKPRESSURE_START_RATIO = 0.1;
 export const FOLLOW_BACKPRESSURE_FULL_RATIO = 0.75;
@@ -156,12 +155,10 @@ export interface FollowTrajectoryInput {
   readonly targetVelocityPxPerMs: number;
   readonly minLagPx: number;
   readonly maxLagPx: number;
-  readonly paintFloorPx?: number;
 }
 
 export interface FollowTrajectoryStep {
   readonly positionPx: number;
-  readonly shiftPx: number;
   readonly velocityPxPerMs: number;
 }
 
@@ -177,7 +174,6 @@ export function computeFollowTrajectoryStep(
   if (dtMs <= 0) {
     return {
       positionPx: input.positionPx,
-      shiftPx: Math.max(0, (input.paintFloorPx ?? input.targetPx) - input.positionPx),
       velocityPxPerMs: input.velocityPxPerMs,
     };
   }
@@ -216,7 +212,6 @@ export function computeFollowTrajectoryStep(
   const positionPx = Math.max(input.positionPx, boundedPositionPx);
   return {
     positionPx,
-    shiftPx: Math.max(0, (input.paintFloorPx ?? input.targetPx) - positionPx),
     velocityPxPerMs,
   };
 }
@@ -485,24 +480,30 @@ export class FollowTrajectoryController {
             : feedForwardVel;
       } else {
         this.targetVelocityPxPerMs =
-          this.validWrapCount >= 1 ? this.wrapVelocityEma : feedForwardVel;
+          this.validWrapCount >= 1 && this.msSinceLastGrowth <= WRAP_EMA_FRESH_MS
+            ? this.wrapVelocityEma
+            : feedForwardVel;
       }
     }
     this.lastFloorPx = floorPx;
 
     const lagBefore = Math.max(0, floorPx - this.positionPx);
-    const minLagPx = Math.min(
-      this.maxLagPx,
-      computeFollowMinLag(this.tracker.currentLineHeightPx, this.minLagFloorPx),
-    );
     const maxLagPx = this.maxLagPx;
+    const minLagPx = hasRevealSource
+      ? Math.min(
+          maxLagPx * 0.72,
+          computeFollowMinLag(this.tracker.currentLineHeightPx, this.minLagFloorPx),
+        )
+      : 0;
     const centerLagPx = (minLagPx + maxLagPx) / 2;
 
-    if (input.terminal) {
+    if (input.terminal || !hasRevealSource) {
+      // 流结束收尾，或无字符相位信源的离散行增长（如终端 <pre>）：统一由 4 子步过阻尼二阶弹簧平滑吸收，
+      // 既消除离散 +20px 行突增被轨迹下界硬夹紧成 1 帧跳变，又保证零过冲自然贴底。
       if (lagBefore <= FOLLOW_SETTLE_EPSILON_PX) {
         this.positionPx = floorPx;
         this.velocityPxPerMs = 0;
-        this.mode = "settled";
+        this.mode = input.terminal ? "settled" : "spring";
       } else {
         const springStep = computeFollowStep(dtMs, {
           lagPx: lagBefore,
@@ -514,7 +515,7 @@ export class FollowTrajectoryController {
         if (remainingAfter <= FOLLOW_SETTLE_EPSILON_PX) {
           this.positionPx = floorPx;
           this.velocityPxPerMs = 0;
-          this.mode = "settled";
+          this.mode = input.terminal ? "settled" : "spring";
         } else {
           this.mode = "spring";
         }
@@ -541,13 +542,14 @@ export class FollowTrajectoryController {
           ? null
           : this.tracker.advance(floorPx, input.revealedUnits);
       const phaseTarget = phaseInfo ? phaseInfo.targetPx : floorPx;
-      const trajMinLag = Math.min(
-        maxLagPx,
-        computeFollowMinLag(
-          phaseInfo ? phaseInfo.lineHeightPx : this.tracker.currentLineHeightPx,
-          this.minLagFloorPx,
-        ),
-      );
+      // 无字符相位信源（如终端 <pre>）不存在相位超前，trajMinLag=0 以保留完整 [0, maxLagPx] 平滑滑行走廊；
+      // 有相位信源时将 trajMinLag 封顶在 maxLagPx * 0.72，避免高缩放倍字号下把巡航走廊压缩至 0px。
+      const trajMinLag = phaseInfo
+        ? Math.min(
+            maxLagPx * 0.72,
+            computeFollowMinLag(phaseInfo.lineHeightPx, this.minLagFloorPx),
+          )
+        : 0;
       const trajCenter = (trajMinLag + maxLagPx) / 2;
 
       const step = computeFollowTrajectoryStep(dtMs, {
@@ -557,7 +559,6 @@ export class FollowTrajectoryController {
         targetVelocityPxPerMs: this.targetVelocityPxPerMs,
         minLagPx: trajMinLag,
         maxLagPx,
-        paintFloorPx: floorPx,
       });
       this.positionPx = Math.min(floorPx, step.positionPx);
       this.velocityPxPerMs = step.velocityPxPerMs;

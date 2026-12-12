@@ -18,7 +18,7 @@ import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
 
 const TITLE_DWELL_MS = 420;
 const REASONING_PREVIEW_TRAJECTORY_CONFIG = {
-  runwayPx: 24,
+  runwayPx: 26,
   runwayGuardPx: 2,
   minLagFloorPx: 12,
   seedCharsPerLine: 46,
@@ -251,7 +251,7 @@ export function ReasoningStepPart({
             preview ? "styled-scrollbar relative max-h-24 overflow-y-auto overscroll-contain" : undefined
           }
         >
-          <div className={preview ? "pb-5" : undefined}>
+          <div className={preview ? "pb-6" : undefined}>
             <Markdown
               content={smooth.text}
               className="reasoning-markdown text-xs !leading-[1.03125rem] [&_*]:!leading-[1.03125rem] [&_li]:mt-1 [&_ol]:my-2 [&_p+p]:mt-2 [&_p]:my-1 [&_ul]:my-2"

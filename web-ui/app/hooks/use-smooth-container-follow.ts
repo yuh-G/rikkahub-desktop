@@ -137,10 +137,17 @@ export function useSmoothContainerFollow({
   const desiredScrollTopRef = React.useRef<number | null>(null);
   const lastSourceRef = React.useRef<StreamFollowSignal | null>(null);
   const selectingRef = React.useRef(false);
+  const hasFreshReadRef = React.useRef(false);
   const idleFramesRef = React.useRef(0);
   const prevStreamingRef = React.useRef(streaming);
   const onPinChangeRef = React.useRef(onPinChange);
   onPinChangeRef.current = onPinChange;
+
+  // 在 streaming: true → false 当次渲染同步衔接静默窗，彻底消除 1 帧退订重建与尾速归零
+  const enteringSettleQuiet =
+    prevStreamingRef.current && !streaming && active && enabled && pinned;
+  const effectiveSettleQuiet = inSettleQuiet || enteringSettleQuiet;
+  inSettleQuietRef.current = effectiveSettleQuiet;
 
   const releaseBackpressure = React.useCallback(() => {
     if (lastSourceRef.current) {
@@ -222,7 +229,7 @@ export function useSmoothContainerFollow({
     setPinnedState(true);
   }, [resetControllerFromScroller, setPinnedState]);
 
-  const isSmoothFollowing = active && enabled && (streaming || inSettleQuiet) && pinned;
+  const isSmoothFollowing = active && enabled && (streaming || effectiveSettleQuiet) && pinned;
   const shouldFollowRef = React.useRef(isSmoothFollowing);
   shouldFollowRef.current = isSmoothFollowing;
 
@@ -339,6 +346,7 @@ export function useSmoothContainerFollow({
         floorRef.current = Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight);
         readScrollTopRef.current = currentTop;
         selectingRef.current = isUserSelectingInside(scrollerEl);
+        hasFreshReadRef.current = true;
 
         const picked = pickStreamFollowSource(scrollerEl);
         if (lastSourceRef.current && lastSourceRef.current !== picked) {
@@ -352,6 +360,11 @@ export function useSmoothContainerFollow({
           releaseBackpressure();
           return false;
         }
+        // 已进入静默休眠且本帧未触发 Phase 1 read（仅其它任务唤醒时钟）时，跳过陈旧几何积分
+        if (idleFramesRef.current >= IDLE_SLEEP_FRAMES && !hasFreshReadRef.current) {
+          return false;
+        }
+        hasFreshReadRef.current = false;
         if (selectingRef.current) {
           desiredScrollTopRef.current = null;
           if (lastSourceRef.current) lastSourceRef.current.revealScale = 1;
@@ -399,16 +412,15 @@ export function useSmoothContainerFollow({
         desiredScrollTopRef.current = null;
         if (desired === null) return;
 
-        const beforeTop = scrollerEl.scrollTop;
+        // 仅依据 Phase 1 采得的 readScrollTopRef 判定写差，不在 Phase 3 读 scrollTop 杜绝强制 reflow
+        const beforeTop = readScrollTopRef.current;
         if (Math.abs(desired - beforeTop) <= 0.01) return;
 
         scrollerEl.scrollTop = desired;
-        const actualTop = scrollerEl.scrollTop;
-        if (Math.abs(actualTop - beforeTop) > 0) {
-          lastProgrammaticWriteAtRef.current = performance.now();
-          lastWrittenScrollTopRef.current = actualTop;
-          lastScrollTopRef.current = actualTop;
-        }
+        lastProgrammaticWriteAtRef.current = performance.now();
+        lastWrittenScrollTopRef.current = desired;
+        lastScrollTopRef.current = desired;
+        readScrollTopRef.current = desired;
       },
       onVisibilityHidden: () => {
         if (!pinnedRef.current || !shouldFollowRef.current) return;
@@ -484,7 +496,7 @@ export function useSmoothContainerFollow({
   return {
     pinned,
     isSmoothFollowing,
-    inSettleQuiet,
+    inSettleQuiet: effectiveSettleQuiet,
     pinnedRef,
     lastUserEscapeAtRef,
     lastProgrammaticWriteAtRef,
