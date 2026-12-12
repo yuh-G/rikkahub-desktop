@@ -17,6 +17,7 @@ import {
   resetConversationStreamForTest,
   setConversationStreamAttention,
   shouldBroadcastConversationSummary,
+  warmConversationStream,
   type ConversationStreamEvent,
   type ConversationSummaryUpdate,
 } from "~/stores/conversation-stream";
@@ -656,5 +657,25 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
     } as ConversationStreamEvent);
 
     expect(await ensureFullConversationDetail("a")).toBeNull();
+  });
+
+  test("warmConversationStream:单槽预热互斥且可无缝交接给正式订阅", async () => {
+    installConversationStreamTestSeam({ transport: fakeTransport });
+    warmConversationStream("a");
+    expect(streams.length).toBe(1);
+    expect(streams[0]!.signal?.aborted).toBe(false);
+
+    // 紧接着预热 b:旧预热 a 立即释放(经微延迟关流),不会堆积连接
+    warmConversationStream("b");
+    expect(streams.length).toBe(2);
+    await wait(70);
+    expect(streams[0]!.signal?.aborted).toBe(true);
+    expect(streams[1]!.signal?.aborted).toBe(false);
+
+    // 正式订阅接管 b:复用同一条已预热的连接,零重连
+    const releaseB = acquireConversationStream("b");
+    expect(streams.length).toBe(2);
+    expect(streams[1]!.signal?.aborted).toBe(false);
+    releaseB();
   });
 });

@@ -84,6 +84,7 @@ import { refreshSettingsStore } from "~/lib/settings-sync";
 import { clearWebAuthToken } from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import { useConversationEngineStatus } from "~/stores/conversation-store";
+import { warmConversationStream } from "~/stores/conversation-stream";
 import api from "~/services/api";
 import type { AssistantAvatar, AssistantProfile, AssistantTag, ConversationListDto } from "~/types";
 
@@ -303,6 +304,11 @@ const ConversationListRow = React.memo(
         >
           <SidebarMenuButton
             isActive={isActive}
+            onPointerDown={(event) => {
+              if (event.button === 0 && !isActive && !selectionMode) {
+                warmConversationStream(conversation.id);
+              }
+            }}
             onClick={() => {
               if (selectionMode) {
                 onToggleSelect?.(conversation.id);

@@ -18,6 +18,7 @@ import { cn, scrollBehavior } from "~/lib/utils";
 import { conversationTitleOrEmpty } from "~/lib/display";
 import { useContainerTabsStore, type ContainerKey } from "~/stores/container-tabs-store";
 import { useConversationStore } from "~/stores/conversation-store";
+import { warmConversationStream } from "~/stores/conversation-stream";
 import { useTabDragStore } from "~/stores/tab-drag-store";
 import type { ConversationListDto } from "~/types";
 
@@ -189,6 +190,11 @@ export function ConversationTabStrip({
                         ? "bg-[var(--ds-on-surface)] font-medium text-[var(--ds-text-primary)] shadow-[inset_0_0_0_0.5px_var(--ds-divider)]"
                         : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
                     )}
+                    onPointerDown={(event) => {
+                      if (event.button === 0 && !active) {
+                        warmConversationStream(conversationId);
+                      }
+                    }}
                     onClick={() => {
                       if (active && focused) return; // 已经在看它:不重复压历史栈
                       // 先夺焦(幂等):点标签 = "我要看这一栏的这个会话"。只靠 navigate

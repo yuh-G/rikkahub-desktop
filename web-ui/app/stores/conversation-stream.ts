@@ -218,6 +218,17 @@ function negotiationTokenFor(id: string): string | null {
 }
 
 const RELEASE_GRACE_MS = 50;
+const WARM_HOLD_TTL_MS = 450;
+
+let activeWarm: { id: string; release: () => void; timer: ReturnType<typeof setTimeout> } | null = null;
+
+function clearActiveWarm(): void {
+  if (!activeWarm) return;
+  const current = activeWarm;
+  activeWarm = null;
+  clearTimeout(current.timer);
+  current.release();
+}
 // SSE 是主路径,轮询只是"丢帧兜底"。原 2s 全量快照拉取会与 SSE 增量打架
 // (旧快照可能覆盖新帧,现由 R7-3 单调守卫拦截),且每轮反序列化整个对话在长会话
 // 上开销显著;10s 既保留兜底,又把开销压到可忽略。
@@ -597,11 +608,37 @@ export async function ensureFullConversationDetail(id: string): Promise<Conversa
   return next && (next.nodesOffset ?? 0) === 0 ? next : null;
 }
 
+/**
+ * 指针按下(pointerdown)或快捷键切会话前的预热入口:比 click/useEffect 早 60~120ms 启动流与首帧快照,
+ * 让点击落定帧大概率直接命中 store 缓存。全局最多同时持有 1 条预热引用(严格守护 WebView2 六连接预算),
+ * 若用户拖走未触发点击,450ms 后自动释放。
+ */
+export function warmConversationStream(id: string): void {
+  if (!id) return;
+  if (activeWarm?.id === id) return;
+  // 已有活跃订阅(当前会话或分栏已打开)无需预热
+  const existing = records.get(id);
+  if (existing && existing.refCount > 0 && existing.closeTimer === null) return;
+  clearActiveWarm();
+  const release = acquireConversationStream(id);
+  const timer = setTimeout(() => {
+    if (activeWarm?.id === id) {
+      activeWarm = null;
+      release();
+    }
+  }, WARM_HOLD_TTL_MS);
+  activeWarm = { id, release, timer };
+}
+
 /** React 侧订阅:挂载期间持有该会话的流(分栏 = 每窗格各挂一份,同会话自动共享)。 */
 export function useConversationSubscription(id: string | null): void {
   React.useEffect(() => {
     if (!id) return;
-    return acquireConversationStream(id);
+    const release = acquireConversationStream(id);
+    if (activeWarm?.id === id) {
+      clearActiveWarm();
+    }
+    return release;
   }, [id]);
 }
 
@@ -618,6 +655,7 @@ export function installConversationStreamTestSeam(seam: {
 
 /** 测试专用:关断全部流、清空监听与注入。 */
 export function resetConversationStreamForTest(): void {
+  clearActiveWarm();
   // closeStream 会从 records 删除自身条目,按首元素消费直到清空
   while (records.size > 0) {
     const [id, record] = records.entries().next().value!;

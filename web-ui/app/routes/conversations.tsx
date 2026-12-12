@@ -74,6 +74,7 @@ import {
   refreshConversation,
   setConversationStreamAttention,
   useConversationSubscription,
+  warmConversationStream,
 } from "~/stores/conversation-stream";
 import { WorkbenchHost } from "~/components/workbench/workbench-host";
 import { ContainerPlusMenu } from "~/components/workspace/container-plus-menu";
@@ -1429,15 +1430,99 @@ function RetainedTimelines({
     recentRef.current = [activeId, ...recentRef.current.filter((id) => id !== activeId && slots.includes(id))];
   }
   const shownId = hidden ? null : activeId;
+  // 目标会话是否已具备可绘制内容(detail 或 error):未就绪前不在空壳上空转入场动画,
+  // 同时让上一会话短暂柔和退让并交叉淡出,彻底消除切会话时的空屏闪白与突兀跳入。
+  const targetReady = useConversationStore((state) => {
+    if (!shownId) return true;
+    const entry = state.entries[shownId];
+    return Boolean(entry && (entry.detail !== null || entry.error !== null));
+  });
+
+  const [, bumpTransition] = React.useReducer((n: number) => n + 1, 0);
+  const transitionRef = React.useRef<{
+    activeShownId: string | null;
+    outgoingId: string | null;
+    holdExpired: boolean;
+  }>({
+    activeShownId: shownId,
+    outgoingId: null,
+    holdExpired: false,
+  });
+
+  if (transitionRef.current.activeShownId !== shownId) {
+    const prev = transitionRef.current.activeShownId;
+    const prevHadContent =
+      prev !== null && Boolean(useConversationStore.getState().entries[prev]?.detail);
+    const canCrossfade =
+      !hidden &&
+      prev !== null &&
+      prevHadContent &&
+      shownId !== null &&
+      slotsRef.current.includes(prev) &&
+      !prefersReducedMotion();
+    transitionRef.current = {
+      activeShownId: shownId,
+      outgoingId: canCrossfade ? prev : null,
+      holdExpired: false,
+    };
+  }
+  if (
+    hidden ||
+    (transitionRef.current.outgoingId &&
+      !slotsRef.current.includes(transitionRef.current.outgoingId))
+  ) {
+    transitionRef.current.outgoingId = null;
+    transitionRef.current.holdExpired = false;
+  }
+
+  const outgoingId = transitionRef.current.outgoingId;
+  const shouldFadeOutOutgoing = targetReady || transitionRef.current.holdExpired;
+
+  React.useEffect(() => {
+    if (!outgoingId) return;
+    if (shouldFadeOutOutgoing) {
+      const timer = window.setTimeout(() => {
+        if (transitionRef.current.outgoingId === outgoingId) {
+          transitionRef.current.outgoingId = null;
+          transitionRef.current.holdExpired = false;
+          bumpTransition();
+        }
+      }, MOTION_DURATION_MS.fast + 20);
+      return () => window.clearTimeout(timer);
+    }
+    const holdTimer = window.setTimeout(() => {
+      if (transitionRef.current.outgoingId === outgoingId && !transitionRef.current.holdExpired) {
+        transitionRef.current.holdExpired = true;
+        bumpTransition();
+      }
+    }, 150);
+    return () => window.clearTimeout(holdTimer);
+  }, [outgoingId, shouldFadeOutOutgoing]);
+
   return (
     <>
       {slotsRef.current.map((id, index) => {
         if (!id) return <React.Fragment key={`slot-${index}`} />;
         const shown = id === shownId;
+        const outgoing = !shown && id === outgoingId;
         return (
           <div
             key={id}
-            className={cn("absolute inset-0 flex", shown ? "rk-content-enter rk-content-enter--conversation" : "invisible [content-visibility:hidden]")}
+            className={cn(
+              "absolute inset-0 flex transition-opacity",
+              shown
+                ? targetReady
+                  ? "rk-content-enter rk-content-enter--conversation z-[1] opacity-100"
+                  : "z-[1] opacity-0"
+                : outgoing
+                  ? cn(
+                      "pointer-events-none z-0 translate-z-0 ease-(--ds-ease-exit)",
+                      shouldFadeOutOutgoing
+                        ? "opacity-0 duration-(--ds-duration-fast)"
+                        : "opacity-35 duration-(--ds-duration-micro)",
+                    )
+                  : "invisible opacity-0 [content-visibility:hidden]",
+            )}
             data-timeline-shown={shown ? "" : undefined}
             aria-hidden={shown ? undefined : true}
             inert={!shown || undefined}
@@ -2742,6 +2827,7 @@ function ConversationsPageInner() {
       const current = Math.max(0, Math.min(store.focusedPane[container] ?? 0, count - 1));
       if (store.activeTab === container && current === index) return;
       const target = store.focusPane(container, index);
+      if (target) warmConversationStream(target);
       setActiveId(target);
       navigate(target ? `/c/${target}` : "/");
     },
@@ -2759,6 +2845,7 @@ function ConversationsPageInner() {
 
   const handleSelect = React.useCallback(
     (id: string, messageId?: string) => {
+      warmConversationStream(id);
       setActiveId(id);
       // 搜索命中带 messageId 时通过 URL query 传给详情页,加载完成后滚到那条消息位置
       // (对齐安卓);普通点击不带 messageId,维持原"进入会话滚底部"行为。
@@ -2889,6 +2976,7 @@ function ConversationsPageInner() {
     if (index === -1) return;
     const target = containerConversations[index + direction];
     if (!target) return;
+    warmConversationStream(target.id);
     setActiveId(target.id);
     navigate(`/c/${target.id}`);
   };

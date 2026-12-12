@@ -14,6 +14,7 @@ import api from "~/services/api";
 import { onHotkeyAction } from "~/lib/hotkey-events";
 import { formatRelativeTime } from "~/lib/relative-time";
 import { conversationTitleOrEmpty } from "~/lib/display";
+import { warmConversationStream } from "~/stores/conversation-stream";
 import type { MessageSearchResultDto } from "~/types";
 
 export interface ConversationSearchButtonProps {
@@ -239,6 +240,9 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
                         highlighted ? "bg-[var(--ds-on-surface)]" : "hover:bg-[var(--ds-on-surface)]",
                       )}
                       onMouseEnter={() => setActiveIndex(idx)}
+                      onPointerDown={(event) => {
+                        if (event.button === 0) warmConversationStream(item.conversationId);
+                      }}
                       onClick={() => selectResult(item)}
                     >
                       <div className="min-w-0 flex-1">
