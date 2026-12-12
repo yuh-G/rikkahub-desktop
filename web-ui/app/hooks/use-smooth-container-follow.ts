@@ -21,6 +21,7 @@ import {
   type StreamFollowSignal,
 } from "~/lib/stream-follow-signal";
 import {
+  FOLLOW_RUNWAY_PX,
   FollowTrajectoryController,
   type FollowTrajectoryConfig,
 } from "~/lib/stream-follow-trajectory";
@@ -31,6 +32,13 @@ const DEFAULT_REPIN_BOTTOM_TOLERANCE_PX = 40;
 const DEFAULT_FOLLOW_SETTLE_QUIET_MS = 1100;
 const SCROLLBAR_GUTTER_PX = 18;
 const IDLE_SLEEP_FRAMES = 6;
+/**
+ * 滚动事件兜底解钉只认「刚有过用户输入」的向上位移：虚拟列表为保持可见内容稳定而做的滚动补偿
+ * （如思维链自动收起）不是用户意图，绝不能把跟随打断。
+ */
+const USER_GESTURE_WINDOW_MS = 800;
+/** 收尾时跑道超出滞后的那部分以 60px/s（约 1px/帧）缓缓收回，内容轻轻落到静息位。 */
+const RUNWAY_RETIRE_PX_PER_MS = 0.06;
 
 let globalMouseDown = false;
 let mouseListenersAttached = false;
@@ -84,6 +92,13 @@ export interface UseSmoothContainerFollowOptions {
   trajectoryConfig?: FollowTrajectoryConfig;
   /** 初始图钉态（默认 true）。 */
   initialPinned?: boolean;
+  /**
+   * 内容末尾的留白元素：流式期间由引擎临时加高为提词器跑道（容纳滞后带，最新一行不被裁切），
+   * 收尾时无感收回到静息高度，静息时不占任何多余空白。
+   */
+  runwayEl?: HTMLElement | null;
+  /** 留白元素的静息高度（px，须与其 CSS 基础高度一致）。 */
+  restRunwayPx?: number;
   /** 解钉/回吸状态变化回调。 */
   onPinChange?: (pinned: boolean) => void;
 }
@@ -110,6 +125,8 @@ export function useSmoothContainerFollow({
   trajectoryConfig,
   initialPinned = true,
   onPinChange,
+  runwayEl = null,
+  restRunwayPx = 0,
 }: UseSmoothContainerFollowOptions): SmoothContainerFollowResult {
   const [pinned, setPinned] = React.useState(initialPinned);
   const [inSettleQuiet, setInSettleQuiet] = React.useState(false);
@@ -232,6 +249,7 @@ export function useSmoothContainerFollow({
   const isSmoothFollowing = active && enabled && (streaming || effectiveSettleQuiet) && pinned;
   const shouldFollowRef = React.useRef(isSmoothFollowing);
   shouldFollowRef.current = isSmoothFollowing;
+  const liveRunwayPx = Math.max(restRunwayPx, trajectoryConfig?.runwayPx ?? FOLLOW_RUNWAY_PX);
 
   // 原生用户输入监听：0 帧嵌套感知解钉 + 150ms 冷却 + 回底自动回吸
   React.useEffect(() => {
@@ -240,6 +258,10 @@ export function useSmoothContainerFollow({
 
     let touchStartY: number | null = null;
     let touchTarget: EventTarget | null = null;
+    let lastGestureAt = 0;
+    const noteGesture = () => {
+      lastGestureAt = performance.now();
+    };
 
     const triggerUserEscape = () => {
       lastUserEscapeAtRef.current = performance.now();
@@ -247,6 +269,7 @@ export function useSmoothContainerFollow({
     };
 
     const handleWheel = (event: WheelEvent) => {
+      noteGesture();
       if (event.deltaY < -0.5) {
         if (isEventConsumedByNestedScroller(event.target, scrollerEl, event.deltaY)) return;
         triggerUserEscape();
@@ -254,11 +277,13 @@ export function useSmoothContainerFollow({
     };
 
     const handleTouchStart = (event: TouchEvent) => {
+      noteGesture();
       touchStartY = event.touches[0]?.clientY ?? null;
       touchTarget = event.target;
     };
 
     const handleTouchMove = (event: TouchEvent) => {
+      noteGesture();
       if (touchStartY === null) return;
       const currentY = event.touches[0]?.clientY;
       if (currentY !== undefined && currentY - touchStartY > 5) {
@@ -273,6 +298,7 @@ export function useSmoothContainerFollow({
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      noteGesture();
       if (isEventConsumedByNestedScroller(event.target, scrollerEl)) return;
       const rect = scrollerEl.getBoundingClientRect();
       if (event.clientX >= rect.right - SCROLLBAR_GUTTER_PX) {
@@ -281,6 +307,7 @@ export function useSmoothContainerFollow({
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      noteGesture();
       if (event.key === "PageUp" || event.key === "ArrowUp" || event.key === "Home") {
         if (isEventConsumedByNestedScroller(event.target, scrollerEl)) return;
         triggerUserEscape();
@@ -304,7 +331,7 @@ export function useSmoothContainerFollow({
         if (now - lastUserEscapeAtRef.current > USER_ESCAPE_COOLDOWN_MS) {
           setPinnedState(true);
         }
-      } else if (currentTop < prevTop - 2) {
+      } else if (currentTop < prevTop - 2 && now - lastGestureAt < USER_GESTURE_WINDOW_MS) {
         lastUserEscapeAtRef.current = now;
         setPinnedState(false);
       }
@@ -337,13 +364,42 @@ export function useSmoothContainerFollow({
     const prevScrollBehavior = scrollerEl.style.scrollBehavior;
     scrollerEl.style.overflowAnchor = "none";
     scrollerEl.style.scrollBehavior = "auto";
+    if (runwayEl) runwayEl.style.height = "";
     resetControllerFromScroller(scrollerEl);
+
+    // 跑道开合全部由本任务自己写入，并同步平移控制器参考底线：虚拟位置不动 → 屏幕上的内容不动。
+    // 以实测静息高度为基准（自适应 --rikkahub-ui-scale 缩放倍率），仅在真实溢出后才按需打开临时跑道。
+    const runway = runwayEl;
+    const baseRestPx = runway ? Math.max(0, runway.offsetHeight) : restRunwayPx;
+    const targetLiveRunwayPx = Math.max(baseRestPx, liveRunwayPx);
+    let runwayPx = baseRestPx;
+    let pendingRunwayPx: number | null = null;
+    let scrollHeight = 0;
+    let clientHeight = 0;
+    const floorWithRunway = (nextRunwayPx: number): number => {
+      const nextHeight = scrollHeight + (nextRunwayPx - runwayPx);
+      if (scrollHeight <= clientHeight + 0.5 && nextRunwayPx > runwayPx) return floorRef.current;
+      return Math.max(0, nextHeight - clientHeight);
+    };
+    const applyRunway = (nextRunwayPx: number): void => {
+      const nextFloor = floorWithRunway(nextRunwayPx);
+      const floorDelta = nextFloor - floorRef.current;
+      scrollHeight += nextRunwayPx - runwayPx;
+      runwayPx = nextRunwayPx;
+      pendingRunwayPx = nextRunwayPx;
+      if (floorDelta !== 0) {
+        controllerRef.current!.rebaseFloor(floorDelta);
+        floorRef.current = nextFloor;
+      }
+    };
 
     const coordinator = getStreamFrameCoordinator(scrollerEl.ownerDocument);
     const task: FrameTask = {
       read: () => {
         const currentTop = scrollerEl.scrollTop;
-        floorRef.current = Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight);
+        scrollHeight = scrollerEl.scrollHeight;
+        clientHeight = scrollerEl.clientHeight;
+        floorRef.current = Math.max(0, scrollHeight - clientHeight);
         readScrollTopRef.current = currentTop;
         selectingRef.current = isUserSelectingInside(scrollerEl);
         hasFreshReadRef.current = true;
@@ -374,23 +430,48 @@ export function useSmoothContainerFollow({
 
         const source = lastSourceRef.current;
         const sourceRevealing = source !== null && source.active;
+        // 仅当上游结束且文字缓释队列已彻底排空后才切入弹簧落底，防止末句排空被提前打断
+        const terminal = !streamingRef.current && !sourceRevealing;
+        const reducedMotion = prefersReducedMotion();
+        if (
+          runway &&
+          !terminal &&
+          !reducedMotion &&
+          floorRef.current > 0 &&
+          runwayPx < targetLiveRunwayPx
+        ) {
+          applyRunway(targetLiveRunwayPx);
+        } else if (runway && reducedMotion && runwayPx > baseRestPx) {
+          applyRunway(baseRestPx);
+        }
         const out = controllerRef.current!.step({
           dtMs: growthDtMs,
           floorPx: floorRef.current,
           scrollTopPx: readScrollTopRef.current,
           revealedUnits: source ? source.units : null,
           speedCps: source ? source.speedCps : 60,
-          // 仅当上游结束且文字缓释队列已彻底排空后才切入弹簧落底，防止末句排空被提前打断
-          terminal: !streamingRef.current && !sourceRevealing,
-          reducedMotion: prefersReducedMotion(),
+          terminal,
+          reducedMotion,
         });
+        let desired = out.scrollTopPx;
+        if (runway && terminal && runwayPx > baseRestPx) {
+          // 收跑道：未溢出或无动效模式立刻归位；溢出态先无感吃掉剩余滞后，超出部分按限速柔和落回静息位
+          if (reducedMotion || floorRef.current <= 0) {
+            applyRunway(baseRestPx);
+          } else {
+            const lag = Math.max(0, floorRef.current - desired);
+            const retireStep = RUNWAY_RETIRE_PX_PER_MS * growthDtMs;
+            applyRunway(runwayPx - Math.min(runwayPx - baseRestPx, lag + retireStep));
+          }
+          desired = Math.min(desired, floorRef.current);
+        }
 
-        desiredScrollTopRef.current = out.scrollTopPx;
+        desiredScrollTopRef.current = desired;
         if (source) {
           source.revealScale = out.revealScale;
         }
 
-        if (out.mode === "settled" && out.lagPx <= 0.4) {
+        if (out.mode === "settled" && out.lagPx <= 0.4 && runwayPx <= baseRestPx + 0.05) {
           idleFramesRef.current += 1;
           if (idleFramesRef.current >= IDLE_SLEEP_FRAMES) {
             return false;
@@ -403,6 +484,12 @@ export function useSmoothContainerFollow({
         return true;
       },
       write: () => {
+        // 跑道高度先于 scrollTop 写入：收回时新底线已生效，写入位置不会被浏览器另行夹紧
+        if (runway && pendingRunwayPx !== null) {
+          runway.style.height =
+            Math.abs(pendingRunwayPx - baseRestPx) <= 0.05 ? "" : `${pendingRunwayPx}px`;
+          pendingRunwayPx = null;
+        }
         if (!pinnedRef.current || !shouldFollowRef.current) {
           desiredScrollTopRef.current = null;
           return;
@@ -425,6 +512,11 @@ export function useSmoothContainerFollow({
       onVisibilityHidden: () => {
         if (!pinnedRef.current || !shouldFollowRef.current) return;
         releaseBackpressure();
+        if (runway) {
+          runway.style.height = "";
+          runwayPx = baseRestPx;
+          pendingRunwayPx = null;
+        }
         const floor = Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight);
         scrollerEl.scrollTop = floor;
         controllerRef.current?.reset(scrollerEl.scrollTop, floor);
@@ -488,10 +580,19 @@ export function useSmoothContainerFollow({
       mo.disconnect();
       unsubscribe();
       releaseBackpressure();
+      if (runway) runway.style.height = "";
       scrollerEl.style.overflowAnchor = prevOverflowAnchor;
       scrollerEl.style.scrollBehavior = prevScrollBehavior;
     };
-  }, [isSmoothFollowing, releaseBackpressure, resetControllerFromScroller, scrollerEl]);
+  }, [
+    isSmoothFollowing,
+    liveRunwayPx,
+    releaseBackpressure,
+    resetControllerFromScroller,
+    restRunwayPx,
+    runwayEl,
+    scrollerEl,
+  ]);
 
   return {
     pinned,

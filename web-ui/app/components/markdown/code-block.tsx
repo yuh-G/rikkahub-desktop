@@ -21,6 +21,7 @@ import {
 } from "./incremental-shiki";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
+import { useSmoothContainerFollow } from "~/hooks/use-smooth-container-follow";
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { isDesktopShell } from "~/lib/external-link";
 import { openCodePreviewFile } from "~/services/api";
@@ -877,6 +878,13 @@ const LazyMarkdown = React.lazy(() => import("./markdown"));
 // 两个字面量必须保持一致:body 是上限,iframe 撑满它。
 const CODE_BLOCK_BODY_MAX_HEIGHT_CLASS = "max-h-[420px]";
 const CODE_BLOCK_PREVIEW_IFRAME_HEIGHT_CLASS = "h-[420px]";
+const CODE_BLOCK_TRAJECTORY_CONFIG = {
+  runwayPx: 28,
+  runwayGuardPx: 4,
+  minLagFloorPx: 14,
+  seedCharsPerLine: 68,
+  seedLineHeightPx: 21,
+} as const;
 
 /** 高亮代码体(无头部/按钮/卡片外壳),供正文之外的紧凑场景(工具卡/抽屉)复用:
  *  字体与配色与正文代码块同源。布局双轨:className→包裹容器(限高/滚动),
@@ -944,33 +952,22 @@ export function CodeBlock({
   }, [isAnimating, canPreview]);
 
   const [collapsed, setCollapsed] = React.useState(false);
-
-  // 流式贴底:和主对话一样,生成中的代码块内部滚动跟住最新输出。用户向上滚动即
-  // 暂停跟随,滚回底部自动恢复(程序性 setScrollTop 触发的 scroll 事件会把 pinned
-  // 重新算回 true,语义自洽)。
-  const bodyRef = React.useRef<HTMLDivElement>(null);
-  const pinnedRef = React.useRef(true);
-  const handleBodyScroll = React.useCallback(() => {
-    const el = bodyRef.current;
-    if (!el) return;
-    pinnedRef.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 48;
-  }, []);
   const showPreview = mode === "preview" && canPreview;
-  React.useEffect(() => {
-    if (!isAnimating || showPreview) return;
-    const el = bodyRef.current;
-    if (!el) return;
-    const pin = () => {
-      if (pinnedRef.current) el.scrollTop = el.scrollHeight;
-    };
-    pin();
-    // 贴底时机必须跟着"内容实际长高"走:token 上色/新行插入发生在子组件自己的
-    // effect 里,晚于本组件对 code 变化的感知一帧。ResizeObserver 在布局完成后
-    // 回调,scrollHeight 已是最终值,不会永远差一截。
-    const observer = new ResizeObserver(pin);
-    for (const child of el.children) observer.observe(child);
-    return () => observer.disconnect();
-  }, [isAnimating, showPreview]);
+
+  // 流式代码窗丝滑跟底：仅经历过流式生成的活动代码块挂载通用过阻尼跟随引擎（历史静态消息零监听开销），
+  // 内层滚轮回看自动 0 帧解钉，overscroll-contain 防止误解钉外层主对话。
+  const hadStreamingRef = React.useRef(isAnimating);
+  if (isAnimating) hadStreamingRef.current = true;
+  const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
+  useSmoothContainerFollow({
+    scrollerEl: hadStreamingRef.current && !showPreview ? bodyEl : null,
+    streaming: isAnimating && !showPreview,
+    enabled: hadStreamingRef.current && !showPreview,
+    seedAtBottomOnMount: true,
+    repinTolerancePx: 48,
+    settleQuietMs: 320,
+    trajectoryConfig: CODE_BLOCK_TRAJECTORY_CONFIG,
+  });
 
   const iframeDoc = React.useMemo(() => {
     if (!previewLanguage) return "";
@@ -1052,9 +1049,11 @@ export function CodeBlock({
         {/* 折叠走高度过渡;内容常驻(keepMounted),滚动位置与高亮结果不丢。 */}
         <Collapse open={!collapsed} keepMounted>
         <div
-          ref={bodyRef}
-          onScroll={handleBodyScroll}
-          className={cn("code-block-body overflow-auto", CODE_BLOCK_BODY_MAX_HEIGHT_CLASS)}
+          ref={hadStreamingRef.current ? setBodyEl : undefined}
+          className={cn(
+            "code-block-body overflow-auto overscroll-contain",
+            CODE_BLOCK_BODY_MAX_HEIGHT_CLASS,
+          )}
         >
           {showPreview ? (
             previewLanguage === "markdown" ? (

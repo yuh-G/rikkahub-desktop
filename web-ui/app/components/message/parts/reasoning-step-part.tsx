@@ -199,13 +199,15 @@ export function ReasoningStepPart({
     (expandState === ReasoningCardState.Collapsed && lastOpenStateRef.current === ReasoningCardState.Preview);
 
   const [previewScrollerEl, setPreviewScrollerEl] = React.useState<HTMLElement | null>(null);
+  const [previewRunwayEl, setPreviewRunwayEl] = React.useState<HTMLElement | null>(null);
   useSmoothContainerFollow({
     scrollerEl: preview ? previewScrollerEl : null,
+    runwayEl: preview ? previewRunwayEl : null,
     streaming: loading || smooth.isAnimating,
     enabled: preview,
     seedAtBottomOnMount: true,
     repinTolerancePx: 24,
-    settleQuietMs: 450,
+    settleQuietMs: 620,
     trajectoryConfig: REASONING_PREVIEW_TRAJECTORY_CONFIG,
   });
 
@@ -251,15 +253,15 @@ export function ReasoningStepPart({
             preview ? "styled-scrollbar relative max-h-24 overflow-y-auto overscroll-contain" : undefined
           }
         >
-          <div className={preview ? "pb-6" : undefined}>
-            <Markdown
-              content={smooth.text}
-              className="reasoning-markdown text-xs !leading-[1.03125rem] [&_*]:!leading-[1.03125rem] [&_li]:mt-1 [&_ol]:my-2 [&_p+p]:mt-2 [&_p]:my-1 [&_ul]:my-2"
-              isAnimating={smooth.isAnimating}
-              streamSpeedCpsRef={smooth.speedCpsRef}
-              followSignal={smooth.followSignal}
-            />
-          </div>
+          <Markdown
+            content={smooth.text}
+            className="reasoning-markdown text-xs !leading-[1.03125rem] [&_*]:!leading-[1.03125rem] [&_li]:mt-1 [&_ol]:my-2 [&_p+p]:mt-2 [&_p]:my-1 [&_ul]:my-2"
+            isAnimating={smooth.isAnimating}
+            streamSpeedCpsRef={smooth.speedCpsRef}
+            followSignal={smooth.followSignal}
+          />
+          {/* 预览窗提词器跑道：静息高度 0，仅在流式期间由跟随引擎临时加高 */}
+          {preview ? <div ref={setPreviewRunwayEl} aria-hidden /> : null}
         </div>
       </ControlledChainOfThoughtStep>
     </div>

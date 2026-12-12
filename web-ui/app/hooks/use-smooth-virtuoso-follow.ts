@@ -15,6 +15,8 @@ import {
 export interface UseSmoothVirtuosoFollowOptions {
   /** Virtuoso 滚动容器真实 DOM 元素（来自 scrollerRef 回调）。 */
   scrollerEl: HTMLElement | null;
+  /** 列表底部留白元素（Virtuoso Footer），由引擎按实测静息高度在溢出流式期间临时加高为提词器跑道。 */
+  runwayEl?: HTMLElement | null;
   /** 当前时间线是否处于激活可见态（保活的隐藏实例不跑 rAF）。 */
   active: boolean;
   /** 当前会话是否处于流式生成中。 */
@@ -40,6 +42,7 @@ export interface SmoothVirtuosoFollowResult {
 
 export function useSmoothVirtuosoFollow({
   scrollerEl,
+  runwayEl,
   active,
   isGenerating,
   enabled,
@@ -68,6 +71,7 @@ export function useSmoothVirtuosoFollow({
     repinBottom,
   } = useSmoothContainerFollow({
     scrollerEl,
+    runwayEl,
     active,
     streaming: isGenerating,
     enabled,

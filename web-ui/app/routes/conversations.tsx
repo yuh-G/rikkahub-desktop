@@ -152,9 +152,15 @@ const EMPTY_SUGGESTIONS: string[] = [];
 // ResizeObserver 下同帧同步)→ rangeChanged → setState → 再渲染 → 又是新类型……
 // 嵌套更新超 50 次即 React #185 白屏(桌面端快速切换会话高发,崩溃栈实锤 rangeChanged)。
 const VirtuosoListHeader = () => <div className="h-4" />;
-// 紧凑 48px 底部跑道：与 FOLLOW_RUNWAY_PX=48 对齐，承载提词器滞后带且静息不占多余留白
-const VirtuosoListFooter = () => <div className="h-12" />;
+interface TimelineVirtuosoContext {
+  /** 底部留白即提词器跑道：静息 16px；流式期间由跟随引擎临时加高、收尾时无感收回。 */
+  runwayRef: (el: HTMLDivElement | null) => void;
+}
+const VirtuosoListFooter = ({ context }: { context?: TimelineVirtuosoContext }) => (
+  <div ref={context?.runwayRef} className="h-4" />
+);
 const VIRTUOSO_COMPONENTS = { Header: VirtuosoListHeader, Footer: VirtuosoListFooter };
+const followOutputWhenAtBottom = (atBottom: boolean) => (atBottom ? ("auto" as const) : false);
 const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
 // 工作台面板宽度(占横向组宽的百分比)。注意 react-resizable-panels v4 的数字按像素
 // 解析,百分比必须传字符串(如 "36%")。
@@ -888,6 +894,8 @@ const ConversationTimeline = React.memo(
     // 会因尺寸修正中途卡死,永远到不了底;远距离改瞬时跳转,近距离保留平滑动画)
     const scrollerElRef = React.useRef<HTMLElement | Window | null>(null);
     const [scrollerEl, setScrollerEl] = React.useState<HTMLElement | null>(null);
+    const [runwayEl, setRunwayEl] = React.useState<HTMLDivElement | null>(null);
+    const virtuosoContext = React.useMemo<TimelineVirtuosoContext>(() => ({ runwayRef: setRunwayEl }), []);
     const handleScrollerRef = React.useCallback((el: HTMLElement | Window | null) => {
       scrollerElRef.current = el;
       setScrollerEl(el instanceof HTMLElement ? el : null);
@@ -1063,6 +1071,7 @@ const ConversationTimeline = React.memo(
       repinBottom,
     } = useSmoothVirtuosoFollow({
       scrollerEl,
+      runwayEl,
       active,
       isGenerating,
       enabled: autoScrollEnabled,
@@ -1294,15 +1303,13 @@ const ConversationTimeline = React.memo(
               // "测量→回调→重渲染→再测量"同步嵌套会击穿 React 更新深度上限(#185)。
               skipAnimationFrameInResizeObserver
               computeItemKey={(_, item) => item.message.id}
-              // 流式激活且贴底时由 useSmoothVirtuosoFollow 在 FrameCoordinator 中 60/120fps
-              // 阻尼跟底，此处传 false 防止 Virtuoso 离散 "auto" 跳变与 rAF 追底互相打架；
-              // 非流式期保留原有行为。
-              followOutput={(atBottom) =>
+              // Virtuoso 只看 followOutput 的值是否为 false 来决定「末项长高时立刻贴底」：哪怕传入的函数
+              // 返回 false，只要它是函数，每次折行都会被拉到底、把提词器的平滑滞后打回原形。
+              // 因此由本引擎接管时（流式/收尾/用户离底）必须传字面量 false。
+              followOutput={
                 suppressVirtuosoFollow || focusMessageId || settings?.displaySetting.enableAutoScroll === false
                   ? false
-                  : atBottom
-                    ? "auto"
-                    : false
+                  : followOutputWhenAtBottom
               }
               atBottomStateChange={handleVirtuosoAtBottomStateChange}
               atTopStateChange={setIsAtTop}
@@ -1315,6 +1322,7 @@ const ConversationTimeline = React.memo(
               }}
               increaseViewportBy={overscanExpanded ? 800 : 0}
               components={VIRTUOSO_COMPONENTS}
+              context={virtuosoContext}
               itemContent={(index, { node, message }) => {
                 const model = message.modelId
                   ? (modelById.get(message.modelId) ?? fallbackModel)
