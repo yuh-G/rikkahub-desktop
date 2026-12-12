@@ -73,7 +73,7 @@ import {
   ensureFullConversationDetail,
   loadOlderConversationNodes,
   refreshConversation,
-  setConversationStreamAttention,
+  retainConversationStreamAttention,
   useConversationSubscription,
   warmConversationStream,
 } from "~/stores/conversation-stream";
@@ -152,8 +152,8 @@ const EMPTY_SUGGESTIONS: string[] = [];
 // ResizeObserver 下同帧同步)→ rangeChanged → setState → 再渲染 → 又是新类型……
 // 嵌套更新超 50 次即 React #185 白屏(桌面端快速切换会话高发,崩溃栈实锤 rangeChanged)。
 const VirtuosoListHeader = () => <div className="h-4" />;
-// dsh 72px 底部呼吸跑道：承载提词器轨迹安全滞后带 [minLag, 60px] 与 12px 视口下沿保护
-const VirtuosoListFooter = () => <div className="h-[72px]" />;
+// 紧凑 48px 底部跑道：与 FOLLOW_RUNWAY_PX=48 对齐，承载提词器滞后带且静息不占多余留白
+const VirtuosoListFooter = () => <div className="h-12" />;
 const VIRTUOSO_COMPONENTS = { Header: VirtuosoListHeader, Footer: VirtuosoListFooter };
 const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
 // 工作台面板宽度(占横向组宽的百分比)。注意 react-resizable-panels v4 的数字按像素
@@ -926,19 +926,18 @@ const ConversationTimeline = React.memo(
         }
       }
     }
-    // 流式注意力上报:贴底观看当前会话 -> 增量逐帧落地;滚离底部/切会话/卸载 -> 攒批
-    // 250ms(根治"流式表格/大块时滚动看别处掉到十几帧",见 conversation-stream.ts)。
+    // 流式注意力上报（多栏引用计数安全）:贴底观看当前会话 -> 增量逐帧落地;滚离底部/切会话/卸载 -> 释放自身计数
     React.useEffect(() => {
       if (!active || !activeId || !isAtBottom) return;
-      setConversationStreamAttention(activeId);
-      return () => setConversationStreamAttention(null);
+      return retainConversationStreamAttention(activeId);
     }, [active, activeId, isAtBottom]);
+    const isSmoothFollowingRef = React.useRef(false);
     const handleTotalListHeightChanged = React.useCallback((height: number) => {
       const previous = totalListHeightRef.current;
       totalListHeightRef.current = height;
-      if (previous === 0 || height >= previous || !isAtBottomRef.current) return;
+      if (previous === 0 || height >= previous || !isAtBottomRef.current || isSmoothFollowingRef.current) return;
       requestAnimationFrame(() => {
-        if (!isAtBottomRef.current) return;
+        if (!isAtBottomRef.current || isSmoothFollowingRef.current) return;
         virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
       });
     }, []);
@@ -1070,8 +1069,9 @@ const ConversationTimeline = React.memo(
       isAtBottomRef,
       onPinChange: handleAtBottomStateChange,
     });
+    isSmoothFollowingRef.current = isSmoothFollowing;
 
-    // 用户发出新消息时（即使与助手占位消息同批抵达）自动清冷却并重钉底部
+    // 用户发出新消息时（即使与助手占位消息同批抵达）自动清冷却并重钉底部；距底超 2 屏时直达末轮
     const lastUserMessageIdRef = React.useRef<string | null>(null);
     const lastUserSeedConvRef = React.useRef<string | null>(null);
     React.useEffect(() => {
@@ -1090,6 +1090,17 @@ const ConversationTimeline = React.memo(
       }
       if (latestUserId && latestUserId !== lastUserMessageIdRef.current && autoScrollEnabled) {
         repinBottom();
+        const el = scrollerElRef.current;
+        if (
+          el instanceof HTMLElement &&
+          el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 2
+        ) {
+          virtuosoRef.current?.scrollToIndex({
+            index: selectedNodeMessages.length - 1,
+            behavior: "auto",
+            align: "end",
+          });
+        }
       }
       lastUserMessageIdRef.current = latestUserId;
     }, [activeId, selectedNodeMessages, autoScrollEnabled, repinBottom]);

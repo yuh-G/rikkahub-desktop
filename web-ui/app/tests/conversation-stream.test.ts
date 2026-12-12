@@ -15,6 +15,7 @@ import {
   loadOlderConversationNodes,
   onConversationSummaryChange,
   resetConversationStreamForTest,
+  retainConversationStreamAttention,
   setConversationStreamAttention,
   shouldBroadcastConversationSummary,
   warmConversationStream,
@@ -677,5 +678,69 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
     expect(streams.length).toBe(2);
     expect(streams[1]!.signal?.aborted).toBe(false);
     releaseB();
+  });
+
+  test("retainConversationStreamAttention:多栏独立持有注意力，副栏离底不误清主栏逐帧增量", () => {
+    installConversationStreamTestSeam({ transport: fakeTransport });
+    const releaseStreamA = acquireConversationStream("a");
+    const releaseStreamB = acquireConversationStream("b");
+    streams[0]!.emit("snapshot", {
+      type: "snapshot",
+      seq: 1,
+      conversation: conversation("a", {
+        messages: [node("a-n1", "甲")],
+        updateAt: 100,
+        isGenerating: true,
+      }),
+      serverTime: Date.now(),
+    });
+    streams[1]!.emit("snapshot", {
+      type: "snapshot",
+      seq: 1,
+      conversation: conversation("b", {
+        messages: [node("b-n1", "乙")],
+        updateAt: 100,
+        isGenerating: true,
+      }),
+      serverTime: Date.now(),
+    });
+
+    const releaseAttnA = retainConversationStreamAttention("a");
+    const releaseAttnB = retainConversationStreamAttention("b");
+    // 副栏 b 滚离底部并释放注意力，不得影响主栏 a 的即时逐帧落地
+    releaseAttnB();
+
+    streams[0]!.emit("text_delta", {
+      type: "text_delta",
+      seq: 2,
+      conversationId: "a",
+      nodeId: "a-n1",
+      messageId: "a-n1-m",
+      deltas: [{ partIndex: 0, baseLen: 1, text: "续写" }],
+      updateAt: 150,
+      isGenerating: true,
+      serverTime: Date.now(),
+    });
+    const partA = entries()["a"]?.detail?.messages[0]?.messages[0]?.parts[0];
+    expect(partA?.type === "text" ? partA.text : "").toBe("甲续写");
+
+    // 副栏 b 已释放注意力，其增量进入 250ms 攒批不立即落地
+    streams[1]!.emit("text_delta", {
+      type: "text_delta",
+      seq: 2,
+      conversationId: "b",
+      nodeId: "b-n1",
+      messageId: "b-n1-m",
+      deltas: [{ partIndex: 0, baseLen: 1, text: "攒批" }],
+      updateAt: 150,
+      isGenerating: true,
+      serverTime: Date.now(),
+    });
+    const partB = entries()["b"]?.detail?.messages[0]?.messages[0]?.parts[0];
+    expect(partB?.type === "text" ? partB.text : "").toBe("乙");
+
+    releaseAttnA();
+    releaseStreamA();
+    releaseStreamB();
   });
 });

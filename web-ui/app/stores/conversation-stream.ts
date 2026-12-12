@@ -156,14 +156,34 @@ const records = new Map<string, StreamRecord>();
 // 块每 250ms 只重渲一次。正确性锚点:node_update(节点级权威帧)与轮询快照落地前
 // 先 flush 攒批保序;snapshot(连接首帧全量权威)直接作废攒批;重启/关闭清空。
 const UNFOCUSED_DELTA_FLUSH_MS = 250;
-let attentionConversationId: string | null = null;
+let legacyAttentionConversationId: string | null = null;
+const retainedAttentionCounts = new Map<string, number>();
 
-/** 路由上报"贴底观看中"的会话;null = 无人贴底。回到贴底立即补齐攒批。 */
+function hasConversationStreamAttention(id: string): boolean {
+  return legacyAttentionConversationId === id || (retainedAttentionCounts.get(id) ?? 0) > 0;
+}
+
+/** 兼容入口：上报单一「贴底观看中」的会话（null = 清空单槽）。回到贴底立即补齐攒批。 */
 export function setConversationStreamAttention(id: string | null): void {
-  attentionConversationId = id;
+  legacyAttentionConversationId = id;
   if (!id) return;
   const record = records.get(id);
   if (record) flushPendingDeltas(id, record);
+}
+
+/** 多栏安全的引用计数注意力登记：每列独立持有/释放，副栏离底绝不误清主栏逐帧流。 */
+export function retainConversationStreamAttention(id: string): () => void {
+  retainedAttentionCounts.set(id, (retainedAttentionCounts.get(id) ?? 0) + 1);
+  const record = records.get(id);
+  if (record) flushPendingDeltas(id, record);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const prev = retainedAttentionCounts.get(id) ?? 0;
+    if (prev <= 1) retainedAttentionCounts.delete(id);
+    else retainedAttentionCounts.set(id, prev - 1);
+  };
 }
 
 function clearPendingDeltas(record: StreamRecord): void {
@@ -346,7 +366,7 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
         if (event === "text_delta" && data.type === "text_delta") {
           useAppStore.getState().setClockOffset(data.serverTime);
           // 注意力节奏:无人贴底观看本会话 -> 只攒批,定时器到点统一按序落地
-          if (attentionConversationId !== id) {
+          if (!hasConversationStreamAttention(id)) {
             record.pendingDeltas.push(data);
             if (record.deltaFlushTimer === null) {
               record.deltaFlushTimer = setTimeout(() => {
@@ -666,7 +686,8 @@ export function resetConversationStreamForTest(): void {
   }
   summaryListeners.clear();
   negotiationTokens.clear();
-  attentionConversationId = null;
+  legacyAttentionConversationId = null;
+  retainedAttentionCounts.clear();
   transport = sse;
   fetchConversationSnapshot = defaultFetchSnapshot;
   fetchConversationNodesPage = defaultFetchNodesPage;
