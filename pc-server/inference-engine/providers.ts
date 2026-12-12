@@ -53,18 +53,29 @@ export function upstreamHttpError(providerItem: Provider, url: string, status: n
 // 策略参考 opencode 的 models-dev.ts:磁盘缓存 + 原子写(tmp→rename)+ 失败用旧缓存。
 const MODELS_DEV_URL = "https://models.dev/api.json";
 const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000; // 1 天
+// 离线/无代理拉取失败后的冷却窗口:不再把 `{}` 永久锁死在内存,冷却后或用户切代理/强刷可重试。
+const MODELS_DEV_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
 // 6-2:辅助流(标题/翻译/建议/压缩)总时长硬上限。任务输出可长(压缩长会话分钟级),
 // 给 10 分钟余量——目的只是防上游黑洞导致 promise 永挂,不是节奏控制。
 const AUX_STREAM_TIMEOUT_MS = 600_000;
 export let modelsDevCache: Record<string, any> | null = null;
 let modelsDevLoading: Promise<void> | null = null;
+let modelsDevLastFailedAt = 0;
 
-// 启动时 fire-and-forget 触发(见文件末尾),之后内存命中。失败只打日志,绝不抛。
-// force=true 时跳过磁盘 TTL 检查、总是拉最新(用于"获取模型列表"等用户主动想试新模型的场景)。
+/** 代理配置变化后清除失败冷却,让后续查询可立刻重新拉取 models.dev。 */
+export function resetModelsDevRetryCooldown(): void {
+  modelsDevLastFailedAt = 0;
+}
+
+// 启动时 fire-and-forget 触发(见 server-main.ts),之后内存命中。失败只打日志,绝不抛。
+// SWR 语义:非强制调用只要内存已有缓存就 0ms 立即返回(哪怕后台正有 force=true 刷新在跑,
+// 绝不让用户刚点完「获取模型列表」就被 10s 网络超时卡住编辑弹窗或上下文查询)。
 export async function loadModelsDev(force = false): Promise<void> {
-  // 正在加载 → 复用(避免并发 fetch);非强制且内存已有 → 复用。
-  if (modelsDevLoading) return modelsDevLoading;
   if (!force && modelsDevCache !== null) return Promise.resolve();
+  if (modelsDevLoading) return modelsDevLoading;
+  if (!force && modelsDevLastFailedAt > 0 && Date.now() - modelsDevLastFailedAt < MODELS_DEV_RETRY_COOLDOWN_MS) {
+    return Promise.resolve();
+  }
   modelsDevLoading = (async () => {
     // 1. 磁盘缓存未过期且非强制 → 直接用(force 时跳过,总是拉最新)
     if (!force) {
@@ -72,6 +83,7 @@ export async function loadModelsDev(force = false): Promise<void> {
         const stat = statSync(MODELS_DEV_CACHE_PATH);
         if (Date.now() - stat.mtimeMs < MODELS_DEV_TTL_MS) {
           modelsDevCache = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8"));
+          modelsDevLastFailedAt = 0;
           return;
         }
       } catch {
@@ -93,15 +105,20 @@ export async function loadModelsDev(force = false): Promise<void> {
         try { unlinkSync(tmp); } catch { /* best-effort */ }
       }
       modelsDevCache = parsed;
+      modelsDevLastFailedAt = 0;
     } catch (err) {
       console.warn(
-        "[models-dev] fetch failed, falling back to stale cache or empty:",
+        "[models-dev] fetch failed, falling back to stale cache or bundled catalog:",
         err instanceof Error ? err.message : err,
       );
-      try {
-        modelsDevCache = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8"));
-      } catch {
-        modelsDevCache = {};
+      modelsDevLastFailedAt = Date.now();
+      if (modelsDevCache === null) {
+        try {
+          modelsDevCache = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8"));
+        } catch {
+          // 保持 null(不再锁死 `{}`):让 contextWindowFor 透明走 pi 内建离线目录保底,
+          // 且冷却期满或用户调整代理后可自动重试。
+        }
       }
     } finally {
       modelsDevLoading = null;
@@ -115,13 +132,13 @@ export async function loadModelsDev(force = false): Promise<void> {
 // 成为出站 max_tokens 来源后就是硬 400 的来源(2026-09-09 智谱 GLM-5.3 报障)。
 // 本文件保留 fillContextLimit —— 它是 usage 回填,依赖 findModel/modelsDevCache。
 
-// 给 message.usage 填充 contextLimit(基于 msg.modelId 查 models.dev)。cache 未加载或
+// 给 message.usage 填充 contextLimit(单源 resolveContextWindow:用户配置 > models.dev > 随包 pi 目录)。
 // 匹配不到时填 null(降级:前端只显示分子)。已填则跳过,避免重复 findModel。
 export function fillContextLimit(msg: Message) {
   if (!msg.usage || typeof msg.usage !== "object") return;
   const usage = msg.usage as Record<string, unknown>;
   if (usage.contextLimit !== undefined) return;
-  if (!msg.modelId || !modelsDevCache) {
+  if (!msg.modelId) {
     usage.contextLimit = null;
     return;
   }
@@ -130,7 +147,7 @@ export function fillContextLimit(msg: Message) {
     usage.contextLimit = null;
     return;
   }
-  usage.contextLimit = contextWindowFor(modelsDevCache, found.provider, found.model.modelId);
+  usage.contextLimit = contextWindowFor(modelsDevCache, found.provider, found.model);
 }
 
 export function appendUsageFromRaw(msg: Message | undefined, raw: any) {

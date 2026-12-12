@@ -10,6 +10,8 @@ import type { AssistantMemory, Conversation, JsonValue, Message, MessageNode, Me
 import { guessMimeFromExt, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
 import { insertListItem } from "../foundation/list-insert";
 import { ANDROID_EXTRA_PRESET_PROVIDER_IDS, CORE_PROVIDER_IDS, catalogEntryById, presetIdOfProvider } from "../model-providers/catalog";
+import { normalizeUserContextLength, resolveContextWindow } from "../model-providers/model-limits";
+import { modelsDevCache } from "../inference-engine/providers";
 import { dataDir, filesDir, skillsDir, statePath } from "../foundation/paths";
 import { tempDir } from "../foundation/platform";
 import { CONVERSATIONS_SQLITE_MIGRATION, MEMORY_FILE_SPLIT_MIGRATION, saveState, setState, state } from "../persistence/json-store";
@@ -135,15 +137,43 @@ const ANDROID_UNSUPPORTED_ACCOUNT_PROVIDER_TYPES = new Set(["chatgpt", "grok"]);
  * 3) PC 不存在该 id：若属于两端已知预置目录（PC 目录 + APP DEFAULT/RECOMMENDED）但未配置（无 key 且无模型），
  *    直接跳过不污染 PC 左栏；真正配置过或自定义供应商按统一四态规则合入（插在 MiniMax 后或同族末尾）。
  */
+// APP 端 Model.contextLength 出厂默认值固定为 1_000_000(Model.kt:21):所有未改过的模型
+// 导出都会带这个数字。APP→PC 导入时,若 PC 自动识别能明确查到该模型上限(不论 128K/200K 还是 1M),
+// 将该出厂默认 1_000_000 还原为 undefined(走自动识别,持续跟随目录更新,不把 gpt-4o 误锁在 1M);
+// 其余非默认显式值(如用户在 APP 手选了 128K/200K/自定义)及 PC 完全不认识的模型上的 1M 原样保留。
+const ANDROID_DEFAULT_MODEL_CONTEXT_LENGTH = 1_000_000;
+
+function sanitizeAndroidImportedModels<T extends { models?: unknown }>(appProvider: T): T {
+  if (!Array.isArray(appProvider.models)) return appProvider;
+  const models = appProvider.models.map((raw) => {
+    if (!isRecord(raw) || !("contextLength" in raw)) return raw;
+    const valid = normalizeUserContextLength(raw.contextLength);
+    if (valid == null) {
+      const { contextLength: _drop, ...rest } = raw;
+      return rest;
+    }
+    if (valid === ANDROID_DEFAULT_MODEL_CONTEXT_LENGTH && typeof raw.modelId === "string" && raw.modelId.trim()) {
+      const auto = resolveContextWindow(modelsDevCache, appProvider as any, raw.modelId).autoValue;
+      if (auto != null) {
+        const { contextLength: _drop, ...rest } = raw;
+        return rest;
+      }
+    }
+    return valid === raw.contextLength ? raw : { ...raw, contextLength: valid };
+  });
+  return { ...appProvider, models };
+}
+
 export function mergeAppProvidersIntoPc<T extends { id: string; type?: unknown; apiKey?: unknown; models?: unknown; presetId?: string; oauthFlow?: unknown }>(
   pcList: T[],
   appList: T[],
 ): T[] {
   let result = [...pcList];
-  for (const appItem of appList) {
-    if (!appItem || typeof appItem.id !== "string" || !appItem.id) continue;
-    const rawType = String(appItem.type ?? "").toLowerCase();
+  for (const rawAppItem of appList) {
+    if (!rawAppItem || typeof rawAppItem.id !== "string" || !rawAppItem.id) continue;
+    const rawType = String(rawAppItem.type ?? "").toLowerCase();
     if (ANDROID_UNSUPPORTED_ACCOUNT_PROVIDER_TYPES.has(rawType)) continue;
+    const appItem = sanitizeAndroidImportedModels(rawAppItem);
     const idx = result.findIndex((item) => item.id === appItem.id);
     if (idx >= 0) {
       if (String(appItem.apiKey ?? "").trim() && !String(result[idx]!.apiKey ?? "").trim()) {

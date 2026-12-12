@@ -438,6 +438,7 @@ export function ProviderModelList({
             if (!open) setModelDialog(null);
           }}
           mode={modelDialog.mode}
+          providerId={draft.id}
           modelIdLocked={modelDialog.modelIdLocked}
           initialModel={modelDialog.model}
           onSave={handleModelDialogSave}

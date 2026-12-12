@@ -6,53 +6,68 @@
 // **出站请求字段**的来源(Anthropic 协议 max_tokens 必填、pi 引擎恒发上限),同一份
 // "尽力猜"的查表逻辑从此决定请求成败:猜大一档就是硬 400。
 //
-// 旧查表的两处不安全(本机实测目录数据,非推测):
-//   ① 按名字搜全目录:213 个目录 provider 逐个试,命中顺序即 JSON 键序。同名模型的
-//      **输出上限**跨 provider 离散极大(同名 622 组:中位 2.00 倍、p90 28 倍、最大
-//      244 倍),而上下文窗口很稳(中位 1.02 倍)——这正是缺陷长期潜伏的原因:原消费者
-//      只用窗口,恰好是那个宽容的字段。
-//   ② 不校验自洽:目录 15.6%(1181/7562)的行 output == context,另有 70 行
-//      output > context,这类行是"未知/占位"而非真实上限。本次报障的直接触发物即
-//      digitalocean 的 glm-5.3 行 {context:1048576, output:1048576} 被名字搜中,
-//      两引擎据此发出 1048576 / 1041128(后者是 pi 又减了估算 prompt 与安全垫)。
+// 背景二(Issue #79 报障:AgentRouter / Workbuddy2Api 等 OpenAI 兼容中转站上下文被判 128K
+// 并在 ~111K 反复自动压缩):
+//   ① 假命中截断:agentrouter.org 在 models.dev 里只录了 5 个模型,旧 resolveCatalogKeys
+//      命中 host 后直接返回、不再回退一线原厂,导致同站上其他模型(gpt-6-astra /
+//      deepseek-v4.1-flash / deepseek-v4-flash-0731)全返回 null;
+//   ② 查表大小写敏感、不剥 vendor 前缀与 `:free`/`:thinking` 后缀、日期匹配单向;
+//   ③ models.dev 离线/首启未就绪时无零成本离线保底;
+//   ④ 模型无用户覆盖字段(APP 端 Model.contextLength 已存在)。
 //
-// 三条纪律:
-//   一、按**端点身份**取值,不按名字猜(resolveCatalogKeys 的三级阶梯)。
-//   二、输出上限必须自洽:output < context,占位行一律丢弃。
-//   三、同 host 命中多个目录 provider 时取**最小**:偏小只是答案被截短(可感知的退化),
-//       偏大是整个请求被拒(功能不可用),两个方向的代价不对等。
-//
-// 另一条同源纪律写在 outboundMaxTokens 头注:协议不要求上限时**根本不发这个字段**。
+// 三条核心纪律(不变) + 上下文渐进回退:
+//   一、按**端点身份**优先取值;仅当端点目录未收录该模型时,才回退一线原厂集(绝不回退聚合网关)。
+//   二、输出上限必须自洽:output < context,占位行一律丢弃;端点明确给了占位行时 output 不跨级猜。
+//   三、同层命中多个目录 provider 时取**最小**(输出偏小只是截短,偏大是硬 400)。
+//   四、上下文窗口统一单源 resolveContextWindow:用户显式配置(model.contextLength) >
+//       models.dev 目录(端点优先 → 一线原厂回退 + ID 归一化) > 随包 pi 内建目录(离线保底) > null。
 
-import type { Provider } from "../foundation/types";
+import { MODELS as PI_BUILTIN_MODELS } from "../../pi/packages/ai/src/models.generated.ts";
+import type { Model, Provider } from "../foundation/types";
 // hostOfProvider 是 baseUrl → hostname 的纯函数,与 model-providers/index.ts 同向借用
 // (不复制一份:"端点身份从哪来"必须全仓库一个答案,含 providerOverwrite 展开后的 baseUrl)。
 import { hostOfProvider } from "../inference-engine/message-builder";
 import { reportError } from "../observability/app-errors";
+import { OAUTH_FLOWS } from "./auth/flows";
 import { DEFAULT_OUTPUT_TOKENS, isOfficialOpenAiHost, registeredOutputLimit } from "./request-dialect";
 
 /** models.dev api.json 的最小结构视图(只取我们用到的两层)。model 行的
  *  `name` 是官方显示名(display-names.ts 消费),`limit` 是上下文/输出上限
- *  (本模块消费)——同一份目录,两个消费者,字段都按需声明为可选。 */
+ *  (本模块消费),`canonical_model_id` 供归一化别名命中。 */
+export type CatalogModelEntry = {
+  name?: string;
+  limit?: { context?: number; output?: number };
+  canonical_model_id?: string;
+};
+
 export type ModelCatalog = Record<
   string,
   {
     api?: string;
-    models?: Record<
-      string,
-      { name?: string; limit?: { context?: number; output?: number } } | undefined
-    >;
+    models?: Record<string, CatalogModelEntry | undefined>;
   } | undefined
 >;
 
 export type LimitField = "context" | "output";
 
-/** 一线厂商的目录键——**自训模型的权威上限出处**。中转站(type=openai + 陌生 baseUrl)
- *  转发的就是这些厂商的模型,拿原厂上限比拿某个不知名转售商的占位值近真。
+export type ContextWindowSource = "user" | "catalog" | "bundled" | "none";
+
+export interface ResolvedContextWindow {
+  /** 最终生效的上下文窗口(token);null = 全部来源均未命中。 */
+  value: number | null;
+  /** 最终生效值的来源。 */
+  source: ContextWindowSource;
+  /** 忽略用户覆盖时的自动识别值(供设置页展示「自动识别：1M」)。 */
+  autoValue: number | null;
+  /** 自动识别值的来源。 */
+  autoSource: Exclude<ContextWindowSource, "user">;
+}
+
+/** 一线厂商的目录键——**自训模型的权威上限出处**。中转站(type=openai + 陌生 baseUrl,
+ *  或只在 models.dev 录了少数几个模型的半收录中转站)转发的就是这些厂商的模型,拿原厂上限
+ *  比拿某个不知名转售商的占位值近真。
  *  收录门槛:该键在 models.dev 里代表"模型的生产者或其官方云",不含聚合网关
- *  (openrouter/llmgateway/302ai…)——网关自填的上限精度最低,正是①要躲开的东西。
- *  没有 api 字段的键(openai/anthropic/google/azure/bedrock/xai/mistral/cohere/
- *  perplexity)只能经本表或 officialCatalogKeys 命中,故必须列全。 */
+ *  (openrouter/llmgateway/302ai…)——网关自填的上限精度最低,正是要躲开的东西。 */
 const FIRST_PARTY_CATALOG_KEYS: readonly string[] = [
   "openai",
   "azure",
@@ -129,14 +144,7 @@ function hostIndexOf(catalog: ModelCatalog): Map<string, string[]> {
   return index;
 }
 
-/** 端点身份 → 候选目录键,三级阶梯,**先命中先用,不合并**:
- *   ① host 精确等于某目录 provider 的 api 主机 → 就是它(智谱/DeepSeek/DashScope/
- *      火山/SiliconFlow/OpenRouter…;同 host 多键如 zhipuai + zhipuai-coding-plan
- *      一并返回,由取值层取 min);
- *   ② 官方主机白名单(目录无 api 字段的几家);
- *   ③ 都不认(自建/中转/未知网关)→ 一线厂商全集,只按模型名在**原厂**里找。
- *  第③级是"退一步而非乱猜":中转站转发的确实是原厂模型,原厂上限是可辩护的近似;
- *  而在 213 个目录里按名字撞第一个,撞到的往往是转售商的占位行(本次报障即此)。 */
+/** 端点身份 → 候选目录键(单梯队视图,供 display-names 等调用方继续沿用)。 */
 export function resolveCatalogKeys(catalog: ModelCatalog, host: string): string[] {
   const byHost = host ? hostIndexOf(catalog).get(host) : undefined;
   if (byHost?.length) return byHost;
@@ -145,27 +153,150 @@ export function resolveCatalogKeys(catalog: ModelCatalog, host: string): string[
   return FIRST_PARTY_CATALOG_KEYS.filter((key) => catalog[key]);
 }
 
-/** 一个目录 provider 内的行匹配,分两层返回:精确 id / 版本后缀前缀
- *  (`claude-3-5-sonnet` → `claude-3-5-sonnet-20241022`,目录常带日期而用户填简称)。
- *  分层是必须的:精确行存在时绝不能让后缀行参与 min——`gpt-5` 精确 128000,而
- *  `gpt-5.2-chat-latest` 等后缀行只有 16384,混在一起取 min 会把 gpt-5 砍到 1/8。
- *  `-` 与 `.` 双锚点防 `gpt-4` 误吞 `gpt-4o`。 */
-function limitRowTiers(
-  models: NonNullable<ModelCatalog[string]>["models"],
-  modelId: string,
-): [Array<{ context?: number; output?: number }>, Array<{ context?: number; output?: number }>] {
-  if (!models) return [[], []];
-  const exact: Array<{ context?: number; output?: number }> = [];
-  const prefixed: Array<{ context?: number; output?: number }> = [];
-  const own = models[modelId]?.limit;
-  if (own) exact.push(own);
-  for (const key of Object.keys(models)) {
-    if (key === modelId) continue;
-    if (!key.startsWith(`${modelId}-`) && !key.startsWith(`${modelId}.`)) continue;
-    const limit = models[key]?.limit;
-    if (limit) prefixed.push(limit);
+/** 端点身份 → 两级目录键:[主梯队(端点精确命中), 回退梯队(一线原厂集,去重)]。
+ *  解决 Issue #79 假命中截断:agentrouter.org 命中主梯队但只收录了 5 个模型,
+ *  主梯队查不到目标模型时回退一线原厂集,而不是直接返回 null。 */
+function resolveCatalogKeyTiers(catalog: ModelCatalog, host: string): [string[], string[]] {
+  const byHost = host ? hostIndexOf(catalog).get(host) : undefined;
+  const primary = byHost?.length
+    ? byHost
+    : officialCatalogKeys(host).filter((key) => catalog[key]);
+  if (primary.length === 0) {
+    return [FIRST_PARTY_CATALOG_KEYS.filter((key) => catalog[key]), []];
   }
-  return [exact, prefixed];
+  const seen = new Set(primary);
+  const fallback = FIRST_PARTY_CATALOG_KEYS.filter((key) => !seen.has(key) && Boolean(catalog[key]));
+  return [primary, fallback];
+}
+
+// ── 极简模型 ID 归一化 ──────────────────────────────────────────────────────
+
+/** 剥掉路径前缀(`openai/gpt-6-astra` / `Pro/deepseek-ai/DeepSeek-V4-Flash` → 末段)。 */
+function stripPathPrefix(id: string): string {
+  const slash = id.lastIndexOf("/");
+  return slash >= 0 ? id.slice(slash + 1) : id;
+}
+
+/** 剥掉 `:free`/`:thinking`/`:extended` 等冒号变体后缀及 Vertex `@20250514` 后缀。 */
+function stripVariantSuffix(id: string): string {
+  return id.replace(/:[^:/]+$/, "").replace(/@[0-9a-z._-]+$/i, "");
+}
+
+/** 剥掉末尾常见日期/快照段(`-2025-09-29` / `-20250929` / `-260731` / `-0731` / `-ga-260731`)。 */
+function stripTrailingDate(id: string): string {
+  return id
+    .replace(/-ga-(?:20)?\d{6}$/, "")
+    .replace(/-(?:20\d{2})[-_]?(?:0[1-9]|1[0-2])[-_]?(?:0[1-9]|[12]\d|3[01])$/, "")
+    .replace(/-(?:2[3-9]|3\d)(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/, "")
+    .replace(/-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/, "");
+}
+
+/** 版本号分隔符折叠(`4.5` → `4-5`,仅数字夹点,不伤参数规模 `7b` vs `72b`)。 */
+function foldVersionDots(id: string): string {
+  return id.replace(/(\d)\.(\d)/g, "$1-$2");
+}
+
+function pushUnique(target: string[], value: string): void {
+  if (value && !target.includes(value)) target.push(value);
+}
+
+/** 生成有序的精确查询键与去日期基名键(越靠前越精确)。 */
+export function normalizeModelLookupCandidates(modelId: string | null | undefined): {
+  exact: string[];
+  stripped: string[];
+  dateTrimmed: string[];
+  versionFolded: string[];
+} {
+  if (typeof modelId !== "string") return { exact: [], stripped: [], dateTrimmed: [], versionFolded: [] };
+  const lower = modelId.trim().toLowerCase();
+  if (!lower) return { exact: [], stripped: [], dateTrimmed: [], versionFolded: [] };
+
+  const exact: string[] = [lower];
+  const noVariant = stripVariantSuffix(lower);
+  pushUnique(exact, noVariant);
+
+  const stripped: string[] = [];
+  const basePath = stripPathPrefix(lower);
+  const basePathNoVariant = stripVariantSuffix(basePath);
+  pushUnique(stripped, basePath);
+  pushUnique(stripped, basePathNoVariant);
+
+  const dateTrimmed: string[] = [];
+  for (const cand of [...exact, ...stripped]) {
+    const trimmed = stripTrailingDate(cand);
+    if (trimmed !== cand) pushUnique(dateTrimmed, trimmed);
+  }
+
+  const versionFolded: string[] = [];
+  for (const cand of [...stripped, ...dateTrimmed]) {
+    const folded = foldVersionDots(cand);
+    if (folded !== cand) pushUnique(versionFolded, folded);
+  }
+
+  return { exact, stripped, dateTrimmed, versionFolded };
+}
+
+// ── 目录内每 provider 惰性索引(WeakMap 按 catalog 引用缓存,随目录换代自动 GC) ──
+
+type LimitRecord = { context?: number; output?: number };
+
+interface ProviderModelsIndex {
+  byExact: Map<string, LimitRecord[]>;
+  byStripped: Map<string, LimitRecord[]>;
+  byFolded: Map<string, LimitRecord[]>;
+  allLowerKeys: Array<{ key: string; stripped: string; limit: LimitRecord }>;
+}
+
+const providerModelsIndexCache = new WeakMap<object, Map<string, ProviderModelsIndex>>();
+
+function addToBucket(map: Map<string, LimitRecord[]>, key: string, limit: LimitRecord): void {
+  if (!key) return;
+  const list = map.get(key);
+  if (list) list.push(limit);
+  else map.set(key, [limit]);
+}
+
+function indexForProviderModels(
+  catalog: ModelCatalog,
+  providerKey: string,
+): ProviderModelsIndex | null {
+  const models = catalog[providerKey]?.models;
+  if (!models) return null;
+  let perCatalog = providerModelsIndexCache.get(catalog as object);
+  if (!perCatalog) {
+    perCatalog = new Map();
+    providerModelsIndexCache.set(catalog as object, perCatalog);
+  }
+  const existing = perCatalog.get(providerKey);
+  if (existing) return existing;
+
+  const byExact = new Map<string, LimitRecord[]>();
+  const byStripped = new Map<string, LimitRecord[]>();
+  const byFolded = new Map<string, LimitRecord[]>();
+  const allLowerKeys: Array<{ key: string; stripped: string; limit: LimitRecord }> = [];
+
+  for (const [rawKey, entry] of Object.entries(models)) {
+    const limit = entry?.limit;
+    if (!limit) continue;
+    const lower = rawKey.toLowerCase();
+    const stripped = stripVariantSuffix(stripPathPrefix(lower));
+    addToBucket(byExact, lower, limit);
+    addToBucket(byStripped, stripped, limit);
+    addToBucket(byFolded, foldVersionDots(stripped), limit);
+    allLowerKeys.push({ key: lower, stripped, limit });
+
+    const canonical = entry?.canonical_model_id?.trim().toLowerCase();
+    if (canonical) {
+      addToBucket(byExact, canonical, limit);
+      const canonicalStripped = stripVariantSuffix(stripPathPrefix(canonical));
+      addToBucket(byStripped, canonicalStripped, limit);
+      addToBucket(byFolded, foldVersionDots(canonicalStripped), limit);
+    }
+  }
+
+  const built: ProviderModelsIndex = { byExact, byStripped, byFolded, allLowerKeys };
+  perCatalog.set(providerKey, built);
+  return built;
 }
 
 /** 取一行的目标字段,顺带把不可信的值挡掉。返回 null = 这行对该字段不可用。
@@ -173,7 +304,7 @@ function limitRowTiers(
  *  output 的自洽性检查(`output < context`)是本模块的核心防线:目录里 15.6% 的行
  *  output == context,它们表达的是"未知/未填",当真会直接把窗口尺寸当输出上限发出去。
  *  context 字段不做此检查——它就是窗口本身,没有可比的上界。 */
-function usableLimit(limit: { context?: number; output?: number }, field: LimitField): number | null {
+function usableLimit(limit: LimitRecord, field: LimitField): number | null {
   const value = limit[field];
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
   if (field === "output") {
@@ -183,8 +314,87 @@ function usableLimit(limit: { context?: number; output?: number }, field: LimitF
   return value;
 }
 
+/** 在指定 provider 集合内分层查极限。返回:
+ *  - value: 命中的最小合法值(未命中为 null)
+ *  - matchedAnyRow: 是否有模型行命中(即使该行的 output 因占位被丢弃——用于防 output 跨级猜) */
+function lookupInProviderKeys(
+  catalog: ModelCatalog,
+  keys: readonly string[],
+  modelId: string,
+  field: LimitField,
+): { value: number | null; matchedAnyRow: boolean } {
+  const candidates = normalizeModelLookupCandidates(modelId);
+  if (candidates.exact.length === 0) return { value: null, matchedAnyRow: false };
+
+  // 分层匹配(由严到宽,先命中先用,同层多值取 min):
+  // 0. 精确 ID(含大小写折叠与 :free 变体剥离、canonical_model_id)
+  // 1. 剥路径前缀后精确匹配(openai/gpt-6-astra ↔ gpt-6-astra、siliconflow 的 vendor/id)
+  // 2. 剥尾部日期段精确匹配(deepseek-v4-flash-0731 → deepseek-v4-flash)
+  // 3. 版本点号/连字符折叠匹配(claude-sonnet-4.5 ↔ claude-sonnet-4-5)
+  // 4. 目录带版本/日期后缀的前缀匹配(claude-3-5-sonnet → claude-3-5-sonnet-20241022)
+  //    `-` 与 `.` 双锚点防 `gpt-4` 误吞 `gpt-4o`。
+  const collectTier = (tier: 0 | 1 | 2 | 3 | 4): LimitRecord[] => {
+    const rows: LimitRecord[] = [];
+    for (const key of keys) {
+      const idx = indexForProviderModels(catalog, key);
+      if (!idx) continue;
+      if (tier === 0) {
+        for (const c of candidates.exact) {
+          const hit = idx.byExact.get(c);
+          if (hit) rows.push(...hit);
+        }
+      } else if (tier === 1) {
+        for (const c of candidates.stripped) {
+          const hit = idx.byStripped.get(c);
+          if (hit) rows.push(...hit);
+        }
+      } else if (tier === 2) {
+        for (const c of candidates.dateTrimmed) {
+          const hitExact = idx.byExact.get(c);
+          if (hitExact) rows.push(...hitExact);
+          const hitStripped = idx.byStripped.get(c);
+          if (hitStripped) rows.push(...hitStripped);
+        }
+      } else if (tier === 3) {
+        for (const c of candidates.versionFolded) {
+          const hit = idx.byFolded.get(c);
+          if (hit) rows.push(...hit);
+        }
+      } else {
+        const prefixBases = candidates.stripped.length ? candidates.stripped : candidates.exact;
+        for (const entry of idx.allLowerKeys) {
+          for (const base of prefixBases) {
+            if (
+              entry.stripped !== base
+              && (entry.stripped.startsWith(`${base}-`) || entry.stripped.startsWith(`${base}.`))
+            ) {
+              rows.push(entry.limit);
+              break;
+            }
+          }
+        }
+      }
+    }
+    return rows;
+  };
+
+  let matchedAnyRow = false;
+  for (const tier of [0, 1, 2, 3, 4] as const) {
+    const rows = collectTier(tier);
+    if (rows.length === 0) continue;
+    matchedAnyRow = true;
+    let best: number | null = null;
+    for (const limit of rows) {
+      const value = usableLimit(limit, field);
+      if (value != null && (best == null || value < best)) best = value;
+    }
+    if (best != null) return { value: best, matchedAnyRow: true };
+  }
+  return { value: null, matchedAnyRow };
+}
+
 /** 按端点身份查模型极限。查不到返回 null(调用方决定兜底/降级)。
- *  同层多值取 min——见文件头注纪律三。 */
+ *  主梯队(端点精确命中)优先;主梯队未收录该模型时回退一线原厂集。 */
 export function lookupModelLimit(
   catalog: ModelCatalog | null,
   host: string,
@@ -192,24 +402,171 @@ export function lookupModelLimit(
   field: LimitField,
 ): number | null {
   if (!catalog || !modelId) return null;
-  const keys = resolveCatalogKeys(catalog, host);
-  if (!keys.length) return null;
-  for (const tier of [0, 1] as const) {
-    let best: number | null = null;
-    for (const key of keys) {
-      for (const limit of limitRowTiers(catalog[key]?.models, modelId)[tier]) {
-        const value = usableLimit(limit, field);
-        if (value != null && (best == null || value < best)) best = value;
+  const [primary, fallback] = resolveCatalogKeyTiers(catalog, host);
+  if (primary.length === 0 && fallback.length === 0) return null;
+
+  const first = lookupInProviderKeys(catalog, primary, modelId, field);
+  if (first.value != null) return first.value;
+
+  // output 纪律:主梯队已收录该模型但给出的是脏占位行(output>=context),说明该端点
+  // 输出上限未知,不跨级借用别家值(防 400)。context 字段或模型未收录则回退一线原厂集。
+  if (field === "output" && first.matchedAnyRow) return null;
+  if (fallback.length === 0) return null;
+
+  return lookupInProviderKeys(catalog, fallback, modelId, field).value;
+}
+
+// ── 随包 pi 内建目录离线保底(仅用于 contextWindow,零额外体积/零磁盘 I/O) ───
+
+// 官方一线厂商顺序:优先直连厂商目录,最后才看云托管/聚合(避免聚合商覆盖原厂口径)。
+const PI_BUNDLED_PROVIDER_PRIORITY: readonly string[] = [
+  "openai",
+  "anthropic",
+  "google",
+  "deepseek",
+  "zai",
+  "zai-coding-cn",
+  "moonshotai",
+  "moonshotai-cn",
+  "kimi-coding",
+  "minimax",
+  "minimax-cn",
+  "xai",
+  "mistral",
+  "xiaomi",
+  "meta",
+  "nvidia",
+  "azure",
+  "google-vertex",
+  "amazon-bedrock",
+  "openai-codex",
+  "github-copilot",
+];
+
+interface BundledContextIndex {
+  byProvider: Map<string, Map<string, number>>;
+  globalByExact: Map<string, number>;
+  globalByStripped: Map<string, number>;
+  globalByFolded: Map<string, number>;
+}
+
+let cachedBundledContextIndex: BundledContextIndex | null = null;
+
+function bundledContextIndex(): BundledContextIndex {
+  if (cachedBundledContextIndex) return cachedBundledContextIndex;
+  const byProvider = new Map<string, Map<string, number>>();
+  const globalByExact = new Map<string, number>();
+  const globalByStripped = new Map<string, number>();
+  const globalByFolded = new Map<string, number>();
+
+  const modelsByProvider = PI_BUILTIN_MODELS as Record<string, Record<string, { contextWindow?: number }> | undefined>;
+  const providerOrder = [
+    ...PI_BUNDLED_PROVIDER_PRIORITY.filter((key) => modelsByProvider[key]),
+    ...Object.keys(modelsByProvider).filter((key) => !PI_BUNDLED_PROVIDER_PRIORITY.includes(key) && key !== "openrouter"),
+  ];
+
+  for (const providerKey of providerOrder) {
+    const entries = modelsByProvider[providerKey];
+    if (!entries) continue;
+    const provMap = new Map<string, number>();
+    for (const [rawId, entry] of Object.entries(entries)) {
+      const ctx = entry?.contextWindow;
+      if (typeof ctx !== "number" || !Number.isFinite(ctx) || ctx <= 0) continue;
+      const lower = rawId.toLowerCase();
+      const stripped = stripVariantSuffix(stripPathPrefix(lower));
+      const folded = foldVersionDots(stripped);
+      if (!provMap.has(lower)) provMap.set(lower, ctx);
+      if (!provMap.has(stripped)) provMap.set(stripped, ctx);
+      if (!provMap.has(folded)) provMap.set(folded, ctx);
+      if (!globalByExact.has(lower)) globalByExact.set(lower, ctx);
+      if (!globalByStripped.has(stripped)) globalByStripped.set(stripped, ctx);
+      if (!globalByFolded.has(folded)) globalByFolded.set(folded, ctx);
+    }
+    byProvider.set(providerKey, provMap);
+  }
+
+  cachedBundledContextIndex = { byProvider, globalByExact, globalByStripped, globalByFolded };
+  return cachedBundledContextIndex;
+}
+
+/** 随包 pi 内建目录离线保底查询(仅用于 contextWindow,models.dev 离线或未收录时生效)。 */
+export function bundledContextWindowFor(provider: Provider | null | undefined, modelId: string): number | null {
+  const candidates = normalizeModelLookupCandidates(modelId);
+  if (candidates.exact.length === 0) return null;
+  const idx = bundledContextIndex();
+
+  // 订阅供应商优先查其对应的 pi 内建 provider 目录,与运行期 resolveBuiltinPiModel 口径一致。
+  const flowId = provider?.oauth?.flow ?? provider?.oauthFlow;
+  const oauthPiProvider = flowId ? OAUTH_FLOWS[flowId]?.piProviderId : undefined;
+  if (oauthPiProvider) {
+    const provMap = idx.byProvider.get(oauthPiProvider);
+    if (provMap) {
+      for (const c of [...candidates.exact, ...candidates.stripped, ...candidates.dateTrimmed, ...candidates.versionFolded]) {
+        const hit = provMap.get(c);
+        if (hit != null) return hit;
       }
     }
-    if (best != null) return best;
+  }
+
+  for (const c of candidates.exact) {
+    const hit = idx.globalByExact.get(c);
+    if (hit != null) return hit;
+  }
+  for (const c of [...candidates.stripped, ...candidates.dateTrimmed]) {
+    const hit = idx.globalByStripped.get(c);
+    if (hit != null) return hit;
+  }
+  for (const c of candidates.versionFolded) {
+    const hit = idx.globalByFolded.get(c);
+    if (hit != null) return hit;
   }
   return null;
 }
 
-/** 上下文窗口(统计行分母 + pi 自动压缩阈值)。查不到 null。 */
-export function contextWindowFor(catalog: ModelCatalog | null, provider: Provider, modelId: string): number | null {
-  return lookupModelLimit(catalog, hostOfProvider(provider), modelId, "context");
+/** 校验用户配置的 contextLength:合法正整数返回取整值,否则返回 null。 */
+export function normalizeUserContextLength(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  return rounded > 0 ? rounded : null;
+}
+
+/** 上下文窗口的唯一事实解析入口(用户设置 > models.dev 目录 > 随包 pi 目录 > null)。
+ *  同时返回 autoValue/autoSource,供模型编辑弹窗展示「自动识别：1M」。 */
+export function resolveContextWindow(
+  catalog: ModelCatalog | null,
+  provider: Provider,
+  modelOrId: string | Pick<Model, "modelId" | "contextLength">,
+): ResolvedContextWindow {
+  const modelId = typeof modelOrId === "string" ? modelOrId : modelOrId.modelId;
+  const userValue = typeof modelOrId === "string" ? null : normalizeUserContextLength(modelOrId.contextLength);
+
+  const catalogValue = lookupModelLimit(catalog, hostOfProvider(provider), modelId, "context");
+  let autoValue: number | null = null;
+  let autoSource: Exclude<ContextWindowSource, "user"> = "none";
+  if (catalogValue != null) {
+    autoValue = catalogValue;
+    autoSource = "catalog";
+  } else {
+    const bundled = bundledContextWindowFor(provider, modelId);
+    if (bundled != null) {
+      autoValue = bundled;
+      autoSource = "bundled";
+    }
+  }
+
+  if (userValue != null) {
+    return { value: userValue, source: "user", autoValue, autoSource };
+  }
+  return { value: autoValue, source: autoSource, autoValue, autoSource };
+}
+
+/** 上下文窗口(统计行分母 + pi 自动压缩阈值)。查不到返回 null。 */
+export function contextWindowFor(
+  catalog: ModelCatalog | null,
+  provider: Provider,
+  modelOrId: string | Pick<Model, "modelId" | "contextLength">,
+): number | null {
+  return resolveContextWindow(catalog, provider, modelOrId).value;
 }
 
 /** 模型真实输出上限。**方言登记优先于目录**——登记表是一手文档实证,目录是社区聚合
@@ -258,7 +615,7 @@ export function requiredOutputCap(
     }
     return DEFAULT_OUTPUT_TOKENS;
   }
-  const window = contextWindowFor(catalog, provider, modelId);
+  const window = lookupModelLimit(catalog, hostOfProvider(provider), modelId, "context");
   return window != null && window > 0 ? Math.min(known, window) : known;
 }
 

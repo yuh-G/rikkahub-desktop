@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
+import api from "~/services/api";
 import { getModelDisplayName } from "~/lib/display";
 import { prettifyModelId } from "@server/model-providers/model-name-heuristic";
 import {
@@ -71,6 +72,32 @@ const ABILITY_OPTIONS: { value: ModelAbility; labelKey: string; hintKey: string 
   { value: "REASONING", labelKey: "model_edit.ability_reasoning", hintKey: "model_edit.ability_reasoning_hint" },
 ];
 
+export const CONTEXT_LENGTH_PRESETS = [128_000, 200_000, 256_000, 1_000_000] as const;
+export type ContextLengthMode = "auto" | "128000" | "200000" | "256000" | "1000000" | "custom";
+
+export function contextLengthModeFor(value: number | null | undefined): ContextLengthMode {
+  if (typeof value !== "number" || !Number.isFinite(value) || Math.round(value) <= 0) return "auto";
+  const rounded = Math.round(value);
+  if ((CONTEXT_LENGTH_PRESETS as readonly number[]).includes(rounded)) {
+    return String(rounded) as ContextLengthMode;
+  }
+  return "custom";
+}
+
+export function parseCustomContextLength(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function formatContextTokensShort(value: number): string {
+  const trim = (s: string) => s.replace(/\.?0+$/, "");
+  if (value >= 1_000_000) return `${trim((value / 1_000_000).toFixed(2))}M`;
+  if (value >= 1_000) return `${trim((value / 1_000).toFixed(1))}K`;
+  return String(value);
+}
+
 // `url_context` is declared in Android but the PC server has no code path that maps it
 // to a provider-specific tool — surfacing it would be a UI shell. Skipping for now.
 const BUILTIN_TOOL_OPTIONS: { value: BuiltInToolType; labelKey: string; hintKey: string }[] = [
@@ -93,6 +120,8 @@ export interface ModelEditDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode: "add" | "edit";
+  /** Parent provider UUID — enables instant auto-detected context window preview even for unsaved/new models. */
+  providerId?: string;
   initialModel: ProviderModel;
   /**
    * Locks the modelId input. True for models that came from 获取模型列表 — editing the ID
@@ -159,6 +188,7 @@ export function ModelEditDialog({
   open,
   onOpenChange,
   mode,
+  providerId,
   initialModel,
   modelIdLocked,
   onSave,
@@ -171,6 +201,15 @@ export function ModelEditDialog({
   const [bodyRows, setBodyRows] = React.useState<CustomBodyDraftRow[]>(() =>
     toCustomBodyDraftRows(initialModel.customBodies, () => `body-${++bodyRowSeqRef.current}`),
   );
+  const [contextMode, setContextMode] = React.useState<ContextLengthMode>(() =>
+    contextLengthModeFor(initialModel.contextLength),
+  );
+  const [customContextText, setCustomContextText] = React.useState<string>(() =>
+    typeof initialModel.contextLength === "number" && initialModel.contextLength > 0
+      ? String(Math.round(initialModel.contextLength))
+      : "",
+  );
+  const [autoContextLimit, setAutoContextLimit] = React.useState<number | null | undefined>(undefined);
   const [tab, setTab] = React.useState<TabId>(TAB_BASIC);
   const [error, setError] = React.useState<string | null>(null);
   // displayName 是否被用户手动编辑过(add 模式的预填跟随开关):一旦触碰永久停止跟随
@@ -191,11 +230,49 @@ export function ModelEditDialog({
         customBodies: toArray<CustomBody>(initialModel.customBodies),
       });
       setBodyRows(toCustomBodyDraftRows(initialModel.customBodies, nextBodyLocalKey));
+      setContextMode(contextLengthModeFor(initialModel.contextLength));
+      setCustomContextText(
+        typeof initialModel.contextLength === "number" && initialModel.contextLength > 0
+          ? String(Math.round(initialModel.contextLength))
+          : "",
+      );
+      setAutoContextLimit(undefined);
       setDisplayNameDirty((initialModel.displayName ?? "").trim().length > 0);
       setTab(TAB_BASIC);
       setError(null);
     }
   }, [open, initialModel, nextBodyLocalKey]);
+
+  const isChat = draft.type === "CHAT" || !draft.type;
+  const trimmedModelId = (draft.modelId ?? "").trim();
+
+  // Query auto-detected context window (non-blocking SWR on server: 0ms when cache is warm).
+  React.useEffect(() => {
+    if (!open || !isChat || !trimmedModelId) {
+      setAutoContextLimit(null);
+      return;
+    }
+    let cancelled = false;
+    const delayMs = mode === "add" ? 200 : 0;
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ modelId: trimmedModelId });
+      if (providerId) params.set("providerId", providerId);
+      api
+        .get<{ contextLimit: number | null; autoContextLimit?: number | null }>(`context-limit?${params.toString()}`)
+        .then((res) => {
+          if (cancelled) return;
+          const detected = res.autoContextLimit !== undefined ? res.autoContextLimit : res.contextLimit;
+          setAutoContextLimit(typeof detected === "number" && detected > 0 ? detected : null);
+        })
+        .catch(() => {
+          if (!cancelled) setAutoContextLimit(null);
+        });
+    }, delayMs);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, isChat, mode, providerId, trimmedModelId]);
 
   const update = <K extends keyof ProviderModel>(key: K, value: ProviderModel[K]) => {
     if (key === "displayName") setDisplayNameDirty(true);
@@ -237,8 +314,27 @@ export function ModelEditDialog({
       return;
     }
 
+    let nextContextLength: number | undefined;
+    if (isChat) {
+      if (contextMode === "auto") {
+        nextContextLength = undefined;
+      } else if (contextMode === "custom") {
+        const parsed = parseCustomContextLength(customContextText);
+        if (parsed == null) {
+          setError(t("model_edit.error_context_length_invalid"));
+          setTab(TAB_BASIC);
+          return;
+        }
+        nextContextLength = parsed;
+      } else {
+        nextContextLength = Number(contextMode);
+      }
+    }
+
+    const { contextLength: _prevCtx, ...draftWithoutCtx } = draft;
     onSave({
-      ...draft,
+      ...draftWithoutCtx,
+      ...(nextContextLength != null ? { contextLength: nextContextLength } : {}),
       modelId,
       displayName,
       inputModalities: toArray(draft.inputModalities),
@@ -254,7 +350,27 @@ export function ModelEditDialog({
     onOpenChange(false);
   };
 
-  const isChat = draft.type === "CHAT" || !draft.type;
+  const handleContextModeChange = (nextMode: ContextLengthMode) => {
+    setContextMode(nextMode);
+    setError(null);
+    if (nextMode === "auto") {
+      setCustomContextText("");
+      return;
+    }
+    if (nextMode === "custom") {
+      if (!customContextText.trim()) {
+        const seed =
+          typeof draft.contextLength === "number" && draft.contextLength > 0
+            ? Math.round(draft.contextLength)
+            : typeof autoContextLimit === "number" && autoContextLimit > 0
+              ? autoContextLimit
+              : null;
+        if (seed != null) setCustomContextText(String(seed));
+      }
+      return;
+    }
+    setCustomContextText(nextMode);
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -296,6 +412,14 @@ export function ModelEditDialog({
                 draft={draft}
                 modelIdLocked={modelIdLocked}
                 isChat={isChat}
+                contextMode={contextMode}
+                customContextText={customContextText}
+                autoContextLimit={autoContextLimit}
+                onContextModeChange={handleContextModeChange}
+                onCustomContextTextChange={(value) => {
+                  setCustomContextText(value);
+                  setError(null);
+                }}
                 onUpdate={update}
                 onSetModalities={(direction, modality, enabled) => {
                   const key = direction === "input" ? "inputModalities" : "outputModalities";
@@ -380,6 +504,11 @@ interface BasicTabProps {
   draft: ProviderModel;
   modelIdLocked: boolean;
   isChat: boolean;
+  contextMode: ContextLengthMode;
+  customContextText: string;
+  autoContextLimit: number | null | undefined;
+  onContextModeChange: (mode: ContextLengthMode) => void;
+  onCustomContextTextChange: (value: string) => void;
   onUpdate: <K extends keyof ProviderModel>(key: K, value: ProviderModel[K]) => void;
   onSetModalities: (
     direction: "input" | "output",
@@ -393,6 +522,11 @@ function BasicTab({
   draft,
   modelIdLocked,
   isChat,
+  contextMode,
+  customContextText,
+  autoContextLimit,
+  onContextModeChange,
+  onCustomContextTextChange,
   onUpdate,
   onSetModalities,
   onSetAbility,
@@ -401,6 +535,27 @@ function BasicTab({
   const inputModalities = toArray(draft.inputModalities);
   const outputModalities = toArray(draft.outputModalities);
   const abilities = toArray(draft.abilities);
+
+  const contextHint =
+    contextMode !== "auto"
+      ? t("model_edit.context_length_hint_manual")
+      : typeof autoContextLimit === "number" && autoContextLimit > 0
+        ? t("model_edit.context_length_hint_auto_detected", {
+            short: formatContextTokensShort(autoContextLimit),
+            exact: new Intl.NumberFormat().format(autoContextLimit),
+          })
+        : autoContextLimit === null
+          ? t("model_edit.context_length_hint_auto_unknown")
+          : t("model_edit.context_length_hint_auto_loading");
+
+  const contextOptions: { value: ContextLengthMode; label: string }[] = [
+    { value: "auto", label: t("model_edit.context_length_auto") },
+    { value: "128000", label: "128K" },
+    { value: "200000", label: "200K" },
+    { value: "256000", label: "256K" },
+    { value: "1000000", label: "1M" },
+    { value: "custom", label: t("model_edit.context_length_custom") },
+  ];
 
   return (
     <div className="space-y-4 py-3">
@@ -478,6 +633,33 @@ function BasicTab({
                   />
                 </div>
               ))}
+            </div>
+          </Field>
+
+          <Field label={t("model_edit.context_length")} hint={contextHint}>
+            <div className="space-y-2">
+              <SegmentedRow
+                options={contextOptions}
+                value={[contextMode]}
+                onToggle={(value) => onContextModeChange(value)}
+                singleSelect
+              />
+              {contextMode === "custom" ? (
+                <div className="relative max-w-xs">
+                  <Input
+                    inputMode="numeric"
+                    value={customContextText}
+                    onChange={(event) =>
+                      onCustomContextTextChange(event.target.value.replace(/\D+/g, ""))
+                    }
+                    placeholder={t("model_edit.context_length_placeholder")}
+                    className="pr-16 font-mono text-xs"
+                  />
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+                    tokens
+                  </span>
+                </div>
+              ) : null}
             </div>
           </Field>
         </>

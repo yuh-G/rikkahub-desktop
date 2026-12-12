@@ -27,6 +27,9 @@ export interface Model {
   providerOverwrite?: Partial<Provider> | null;
   /** 手动“+”添加的模型(modelId 用户可编辑);获取列表得到的模型无此标记,前端锁定 id。 */
   manuallyAdded?: boolean;
+  /** 用户显式设置的上下文窗口(token)。缺省/undefined = 自动识别(持续跟随目录更新);
+   *  正整数 = 用户手动覆盖(最高优先级)。与 APP 端 Model.contextLength 同名同类型。 */
+  contextLength?: number;
 }
 
 // ── 订阅制供应商登录(OAuth)────────────────────────────────────────────────

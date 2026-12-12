@@ -131,6 +131,35 @@ describe("APP → PC 供应商合并防污染", () => {
     expect(openai.balanceApiKey).toBe("sk-mgmt-pc");
     expect(openai.usageOption?.credentials?.volcengine_access_key_id).toBe("AK");
   });
+
+  test("APP → PC 导入时清洗 APP 出厂默认 contextLength=1_000_000,保留显式修改值与未知模型值", () => {
+    const pc = defaultProviders();
+    const merged = mergeAppProvidersIntoPc(pc as any[], [
+      {
+        id: CORE_PROVIDER_IDS[0]!,
+        type: "openai",
+        name: "OpenAI",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "sk-app",
+        enabled: true,
+        models: [
+          // gpt-4o 可被自动识别(非 1M):APP 默认 1_000_000 应剥离回落自动,避免误锁 1M。
+          { id: "m1", modelId: "gpt-4o", displayName: "GPT-4o", contextLength: 1_000_000 },
+          // 用户在 APP 显式选了 200K:原样保留。
+          { id: "m2", modelId: "gpt-4o-mini", displayName: "GPT-4o Mini", contextLength: 200_000 },
+          // PC 完全不认识的私有模型带 1_000_000:原样保留。
+          { id: "m3", modelId: "my-custom-1m-model", displayName: "Custom 1M", contextLength: 1_000_000 },
+          // 非法值 0:剥离。
+          { id: "m4", modelId: "my-zero-model", displayName: "Zero", contextLength: 0 },
+        ],
+      },
+    ]);
+    const openai = merged.find((p) => p.id === CORE_PROVIDER_IDS[0]) as any;
+    expect(openai.models.find((m: any) => m.id === "m1")?.contextLength).toBeUndefined();
+    expect(openai.models.find((m: any) => m.id === "m2")?.contextLength).toBe(200_000);
+    expect(openai.models.find((m: any) => m.id === "m3")?.contextLength).toBe(1_000_000);
+    expect("contextLength" in openai.models.find((m: any) => m.id === "m4")).toBe(false);
+  });
 });
 
 describe("APP → PC 搜索引擎合并（多开保真 + 防空壳污染）", () => {

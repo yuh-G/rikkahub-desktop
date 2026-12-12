@@ -3,7 +3,10 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  contextLengthModeFor,
+  formatContextTokensShort,
   parseCustomBodyRawValue,
+  parseCustomContextLength,
   serializeCustomBodyDraftRows,
   stringifyBodyValue,
   toCustomBodyDraftRows,
@@ -61,5 +64,35 @@ describe("model-edit customBodies 草稿与序列化", () => {
       { key: "temperature", value: 0.5 },
       { key: "thinking", value: { type: "enabled", budget_tokens: 4096 } },
     ]);
+  });
+});
+
+describe("model-edit 上下文窗口模式与解析（Issue #79）", () => {
+  test("预设档位 / 自动 / 自定义模式判定准确", () => {
+    expect(contextLengthModeFor(undefined)).toBe("auto");
+    expect(contextLengthModeFor(null)).toBe("auto");
+    expect(contextLengthModeFor(0)).toBe("auto");
+    expect(contextLengthModeFor(-100)).toBe("auto");
+    expect(contextLengthModeFor(128_000)).toBe("128000");
+    expect(contextLengthModeFor(200_000)).toBe("200000");
+    expect(contextLengthModeFor(256_000)).toBe("256000");
+    expect(contextLengthModeFor(1_000_000)).toBe("1000000");
+    expect(contextLengthModeFor(512_000)).toBe("custom");
+    expect(contextLengthModeFor(1_050_000)).toBe("custom");
+  });
+
+  test("自定义正整数校验与可读缩写格式", () => {
+    expect(parseCustomContextLength("512000")).toBe(512_000);
+    expect(parseCustomContextLength(" 1050000 ")).toBe(1_050_000);
+    expect(parseCustomContextLength("0")).toBeNull();
+    expect(parseCustomContextLength("")).toBeNull();
+    expect(parseCustomContextLength("128k")).toBeNull();
+    expect(parseCustomContextLength("-100")).toBeNull();
+
+    expect(formatContextTokensShort(1_000_000)).toBe("1M");
+    expect(formatContextTokensShort(1_050_000)).toBe("1.05M");
+    expect(formatContextTokensShort(256_000)).toBe("256K");
+    expect(formatContextTokensShort(131_072)).toBe("131.1K");
+    expect(formatContextTokensShort(512)).toBe("512");
   });
 });

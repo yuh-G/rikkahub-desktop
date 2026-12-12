@@ -22,9 +22,11 @@ import {
   contextWindowFor,
   internalOutputCap,
   lookupModelLimit,
+  normalizeModelLookupCandidates,
   outputLimitFor,
   requiredOutputCap,
   resolveCatalogKeys,
+  resolveContextWindow,
   type ModelCatalog,
 } from "./model-limits";
 import { DEFAULT_OUTPUT_TOKENS, OUTPUT_LIMIT_FACTS, registeredOutputLimit } from "./request-dialect";
@@ -69,7 +71,30 @@ const CATALOG: ModelCatalog = {
     models: {
       "z-ai/glm-5.3": { limit: { context: 1_310_720, output: 262_144 } },
       "z-ai/glm-5.2": { limit: { context: 1_048_576, output: 131_072 } },
-      "z-ai/glm-5.1": { limit: { context: 1_048_576, output: 131_072 } },
+      "z-ai/glm-5.1": { limit: { context: 1_048_576, output: 262_144 } },
+      "openrouter/gateway-exclusive-model": { limit: { context: 512_000, output: 99_999 } },
+    },
+  },
+  // Issue #79 真实复现场景:agentrouter.org 在 models.dev 只录了 5 个模型,缺少 gpt-6-astra /
+  // deepseek-v4.1-flash / deepseek-v4-flash-0731。
+  agentrouter: {
+    api: "https://agentrouter.org/v1",
+    models: {
+      "claude-opus-5": { limit: { context: 1_000_000, output: 128_000 }, canonical_model_id: "anthropic/claude-opus-5" },
+      "deepseek-v4-flash": { limit: { context: 1_000_000, output: 384_000 }, canonical_model_id: "deepseek/deepseek-v4-flash" },
+    },
+  },
+  deepseek: {
+    api: "https://api.deepseek.com",
+    models: {
+      "deepseek-v4-flash": { limit: { context: 1_000_000, output: 393_216 } },
+    },
+  },
+  "alibaba-cn": {
+    api: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    models: {
+      "deepseek-v4.1-flash": { limit: { context: 1_000_000, output: 384_000 } },
+      "qwen2.5-72b": { limit: { context: 131_072, output: 8_192 } },
     },
   },
   // 无 api 字段的一线厂商(端点由 SDK 内建):只能经官方主机白名单或一线厂商全集命中。
@@ -83,6 +108,7 @@ const CATALOG: ModelCatalog = {
     models: {
       "gpt-5": { limit: { context: 400_000, output: 128_000 } },
       "gpt-5.2-chat-latest": { limit: { context: 128_000, output: 16_384 } },
+      "gpt-6-astra": { limit: { context: 1_050_000, output: 128_000 } },
     },
   },
   google: { models: { "gemini-2.5-pro": { limit: { context: 1_048_576, output: 65_536 } } } },
@@ -168,12 +194,68 @@ describe("A 行为:按端点身份取上限(2026-09-09 GLM-5.3 1210 报障复现
   });
 
   test("聚合网关的行不参与「退到一线厂商」这一级(它们精度最低)", () => {
-    // openrouter 有 z-ai/glm-5.1;未知端点问这个名字时不得借它的值(用未登记的 5.1,
-    // 才是在测目录路径——5.2/5.3 已进方言登记表,恒 131072 与目录无关)。
-    expect(outputLimitFor(CATALOG, at("https://api.some-relay.example/v1"), "z-ai/glm-5.1")).toBeNull();
-    // 但直连 openrouter 端点时当然要用它自己的口径。
-    expect(outputLimitFor(CATALOG, at("https://openrouter.ai/api/v1"), "z-ai/glm-5.1")).toBe(131_072);
+    const relay = at("https://api.some-relay.example/v1");
+    // openrouter 独占模型:未知中转站不得借用 openrouter 的值。
+    expect(outputLimitFor(CATALOG, relay, "openrouter/gateway-exclusive-model")).toBeNull();
+    expect(contextWindowFor(CATALOG, relay, "openrouter/gateway-exclusive-model")).toBeNull();
+    // 未知中转站传 vendor 前缀 z-ai/glm-5.1:剥前缀后落一线原厂 zhipuai(131072),而不是 openrouter(262144)。
+    expect(outputLimitFor(CATALOG, relay, "z-ai/glm-5.1")).toBe(131_072);
+    // 但直连 openrouter 端点时当然要用它自己的口径(未登记的 5.1 取 openrouter 的 262144)。
+    expect(outputLimitFor(CATALOG, at("https://openrouter.ai/api/v1"), "z-ai/glm-5.1")).toBe(262_144);
     expect(outputLimitFor(CATALOG, at("https://openrouter.ai/api/v1"), "z-ai/glm-5.3")).toBe(131_072);
+  });
+});
+
+describe("A 行为:Issue #79 中转站上下文窗口解析、ID 归一化、离线保底与用户覆盖", () => {
+  test("AgentRouter 半收录中转站:目录未收录的模型自动回退一线原厂(彻底修掉假命中截断)", () => {
+    const agentRouter = at("https://agentrouter.org/v1");
+    // 在 agentrouter 目录里的 5 条直接命中:
+    expect(contextWindowFor(CATALOG, agentRouter, "claude-opus-5")).toBe(1_000_000);
+    expect(contextWindowFor(CATALOG, agentRouter, "deepseek-v4-flash")).toBe(1_000_000);
+    // 不在 agentrouter 5 条里的模型 → 回退一线原厂(openai / alibaba-cn / deepseek),不再返回 null:
+    expect(contextWindowFor(CATALOG, agentRouter, "gpt-6-astra")).toBe(1_050_000);
+    expect(contextWindowFor(CATALOG, agentRouter, "deepseek-v4.1-flash")).toBe(1_000_000);
+    expect(contextWindowFor(CATALOG, agentRouter, "deepseek-v4-flash-0731")).toBe(1_000_000);
+  });
+
+  test("ID 归一化:大小写、vendor 路径前缀、:free/:thinking 后缀、日期后缀、版本点号折叠", () => {
+    const relay = at("https://workbuddy.example.com/v1");
+    expect(contextWindowFor(CATALOG, relay, "openai/gpt-6-astra")).toBe(1_050_000);
+    expect(contextWindowFor(CATALOG, relay, "Pro/deepseek-ai/DeepSeek-V4-Flash-0731")).toBe(1_000_000);
+    expect(contextWindowFor(CATALOG, relay, "deepseek-v4-flash:thinking")).toBe(1_000_000);
+    expect(contextWindowFor(CATALOG, relay, "claude-sonnet-4.5")).toBe(1_000_000);
+    expect(contextWindowFor(CATALOG, relay, "claude-sonnet-4-5@20250929")).toBe(1_000_000);
+    // 参数规模隔离:7b 绝不误撞 72b。
+    expect(contextWindowFor(CATALOG, relay, "qwen2.5-7b")).toBeNull();
+    expect(contextWindowFor(CATALOG, relay, "qwen2.5-72b")).toBe(131_072);
+    // 候选键去重顺序验证
+    const cands = normalizeModelLookupCandidates("Pro/deepseek-ai/DeepSeek-V4-Flash-0731:free");
+    expect(cands.stripped).toContain("deepseek-v4-flash-0731");
+    expect(cands.dateTrimmed).toContain("deepseek-v4-flash");
+  });
+
+  test("单源 resolveContextWindow:用户显式配置优先,同时保留 autoValue 供设置页展示", () => {
+    const relay = at("https://agentrouter.org/v1");
+    const autoOnly = resolveContextWindow(CATALOG, relay, { modelId: "gpt-6-astra" });
+    expect(autoOnly).toEqual({ value: 1_050_000, source: "catalog", autoValue: 1_050_000, autoSource: "catalog" });
+
+    const userOverride = resolveContextWindow(CATALOG, relay, { modelId: "gpt-6-astra", contextLength: 512_000 });
+    expect(userOverride).toEqual({ value: 512_000, source: "user", autoValue: 1_050_000, autoSource: "catalog" });
+
+    // 非法/0/负数 contextLength 视为未配置,回退自动识别。
+    const invalidZero = resolveContextWindow(CATALOG, relay, { modelId: "gpt-6-astra", contextLength: 0 });
+    expect(invalidZero.value).toBe(1_050_000);
+    expect(invalidZero.source).toBe("catalog");
+  });
+
+  test("models.dev 离线(catalog=null)时随包 pi 目录提供零成本保底,真私有模型返回 none", () => {
+    const relay = at("https://relay.example.com/v1");
+    const offlineKnown = resolveContextWindow(null, relay, { modelId: "gpt-5" });
+    expect(offlineKnown.source).toBe("bundled");
+    expect(offlineKnown.value).toBeGreaterThanOrEqual(200_000);
+
+    const offlineUnknown = resolveContextWindow(null, relay, { modelId: "my-private-corp-llm-v9" });
+    expect(offlineUnknown).toEqual({ value: null, source: "none", autoValue: null, autoSource: "none" });
   });
 });
 
@@ -237,9 +319,11 @@ describe("A 行为:上限的三种来源边界", () => {
     expect(internalOutputCap(CATALOG, relay, "unknown-model", 4096)).toBe(4096);
   });
 
-  test("目录未加载(启动窗口期)不炸、不误报,直接兜底", () => {
+  test("目录未加载(启动窗口期)不炸、不误报,output 走兜底、context 走随包 pi 离线保底", () => {
     expect(outputLimitFor(null, zhipu, "gpt-5")).toBeNull();
-    expect(contextWindowFor(null, zhipu, "gpt-5")).toBeNull();
+    // gpt-5 在随包 pi 目录中已有记录,离线也能拿到真实上下文窗口;完全未知模型仍返回 null。
+    expect(contextWindowFor(null, zhipu, "gpt-5")).toBeGreaterThanOrEqual(200_000);
+    expect(contextWindowFor(null, zhipu, "totally-unknown-offline-model")).toBeNull();
     expect(requiredOutputCap(null, zhipu, "gpt-5", null)).toBe(DEFAULT_OUTPUT_TOKENS);
   });
 

@@ -206,21 +206,41 @@ type ContextLimitState = {
   limit: number | null | undefined;
 };
 let sharedContextLimit: ContextLimitState = { modelKey: "", limit: undefined };
+let lastProvidersRef: ProviderProfile[] | undefined;
 const contextLimitListeners = new Set<() => void>();
 function notifyContextLimit() {
   for (const listener of contextLimitListeners) listener();
 }
-function ensureContextLimit(modelKey: string) {
-  if (sharedContextLimit.modelKey === modelKey) {
+function ensureContextLimit(modelKey: string, providers: ProviderProfile[] | undefined) {
+  const providersChanged = providers !== lastProvidersRef;
+  if (providersChanged) {
+    lastProvidersRef = providers;
+    contextLimitCache.clear();
+  }
+  if (!providersChanged && sharedContextLimit.modelKey === modelKey) {
     return;
+  }
+  // 若当前模型有用户显式配置的 contextLength，0ms 直接采用（免往返请求）。
+  if (modelKey && Array.isArray(providers)) {
+    for (const p of providers) {
+      const m = p.models?.find((item) => item.id === modelKey || item.modelId === modelKey);
+      if (m) {
+        if (typeof m.contextLength === "number" && Number.isFinite(m.contextLength) && Math.round(m.contextLength) > 0) {
+          sharedContextLimit = { modelKey, limit: Math.round(m.contextLength) };
+          notifyContextLimit();
+          return;
+        }
+        break;
+      }
+    }
   }
   // 切到新模型:分母先回退到 undefined(getNerdStats 回退到 usage.contextLimit 快照),避免
   // 短暂显示上一个模型的 live 值。然后异步取新模型的 limit。
   sharedContextLimit = { modelKey, limit: undefined };
   notifyContextLimit();
   if (!modelKey) return;
-  // 首次查才发请求,后续(含同 tick 其他消息)复用同一 Promise。后端 context-limit 路由
-  // 会 await models.dev 加载完,所以 null 的语义是确定的"models.dev 里查不到"——可安全缓存。
+  // 首次查才发请求,后续(含同 tick 其他消息)复用同一 Promise。settings.providers 变更时
+  // 已清空缓存(用户编辑 contextLength / baseUrl / providerOverwrite 后立即生效)。
   let p = contextLimitCache.get(modelKey);
   if (!p) {
     p = api
@@ -239,10 +259,11 @@ function ensureContextLimit(modelKey: string) {
 }
 function useCurrentContextLimit(): number | null | undefined {
   const { currentModelId } = useCurrentModel();
+  const providers = useSettingsStore((state) => state.settings?.providers);
   const modelKey = currentModelId ?? "";
   React.useEffect(() => {
-    ensureContextLimit(modelKey);
-  }, [modelKey]);
+    ensureContextLimit(modelKey, providers);
+  }, [modelKey, providers]);
   return React.useSyncExternalStore(
     (onStoreChange) => {
       contextLimitListeners.add(onStoreChange);
@@ -363,15 +384,25 @@ function formatTokenCount(value: number): string {
 }
 
 /** 上下文占用进度环(H6,参考项目对位):环体填充 used/limit,悬停出详情卡;
-    模型上限未知时无法算百分比,退回 Gauge 图标 + 数字文本。 */
+    模型上限未知时无法算百分比,退回 Gauge 图标 + 数字文本,悬停引导在模型设置里配置。 */
 function ContextGauge({ usedTokens, limitTokens }: { usedTokens: number; limitTokens: number | null }) {
   const { t } = useTranslation("message");
   if (limitTokens == null) {
     return (
-      <div className="inline-flex items-center gap-1">
-        <Gauge className="size-3" />
-        <span>{formatTokenCount(usedTokens)}</span>
-      </div>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex cursor-default items-center gap-1">
+            <Gauge className="size-3" />
+            <span>{formatTokenCount(usedTokens)}</span>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top" align="end" className="text-center">
+          <div>{t("chat_message.context_window_unknown_title")}</div>
+          <div className="mt-0.5 font-normal text-[var(--ds-text-secondary)]">
+            {t("chat_message.context_window_unknown_hint")}
+          </div>
+        </TooltipContent>
+      </Tooltip>
     );
   }
   const percent = Math.min(100, (usedTokens / limitTokens) * 100);

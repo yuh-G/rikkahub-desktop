@@ -73,6 +73,8 @@
     "collapse_translation": "收起译文",
     "context_window_title": "上下文窗口：",
     "context_window_usage": "已用 {{used}}%（剩余 {{left}}%）",
+    "context_window_unknown_title": "上下文上限未知",
+    "context_window_unknown_hint": "可在「设置 → 模型」中手动配置",
     "copy_failed": "复制失败",
     "regenerate_truncate_confirm": "重新生成这条回复会清理它下方的所有消息（不可撤回），确认继续吗？",
     "edit_truncate_confirm": "发送修改后会从这条消息重新生成，它下方的所有消息会被清理（不可撤回），确认继续吗？",

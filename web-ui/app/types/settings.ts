@@ -243,6 +243,12 @@ export interface ProviderModel {
    * Existing/back-compat models (no flag) are treated as fetched → locked.
    */
   manuallyAdded?: boolean;
+  /**
+   * User-configured context window (tokens). `undefined` = auto-detect from catalog/bundled defaults;
+   * positive integer = explicit override (takes precedence in both chat gauge and workspace compaction).
+   * Matches Android `Model.contextLength`.
+   */
+  contextLength?: number;
   [key: string]: unknown;
 }
 

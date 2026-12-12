@@ -15,7 +15,7 @@ import { getDefaultUserAgent } from "../foundation/net";
 import { modelsDevCache } from "../inference-engine/providers";
 import { applyModelRequestHeaders } from "../model-providers";
 import { isOAuthProvider, oauthFlowFor } from "../model-providers/auth";
-import { contextWindowFor, requiredOutputCap } from "../model-providers/model-limits";
+import { contextWindowFor, normalizeUserContextLength, requiredOutputCap } from "../model-providers/model-limits";
 import { claudePromptCacheWarmingEnabled, claudePromptCachingEnabled } from "../model-providers/prompt-cache-defaults";
 import type { ModelGrant, ModelProtocol, PromptCachePolicy } from "./contract";
 
@@ -67,6 +67,7 @@ export function modelGrantFor(
   const completionsPath = provider.chatCompletionsPath || DEFAULT_COMPLETIONS_PATH;
   const headers: Record<string, string> = {};
   applyModelRequestHeaders(headers, provider, model, conversationId);
+  const contextWindowOverride = normalizeUserContextLength(model.contextLength);
   return {
     providerId: provider.id,
     providerName: provider.name,
@@ -78,8 +79,9 @@ export function modelGrantFor(
     reasoning: model.abilities.includes("REASONING"),
     imageInput: model.inputModalities.includes("IMAGE"),
     limits: {
-      contextWindow: contextWindowFor(modelsDevCache, provider, model.modelId),
+      contextWindow: contextWindowFor(modelsDevCache, provider, model),
       maxTokens: requiredOutputCap(modelsDevCache, provider, model.modelId, assistant?.maxTokens),
+      ...(contextWindowOverride != null ? { contextWindowOverride } : {}),
     },
     headers,
     credential: isOAuthProvider(provider)

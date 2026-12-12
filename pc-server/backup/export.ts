@@ -68,8 +68,16 @@ function sanitizeModelModalitiesForExport(settings: Settings): Settings {
           );
           return cleaned.length ? cleaned : ["TEXT"];
         };
+        const { contextLength: rawContextLength, ...modelRest } = modelItem;
+        const validContextLength =
+          typeof rawContextLength === "number" && Number.isFinite(rawContextLength) && Math.round(rawContextLength) > 0
+            ? Math.round(rawContextLength)
+            : undefined;
         return {
-          ...modelItem,
+          ...modelRest,
+          // APP 端 Model.contextLength 为非空 Int(默认 1_000_000):有效正整数原样导出,
+          // 未设置/无效值省略该键(绝不写 null),让 APP 端安全走自身默认值。
+          ...(validContextLength != null ? { contextLength: validContextLength } : {}),
           inputModalities: filterMods(modelItem.inputModalities),
           outputModalities: filterMods(modelItem.outputModalities),
         };

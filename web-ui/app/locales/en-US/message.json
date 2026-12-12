@@ -73,6 +73,8 @@
     "collapse_translation": "Collapse translation",
     "context_window_title": "Context window:",
     "context_window_usage": "{{used}}% used ({{left}}% left)",
+    "context_window_unknown_title": "Context limit unknown",
+    "context_window_unknown_hint": "Set it manually in Settings → Models",
     "copy_failed": "Copy failed",
     "regenerate_truncate_confirm": "Regenerating this reply removes every message below it (this can't be undone). Continue?",
     "edit_truncate_confirm": "Sending this edit regenerates from this message and removes every message below it (this can't be undone). Continue?",

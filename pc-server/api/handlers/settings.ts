@@ -26,7 +26,8 @@ import { defaultAssistant } from "../../assistants/index";
 import { selectionOf, withMcpServerSelected, withMcpToolOverride, type McpSelection } from "../../assistants/extension-selection";
 import { firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, presetIdOfProvider } from "../../model-providers/index";
 import { oauthFlowFor } from "../../model-providers/auth/flows";
-import { loadModelsDev, modelsDevCache } from "../../inference-engine/providers";
+import { loadModelsDev, modelsDevCache, resetModelsDevRetryCooldown } from "../../inference-engine/providers";
+import { normalizeUserContextLength } from "../../model-providers/model-limits";
 import { backfillModelDisplayNames } from "../../model-providers/display-names";
 import { syncMcpServerTools } from "../../tools/mcp";
 import { normalizeMcpHeaders } from "../../tools/mcp-headers";
@@ -858,9 +859,22 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
   if (path === "settings/provider" && request.method === "POST") {
     // oauthStatus 是 stripAuthSecrets 下发给前端的派生视图,前端 draft 整对象回传时会带上它;
     // insertAfterId 是本次插入意图元数据(右键复制);两者入口即剥,绝不落进 state。
-    const { oauthStatus: _view, insertAfterId: rawInsertAfterId, ...body } = await readJson<
+    const { oauthStatus: _view, insertAfterId: rawInsertAfterId, ...rawBody } = await readJson<
       Provider & { oauthStatus?: unknown; insertAfterId?: unknown }
     >(request);
+    // 清洗模型的 contextLength:非正整数 / null 一律剥离(回落自动识别),防止脏值落盘。
+    const body: Provider = {
+      ...rawBody,
+      models: Array.isArray(rawBody.models)
+        ? rawBody.models.map((m) => {
+            if (!("contextLength" in m)) return m;
+            const valid = normalizeUserContextLength(m.contextLength);
+            if (valid != null) return valid === m.contextLength ? m : { ...m, contextLength: valid };
+            const { contextLength: _drop, ...rest } = m;
+            return rest;
+          })
+        : [],
+    };
     const insertAfterId = typeof rawInsertAfterId === "string" && rawInsertAfterId ? rawInsertAfterId : undefined;
     const exists = state.settings.providers.some((item) => item.id === body.id);
     let nextProviders: Provider[];
@@ -1244,6 +1258,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     });
     updateSettings({ ...state.settings, proxyConfig });
     applyEffectiveProxy(state.settings.proxyConfig);
+    resetModelsDevRetryCooldown();
     return json({ status: "ok", config: proxyConfig, ...proxyStatusPayload(state.settings.proxyConfig) });
   }
   if (path === "web-auth/status" && request.method === "GET") {

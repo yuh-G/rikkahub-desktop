@@ -70,6 +70,8 @@ export type PiModelMapping =
       headers: Record<string, string>;
       /** 授权的模型身份:内建目录无此 id 时,克隆同供应商模板并按此改写 id/名称/能力。 */
       template: Pick<ModelGrant, "modelId" | "displayName" | "reasoning" | "imageInput">;
+      /** 用户在模型设置里显式指定的上下文窗口覆盖(缺省 = 沿用 pi 内建目录口径)。 */
+      contextWindowOverride?: number;
     };
 
 export type PiMappingResult = { ok: true; mapping: PiModelMapping } | { ok: false; reason: string };
@@ -77,10 +79,11 @@ export type PiMappingResult = { ok: true; mapping: PiModelMapping } | { ok: fals
 // 我们不做成本核算（pi 用 cost 算展示成本，全 0 = 不产生虚假数字）。例外是要预热的 API Key Claude 行：pi 按价格算重发
 // 划不划算，价格取 pi 目录（anthropicCatalogCacheFacts）。
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-// 我们的模型配置不含上下文窗口/输出上限（安卓同构无此字段）。授权的 limits 带 models.dev
-// 真实值（影响 pi 自动压缩阈值 contextWindow-reserveTokens 与请求 max_tokens），
-// 查不到时用保守通用默认——128k 窗口宁可让大窗口模型早压缩，也不给小窗口模型虚报。
-const DEFAULT_CONTEXT_WINDOW = 128_000;
+// 授权的 limits 带单源解析出的上下文窗口（用户 Model.contextLength > models.dev > 随包 pi 目录），
+// 决定 pi 自动压缩阈值（contextWindow - reserveTokens）与 clampMaxTokensToContext 剩余输出预算。
+// 全部来源均未命中（纯私有/未收录新模型）时以 256k 兜底：避免过时的 128k 误杀当代长上下文模型
+// 引发 ~111k 反复自动压缩（Issue #79）；真遇到更小窗口模型时 pi 原生 overflow 压缩重试仍会兜底。
+const DEFAULT_CONTEXT_WINDOW = 256_000;
 // 输出上限兜底与聊天引擎同源(DEFAULT_OUTPUT_TOKENS,方言单源)。注意 pi 的
 // ProviderConfigInput.models[].maxTokens 是**必填 number**,且其 buildBaseOptions 用
 // `options?.maxTokens ?? model.maxTokens` 兜底、对 OpenAI 兼容协议也会发上限字段——
@@ -386,6 +389,9 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
           reasoning: grant.reasoning,
           imageInput: grant.imageInput,
         },
+        ...(typeof grant.limits.contextWindowOverride === "number" && grant.limits.contextWindowOverride > 0
+          ? { contextWindowOverride: grant.limits.contextWindowOverride }
+          : {}),
       },
     };
   }
@@ -500,13 +506,17 @@ function resolveBuiltinPiModel(
   // 服务端续接。会话 id 已取应用会话 id(P3.3),但 runner 每轮结束即 dispose,pi 在 dispose 时按
   // 会话 id 清掉线程状态,线程只能在一轮的工具循环内续接,收益有限,却多一个 beta 头和一份服务端
   // 状态;保持与 1.0.3 一致的全量请求。
-  const compat = { ...(base.compat as Record<string, unknown>) };
+  const baseWithWindow: PiModel<Api> =
+    typeof mapping.contextWindowOverride === "number" && mapping.contextWindowOverride > 0
+      ? { ...base, contextWindow: mapping.contextWindowOverride }
+      : base;
+  const compat = { ...(baseWithWindow.compat as Record<string, unknown>) };
   compat.supportsMidConvoSystemMessages = false;
-  if (base.api === "anthropic-messages") {
+  if (baseWithWindow.api === "anthropic-messages") {
     compat.supportsMidConvoToolChanges = false;
     compat.supportsMessageThreads = false;
   }
-  const withCompat = { ...base, compat: compat as PiModel<Api>["compat"] };
+  const withCompat = { ...baseWithWindow, compat: compat as PiModel<Api>["compat"] };
   if (Object.keys(mapping.headers).length === 0) return withCompat;
   return { ...withCompat, headers: { ...withCompat.headers, ...mapping.headers } };
 }

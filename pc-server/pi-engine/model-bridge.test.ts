@@ -399,6 +399,17 @@ describe("mapProviderModelToPi", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toContain("/api/v3/chat");
   });
+
+  it("Issue #79: 未知模型上下文兜底 256K(非过时 128K),用户 contextLength 覆盖优先透传", () => {
+    const relay = makeProvider({ id: "p1", name: "Relay", baseUrl: "https://relay.example/v1" });
+    const unknown = mapProviderModelToPi(relay, model("my-private-unknown-model"));
+    if (!unknown.ok || unknown.mapping.kind !== "registered") throw new Error("expected registered");
+    expect((unknown.mapping.config.models?.[0] as { contextWindow?: number } | undefined)?.contextWindow).toBe(256_000);
+
+    const overridden = mapProviderModelToPi(relay, { ...model("my-private-unknown-model"), contextLength: 1_000_000 });
+    if (!overridden.ok || overridden.mapping.kind !== "registered") throw new Error("expected registered");
+    expect((overridden.mapping.config.models?.[0] as { contextWindow?: number } | undefined)?.contextWindow).toBe(1_000_000);
+  });
 });
 
 describe("createPiModelRuntime 内存注册闭环", () => {

@@ -212,8 +212,9 @@ export interface ModelGrant {
   displayName: string;
   reasoning: boolean;
   imageInput: boolean;
-  /** null = 查不到真值,引擎用自己的保守默认。 */
-  limits: { contextWindow: number | null; maxTokens: number | null };
+  /** null = 查不到真值,引擎用自己的保守默认。contextWindowOverride 为用户显式设置的覆盖值
+   *  (OAuth 内建模型同样尊重用户覆盖)。 */
+  limits: { contextWindow: number | null; maxTokens: number | null; contextWindowOverride?: number | null };
   headers: Record<string, string>;
   credential: ModelCredential;
   promptCache: PromptCachePolicy;

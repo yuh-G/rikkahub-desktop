@@ -9,7 +9,7 @@ import { APP_VERSION } from "../../updates/index";
 import { loadModelsDev, modelsDevCache } from "../../inference-engine/providers";
 import { findModel } from "../../model-providers";
 import { activeLoginEvents } from "../../model-providers/auth";
-import { contextWindowFor } from "../../model-providers/model-limits";
+import { resolveContextWindow } from "../../model-providers/model-limits";
 import { error, json, readJson } from "../request";
 import { isLoopbackRequest } from "../net-context";
 import { stripAuthSecrets } from "../auth";
@@ -212,21 +212,49 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     return json({ status: "deleted" });
   }
   if (path === "context-limit" && request.method === "GET") {
-    // 查询某模型的 context window 上限(来自 models.dev)。前端切换当前模型时调用,
-    // 让统计行分母跟随"当前选中模型"而非"生成时模型"。匹配不到返回 null。
-    // modelId 收我们的模型 id(UUID 优先,findModel 也接上游 modelId):目录查表按
-    // **端点身份**(baseUrl 主机)取值,provider 必须由 findModel 解析——它会展开
-    // providerOverwrite,故按模型覆写走别家网关的模型也能查对。
-    const mid = url.searchParams.get("modelId");
-    if (!mid) return json({ contextLimit: null });
-    // 首次启动时前端可能赶在 models.dev 加载完之前发请求。await 一下:已加载则立即返回
-    // (常态),还在加载则等它完(loadModelsDev 内部有 10s fetch timeout 兜底)。这样 null 的
-    // 语义是确定的"models.dev 里查不到此模型",前端可以安全缓存,不会把启动期的临时空
-    // 缓存永久当真。loadModelsDev 对并发调用做了去重,多个请求共用同一个 in-flight promise。
+    // 查询某模型的 context window 上限(单源 resolveContextWindow:用户设置 > models.dev > 随包 pi 目录)。
+    // 支持两种查法:
+    //   ① ?modelId=<本地 UUID 或上游 modelId>:由 findModel 展开 providerOverwrite 解析生效 provider(对话统计行);
+    //   ② ?providerId=<pid>&modelId=<上游 modelId>:直接按指定供应商解析(模型编辑/新建弹窗,覆盖尚未勾选保存的刚拉取模型)。
+    // loadModelsDev 已改 SWR:内存已有缓存时 0ms 立即返回(不阻塞在后台 force 强刷上);离线/失败时
+    // resolveContextWindow 仍按用户覆盖 + 随包 pi 内建目录正常解析。
+    const mid = url.searchParams.get("modelId")?.trim();
+    const pid = url.searchParams.get("providerId")?.trim();
+    if (!mid) return json({ contextLimit: null, source: "none", autoContextLimit: null, autoSource: "none" });
     await loadModelsDev();
-    if (!modelsDevCache) return json({ contextLimit: null });
-    const found = findModel(mid);
-    return json({ contextLimit: contextWindowFor(modelsDevCache, found.provider, found.model.modelId) });
+
+    let effectiveProvider = null;
+    let targetModel: { modelId: string; contextLength?: number } = { modelId: mid };
+    if (pid) {
+      const parentProvider = state.settings.providers.find((item) => item.id === pid) ?? null;
+      if (parentProvider) {
+        const existing = parentProvider.models.find((item) => item.id === mid || item.modelId === mid);
+        if (existing) {
+          targetModel = existing;
+          const overwrite = existing.providerOverwrite;
+          effectiveProvider = overwrite && typeof overwrite === "object" && overwrite.type
+            ? ({ ...parentProvider, ...overwrite, id: parentProvider.id, models: [] } as typeof parentProvider)
+            : parentProvider;
+        } else {
+          effectiveProvider = parentProvider;
+        }
+      }
+    }
+    if (!effectiveProvider) {
+      const found = findModel(mid);
+      effectiveProvider = found.provider;
+      targetModel = found.model.modelId === "auto" && mid !== "auto" ? { modelId: mid } : found.model;
+    }
+    if (!effectiveProvider) {
+      return json({ contextLimit: null, source: "none", autoContextLimit: null, autoSource: "none" });
+    }
+    const resolved = resolveContextWindow(modelsDevCache, effectiveProvider, targetModel);
+    return json({
+      contextLimit: resolved.value,
+      source: resolved.source,
+      autoContextLimit: resolved.autoValue,
+      autoSource: resolved.autoSource,
+    });
   }
   if (path === "prompt/optimize" && request.method === "POST") {
     // 用户在对话输入框点"优化提示词":把原文(+可选的最近几轮对话上下文)+ meta-prompt
