@@ -13,6 +13,9 @@ import {
   SettingsStack,
   SettingsSwitchRow,
 } from "~/components/settings/shared";
+import { Collapse } from "~/components/ui/collapse";
+import { ErrorShake } from "~/components/ui/motion";
+import { Skeleton } from "~/components/ui/skeleton";
 import { Switch } from "~/components/ui/switch";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
@@ -85,7 +88,12 @@ function MemoryItem({ entry, scope, assistantId }: {
     const path = scope === "global"
       ? `memory/global/${entry.id}`
       : `memory/assistant/${assistantId}/${entry.id}`;
-    await api.delete(path);
+    try {
+      await api.delete(path);
+      toast.success(t("settings:memory.deleted"));
+    } catch {
+      toast.error(t("settings:memory.delete_failed"));
+    }
   };
 
   return (
@@ -109,9 +117,9 @@ function MemoryItem({ entry, scope, assistantId }: {
               }
             }}
           />
-          <div className="flex gap-1">
-            <Button size="compact" onClick={() => void save()} title={t("settings:memory.save_hint")} aria-label={t("settings:memory.save_hint")}><Check className="size-3.5" /></Button>
+          <div className="flex justify-end gap-1.5">
             <Button size="compact" variant="tertiary" onClick={cancel} title={t("settings:memory.cancel_hint")} aria-label={t("settings:memory.cancel_hint")}><X className="size-3.5" /></Button>
+            <Button size="compact" onClick={() => void save()} title={t("settings:memory.save_hint")} aria-label={t("settings:memory.save_hint")}><Check className="size-3.5" /></Button>
           </div>
         </div>
       ) : (
@@ -173,14 +181,22 @@ export function MemorySection({
   const addGlobal = async () => {
     const content = newGlobal.trim();
     if (!content) return;
-    await api.post("memory/global", { content });
-    setNewGlobal("");
+    try {
+      await api.post("memory/global", { content });
+      setNewGlobal("");
+    } catch {
+      toast.error(t("settings:memory.save_failed"));
+    }
   };
   const addAssistant = async (assistantId: string) => {
     const content = (newByAssistant[assistantId] ?? "").trim();
     if (!content) return;
-    await api.post(`memory/assistant/${assistantId}`, { content });
-    setNewByAssistant((m) => ({ ...m, [assistantId]: "" }));
+    try {
+      await api.post(`memory/assistant/${assistantId}`, { content });
+      setNewByAssistant((m) => ({ ...m, [assistantId]: "" }));
+    } catch {
+      toast.error(t("settings:memory.save_failed"));
+    }
   };
 
   // 助手 enableMemory 开关:更新助手配置(POST settings/assistant/detail 触发 settings SSE)
@@ -202,6 +218,7 @@ export function MemorySection({
   const [batchTarget, setBatchTarget] = React.useState<"global" | "assistant" | null>(null);
   const [batchText, setBatchText] = React.useState("");
   const [batchError, setBatchError] = React.useState<string | null>(null);
+  const [batchErrorSeq, setBatchErrorSeq] = React.useState(0);
   const openBatch = (target: "global" | "assistant") => {
     const data = target === "global" ? snapshot!.globalMemories : snapshot!.assistantMemories;
     setBatchTarget(target);
@@ -215,6 +232,7 @@ export function MemorySection({
       parsed = JSON.parse(batchText);
     } catch (e) {
       setBatchError(t("settings:memory.batch_json_error", { msg: e instanceof Error ? e.message : String(e) }));
+      setBatchErrorSeq((n) => n + 1);
       return;
     }
     if (!(await confirmDialog({ title: t("settings:memory.batch_confirm"), danger: true }))) return;
@@ -225,12 +243,17 @@ export function MemorySection({
       setBatchTarget(null);
     } catch (e) {
       setBatchError(t("settings:memory.batch_save_error", { msg: e instanceof Error ? e.message : String(e) }));
+      setBatchErrorSeq((n) => n + 1);
     }
   };
 
   if (!snapshot) {
     return (
-      <div className="p-4 text-muted-foreground">{t("common:conversation_sidebar.loading")}</div>
+      <div className="space-y-3 p-4">
+        <Skeleton className="h-12 w-full rounded-[var(--ds-radius-md)]" />
+        <Skeleton className="h-20 w-full rounded-[var(--ds-radius-md)]" />
+        <Skeleton className="h-20 w-full rounded-[var(--ds-radius-md)]" />
+      </div>
     );
   }
   // U4:助手名搜索过滤(助手多时快速定位)
@@ -273,7 +296,7 @@ export function MemorySection({
             onCheckedChange={(v) => void updateMemorySettings({ globalEnabled: v })}
           />
         </SettingsRows>
-        <div className={ms.globalEnabled ? undefined : "opacity-50"}>
+        <div className={cn("transition-opacity duration-(--ds-duration-fast) ease-(--ds-ease-swift)", !ms.globalEnabled && "opacity-50")}>
           {snapshot.globalMemories.length === 0 && (
             <div className="py-2 text-sm text-[var(--ds-text-secondary)]">{t("settings:memory.empty_global")}</div>
           )}
@@ -282,9 +305,9 @@ export function MemorySection({
               <MemoryItem key={m.id} entry={m} scope="global" />
             ))}
           </SettingsRows>
-          {ms.globalEnabled && (
+          <Collapse open={ms.globalEnabled}>
             <MemoryAddInput value={newGlobal} onChange={setNewGlobal} onSubmit={() => void addGlobal()} className="pt-2" />
-          )}
+          </Collapse>
         </div>
       </SettingsGroup>
 
@@ -294,12 +317,14 @@ export function MemorySection({
         action={batchButton("assistant")}
       >
         <div className="space-y-2 pt-2">
-          <Input
-            value={assistantQuery}
-            onChange={(e) => setAssistantQuery(e.target.value)}
-            placeholder={t("settings:memory.search_assistant")}
-            className="text-sm"
-          />
+          {settings.assistants.length > 5 ? (
+            <Input
+              value={assistantQuery}
+              onChange={(e) => setAssistantQuery(e.target.value)}
+              placeholder={t("settings:memory.search_assistant")}
+              className="text-sm"
+            />
+          ) : null}
           <SettingsRows>
           {filteredAssistants.map((a) => {
             const group = snapshot.assistantMemories.find((g) => g.assistantId === a.id);
@@ -313,8 +338,8 @@ export function MemorySection({
                     <Switch checked={a.enableMemory === true} onCheckedChange={(v) => void setAssistantMemory(a.id, v)} />
                   </div>
                 </div>
-                {a.enableMemory === true && (
-                  <div className="space-y-1.5 pl-2">
+                <Collapse open={a.enableMemory === true}>
+                  <div className="space-y-1.5 pl-2 pt-1">
                     {mems.length === 0 && (
                       <div className="text-sm text-muted-foreground">{t("settings:memory.empty_assistant")}</div>
                     )}
@@ -329,7 +354,7 @@ export function MemorySection({
                       onSubmit={() => void addAssistant(a.id)}
                     />
                   </div>
-                )}
+                </Collapse>
               </div>
             );
           })}
@@ -369,7 +394,11 @@ export function MemorySection({
             onChange={(e) => setBatchText(e.target.value)}
             className="min-h-96 font-mono text-xs"
           />
-          {batchError && <div className="text-sm text-destructive">{batchError}</div>}
+          {batchError && (
+            <ErrorShake triggerKey={batchErrorSeq}>
+              <div className="rikkahub-animate-fade-in text-sm text-destructive">{batchError}</div>
+            </ErrorShake>
+          )}
           <DialogFooter>
             <Button variant="tertiary" onClick={() => setBatchTarget(null)}>{t("settings:memory.cancel")}</Button>
             <Button onClick={() => void saveBatch()}>{t("settings:memory.save")}</Button>

@@ -8,6 +8,9 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Button } from "~/components/ui/button";
+import { Collapse } from "~/components/ui/collapse";
+import { Progress } from "~/components/ui/progress";
+import { openExternal } from "~/lib/external-link";
 import { Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -211,31 +214,25 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
             {t("update.containerized_suffix")}
           </div>
         ) : null}
-        {downloading ? (
+        <Collapse open={downloading}>
           <div className="space-y-2 rounded-md border bg-muted/30 p-3">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{downloadProgress > 0 ? t("update.updating_percent", { percent: downloadProgress }) : t("update.updating")}</span>
+              <span className="tabular-nums">
+                {downloadProgress > 0 ? t("update.updating_percent", { percent: downloadProgress }) : t("update.updating")}
+              </span>
               {totalBytes > 0 ? (
-                <span className="font-mono">
+                <span className="font-mono tabular-nums">
                   {(downloadedBytes / (1024 * 1024)).toFixed(1)} /{" "}
                   {(totalBytes / (1024 * 1024)).toFixed(1)} MB
                 </span>
               ) : downloadedBytes > 0 ? (
-                <span className="font-mono">{(downloadedBytes / (1024 * 1024)).toFixed(1)} MB</span>
+                <span className="font-mono tabular-nums">{(downloadedBytes / (1024 * 1024)).toFixed(1)} MB</span>
               ) : null}
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className={cn(
-                  "h-full bg-primary transition-[width] duration-(--ds-duration-base) ease-(--ds-ease-soft)",
-                  downloadProgress === 0 && "w-full animate-pulse",
-                )}
-                style={downloadProgress > 0 ? { width: `${downloadProgress}%` } : undefined}
-              />
-            </div>
+            <Progress value={downloadProgress > 0 ? downloadProgress : null} />
           </div>
-        ) : null}
-        {installerPath ? (
+        </Collapse>
+        <Collapse open={Boolean(installerPath)}>
           <div className="rounded-md border border-success/30 bg-success/5 p-3 text-xs text-success">
             {info.platform === "linux" ? (
               <>{t("update.linux_ready")}</>
@@ -248,7 +245,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
               </>
             )}
           </div>
-        ) : null}
+        </Collapse>
         <DialogFooter>
           {!info.isNewer ? (
             <Button type="button" onClick={handleClose}>
@@ -267,7 +264,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => info.htmlUrl && window.open(info.htmlUrl, "_blank")}
+                onClick={() => info.htmlUrl && void openExternal(info.htmlUrl)}
               >
                 {t("update.view_release")}
               </Button>
@@ -287,7 +284,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
               </Button>
               <Button
                 type="button"
-                onClick={() => info.htmlUrl && window.open(info.htmlUrl, "_blank")}
+                onClick={() => info.htmlUrl && void openExternal(info.htmlUrl)}
               >
                 {t("update.goto_github")}
               </Button>

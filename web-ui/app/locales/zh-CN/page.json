@@ -1,8 +1,8 @@
 {
   "conversations": {
     "meta": {
-      "title": "RikkaHub Web",
-      "description": "RikkaHub 网页客户端"
+      "title": "RikkaHub",
+      "description": "RikkaHub 桌面端"
     },
     "preview": {
       "empty_message": "空消息",
@@ -43,7 +43,7 @@
     "custom_prompt": {
       "button": "会话系统提示词",
       "button_active": "会话系统提示词 ✎",
-      "placeholder": "覆盖当前会话的 system prompt",
+      "placeholder": "覆盖当前会话的系统提示词",
       "clear": "清除",
       "save": "保存",
       "cancel": "取消",
@@ -51,7 +51,7 @@
       "edit_aria": "编辑会话系统提示词",
       "dialog_title": "会话系统提示词",
       "dialog_description": "仅对当前会话生效。留空时会回退到助手默认系统提示词。",
-      "dialog_placeholder": "在这里覆盖当前会话的 system prompt"
+      "dialog_placeholder": "在这里覆盖当前会话的系统提示词"
     },
     "theme_toggle": {
       "to_light": "切换到浅色模式",
@@ -155,7 +155,7 @@
       "close": "关闭标签",
       "missing": "已删除的工作区",
       "untitled": "新对话",
-      "new_container": "新建容器",
+      "new_container": "工作区与对话",
       "new_conversation": "新对话",
       "ctx_rename": "重命名",
       "ctx_close": "关闭",
@@ -228,6 +228,7 @@
       "missing_badge": "文件夹缺失",
       "missing_hint": "找不到该目录，可重新绑定到一个新文件夹（绑定后需重新授权信任）",
       "rebind": "重新绑定",
+      "rebind_success": "文件夹已重新绑定",
       "rebind_failed": "重新绑定失败",
       "rebind_notice": "路径已变更，保存后将重新授权信任"
     },

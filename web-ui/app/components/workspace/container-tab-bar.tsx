@@ -33,10 +33,7 @@ import {
 } from "~/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
-import {
-  CreateFolderWorkspaceDialog,
-  WorkspaceTrustDialog,
-} from "~/components/workspace/workspace-create-dialogs";
+import { WorkspaceTrustDialog } from "~/components/workspace/workspace-create-dialogs";
 import api from "~/services/api";
 import {
   CHAT_CONTAINER,
@@ -113,7 +110,6 @@ export function ContainerTabBar({
   const activeTab = useContainerTabsStore((state) => state.activeTab);
   const groupsCount = useContainerTabsStore((state) => state.groups.length);
   const [dragKey, setDragKey] = React.useState<ContainerKey | null>(null);
-  const [folderDialogOpen, setFolderDialogOpen] = React.useState(false);
   // 信任门目标 + 拒绝语义:创建流拒绝=删除记录;重开已有未信任工作区拒绝=仅关门。
   const [trustTarget, setTrustTarget] = React.useState<{ workspace: WorkspaceDto; fromCreate: boolean } | null>(null);
   // R7 工作区管理:重命名对话框目标 + 输入值(提交 PATCH workspaces/:id)。
@@ -398,7 +394,7 @@ export function ContainerTabBar({
                 placeholder={t("workspace.menu.rename_placeholder")}
                 onChange={(event) => setRenameValue(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") void submitRename();
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) void submitRename();
                 }}
               />
             </div>
@@ -455,11 +451,6 @@ export function ContainerTabBar({
         </DialogContent>
       </Dialog>
 
-      <CreateFolderWorkspaceDialog
-        open={folderDialogOpen}
-        onOpenChange={setFolderDialogOpen}
-        onCreated={(workspace) => setTrustTarget({ workspace, fromCreate: true })}
-      />
       <WorkspaceTrustDialog
         workspace={trustTarget?.workspace ?? null}
         onOpenChange={(open) => {

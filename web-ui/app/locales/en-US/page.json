@@ -1,8 +1,8 @@
 {
   "conversations": {
     "meta": {
-      "title": "RikkaHub Web",
-      "description": "RikkaHub web client"
+      "title": "RikkaHub",
+      "description": "RikkaHub Desktop"
     },
     "preview": {
       "empty_message": "Empty message",
@@ -155,7 +155,7 @@
       "close": "Close tab",
       "missing": "Deleted workspace",
       "untitled": "New chat",
-      "new_container": "New container",
+      "new_container": "Workspaces & chat",
       "new_conversation": "New chat",
       "ctx_rename": "Rename",
       "ctx_close": "Close",
@@ -228,6 +228,7 @@
       "missing_badge": "Folder missing",
       "missing_hint": "This folder can't be found. Rebind to a new folder (trust authorization is required again after rebinding)",
       "rebind": "Rebind",
+      "rebind_success": "Folder rebound",
       "rebind_failed": "Failed to rebind workspace",
       "rebind_notice": "Path changed — trust authorization is required again after saving"
     },

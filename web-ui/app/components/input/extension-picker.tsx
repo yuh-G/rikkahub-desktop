@@ -128,7 +128,7 @@ function ExtensionPickerButtonImpl({
         </Button>
       </PopoverTrigger>
 
-      <PopoverContent align="end" className="w-[min(92vw,28rem)] gap-0 p-0">
+      <PopoverContent align="start" className="w-[min(92vw,28rem)] gap-0 p-0">
         <PopoverHeader className="px-5 pt-4 pb-2">
           <PopoverTitle>{t("integrations.title")}</PopoverTitle>
           <PopoverDescription>{t("integrations.description")}</PopoverDescription>
@@ -146,7 +146,7 @@ function ExtensionPickerButtonImpl({
                 aria-selected={active}
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  "-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs whitespace-nowrap transition",
+                  "-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs whitespace-nowrap transition-colors active:opacity-70 active:duration-0",
                   active
                     ? "border-primary font-medium text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
@@ -164,7 +164,7 @@ function ExtensionPickerButtonImpl({
         <div className="space-y-3 px-4 py-3">
           <PickerErrorAlert error={error} />
           <ScrollArea className="max-h-[min(50vh,22rem)] [&>[data-slot=scroll-area-viewport]]:max-h-[inherit]">
-            <div role="tabpanel" className="pr-3">
+            <div key={activeTab} role="tabpanel" className="rk-content-enter pr-3">
               <List
                 settings={settings}
                 skills={skills}

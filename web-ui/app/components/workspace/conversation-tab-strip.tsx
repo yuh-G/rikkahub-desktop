@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Pencil, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 
+import { RenameConversationDialog } from "~/components/rename-conversation-dialog";
 import { Button } from "~/components/ui/button";
 import {
   ContextMenu,
@@ -12,14 +13,6 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "~/components/ui/context-menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "~/components/ui/dialog";
-import { Input } from "~/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { conversationTitleOrEmpty } from "~/lib/display";
@@ -118,8 +111,6 @@ export function ConversationTabStrip({
   );
 
   const [renameTarget, setRenameTarget] = React.useState<string | null>(null);
-  const [renameValue, setRenameValue] = React.useState("");
-  const [renameSaving, setRenameSaving] = React.useState(false);
 
   const titleById = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -139,21 +130,12 @@ export function ConversationTabStrip({
     if (next !== undefined) navigate(next ? `/c/${next}` : "/");
   };
 
-  const submitRename = async () => {
+  const handleConfirmRename = async (title: string) => {
     if (!renameTarget || !onRename) return;
-    const title = renameValue.trim();
-    if (!title) {
-      setRenameTarget(null);
-      return;
-    }
-    setRenameSaving(true);
     try {
       await onRename(renameTarget, title);
-      setRenameTarget(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workspace.tabs.rename_failed"));
-    } finally {
-      setRenameSaving(false);
     }
   };
 
@@ -255,7 +237,6 @@ export function ConversationTabStrip({
                 <>
                   <ContextMenuItem
                     onSelect={() => {
-                      setRenameValue(titleById.get(conversationId) ?? "");
                       setRenameTarget(conversationId);
                     }}
                   >
@@ -305,39 +286,15 @@ export function ConversationTabStrip({
       </div>
       {trailing ? <div className="flex shrink-0 items-center">{trailing}</div> : null}
 
-      {/* G4 重命名会话 */}
-      <Dialog
+      {/* G4 重命名会话:复用全局 RenameConversationDialog,全选/判重/IME/提示处处一致。 */}
+      <RenameConversationDialog
         open={renameTarget !== null}
         onOpenChange={(open) => {
           if (!open) setRenameTarget(null);
         }}
-      >
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{t("workspace.tabs.rename_title")}</DialogTitle>
-          </DialogHeader>
-          <Input
-            value={renameValue}
-            autoFocus
-            placeholder={t("workspace.tabs.rename_placeholder")}
-            onChange={(event) => setRenameValue(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") void submitRename();
-            }}
-          />
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRenameTarget(null)}>
-              {t("workspace.create.cancel")}
-            </Button>
-            <Button
-              onClick={() => void submitRename()}
-              disabled={renameSaving || !renameValue.trim()}
-            >
-              {t("workspace.menu.rename_confirm")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        currentTitle={renameTarget ? (titleById.get(renameTarget) ?? "") : ""}
+        onConfirm={(nextTitle) => void handleConfirmRename(nextTitle)}
+      />
     </div>
   );
 }

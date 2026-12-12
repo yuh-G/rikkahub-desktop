@@ -139,80 +139,6 @@ interface SelectedNodeMessage {
   message: MessageNodeDto["messages"][number];
 }
 
-function ConversationSystemPromptButton({
-  value,
-  onSave,
-}: {
-  value: string | null | undefined;
-  onSave: (value: string) => Promise<void>;
-}) {
-  const [expanded, setExpanded] = React.useState(false);
-  const [draft, setDraft] = React.useState(value ?? "");
-  const [saving, setSaving] = React.useState(false);
-  const hasCustomPrompt = Boolean(value?.trim());
-  const { t } = useTranslation("page");
-
-  React.useEffect(() => {
-    setDraft(value ?? "");
-  }, [value]);
-
-  const save = async (nextValue: string) => {
-    setSaving(true);
-    try {
-      await onSave(nextValue);
-      setExpanded(false);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="flex w-full flex-col items-center px-4 py-2">
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="h-8 gap-1.5 text-xs"
-        onClick={() => setExpanded((current) => !current)}
-      >
-        <Pencil className="size-3.5" />
-        <span>
-          {hasCustomPrompt
-            ? t("conversations.custom_prompt.button_active")
-            : t("conversations.custom_prompt.button")}
-        </span>
-      </Button>
-      {expanded ? (
-        <div className="mt-2 w-full max-w-3xl space-y-2">
-          <Textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            className="min-h-28 resize-y"
-            placeholder={t("conversations.custom_prompt.placeholder")}
-          />
-          <div className="flex justify-end gap-2">
-            {hasCustomPrompt ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={saving}
-                onClick={() => void save("")}
-              >
-                {t("conversations.custom_prompt.clear")}
-              </Button>
-            ) : null}
-            <Button type="button" size="sm" disabled={saving} onClick={() => void save(draft)}>
-              {saving ? <Loader2 className="size-4 animate-spin" /> : null}
-              {t("conversations.custom_prompt.save")}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 const EDIT_DRAFT_ATTACHMENT_MARK = "__from_message_attachment";
 const EDIT_DRAFT_SOURCE_INDEX = "__from_message_source_index";
 const EMPTY_INPUT_ATTACHMENTS: UIMessagePart[] = [];
@@ -1384,7 +1310,7 @@ const ConversationTimeline = React.memo(
                 </Button>
               </div>
             ) : null}
-            {showJumpToBottom ? (
+            {showJumpToBottom && !shareSelecting ? (
               <Button
                 aria-label={t("conversations.scroll_to_bottom", "滚动到底部")}
                 className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-[opacity,scale,background-color,box-shadow] duration-(--ds-duration-fast) ease-(--ds-ease-soft) starting:scale-90 starting:opacity-0 hover:shadow-lg dark:bg-background dark:hover:bg-muted"
@@ -2309,12 +2235,23 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
               type="button"
               variant="ghost"
               size="icon-sm"
+              className={cn(
+                "relative",
+                Boolean(conversationSystemPrompt?.trim()) && "text-primary",
+              )}
               onClick={() => setSystemPromptDialogOpen(true)}
               disabled={!hasDetail}
               aria-label={t("conversations.custom_prompt.edit_aria")}
-              title={t("conversations.custom_prompt.edit_aria")}
+              title={
+                Boolean(conversationSystemPrompt?.trim())
+                  ? t("conversations.custom_prompt.button_active")
+                  : t("conversations.custom_prompt.edit_aria")
+              }
             >
               <Pencil className="size-4" />
+              {Boolean(conversationSystemPrompt?.trim()) ? (
+                <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />
+              ) : null}
             </Button>
           ) : null
         }
@@ -2326,12 +2263,6 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           isNewChat && "justify-center",
         )}
       >
-        {!isNewChat && canOverrideConversationSystemPrompt && hasDetail ? (
-          <ConversationSystemPromptButton
-            value={conversationSystemPrompt}
-            onSave={handleSaveConversationSystemPromptValue}
-          />
-        ) : null}
         {/* 新对话首页没有消息区,但保活的会话视图不卸载:藏在后面,回到会话时还在。 */}
         <div
           className={cn(
@@ -2416,7 +2347,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             onCompressConversation={hasMessages ? handleCompressConversation : undefined}
             getOptimizeContext={getOptimizeContext}
             conversationId={activeId}
-            onToggleVoiceMode={voiceCapable || voiceActive ? handleToggleVoiceMode : undefined}
+            onToggleVoiceMode={activeId && (voiceCapable || voiceActive) ? handleToggleVoiceMode : undefined}
             voiceModeActive={voiceActive}
           />
         </div>
@@ -2638,6 +2569,21 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             placeholder={t("conversations.custom_prompt.dialog_placeholder")}
           />
           <DialogFooter>
+            {Boolean(conversationSystemPrompt?.trim()) ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className="mr-auto text-muted-foreground hover:text-destructive"
+                onClick={() => {
+                  void handleSaveConversationSystemPromptValue("").then(() =>
+                    setSystemPromptDialogOpen(false),
+                  );
+                }}
+                disabled={!activeId}
+              >
+                {t("conversations.custom_prompt.clear")}
+              </Button>
+            ) : null}
             <Button variant="outline" onClick={() => setSystemPromptDialogOpen(false)}>
               {t("conversations.custom_prompt.cancel")}
             </Button>
@@ -3058,7 +3004,13 @@ function ConversationsPageInner() {
           currentTitle={conversationTitleOrEmpty(conversations.find((c) => c.id === activeId)?.title)}
           onConfirm={(nextTitle) => {
             if (!activeId) return;
-            void handleUpdateConversationTitle(activeId, nextTitle);
+            void handleUpdateConversationTitle(activeId, nextTitle)
+              .then(() => toast.success(t("common:conversation_sidebar.title_updated")))
+              .catch((err) =>
+                toast.error(
+                  err instanceof Error ? err.message : t("common:conversation_sidebar.title_update_failed"),
+                ),
+              );
           }}
         />
         <ConversationSidebar

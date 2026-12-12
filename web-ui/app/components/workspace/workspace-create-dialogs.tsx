@@ -89,7 +89,7 @@ export function CreateFolderWorkspaceDialog({
             placeholder={t("workspace.create.folder_path_placeholder")}
             className="flex-1 font-mono text-sm"
             onKeyDown={(event) => {
-              if (event.key === "Enter") void submit();
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) void submit();
             }}
           />
           {tauri ? (

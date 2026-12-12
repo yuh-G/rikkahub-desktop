@@ -1,11 +1,15 @@
 import * as React from "react";
 
-import { Circle, Search } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "~/components/ui/dialog";
+import { PresenceSurface } from "~/components/ui/motion";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { Skeleton } from "~/components/ui/skeleton";
+import { MOTION_DURATION_MS } from "~/lib/motion";
+import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import { onHotkeyAction } from "~/lib/hotkey-events";
 import { formatRelativeTime } from "~/lib/relative-time";
@@ -56,15 +60,22 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
   const [searching, setSearching] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [results, setResults] = React.useState<MessageSearchResultDto[]>([]);
+  const [activeIndex, setActiveIndex] = React.useState(0);
   const requestIdRef = React.useRef(0);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const itemRefs = React.useRef<(HTMLButtonElement | null)[]>([]);
 
   React.useEffect(() => {
     if (!open) {
-      setQuery("");
-      setResults([]);
-      setError(null);
-      setSearching(false);
-      return;
+      // 等 Dialog 180ms 退场动效播完再清内容,避免关闭途中画面瞬间闪白。
+      const resetTimer = window.setTimeout(() => {
+        setQuery("");
+        setResults([]);
+        setError(null);
+        setSearching(false);
+        setActiveIndex(0);
+      }, MOTION_DURATION_MS.fast + 20);
+      return () => window.clearTimeout(resetTimer);
     }
 
     const keyword = query.trim();
@@ -72,6 +83,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
       setResults([]);
       setError(null);
       setSearching(false);
+      setActiveIndex(0);
       return;
     }
 
@@ -87,6 +99,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
         .then((data) => {
           if (requestId !== requestIdRef.current) return;
           setResults(data);
+          setActiveIndex(0);
         })
         .catch((searchError) => {
           if (requestId !== requestIdRef.current) return;
@@ -100,12 +113,21 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
           if (requestId !== requestIdRef.current) return;
           setSearching(false);
         });
-    }, 250);
+    }, 220);
 
     return () => {
       window.clearTimeout(timer);
     };
   }, [open, query, t]);
+
+  React.useEffect(() => {
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex]);
+
+  const selectResult = (item: MessageSearchResultDto) => {
+    onSelect(item.conversationId, item.messageId);
+    setOpen(false);
+  };
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -120,7 +142,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
           {t("conversation_search.search_conversations")}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[80svh] max-w-xl overflow-hidden p-0">
+      <DialogContent showCloseButton={false} className="max-h-[80svh] max-w-xl gap-0 overflow-hidden p-0">
         <DialogTitle className="sr-only">
           {t("conversation_search.search_conversations")}
         </DialogTitle>
@@ -128,26 +150,62 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
         <div className="flex items-center gap-2 border-b px-4 py-3">
           <Search className="size-4 shrink-0 text-muted-foreground" />
           <input
+            ref={inputRef}
             className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
             }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "ArrowDown" && results.length > 0) {
+                event.preventDefault();
+                setActiveIndex((idx) => (idx + 1) % results.length);
+              } else if (event.key === "ArrowUp" && results.length > 0) {
+                event.preventDefault();
+                setActiveIndex((idx) => (idx - 1 + results.length) % results.length);
+              } else if (event.key === "Enter" && results[activeIndex]) {
+                event.preventDefault();
+                selectResult(results[activeIndex]!);
+              }
+            }}
             placeholder={t("conversation_search.input_placeholder")}
             autoFocus
           />
+          <PresenceSurface show={query.length > 0} preset="scale">
+            <button
+              type="button"
+              aria-label={t("conversation_search.clear")}
+              title={t("conversation_search.clear")}
+              onClick={() => {
+                setQuery("");
+                inputRef.current?.focus();
+              }}
+              className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[var(--ds-on-surface)] hover:text-foreground active:opacity-70 active:duration-0"
+            >
+              <X className="size-3.5" />
+            </button>
+          </PresenceSurface>
         </div>
 
         <ScrollArea className="h-[420px]">
           <div className="p-2">
             {searching ? (
-              <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-                {t("conversation_search.searching")}
+              <div className="space-y-2 p-2">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="space-y-1.5 rounded-md px-2 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Skeleton className="h-4 w-40" />
+                      <Skeleton className="h-3 w-12" />
+                    </div>
+                    <Skeleton className="h-3.5 w-full" />
+                  </div>
+                ))}
               </div>
             ) : null}
 
             {!searching && error ? (
-              <div className="px-2 py-6 text-center text-sm text-destructive">{error}</div>
+              <div className="rikkahub-animate-fade-in px-2 py-6 text-center text-sm text-destructive">{error}</div>
             ) : null}
 
             {!searching && !error && query.trim().length === 0 ? (
@@ -157,38 +215,47 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
             ) : null}
 
             {!searching && !error && query.trim().length > 0 && results.length === 0 ? (
-              <div className="px-2 py-6 text-center text-sm text-muted-foreground">
+              <div className="rikkahub-animate-fade-in px-2 py-6 text-center text-sm text-muted-foreground">
                 {t("conversation_search.no_results")}
               </div>
             ) : null}
 
-            {!searching &&
-              !error &&
-              results.map((item) => (
-                <button
-                  key={`${item.conversationId}-${item.messageId}`}
-                  type="button"
-                  className="flex w-full items-start gap-3 rounded-md px-2 py-2 text-left transition hover:bg-muted"
-                  onClick={() => {
-                    onSelect(item.conversationId, item.messageId);
-                    setOpen(false);
-                  }}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium">
-                        {conversationTitleOrEmpty(item.title) || t("conversation_search.unnamed_conversation")}
-                      </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {formatRelativeTime(item.updateAt, t)}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
-                      <SnippetText snippet={item.snippet} />
-                    </p>
-                  </div>
-                </button>
-              ))}
+            {!searching && !error && results.length > 0 ? (
+              <div className="rikkahub-animate-fade-in">
+                {results.map((item, idx) => {
+                  const highlighted = idx === activeIndex;
+                  return (
+                    <button
+                      key={`${item.conversationId}-${item.messageId}`}
+                      ref={(node) => {
+                        itemRefs.current[idx] = node;
+                      }}
+                      type="button"
+                      className={cn(
+                        "flex w-full items-start gap-3 rounded-md px-2.5 py-2 text-left transition-colors active:bg-[var(--ds-on-surface-active)] active:duration-0",
+                        highlighted ? "bg-[var(--ds-on-surface)]" : "hover:bg-[var(--ds-on-surface)]",
+                      )}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => selectResult(item)}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-sm font-medium">
+                            {conversationTitleOrEmpty(item.title) || t("conversation_search.unnamed_conversation")}
+                          </span>
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {formatRelativeTime(item.updateAt, t)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                          <SnippetText snippet={item.snippet} />
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         </ScrollArea>
       </DialogContent>

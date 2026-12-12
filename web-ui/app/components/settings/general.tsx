@@ -10,6 +10,7 @@ import { CHAT_CJK_OVERRIDE_FAMILY, UI_CJK_OVERRIDE_FAMILY } from "~/lib/font-cha
 import { KeybindingSettings } from "~/components/keybinding-settings";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Slider } from "~/components/ui/slider";
 import { patchDisplay, patchSettingsLocal, saveDisplayPatch } from "~/lib/settings-patch";
 import api from "~/services/api";
@@ -18,6 +19,7 @@ import {
   InlineEditText,
   SettingsField,
   SettingsGroup,
+  SettingsRow,
   SettingsRows,
   SettingsStack,
   SettingsSwitchRow,
@@ -90,9 +92,11 @@ export function ProfileSection({ settings }: PageProps) {
 
 /** 通用 › 应用:对话显示、终端(Bash,仅 Windows)、应用窗口(仅桌面壳)。 */
 export function AppSection({ settings }: PageProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const shellPathId = React.useId();
+  const languageId = React.useId();
   const display = settings.displaySetting;
+  const currentLanguage = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh") ? "zh-CN" : "en-US";
 
   // --- 关闭时最小化到托盘 —— 仅桌面壳渲染 ---
   // 该设置存在 Rust 侧的 user-config.json(跟数据目录同处),不走后端 API/SSE,
@@ -156,6 +160,25 @@ export function AppSection({ settings }: PageProps) {
 
   return (
     <SettingsStack>
+      <SettingsRows>
+        <SettingsRow
+          label={t("settings:general.language")}
+          description={t("settings:general.language_desc")}
+          htmlFor={languageId}
+          control={
+            <Select value={currentLanguage} onValueChange={(lng) => void i18n.changeLanguage(lng)}>
+              <SelectTrigger id={languageId} className="w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="zh-CN">{t("common:conversation_sidebar.language_zh_cn")}</SelectItem>
+                <SelectItem value="en-US">{t("common:conversation_sidebar.language_en_us")}</SelectItem>
+              </SelectContent>
+            </Select>
+          }
+        />
+      </SettingsRows>
+
       <SettingsGroup title={t("settings:general.display_title")}>
         <SettingsRows>
           {DISPLAY_TOGGLES.map(([key, labelKey]) => (

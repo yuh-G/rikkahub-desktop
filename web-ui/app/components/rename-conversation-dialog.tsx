@@ -56,7 +56,7 @@ export function RenameConversationDialog({
           onChange={(event) => setValue(event.target.value)}
           onFocus={(event) => event.currentTarget.select()}
           onKeyDown={(event) => {
-            if (event.key === "Enter") {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
               event.preventDefault();
               handleSubmit();
             }

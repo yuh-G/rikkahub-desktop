@@ -35,6 +35,7 @@ import { Textarea } from "~/components/ui/textarea";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
+import { confirmDialog } from "~/stores/confirm-store";
 import { useWorkspaceStore } from "~/stores/workspace-store";
 
 // 文件面板(M3-5,方案 §4.4):Workbench 面板类型 "workspace-files"。
@@ -84,7 +85,6 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
   const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set([""]));
   const [preview, setPreview] = React.useState<{ path: string; data: FilePreview | null } | null>(null);
   const [renameTarget, setRenameTarget] = React.useState<{ path: string; name: string } | null>(null);
-  const [deleteTarget, setDeleteTarget] = React.useState<{ path: string; isDir: boolean } | null>(null);
   // null=关闭;{data:null}=加载中。draft 独立受控,取消不落盘。
   const [agentsDialog, setAgentsDialog] = React.useState<{ data: AgentsFileState | null } | null>(null);
   const [agentsDraft, setAgentsDraft] = React.useState("");
@@ -153,15 +153,22 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
     }
   };
 
-  const doDelete = async () => {
-    if (!deleteTarget) return;
+  const doDelete = async (target: { path: string; isDir: boolean }) => {
+    const confirmed = await confirmDialog({
+      title: t("workbench.files.delete"),
+      description: t(
+        target.isDir ? "workbench.files.delete_dir_confirm" : "workbench.files.delete_file_confirm",
+        { name: target.path },
+      ),
+      danger: true,
+      action: "delete",
+    });
+    if (!confirmed) return;
     try {
-      await api.delete(`workspaces/${workspaceId}/files?path=${encodeURIComponent(deleteTarget.path)}`);
-      reloadParentOf(deleteTarget.path);
+      await api.delete(`workspaces/${workspaceId}/files?path=${encodeURIComponent(target.path)}`);
+      reloadParentOf(target.path);
     } catch (err) {
       toast.error(extractErrorMessage(err, t("workbench.files.failed")));
-    } finally {
-      setDeleteTarget(null);
     }
   };
 
@@ -259,7 +266,7 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
                 {t("workbench.files.reveal")}
               </ContextMenuItem>
               <ContextMenuSeparator />
-              <ContextMenuItem variant="destructive" onSelect={() => setDeleteTarget({ path: entryPath, isDir: entry.type === "dir" })}>
+              <ContextMenuItem variant="destructive" onSelect={() => void doDelete({ path: entryPath, isDir: entry.type === "dir" })}>
                 {t("workbench.files.delete")}
               </ContextMenuItem>
             </ContextMenuContent>
@@ -331,10 +338,13 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
           size="icon-sm"
           variant="ghost"
           aria-label={t("workbench.files.refresh")}
+          title={t("workbench.files.refresh")}
           onClick={() => {
+            // 保留已展开的目录状态,逐一刷新而非把整棵树全部折叠。
+            const dirs = Array.from(expanded);
+            if (!dirs.includes("")) dirs.unshift("");
             setChildren({});
-            setExpanded(new Set([""]));
-            void loadDir("");
+            for (const dir of dirs) void loadDir(dir);
           }}
         >
           <RefreshCw className="size-3.5" />
@@ -388,30 +398,13 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
             />
           )}
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setAgentsDialog(null)}>
+            <Button type="button" variant="outline" onClick={() => setAgentsDialog(null)}>
               {t("workbench.files.cancel")}
             </Button>
             <Button type="button" disabled={agentsSaving || !agentsDialog?.data} onClick={() => void saveAgentsFile()}>
               {agentsSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
               {t("workbench.files.agents_save")}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>{t("workbench.files.delete")}</DialogTitle>
-            <DialogDescription>
-              {t(deleteTarget?.isDir ? "workbench.files.delete_dir_confirm" : "workbench.files.delete_file_confirm", {
-                name: deleteTarget?.path ?? "",
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setDeleteTarget(null)}>{t("workbench.files.cancel")}</Button>
-            <Button type="button" variant="destructive" onClick={() => void doDelete()}>{t("workbench.files.delete")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

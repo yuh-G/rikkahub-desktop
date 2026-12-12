@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { Check, ChevronDown, Heart, LoaderCircle } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, Heart, LoaderCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -14,6 +14,7 @@ import { refreshSettingsStore } from "~/lib/settings-sync";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import type { ProviderModel } from "~/types";
+import { SettingsLink } from "~/components/settings/settings-link";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
 import {
@@ -62,6 +63,7 @@ function ModelMenuItem({
   disabled,
   onSelect,
   onToggleFavorite,
+  favoriteLabel,
 }: {
   model: ProviderModel;
   selected: boolean;
@@ -70,6 +72,7 @@ function ModelMenuItem({
   disabled: boolean;
   onSelect: (model: ProviderModel) => void | Promise<void>;
   onToggleFavorite: (model: ProviderModel) => void | Promise<void>;
+  favoriteLabel: string;
 }) {
   return (
     <DropdownMenuItem
@@ -89,8 +92,10 @@ function ModelMenuItem({
         <span
           role="button"
           aria-pressed={favorite}
+          aria-label={favoriteLabel}
+          title={favoriteLabel}
           className={cn(
-            "ml-auto flex size-5 shrink-0 items-center justify-center rounded-full transition-opacity",
+            "ml-auto flex size-5 shrink-0 items-center justify-center rounded-full transition-opacity active:opacity-70 active:duration-0",
             favorite
               ? "!text-[var(--ds-brand-primary)]"
               : "opacity-0 group-hover/model:opacity-60 hover:!opacity-100",
@@ -248,18 +253,26 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
   );
 
   const renderModelItems = (models: ProviderModel[]) =>
-    models.map((model) => (
-      <ModelMenuItem
-        key={model.id}
-        model={model}
-        selected={model.id === currentModelId}
-        updating={model.id === updatingModelId}
-        favorite={favoriteModelIdSet.has(model.id)}
-        disabled={disabled || updatingModelId !== null}
-        onSelect={handleSelectModel}
-        onToggleFavorite={handleToggleFavorite}
-      />
-    ));
+    models.map((model) => {
+      const favorite = favoriteModelIdSet.has(model.id);
+      return (
+        <ModelMenuItem
+          key={model.id}
+          model={model}
+          selected={model.id === currentModelId}
+          updating={model.id === updatingModelId}
+          favorite={favorite}
+          favoriteLabel={favorite ? t("model_list.favorite_remove") : t("model_list.favorite_add")}
+          disabled={disabled || updatingModelId !== null}
+          onSelect={handleSelectModel}
+          onToggleFavorite={handleToggleFavorite}
+        />
+      );
+    });
+
+  const triggerTooltip = reasoningLabel
+    ? `${currentModelLabel} · ${reasoningLabel}`
+    : currentModelLabel;
 
   return (
     <DropdownMenu open={menuOpen} onOpenChange={handleMenuOpenChange}>
@@ -268,6 +281,7 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
           type="button"
           variant="ghost"
           size="sm"
+          aria-label={triggerTooltip}
           className={cn(
             // 容器查询而非视口断点:按输入卡实际宽度分级让位——视口断点在分栏下永远判"宽",
             // 标签撑爆工具条造成元素重叠(issue:分栏排版挤在一起)。
@@ -292,15 +306,32 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
               {reasoningLabel}
             </span>
           ) : null}
-          <ChevronDown className="size-3 shrink-0 @max-2xl/composer:hidden" />
+          <ChevronDown
+            className={cn(
+              "size-3 shrink-0 transition-transform ease-(--ds-ease-soft) @max-2xl/composer:hidden",
+              menuOpen ? "rotate-180 duration-(--ds-duration-base)" : "duration-(--ds-duration-fast)",
+            )}
+          />
         </Button>
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="end" className="min-w-[200px]">
         {sections.length === 0 ? (
-          <div className="px-[10px] py-2 text-compact text-[var(--ds-text-tertiary)]">
-            {t("model_list.empty")}
+          <div className="space-y-2 px-[10px] py-2">
+            <div className="text-compact text-[var(--ds-text-tertiary)]">{t("model_list.empty")}</div>
+            <DropdownMenuItem asChild>
+              <SettingsLink
+                search="?section=models&sub=providers"
+                onClick={() => handleMenuOpenChange(false)}
+              >
+                <ExternalLink className="size-3.5" />
+                <span>{t("model_list.configure_models")}</span>
+              </SettingsLink>
+            </DropdownMenuItem>
           </div>
+        ) : sections.length === 1 && favoriteModels.length === 0 ? (
+          // 仅有一个供应商且无收藏时直接展开模型列表,省去一层无意义的二级菜单。
+          renderModelItems(sections[0]!.models)
         ) : (
           <>
             {favoriteModels.length > 0 ? (

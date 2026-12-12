@@ -45,6 +45,7 @@
       "logs": "请求记录,调试,错误",
       "donate": "支持,赞赏,捐助",
       "nickname": "用户名,名字,称呼",
+      "language": "语言,中文,英文,简体中文,English,locale,i18n",
       "shell": "bash,git,终端,命令行",
       "tray": "托盘,后台,关闭窗口",
       "assistant_extensions": "MCP,技能,提示词注入,快捷消息,默认拓展,绑定",
@@ -154,7 +155,9 @@
     "delete": "删除记忆",
     "save_hint": "保存（Ctrl+Enter）",
     "cancel_hint": "取消（Esc）",
-    "save_failed": "保存失败"
+    "save_failed": "保存失败",
+    "deleted": "记忆已删除",
+    "delete_failed": "删除记忆失败"
   },
   "donate": {
     "subtitle": "如果这个应用对你有帮助，欢迎支持一下，让项目持续发展。",
@@ -203,6 +206,8 @@
   "general": {
     "nickname": "昵称",
     "nickname_unset": "未设置",
+    "language": "界面语言",
+    "language_desc": "切换应用界面的显示语言。",
     "ui_font": "界面字体",
     "chat_font": "对话字体",
     "ui_font_size": "界面字号",

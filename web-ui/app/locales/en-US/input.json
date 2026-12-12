@@ -82,6 +82,9 @@
     "description": "Switch the chat model used by this assistant",
     "search_placeholder": "Search models",
     "empty": "No models available",
+    "configure_models": "Configure models",
+    "favorite_add": "Favorite model",
+    "favorite_remove": "Remove from favorites",
     "favorites": "Favorites"
   },
   "search": {
@@ -99,7 +102,8 @@
     "unknown": "Unknown",
     "empty": "No search engines available",
     "builtin_notice": "Built-in model search is enabled. App search engine settings won't take effect.",
-    "empty_hint": "No search engines available. Go to Settings → Network → Search engines, set an API key and pass the test."
+    "empty_hint": "No search engines available. Go to Settings → Network → Search engines, set an API key and pass the test.",
+    "manage": "Manage search engines"
   },
   "chat": {
     "attachment_image": "Image",
@@ -136,7 +140,8 @@
     "stop_generating_esc": "Stop generating (Esc)",
     "remove_attachment": "Remove attachment",
     "add_menu": "Attachments and more",
-    "type_to_send": "Type a message to send"
+    "type_to_send": "Type a message to send",
+    "send": "Send"
   },
   "queue": {
     "held_failed": "The last reply failed; queued messages are paused",
@@ -172,6 +177,7 @@
   },
   "voice": {
     "start": "Voice mode",
+    "end_title": "End voice mode",
     "title": "Voice mode",
     "end": "End",
     "retry": "Retry",

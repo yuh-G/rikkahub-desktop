@@ -84,6 +84,7 @@ export function AboutSection() {
 
   const [checking, setChecking] = React.useState(false);
   const [updateInfo, setUpdateInfo] = React.useState<UpdateInfo | null>(null);
+  const [updateOpen, setUpdateOpen] = React.useState(false);
   // 真实系统版本(走 Tauri OS 插件),异步加载。
   const [systemSummary, setSystemSummary] = React.useState("");
 
@@ -95,7 +96,13 @@ export function AboutSection() {
     setChecking(true);
     try {
       const info = await api.get<UpdateInfo>("update/check");
+      if (!info.isNewer) {
+        // 已是最新不弹模态打断,用轻量 toast 告知即可。
+        toast.success(t("common:update.title_latest"));
+        return;
+      }
       setUpdateInfo(info);
+      setUpdateOpen(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("settings:about.check_failed"));
     } finally {
@@ -210,7 +217,7 @@ export function AboutSection() {
         </SettingsRows>
       </SettingsStack>
       {updateInfo && (
-        <UpdateDialog info={updateInfo} open={true} onClose={() => setUpdateInfo(null)} />
+        <UpdateDialog info={updateInfo} open={updateOpen} onClose={() => setUpdateOpen(false)} />
       )}
     </>
   );

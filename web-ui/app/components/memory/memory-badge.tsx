@@ -14,9 +14,10 @@ import {
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from "~/components/ui/tooltip";
+import { PresenceSurface } from "~/components/ui/motion";
+import { useStableDialogData } from "~/lib/motion";
 import { Brain, Globe, Bot, X, Check, Loader2 } from "lucide-react";
 import { Textarea } from "~/components/ui/textarea";
 import api from "~/services/api";
@@ -25,28 +26,31 @@ import { toast } from "sonner";
 
 /** 待确认记忆徽章 + 确认弹窗。挂载在输入框卡片右上角(/api/events 通道 memory 事件推送的 snapshot)。
  *
- *  交互模型(多选 + 批量作用于选中项,避免"全有或全无"的粗糙):
- *  - 每条卡片左侧有 checkbox,顶部批量区有"全选/取消全选"快捷
- *  - 顶部三个批量按钮(顺序与单条一致:全局-助手-丢弃)仅对选中项生效;
- *    selected 为空时按钮 disabled —— 强制用户显式选择,防误操作
- *  - 单条卡片同样三个按钮,只作用于该条
- *  - 任何"丢弃"操作(单条或批量)执行前都弹全局确认框二次确认(不可逆)
- *  - 保存为助手记忆时,若来源助手已被删除,按钮 disabled + tooltip
- *  - 处理成功后该条从 SSE 推送的 snapshot 中自然消失;selected 会被 useEffect 清理 */
+ *  交互模型:
+ *  - 单条待确认时隐藏批量栏与复选框(不为 1 条记忆堆 6 个按钮),直接编辑与确认
+ *  - 多条待确认时展示批量操作区 + 每条复选框;批量与单条均提交用户修改过的草稿 content(不静默丢编辑)
+ *  - 处理完最后一条时平滑关闭 Dialog(保留快照直到退场动画播完),不直接卸载截断动效 */
 export function MemoryBadge() {
   const { t } = useTranslation("message");
   const snapshot = useMemoryStore((s) => s.snapshot);
   const assistants = useSettingsStore((s) => s.settings?.assistants) ?? [];
 
   const [isOpen, setIsOpen] = useState(false);
-  // null=无操作;pendingId=正在处理的单条;"batch"=批量操作中。按钮据此 disabled + 显示 spinner。
   const [saving, setSaving] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
 
-  // pending 列表变化时(某条被处理后消失、新提议入队),清理 selected 里已不存在的 id,避免残留。
-  // 引用相等检查(size 不变则返回 prev)避免不必要的重渲染。
+  const livePending = snapshot?.pending ?? [];
+  const hasPending = Boolean(snapshot && snapshot.pendingCount > 0);
+  // 弹窗关闭期间保留最后一份非空列表,避免处理完最后一条时 Dialog 退场动画被直接截断闪白。
+  const dialogPending = useStableDialogData(livePending.length > 0 ? livePending : null) ?? [];
+
+  // pending 列表变化时清理已不存在的 selected / drafts;最后一条处理完自动关弹窗。
   React.useEffect(() => {
     if (!snapshot) return;
+    if (snapshot.pendingCount === 0 && isOpen) {
+      setIsOpen(false);
+    }
     const ids = new Set(snapshot.pending.map((p) => p.pendingId));
     setSelected((prev) => {
       if (prev.size === 0) return prev;
@@ -58,9 +62,18 @@ export function MemoryBadge() {
       }
       return changed ? next : prev;
     });
-  }, [snapshot?.pending]);
-
-  if (!snapshot || snapshot.pendingCount === 0) return null;
+    setDrafts((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const id of keys) {
+        if (ids.has(id)) next[id] = prev[id]!;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [snapshot, isOpen]);
 
   const toggle = (id: string) =>
     setSelected((prev) => {
@@ -70,21 +83,21 @@ export function MemoryBadge() {
       return next;
     });
 
-  const allSelected = snapshot.pending.length > 0 && selected.size === snapshot.pending.length;
-  const selectAll = () => setSelected(new Set(snapshot.pending.map((p) => p.pendingId)));
+  const showBatch = dialogPending.length > 1;
+  const allSelected = livePending.length > 0 && selected.size === livePending.length;
+  const selectAll = () => setSelected(new Set(livePending.map((p) => p.pendingId)));
   const clearSelection = () => setSelected(new Set());
 
   const assistantExists = (assistantId: string) => assistants.some((a) => a.id === assistantId);
 
-  // 单条处理。content 取 textarea 当前值(用户可能编辑过),fallback 到原 content。
-  // discard 前二次确认(不可逆)。处理成功后从 selected 移除(防止后续批量重复处理)。
   const handleSave = async (
     pendingId: string,
     action: "global" | "assistant" | "discard",
-    content: string,
+    fallbackContent: string,
   ) => {
     if (action === "discard" && !(await confirmDialog({ title: t("memory.discard_confirm", { n: 1 }), danger: true, action: "discard" }))) return;
     setSaving(pendingId);
+    const content = drafts[pendingId] ?? fallbackContent;
     try {
       await api.post(`memory/pending/${encodeURIComponent(pendingId)}`, { action, content });
       toast.success(t("memory.save_success"));
@@ -102,15 +115,14 @@ export function MemoryBadge() {
     }
   };
 
-  // 批量处理选中项。discard 前二次确认(带选中数)。成功后关弹窗 + 清空 selected。
   const handleBatchSave = async (action: "global" | "assistant" | "discard") => {
     if (selected.size === 0) return;
     if (action === "discard" && !(await confirmDialog({ title: t("memory.discard_confirm", { n: selected.size }), danger: true, action: "discard" }))) return;
     setSaving("batch");
     try {
-      const items = snapshot.pending
+      const items = livePending
         .filter((p) => selected.has(p.pendingId))
-        .map((p) => ({ pendingId: p.pendingId, action }));
+        .map((p) => ({ pendingId: p.pendingId, action, content: drafts[p.pendingId] ?? p.content }));
       await api.post("memory/pending/batch", { items });
       toast.success(t("memory.batch_success"));
       setSelected(new Set());
@@ -123,8 +135,6 @@ export function MemoryBadge() {
     }
   };
 
-  // 批量按钮文案/状态,顺序统一为 全局-助手-丢弃(与单条一致)。
-  // variant=secondary 与单条 default 区分,提示用户"这是批量操作"。
   const batchDisabled = selected.size === 0 || saving === "batch";
   const renderBatchButton = (
     action: "global" | "assistant" | "discard",
@@ -150,17 +160,16 @@ export function MemoryBadge() {
 
   return (
     <>
-      <TooltipProvider>
-        <Tooltip delayDuration={300}>
+      <PresenceSurface show={hasPending} preset="scale">
+        <Tooltip>
           <TooltipTrigger asChild>
             <Badge
               variant="default"
-              className="h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium hover:bg-primary/90 transition-colors"
+              className="h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium transition-[background-color,opacity] hover:bg-primary/90 active:opacity-70 active:duration-0"
               onClick={() => setIsOpen(true)}
             >
               <Brain className="h-3 w-3 shrink-0" />
-              <span>{snapshot.pendingCount}</span>
-              {/* 提示文字与数字之间用细分隔点视觉分层,数字粗、文字略淡,整体呈消息提醒胶囊。 */}
+              <span className="tabular-nums">{snapshot?.pendingCount ?? 0}</span>
               <span className="w-px h-3 bg-primary-foreground/30" />
               <span className="font-normal opacity-90 whitespace-nowrap">
                 {t("memory.pending_inline")}
@@ -168,74 +177,77 @@ export function MemoryBadge() {
             </Badge>
           </TooltipTrigger>
           <TooltipContent side="top" className="text-xs">
-            {t("memory.pending_tooltip", { n: snapshot.pendingCount })}
+            {t("memory.pending_tooltip", { n: snapshot?.pendingCount ?? 0 })}
           </TooltipContent>
         </Tooltip>
-      </TooltipProvider>
+      </PresenceSurface>
 
       <Dialog open={isOpen} onOpenChange={setIsOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{t("memory.pending_title")}</DialogTitle>
             <DialogDescription>
-              {t("memory.pending_subtitle", { n: snapshot.pendingCount })}
+              {t("memory.pending_subtitle", { n: dialogPending.length })}
             </DialogDescription>
           </DialogHeader>
 
-          {/* 批量操作区:独立带底色容器 + "批量处理" 标题,与下方单条卡片视觉分层。
-              选中数实时显示,顺序 全局-助手-丢弃 与单条一致。 */}
-          <div className="rounded-lg border bg-muted/30 p-3 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-medium text-muted-foreground">
-                {t("memory.batch_label")}
-                <span className="ml-1.5 text-primary">
-                  ({selected.size}/{snapshot.pending.length})
-                </span>
+          {showBatch ? (
+            <div className="rounded-lg border bg-muted/30 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-medium text-muted-foreground">
+                  {t("memory.batch_label")}
+                  <span className="ml-1.5 tabular-nums text-primary">
+                    ({selected.size}/{livePending.length})
+                  </span>
+                </div>
+                <Button
+                  variant="link"
+                  size="sm"
+                  className="h-auto px-1 py-0 text-xs"
+                  onClick={allSelected ? clearSelection : selectAll}
+                  disabled={livePending.length === 0}
+                >
+                  {allSelected ? t("memory.clear_selection") : t("memory.select_all")}
+                </Button>
               </div>
-              <Button
-                variant="link"
-                size="sm"
-                className="h-auto px-1 py-0 text-xs"
-                onClick={allSelected ? clearSelection : selectAll}
-                disabled={snapshot.pending.length === 0}
-              >
-                {allSelected ? t("memory.clear_selection") : t("memory.select_all")}
-              </Button>
+              <div className="flex gap-2">
+                {renderBatchButton("assistant", Bot, t("memory.save_assistant"), "secondary")}
+                {renderBatchButton("global", Globe, t("memory.save_global"), "secondary")}
+                {renderBatchButton("discard", X, t("memory.discard"), "ghost")}
+              </div>
             </div>
-            <div className="flex gap-2">
-              {renderBatchButton("global", Globe, t("memory.save_global"), "secondary")}
-              {renderBatchButton("assistant", Bot, t("memory.save_assistant"), "secondary")}
-              {renderBatchButton("discard", X, t("memory.discard"), "ghost")}
-            </div>
-          </div>
+          ) : null}
 
           <div className="max-h-[55vh] overflow-y-auto space-y-3">
-            {snapshot.pending.map((entry) => {
+            {dialogPending.map((entry) => {
               const isSelected = selected.has(entry.pendingId);
               const assistantGone = !assistantExists(entry.assistantId);
+              const draftValue = drafts[entry.pendingId] ?? entry.content;
               return (
                 <div
                   key={entry.pendingId}
                   className={cn(
                     "rounded-lg border p-3 space-y-2 transition-colors",
-                    isSelected ? "border-primary bg-primary/5" : "border-border",
+                    showBatch && isSelected ? "border-primary bg-primary/5" : "border-border",
                   )}
                 >
                   <div className="flex items-start gap-2">
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={isSelected}
-                      onClick={() => toggle(entry.pendingId)}
-                      className={cn(
-                        "mt-0.5 size-4 shrink-0 cursor-pointer rounded-[4px] border flex items-center justify-center transition-colors",
-                        isSelected
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-input hover:border-primary/50",
-                      )}
-                    >
-                      {isSelected && <Check className="size-3" strokeWidth={3} />}
-                    </button>
+                    {showBatch ? (
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={isSelected}
+                        onClick={() => toggle(entry.pendingId)}
+                        className={cn(
+                          "mt-0.5 size-4 shrink-0 cursor-pointer rounded-[4px] border flex items-center justify-center transition-colors active:opacity-70 active:duration-0",
+                          isSelected
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-input hover:border-primary/50",
+                        )}
+                      >
+                        {isSelected && <Check className="rikkahub-icon-in size-3" strokeWidth={3} />}
+                      </button>
+                    ) : null}
                     <div className="flex-1 min-w-0 space-y-0.5">
                       <div className="text-xs text-muted-foreground">
                         {entry.assistantName} · {new Date(entry.proposedAt).toLocaleString()}
@@ -247,7 +259,10 @@ export function MemoryBadge() {
                     </div>
                   </div>
                   <Textarea
-                    defaultValue={entry.content}
+                    value={draftValue}
+                    onChange={(event) =>
+                      setDrafts((prev) => ({ ...prev, [entry.pendingId]: event.target.value }))
+                    }
                     rows={3}
                     className="w-full text-sm resize-none"
                   />
@@ -256,29 +271,9 @@ export function MemoryBadge() {
                       size="sm"
                       variant="default"
                       className="flex-1"
-                      disabled={saving === entry.pendingId}
-                      onClick={(e) => {
-                        const textarea = e.currentTarget.parentElement?.parentElement?.querySelector("textarea");
-                        handleSave(entry.pendingId, "global", textarea?.value || entry.content);
-                      }}
-                    >
-                      {saving === entry.pendingId ? (
-                        <Loader2 className="h-3 w-3 mr-1 animate-spin" />
-                      ) : (
-                        <Globe className="h-3 w-3 mr-1" />
-                      )}
-                      {t("memory.save_global")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="default"
-                      className="flex-1"
                       disabled={saving === entry.pendingId || assistantGone}
                       title={assistantGone ? t("memory.save_assistant_disabled") : undefined}
-                      onClick={(e) => {
-                        const textarea = e.currentTarget.parentElement?.parentElement?.querySelector("textarea");
-                        handleSave(entry.pendingId, "assistant", textarea?.value || entry.content);
-                      }}
+                      onClick={() => handleSave(entry.pendingId, "assistant", entry.content)}
                     >
                       {saving === entry.pendingId ? (
                         <Loader2 className="h-3 w-3 mr-1 animate-spin" />
@@ -289,8 +284,22 @@ export function MemoryBadge() {
                     </Button>
                     <Button
                       size="sm"
-                      variant="outline"
+                      variant="secondary"
                       className="flex-1"
+                      disabled={saving === entry.pendingId}
+                      onClick={() => handleSave(entry.pendingId, "global", entry.content)}
+                    >
+                      {saving === entry.pendingId ? (
+                        <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                      ) : (
+                        <Globe className="h-3 w-3 mr-1" />
+                      )}
+                      {t("memory.save_global")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="shrink-0 text-muted-foreground hover:text-destructive"
                       disabled={saving === entry.pendingId}
                       onClick={() => handleSave(entry.pendingId, "discard", entry.content)}
                     >

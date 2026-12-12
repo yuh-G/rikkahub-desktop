@@ -49,6 +49,13 @@ export function DenyReasonDialog({ open, onOpenChange, onConfirm }: DenyReasonDi
         <Textarea
           value={reason}
           onChange={(event) => setReason(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault();
+              handleConfirm();
+            }
+          }}
           placeholder={t("tool_part.deny_dialog_placeholder")}
           className="min-h-24"
           autoFocus

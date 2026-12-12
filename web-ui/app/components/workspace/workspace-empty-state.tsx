@@ -46,7 +46,7 @@ function MissingRebindPanel({ workspace }: { workspace: WorkspaceDto }) {
     try {
       await api.patch<{ workspace: WorkspaceDto }>(`workspaces/${workspace.id}`, { root: trimmed });
       await refresh();
-      toast.success(t("workspace.menu.rebind") + " ✓");
+      toast.success(t("workspace.menu.rebind_success"));
     } catch (err) {
       toast.error(extractErrorMessage(err, t("workspace.menu.rebind_failed")));
     } finally {
@@ -72,7 +72,7 @@ function MissingRebindPanel({ workspace }: { workspace: WorkspaceDto }) {
                 placeholder={t("workspace.create.folder_path_placeholder")}
                 className="h-8 flex-1 font-mono text-xs"
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") void submit();
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) void submit();
                 }}
               />
               <Button type="button" variant="outline" size="sm" className="h-8 shrink-0" onClick={() => void browse()}>

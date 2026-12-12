@@ -45,6 +45,7 @@
       "logs": "request log,debug,error",
       "donate": "support,sponsor,tip",
       "nickname": "username,name",
+      "language": "language,Chinese,English,locale,i18n",
       "shell": "bash,git,terminal,command line",
       "tray": "system tray,background,close window",
       "assistant_extensions": "MCP,skills,prompt injection,quick messages,default extensions,bind",
@@ -154,7 +155,9 @@
     "delete": "Delete memory",
     "save_hint": "Save (Ctrl+Enter)",
     "cancel_hint": "Cancel (Esc)",
-    "save_failed": "Save failed"
+    "save_failed": "Save failed",
+    "deleted": "Memory deleted",
+    "delete_failed": "Failed to delete memory"
   },
   "donate": {
     "subtitle": "If this app helps you, consider supporting it to keep it going.",
@@ -203,6 +206,8 @@
   "general": {
     "nickname": "Nickname",
     "nickname_unset": "Not set",
+    "language": "Language",
+    "language_desc": "Switch the display language of the app interface.",
     "ui_font": "UI font",
     "chat_font": "Chat font",
     "ui_font_size": "UI font size",

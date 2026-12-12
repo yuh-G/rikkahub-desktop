@@ -4,6 +4,7 @@ import { Check, ChevronDown, Shield, ShieldAlert, ShieldCheck } from "lucide-rea
 import { toast } from "sonner";
 
 import { Button } from "~/components/ui/button";
+import { IconSwap } from "~/components/ui/motion";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,9 +31,9 @@ import type { WorkspaceDto } from "~/types";
 type Preset = WorkspaceDto["permissionPreset"];
 
 const PRESETS: Array<{ value: Preset; icon: typeof Shield }> = [
-  { value: "confirm_each", icon: ShieldAlert },
+  { value: "confirm_each", icon: ShieldCheck },
   { value: "balanced", icon: Shield },
-  { value: "full_access", icon: ShieldCheck },
+  { value: "full_access", icon: ShieldAlert },
 ];
 
 export function WorkspacePermissionPicker({ className }: { className?: string }) {
@@ -50,6 +51,7 @@ export function WorkspacePermissionPicker({ className }: { className?: string })
 
   const current = PRESETS.find((preset) => preset.value === workspace.permissionPreset) ?? PRESETS[1]!;
   const CurrentIcon = current.icon;
+  const isFullAccess = workspace.permissionPreset === "full_access";
 
   const applyPreset = async (preset: Preset) => {
     if (preset === workspace.permissionPreset || saving) return;
@@ -83,25 +85,33 @@ export function WorkspacePermissionPicker({ className }: { className?: string })
           type="button"
           variant="ghost"
           size="sm"
-          // 权限模式胶囊:pill-bg 底 + 品牌色文字(skill-pill 类提供 hover 加深)。
-          // 窄容器(分栏)下收起文字与箭头,只留盾牌图标——档位靠图形区分(ShieldAlert/
-          // Shield/ShieldCheck),信息不丢;文字标签在窄栏里会把工具条挤到元素重叠。
+          // 权限模式胶囊:常规态用 pill-bg + 品牌色;完全访问(全机免审)改用危险语义色,一眼可辨防误放行。
+          // 窄容器(分栏)下收起文字与箭头,只留盾牌图标(ShieldCheck/Shield/ShieldAlert),信息不丢。
           className={cn(
-            "skill-pill h-8 shrink gap-1.5 whitespace-nowrap rounded-full bg-[var(--ds-pill-bg)] px-2.5 !text-[var(--ds-brand-primary)] @max-2xl/composer:size-8 @max-2xl/composer:gap-0 @max-2xl/composer:px-0",
+            "group/perm h-8 shrink gap-1.5 whitespace-nowrap rounded-full px-2.5 @max-2xl/composer:size-8 @max-2xl/composer:gap-0 @max-2xl/composer:px-0",
+            isFullAccess
+              ? "bg-[var(--ds-danger-bg)] !text-[var(--ds-danger)] hover:bg-[color-mix(in_srgb,var(--ds-danger)_14%,transparent)]"
+              : "skill-pill bg-[var(--ds-pill-bg)] !text-[var(--ds-brand-primary)]",
             className,
           )}
           title={t(`workspace_permission.${current.value}`)}
         >
-          <CurrentIcon className="size-4" strokeWidth={1.75} />
+          <IconSwap activeKey={current.value}>
+            <CurrentIcon className="size-4" strokeWidth={1.75} />
+          </IconSwap>
           <span className="min-w-0 truncate text-xs font-medium @max-2xl/composer:hidden">
             {t(`workspace_permission.${current.value}`)}
           </span>
-          <ChevronDown className="size-3 opacity-60 @max-2xl/composer:hidden" />
+          <ChevronDown className="size-3 opacity-60 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/perm:rotate-180 group-data-[state=open]/perm:duration-(--ds-duration-base) @max-2xl/composer:hidden" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
         {PRESETS.map(({ value, icon: Icon }) => (
-          <DropdownMenuItem key={value} onSelect={() => void applyPreset(value)}>
+          <DropdownMenuItem
+            key={value}
+            variant={value === "full_access" ? "destructive" : "default"}
+            onSelect={() => void applyPreset(value)}
+          >
             <Icon className="size-4" strokeWidth={1.75} />
             <div className="min-w-0 flex-1">
               <div className="text-sm">{t(`workspace_permission.${value}`)}</div>

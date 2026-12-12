@@ -50,6 +50,10 @@ export function ShareExportDialog({
   const [exporting, setExporting] = React.useState(false);
   const [mdExporting, setMdExporting] = React.useState(false);
   const imageRef = React.useRef<HTMLDivElement>(null);
+  const hasReasoning = React.useMemo(
+    () => messages.some((m) => m.parts.some((p) => p.type === "reasoning")),
+    [messages],
+  );
 
   const handleExportMarkdown = async () => {
     if (mdExporting) return;
@@ -65,7 +69,7 @@ export function ShareExportDialog({
       toast.error(
         err instanceof Error
           ? err.message
-          : t("chat_message.export_image_failed", "导出失败"),
+          : t("chat_message.export_markdown_failed", "导出 Markdown 失败"),
       );
     } finally {
       setMdExporting(false);
@@ -137,52 +141,52 @@ export function ShareExportDialog({
           </DialogHeader>
 
           <div className="flex flex-col gap-3 py-2">
-            {/* 全局开关:Markdown 与图片导出都不含思考段落(对齐 APP b2d73a65)。 */}
-            <div className="flex items-center justify-between rounded-lg border p-3">
-              <span className="text-sm font-medium">
-                {t("chat_message.include_reasoning", "包含思考过程")}
-              </span>
-              <Switch
-                checked={includeReasoning}
-                onCheckedChange={setIncludeReasoning}
-              />
-            </div>
-
-            <Button
-              variant="outline"
-              className="justify-start"
-              onClick={handleExportMarkdown}
-              disabled={mdExporting}
-            >
-              {mdExporting ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <FileDown className="size-4" />
-              )}
-              {t("chat_message.export_markdown", "导出为 Markdown")}
-            </Button>
-
-            <div className="rounded-lg border p-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-sm font-medium">
-                  <ImageIcon className="size-4" />
-                  {t("chat_message.export_image", "导出为图片")}
+            {/* 仅当选中消息里真的包含思考过程时才展示相关选项(此刻没用的就不出现)。 */}
+            {hasReasoning ? (
+              <div className="space-y-2.5 rounded-lg border p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium">
+                    {t("chat_message.include_reasoning", "包含思考过程")}
+                  </span>
+                  <Switch
+                    checked={includeReasoning}
+                    onCheckedChange={setIncludeReasoning}
+                  />
                 </div>
-                <label
+                <div
                   className={cn(
-                    "flex items-center gap-2 text-sm text-muted-foreground",
+                    "flex items-center justify-between transition-opacity",
                     !includeReasoning && "pointer-events-none opacity-50",
                   )}
                 >
-                  {t("chat_message.expand_reasoning", "展开思考")}
+                  <span className="text-sm text-muted-foreground">
+                    {t("chat_message.expand_reasoning", "展开思考")}
+                  </span>
                   <Switch
                     checked={expandReasoning}
                     onCheckedChange={setExpandReasoning}
                     disabled={!includeReasoning}
                   />
-                </label>
+                </div>
               </div>
-              <Button className="mt-3 w-full" onClick={handleExportImage} disabled={exporting}>
+            ) : null}
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={handleExportMarkdown}
+                disabled={mdExporting}
+              >
+                {mdExporting ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <FileDown className="size-4" />
+                )}
+                {t("chat_message.export_markdown", "导出为 Markdown")}
+              </Button>
+
+              <Button className="w-full" onClick={handleExportImage} disabled={exporting}>
                 {exporting ? (
                   <Loader2 className="size-4 animate-spin" />
                 ) : (
@@ -190,7 +194,7 @@ export function ShareExportDialog({
                 )}
                 {exporting
                   ? t("chat_message.exporting_image", "正在生成图片...")
-                  : t("chat_message.export_image_btn", "导出图片")}
+                  : t("chat_message.export_image", "导出为图片")}
               </Button>
             </div>
           </div>

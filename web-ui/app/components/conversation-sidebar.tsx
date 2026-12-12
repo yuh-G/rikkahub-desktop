@@ -7,7 +7,6 @@ import {
   Check,
   CheckSquare,
   Images,
-  Languages,
   Moon,
   MoreHorizontal,
   MoveRight,
@@ -130,11 +129,6 @@ const COLOR_THEME_OPTIONS: Array<{
     label: "Vescrow",
   },
 ];
-
-const LANGUAGE_OPTIONS = [
-  { value: "zh-CN", label: "简体中文" },
-  { value: "en-US", label: "English" },
-] as const;
 
 type ConversationListItem =
   | { type: "pinned-header" }
@@ -324,8 +318,12 @@ const ConversationListRow = React.memo(
           >
             <span className="flex w-full items-center gap-2">
               {selectionMode && (
-                <span className="shrink-0 text-primary">
-                  {selected ? <CheckSquare className="size-4" /> : <Square className="size-4" />}
+                <span className="rikkahub-animate-scale-in shrink-0 text-primary">
+                  {selected ? (
+                    <CheckSquare key="checked" className="rikkahub-icon-in size-4" />
+                  ) : (
+                    <Square key="unchecked" className="size-4" />
+                  )}
                 </span>
               )}
               <span className="flex-1 truncate">
@@ -345,7 +343,7 @@ const ConversationListRow = React.memo(
             </span>
           </SidebarMenuButton>
 
-          {hasMenuAction && (
+          {hasMenuAction && !selectionMode && (
             <>
               <DropdownMenuTrigger asChild>
                 <SidebarMenuAction
@@ -487,6 +485,7 @@ const ConversationListRow = React.memo(
                       disabled={pendingAction !== null}
                       onSelect={async (event) => {
                         event.preventDefault();
+                        setMenuOpen(false);
                         if (!(await confirmDialog({
                           title: conversationTitleOrEmpty(conversation.title)
                             ? t("conversation_sidebar.delete_confirm_named", { title: conversationTitleOrEmpty(conversation.title) })
@@ -542,10 +541,6 @@ const ConversationListRow = React.memo(
   },
 );
 
-function resolveLanguage(language: string): (typeof LANGUAGE_OPTIONS)[number]["value"] {
-  return language.startsWith("zh") ? "zh-CN" : "en-US";
-}
-
 // 明暗切换(前端重构A1):自主副标题卡迁入侧栏底部,与主题色入口相邻。
 function ThemeModeToggle() {
   const { theme, setTheme } = useTheme();
@@ -576,48 +571,6 @@ function ThemeModeToggle() {
         <Sun key="sun" className="rikkahub-icon-in size-4" />
       )}
     </Button>
-  );
-}
-
-// 入口暂撤(前端重构A1,用户指示):Language 切换按钮不再挂在侧栏底部,组件与切换
-// 功能完整保留,计划未来落位设置页;export 避免未使用告警并供届时复用。
-export function LanguageSwitcher() {
-  const { i18n } = useTranslation();
-  const currentLanguage = resolveLanguage(i18n.resolvedLanguage ?? i18n.language);
-  const currentOption =
-    LANGUAGE_OPTIONS.find((option) => option.value === currentLanguage) ?? LANGUAGE_OPTIONS[0];
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="text-muted-foreground hover:text-foreground"
-          type="button"
-          aria-label={`Language: ${currentOption.label}`}
-        >
-          <Languages className="size-4" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-40" side="top" align="end">
-        <DropdownMenuLabel>Language</DropdownMenuLabel>
-        {LANGUAGE_OPTIONS.map((option) => {
-          const selected = option.value === currentLanguage;
-          return (
-            <DropdownMenuItem
-              key={option.value}
-              onClick={() => {
-                void i18n.changeLanguage(option.value);
-              }}
-            >
-              <span className="flex-1">{option.label}</span>
-              <Check className={selected ? "size-4" : "size-4 opacity-0"} />
-            </DropdownMenuItem>
-          );
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
@@ -716,10 +669,22 @@ export const ConversationSidebar = React.memo(
 
     const handleDeleteTheme = React.useCallback(
       (id: string) => {
+        const target = userThemes.find((ut) => ut.id === id);
+        const wasActive = colorTheme === id;
         deleteUserTheme(id);
-        toast.success(t("conversation_sidebar.theme_deleted"));
+        toast.success(t("conversation_sidebar.theme_deleted"), {
+          action: target
+            ? {
+                label: t("conversation_sidebar.undo"),
+                onClick: () => {
+                  const restored = addUserTheme({ name: target.name, css: target.css });
+                  if (wasActive) setColorTheme(restored.id);
+                },
+              }
+            : undefined,
+        });
       },
-      [deleteUserTheme, t],
+      [addUserTheme, colorTheme, deleteUserTheme, setColorTheme, t, userThemes],
     );
 
     const currentAssistant = React.useMemo(
@@ -782,9 +747,9 @@ export const ConversationSidebar = React.memo(
 
     const handleWebLogout = React.useCallback(() => {
       clearWebAuthToken();
-      toast.success("Web session cleared");
+      toast.success(t("conversation_sidebar.web_session_cleared"));
       window.location.reload();
-    }, []);
+    }, [t]);
 
     const toggleConversationSelection = React.useCallback((conversationId: string) => {
       setSelectedConversationIds((current) =>
@@ -891,7 +856,7 @@ export const ConversationSidebar = React.memo(
             <DialogTrigger asChild>
               <button
                 type="button"
-                className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition hover:bg-sidebar-accent"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors hover:bg-sidebar-accent active:opacity-70 active:duration-0"
               >
                 <UIAvatar
                   size="default"
@@ -920,9 +885,8 @@ export const ConversationSidebar = React.memo(
                     hint={false}
                     fallbackName={profileName || userName}
                     value={profileAvatar}
-                    onChange={async (avatar) => {
+                    onChange={(avatar) => {
                       setProfileAvatar(avatar);
-                      await saveProfile(profileName, avatar);
                     }}
                   />
                   <div className="min-w-0 flex-1 text-sm text-muted-foreground">
@@ -937,6 +901,12 @@ export const ConversationSidebar = React.memo(
                     id="profile-name"
                     value={profileName}
                     onChange={(event) => setProfileName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.nativeEvent.isComposing && !profileSaving) {
+                        event.preventDefault();
+                        void handleProfileSave();
+                      }
+                    }}
                     placeholder={t("conversation_sidebar.profile_name_placeholder")}
                   />
                 </div>
@@ -973,11 +943,11 @@ export const ConversationSidebar = React.memo(
 
               <ConversationSearchButton onSelect={onSelect} />
               {selectionMode ? (
-                <div className="flex items-center gap-1">
+                <div className="rikkahub-animate-fade-in flex items-center gap-1">
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-9 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px]"
+                    className="h-9 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px] tabular-nums"
                     onClick={() => void handleBatchDelete()}
                     disabled={batchDeleting || selectedConversationIds.length === 0}
                   >
@@ -986,9 +956,24 @@ export const ConversationSidebar = React.memo(
                     ) : (
                       <Trash2 className="size-4" />
                     )}
-                    {t("conversation_sidebar.delete_count", {
-                      n: selectedConversationIds.length || "",
-                    })}
+                    {selectedConversationIds.length > 0
+                      ? t("conversation_sidebar.delete_count", { n: selectedConversationIds.length })
+                      : t("conversation_sidebar.delete_theme")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-9 shrink-0 rounded-[var(--ds-radius-sm)] px-2 text-xs"
+                    onClick={() => {
+                      const allSelected =
+                        conversations.length > 0 && selectedConversationIds.length === conversations.length;
+                      setSelectedConversationIds(allSelected ? [] : conversations.map((c) => c.id));
+                    }}
+                    disabled={conversations.length === 0}
+                  >
+                    {conversations.length > 0 && selectedConversationIds.length === conversations.length
+                      ? t("conversation_sidebar.clear_selection")
+                      : t("conversation_sidebar.select_all")}
                   </Button>
                   <Button
                     variant="ghost"
@@ -1222,8 +1207,8 @@ export const ConversationSidebar = React.memo(
                 className="text-muted-foreground hover:text-foreground"
                 type="button"
                 onClick={handleWebLogout}
-                aria-label="Clear web session"
-                title="Clear web session"
+                aria-label={t("conversation_sidebar.sign_out_web")}
+                title={t("conversation_sidebar.sign_out_web")}
               >
                 <LogOut className="size-4" />
               </Button>
