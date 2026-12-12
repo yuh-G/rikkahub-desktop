@@ -128,9 +128,15 @@ function SettingsDialogBody() {
   // 并发准备且随时可打断,过渡期间旧页保持在屏微暗衔接,不卡死点击、不闪空白灰底。
   const pageKey = React.useDeferredValue(targetPageKey);
   const isPagePending = pageKey !== targetPageKey;
-  const Page = SETTINGS_PAGES[pageKey];
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
   const renderedHasSub = pageKey.includes("/");
+  // 缓存页面元素引用:useDeferredValue 的紧急渲染帧(pageKey 未变、仅左栏/滑块与 isPagePending 变)
+  // 直接命中引用相等短路,零开销跳过旧重页面(如数百模型的供应商页)的整棵子树调和。
+  const renderedPage = React.useMemo(() => {
+    if (!settings) return null;
+    const Page = SETTINGS_PAGES[pageKey];
+    return <Page settings={settings} onSettings={setSettings} />;
+  }, [pageKey, settings, setSettings]);
   useSettingsSearchFocus(pageKey);
 
   // 首开帧把模态壳体(毛玻璃遮罩 + 左栏 + 页头)优先交由 GPU 合成线程启动进场动画,
@@ -214,7 +220,7 @@ function SettingsDialogBody() {
                 isPagePending && "opacity-75",
               )}
             >
-              <Page settings={settings} onSettings={setSettings} />
+              {renderedPage}
             </div>
           ) : (
             <ScrollArea
@@ -230,7 +236,7 @@ function SettingsDialogBody() {
                 role={renderedHasSub ? "tabpanel" : undefined}
                 className="min-h-full px-6 pt-1 pb-8"
               >
-                <Page settings={settings} onSettings={setSettings} />
+                {renderedPage}
               </div>
             </ScrollArea>
           )

@@ -616,9 +616,12 @@ export async function ensureFullConversationDetail(id: string): Promise<Conversa
 export function warmConversationStream(id: string): void {
   if (!id) return;
   if (activeWarm?.id === id) return;
-  // 已有活跃订阅(当前会话或分栏已打开)无需预热
+  // 已有活跃订阅(当前会话或分栏已打开)无需预热,顺手清掉此前悬而未决的旧预热槽
   const existing = records.get(id);
-  if (existing && existing.refCount > 0 && existing.closeTimer === null) return;
+  if (existing && existing.refCount > 0 && existing.closeTimer === null) {
+    clearActiveWarm();
+    return;
+  }
   clearActiveWarm();
   const release = acquireConversationStream(id);
   const timer = setTimeout(() => {

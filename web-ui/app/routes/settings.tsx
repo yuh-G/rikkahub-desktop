@@ -113,6 +113,11 @@ function SettingsPage({
   const pageKey = React.useDeferredValue(targetPageKey);
   const isPagePending = pageKey !== targetPageKey;
   const renderedHasSub = pageKey.includes("/");
+  const renderedPage = React.useMemo(() => {
+    if (!settings) return null;
+    const Page = SETTINGS_PAGES[pageKey];
+    return <Page settings={settings} onSettings={setSettings} />;
+  }, [pageKey, settings, setSettings]);
   useSettingsSearchFocus(pageKey);
   // 钻进内容 / 退回导航只换显示的一屏;切二级时内容按页键重新挂载、从顶部开始。
   const openContent = (section: SettingsTabId, sub: string | null) => {
@@ -132,8 +137,6 @@ function SettingsPage({
     );
   }
 
-  const Page = SETTINGS_PAGES[pageKey];
-  // 停靠页(双栏独立滚动)判据与模态外壳同源(SETTINGS_DOCKED_PAGES)。
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
 
   return (
@@ -208,7 +211,7 @@ function SettingsPage({
                 isPagePending && "opacity-75",
               )}
             >
-              <Page settings={settings} onSettings={setSettings} />
+              {renderedPage}
             </div>
           ) : (
             <ScrollArea
@@ -223,7 +226,7 @@ function SettingsPage({
                 role={renderedHasSub ? "tabpanel" : undefined}
                 className="mx-auto w-full max-w-5xl px-6 pt-1 pb-8"
               >
-                <Page settings={settings} onSettings={setSettings} />
+                {renderedPage}
               </div>
             </ScrollArea>
           )}

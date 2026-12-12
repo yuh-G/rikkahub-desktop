@@ -1453,16 +1453,19 @@ function RetainedTimelines({
     const prev = transitionRef.current.activeShownId;
     const prevHadContent =
       prev !== null && Boolean(useConversationStore.getState().entries[prev]?.detail);
+    const allowCrossfade = !hidden && shownId !== null && !prefersReducedMotion();
     const canCrossfade =
-      !hidden &&
-      prev !== null &&
-      prevHadContent &&
-      shownId !== null &&
-      slotsRef.current.includes(prev) &&
-      !prefersReducedMotion();
+      allowCrossfade && prev !== null && prevHadContent && slotsRef.current.includes(prev);
+    const fallbackOutgoing =
+      allowCrossfade &&
+      transitionRef.current.outgoingId &&
+      transitionRef.current.outgoingId !== shownId &&
+      slotsRef.current.includes(transitionRef.current.outgoingId)
+        ? transitionRef.current.outgoingId
+        : null;
     transitionRef.current = {
       activeShownId: shownId,
-      outgoingId: canCrossfade ? prev : null,
+      outgoingId: canCrossfade ? prev : fallbackOutgoing,
       holdExpired: false,
     };
   }
@@ -1477,6 +1480,7 @@ function RetainedTimelines({
 
   const outgoingId = transitionRef.current.outgoingId;
   const shouldFadeOutOutgoing = targetReady || transitionRef.current.holdExpired;
+  const holdIncoming = Boolean(outgoingId && !transitionRef.current.holdExpired);
 
   React.useEffect(() => {
     if (!outgoingId) return;
@@ -1513,7 +1517,9 @@ function RetainedTimelines({
               shown
                 ? targetReady
                   ? "rk-content-enter rk-content-enter--conversation z-[1] opacity-100"
-                  : "z-[1] opacity-0"
+                  : holdIncoming
+                    ? "z-[1] opacity-0"
+                    : "z-[1] opacity-100"
                 : outgoing
                   ? cn(
                       "pointer-events-none z-0 translate-z-0 ease-(--ds-ease-exit)",
