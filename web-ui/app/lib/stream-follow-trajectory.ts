@@ -11,7 +11,7 @@
  * 5. FollowTrajectoryController：可配置容器规格的纯状态机（复用至主时间线、思维链预览窗、终端输出窗）。
  */
 
-export const FOLLOW_RUNWAY_PX = 48;
+export const FOLLOW_RUNWAY_PX = 56;
 export const FOLLOW_RUNWAY_GUARD_PX = 4;
 export const FOLLOW_MAX_LAG_PX = FOLLOW_RUNWAY_PX - FOLLOW_RUNWAY_GUARD_PX;
 export const FOLLOW_MIN_LAG_FLOOR_PX = 18;
@@ -24,7 +24,7 @@ export const FOLLOW_SPRING_STIFFNESS = 130;
 export const FOLLOW_SPRING_DAMPING = 24;
 export const FOLLOW_SPRING_MASS = 1;
 export const FOLLOW_SPRING_SUBSTEPS = 4;
-export const FOLLOW_SPRING_HANDOFF_OFFSET_PX = 24;
+export const FOLLOW_SPRING_HANDOFF_OFFSET_PX = 0;
 export const FOLLOW_BACKPRESSURE_MIN_SCALE = 0.55;
 export const FOLLOW_BACKPRESSURE_START_RATIO = 0.1;
 export const FOLLOW_BACKPRESSURE_FULL_RATIO = 0.75;
@@ -81,6 +81,13 @@ export class FollowRevealPhaseTracker {
 
   get currentCharsPerLine(): number {
     return this.charsPerLine;
+  }
+
+  /** 底线平移（如跑道开合）不是折行：仅在已进入溢出态时同步平移参考底线，不污染列宽/行高样本。 */
+  rebase(deltaPx: number): void {
+    if (this.floorPx !== null && this.floorPx > 0) {
+      this.floorPx = Math.max(0, this.floorPx + deltaPx);
+    }
   }
 
   advance(floorPx: number, revealedUnits: number): FollowRevealPhase {
@@ -155,6 +162,8 @@ export interface FollowTrajectoryInput {
   readonly targetVelocityPxPerMs: number;
   readonly minLagPx: number;
   readonly maxLagPx: number;
+  /** 真实内容滚动底线（px）：用于约束下界钳位，避免超前相位 targetPx 造成单帧硬拉。 */
+  readonly floorPx?: number;
 }
 
 export interface FollowTrajectoryStep {
@@ -202,7 +211,7 @@ export function computeFollowTrajectoryStep(
     desiredVelocity >= input.velocityPxPerMs
       ? Math.min(desiredVelocity, input.velocityPxPerMs + maxVelocityChange)
       : Math.max(desiredVelocity, input.velocityPxPerMs - maxVelocityChange);
-  const minPosition = input.targetPx - maxLagPx;
+  const minPosition = (input.floorPx ?? input.targetPx) - maxLagPx;
   const maxPosition = input.targetPx - minLagPx;
   const frameAdvancePx = velocityPxPerMs * elapsedMs;
   const boundedPositionPx = Math.min(
@@ -386,6 +395,21 @@ export class FollowTrajectoryController {
     this.tracker = this.createTracker();
   }
 
+  /**
+   * 底线由调用方自身的布局写入平移（底部跑道开合），而非内容生长：参考底线同步平移、虚拟位置不动，
+   * 因此屏幕上的内容纹丝不动，也不会被当成折行或增长速度样本。底线下移至当前位置之下时位置随之夹紧。
+   */
+  rebaseFloor(deltaPx: number): void {
+    if (!this.initialized || deltaPx === 0) return;
+    this.lastFloorPx = Math.max(0, this.lastFloorPx + deltaPx);
+    this.tracker.rebase(deltaPx);
+    if (this.positionPx > this.lastFloorPx) {
+      this.positionPx = this.lastFloorPx;
+      this.velocityPxPerMs = 0;
+    }
+    this.lastWrittenPx = Math.min(this.lastWrittenPx, this.lastFloorPx);
+  }
+
   private updateRevealScale(targetScale: number, dtMs: number): void {
     const clampedTarget = Math.min(1, Math.max(FOLLOW_BACKPRESSURE_MIN_SCALE, targetScale));
     if (clampedTarget < this.revealScale) {
@@ -408,8 +432,13 @@ export class FollowTrajectoryController {
       Math.abs(scrollTopPx - this.lastWrittenPx) > 2 &&
       !(floorPx < this.lastWrittenPx && Math.abs(scrollTopPx - floorPx) <= 2);
 
-    if (!this.initialized || externalWrite) {
+    if (!this.initialized) {
       this.reset(scrollTopPx, floorPx);
+    } else if (externalWrite) {
+      // 非本引擎的滚动位移（虚拟列表尺寸校正、折叠补偿等，用户手势早已先行解钉）：只重新锚定位置，
+      // 保留巡航速度、列宽模型与增长速度样本，避免每次校正都从静止重新起步造成顿挫。
+      this.positionPx = Math.min(floorPx, scrollTopPx);
+      this.lastWrittenPx = this.positionPx;
     }
 
     if (input.reducedMotion) {
@@ -559,6 +588,7 @@ export class FollowTrajectoryController {
         targetVelocityPxPerMs: this.targetVelocityPxPerMs,
         minLagPx: trajMinLag,
         maxLagPx,
+        floorPx,
       });
       this.positionPx = Math.min(floorPx, step.positionPx);
       this.velocityPxPerMs = step.velocityPxPerMs;

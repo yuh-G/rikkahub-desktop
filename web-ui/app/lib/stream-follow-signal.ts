@@ -3,7 +3,7 @@
  *
  * 1. 文本流揭示层写入当前已揭示字符数（units）、实时速率（speedCps）、活跃态与推进时间戳；
  * 2. 滚动跟随层注册自身滚动容器（registerStreamFollowScroller），按「最近已溢出滚动容器优先」
- *    原则选取归属自己的最新活跃信源，并回写闭环背压倍率（revealScale）：
+ *    原则选取归属自己的文档序最底部活跃信源，并回写闭环背压倍率（revealScale）：
  *    - 思维链预览框前 1~5 行未溢出时由外层主时间线接管；
  *    - 溢出 max-h-24 后自动切换由内层预览框独占，外层平滑落底不互相覆盖背压；
  *    - 点开为 Expanded（无内层溢出）时无缝交还外层主时间线。
@@ -87,16 +87,28 @@ export function pickStreamFollowSource(scroller: Element): StreamFollowSignal | 
     return null;
   }
 
-  let picked: StreamFollowSignal | null = null;
+  // 多个信源同时活跃（如思考末句排空与正文起笔重叠）时取文档序最靠后者：滚动底线只由最底部
+  // 的生长内容决定。按推进时间戳择优会在两路信源间逐帧来回翻转，反复清零相位追踪器。
+  let picked: FollowSourceEntry | null = null;
   for (const entry of activeSources) {
     if (!entry.signal.active) continue;
     if (!scroller.contains(entry.el)) continue;
     if (isOwnedByNestedOverflowingScroller(scroller, entry.el)) continue;
-    if (picked === null || entry.signal.lastAdvanceAt >= picked.lastAdvanceAt) {
-      picked = entry.signal;
+    if (picked === null || isLaterSource(entry, picked)) {
+      picked = entry;
     }
   }
-  return picked;
+  return picked?.signal ?? null;
+}
+
+function isLaterSource(candidate: FollowSourceEntry, current: FollowSourceEntry): boolean {
+  const node = current.el as Partial<Node>;
+  if (typeof node.compareDocumentPosition === "function" && typeof Node !== "undefined") {
+    return (
+      (node.compareDocumentPosition.call(current.el, candidate.el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    );
+  }
+  return candidate.signal.lastAdvanceAt >= current.signal.lastAdvanceAt;
 }
 
 /**

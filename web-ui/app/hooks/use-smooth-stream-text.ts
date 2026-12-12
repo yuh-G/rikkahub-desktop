@@ -93,8 +93,16 @@ export function useSmoothStreamText(
         }
         const engine = engineRef.current;
         if (engine && !engine.hasWork()) {
-          followSignalRef.current.active = false;
-          followSignalRef.current.revealScale = 1;
+          const snap = engine.getSnapshot();
+          // 流中上游短暂静默（cursor 追平但仍处 streaming）时保持信源登记不掉线，仅将速率置 0
+          // 让提词器柔和减速驻留滞后带；只有真正结束（!isAnimating）才注销信源触发收尾落底。
+          followSignalRef.current.active = snap.isAnimating;
+          if (!snap.isAnimating) {
+            followSignalRef.current.revealScale = 1;
+          } else {
+            followSignalRef.current.speedCps = 0;
+            speedCpsRef.current = 0;
+          }
           stopLoop();
         }
       },

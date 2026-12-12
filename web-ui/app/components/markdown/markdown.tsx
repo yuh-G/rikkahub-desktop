@@ -358,6 +358,7 @@ const FrozenMarkdownChunk = React.memo(function FrozenMarkdownChunk({
 }) {
   return (
     <Streamdown
+      className="rk-markdown-chunk"
       plugins={STREAMDOWN_PLUGINS}
       animated={false}
       isAnimating={false}
@@ -434,6 +435,7 @@ const Markdown = React.memo(function Markdown({
       ))}
       <div ref={liveTailRef} className="rk-markdown-live-tail">
         <Streamdown
+          className="rk-markdown-tail-inner"
           plugins={STREAMDOWN_PLUGINS}
           animated={false}
           isAnimating={isAnimating}

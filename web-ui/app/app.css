@@ -1497,11 +1497,16 @@
   margin-block: 0.45rem;
 }
 
-.message-markdown p:first-child {
+.message-markdown > .rk-markdown-chunk:first-child > p:first-child,
+.message-markdown > .rk-markdown-live-tail:first-child > .rk-markdown-tail-inner > p:first-child,
+.message-markdown > p:first-child,
+.message-markdown :not(.rk-markdown-chunk):not(.rk-markdown-tail-inner) > p:first-child {
   margin-top: 0;
 }
 
-.message-markdown p:last-child {
+.message-markdown > .rk-markdown-live-tail > .rk-markdown-tail-inner > p:last-child,
+.message-markdown > p:last-child,
+.message-markdown :not(.rk-markdown-chunk):not(.rk-markdown-tail-inner) > p:last-child {
   margin-bottom: 0;
 }
 

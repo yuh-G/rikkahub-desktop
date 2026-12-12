@@ -528,4 +528,150 @@ describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)"
     }
     expect(floor - scrollTop).toBeLessThan(1.5);
   });
+
+  test("rebaseFloor：跑道打开时底线平移不动虚拟位置、不当作增长；收回低于当前位置时随之夹紧", () => {
+    const controller = new FollowTrajectoryController();
+    const input = (floorPx: number, scrollTopPx: number) => ({
+      dtMs: 16.67,
+      floorPx,
+      scrollTopPx,
+      revealedUnits: 100,
+      speedCps: 60,
+      terminal: false,
+      reducedMotion: false,
+    });
+    controller.reset(500, 500);
+    controller.step(input(500, 500));
+
+    // 打开 +32px 跑道：虚拟位置保持 500，滞后变为 32，下一帧不会产生跳变
+    controller.rebaseFloor(32);
+    const opened = controller.step(input(532, 500));
+    expect(opened.scrollTopPx).toBeGreaterThanOrEqual(500);
+    expect(opened.scrollTopPx - 500).toBeLessThan(1);
+    expect(opened.lagPx).toBeGreaterThan(30);
+
+    // 收回底线低于当前位置：位置夹紧到新底线，写入位置不被误判为外部滚动
+    controller.rebaseFloor(-40);
+    const retired = controller.step(input(492, 492));
+    expect(retired.scrollTopPx).toBeLessThanOrEqual(492 + 1e-6);
+    expect(492 - retired.scrollTopPx).toBeLessThan(1);
+  });
+
+  test("多个活跃信源重叠时固定取文档序最靠后者，不随推进时间戳来回翻转", () => {
+    const later = new Set<unknown>();
+    const makeLeaf = (isBefore: (other: unknown) => boolean) =>
+      ({
+        scrollHeight: 20,
+        clientHeight: 20,
+        contains: (other: unknown) => other === undefined,
+        compareDocumentPosition: (other: unknown) =>
+          isBefore(other) ? 4 /* DOCUMENT_POSITION_FOLLOWING */ : 2 /* PRECEDING */,
+      }) as unknown as HTMLElement;
+    const reasoningLeaf = makeLeaf((other) => later.has(other));
+    const textLeaf = makeLeaf(() => false);
+    later.add(textLeaf);
+    const scroller = {
+      scrollHeight: 2000,
+      clientHeight: 800,
+      contains: (other: unknown) => other === reasoningLeaf || other === textLeaf,
+    } as unknown as HTMLElement;
+
+    const reasoning = createStreamFollowSignal();
+    const text = createStreamFollowSignal();
+    reasoning.active = true;
+    text.active = true;
+    const unsubs = [
+      registerStreamFollowScroller(scroller),
+      registerStreamFollowSource(textLeaf, text),
+      registerStreamFollowSource(reasoningLeaf, reasoning),
+    ];
+    const globalWithNode = globalThis as { Node?: unknown };
+    const hadNode = "Node" in globalWithNode;
+    if (!hadNode) globalWithNode.Node = { DOCUMENT_POSITION_FOLLOWING: 4 };
+    try {
+      for (let frame = 0; frame < 6; frame += 1) {
+        // 推进时间戳交替领先，归属仍稳定在文档序靠后的正文信源
+        reasoning.lastAdvanceAt = frame % 2 === 0 ? 1000 + frame : 0;
+        text.lastAdvanceAt = frame % 2 === 0 ? 0 : 1000 + frame;
+        expect(pickStreamFollowSource(scroller)).toBe(text);
+      }
+    } finally {
+      if (!hadNode) delete globalWithNode.Node;
+      for (const unsub of unsubs) unsub();
+    }
+  });
+
+  test("中等标题/段距跳变（+56px 跨越 maxLagPx）：无 (maxLagPx, handoff] 单帧硬拉死区，单步平滑推进 <6px", () => {
+    const controller = new FollowTrajectoryController();
+    const dtMs = 16.67;
+    let floor = 1000;
+    let scrollTop = 980;
+    controller.reset(scrollTop, floor);
+
+    // 先走一帧进入常规巡航，再注入 +44px 段距/小标题折行，使总滞后 64px 越过 maxLagPx(52px)
+    scrollTop = controller.step({
+      dtMs,
+      floorPx: floor,
+      scrollTopPx: scrollTop,
+      revealedUnits: 20,
+      speedCps: 80,
+      terminal: false,
+      reducedMotion: false,
+    }).scrollTopPx;
+
+    floor += 44;
+    let maxDelta = 0;
+    for (let f = 0; f < 24; f += 1) {
+      const prev = scrollTop;
+      const out = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: 25 + f,
+        speedCps: 80,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+      maxDelta = Math.max(maxDelta, scrollTop - prev);
+    }
+    expect(maxDelta).toBeLessThan(6);
+    expect(floor - scrollTop).toBeLessThanOrEqual(FOLLOW_MAX_LAG_PX);
+  });
+
+  test("虚拟列表外部微调 scrollTop（externalWrite）：仅重锚位置，不抹零巡航速度而陷入静止起步", () => {
+    const controller = new FollowTrajectoryController();
+    const dtMs = 16.67;
+    let floor = 1000;
+    let scrollTop = 1000;
+    let units = 0;
+    controller.reset(scrollTop, floor);
+
+    for (let f = 1; f <= 60; f += 1) {
+      units += 2;
+      if (units % 44 <= 1) floor += 24;
+      scrollTop = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits: units,
+        speedCps: 120,
+        terminal: false,
+        reducedMotion: false,
+      }).scrollTopPx;
+    }
+
+    // 模拟虚拟列表尺寸补偿导致 scrollTop 被外部调整 -12px，下一帧应立即延续既有巡航速度平滑前进
+    const externallyAdjustedTop = scrollTop - 12;
+    const next = controller.step({
+      dtMs,
+      floorPx: floor,
+      scrollTopPx: externallyAdjustedTop,
+      revealedUnits: units + 2,
+      speedCps: 120,
+      terminal: false,
+      reducedMotion: false,
+    });
+    expect(next.scrollTopPx - externallyAdjustedTop).toBeGreaterThan(0.5);
+  });
 });
