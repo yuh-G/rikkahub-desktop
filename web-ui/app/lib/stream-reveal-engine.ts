@@ -23,7 +23,7 @@ export interface StreamRevealSnapshot {
 
 const MIN_LIVE_SPEED_CPS = 18;
 const DEFAULT_SEED_CPS = 68;
-const MAX_LIVE_SPEED_CPS = 1600;
+export const MAX_LIVE_SPEED_CPS = 1600;
 const TARGET_HORIZON_SECONDS = 0.25;
 const CORRECTION_TAU_SECONDS = 0.45;
 const ADAPT_UP_TAU_MS = 260;
@@ -34,8 +34,15 @@ const ARRIVAL_WINDOW_MIN_MS = 64;
 const ARRIVAL_MAX_DT_MS = 900;
 const ARRIVAL_EMA_ALPHA = 0.2;
 
-export const LIVE_LAG_UNIT_CEILING = 420;
-const LIVE_LAG_FAST_FORWARD_TARGET = 280;
+const CATCHUP_ENTER_MIN_UNITS = 320;
+const CATCHUP_SEVERE_UNITS = 900;
+const CATCHUP_DRAIN_SECONDS = 0.45;
+const CATCHUP_EXIT_HOLD_MS = 250;
+const CATCHUP_REENTER_HOLD_MS = 250;
+const CATCHUP_ADAPT_TAU_MS = 120;
+
+export const LIVE_LAG_UNIT_HARD_CEILING = 2400;
+const LIVE_LAG_FAST_FORWARD_TARGET = 1600;
 
 const SETTLE_MIN_MS = 90;
 const SETTLE_MAX_MS = 260;
@@ -639,6 +646,9 @@ export class StreamRevealEngine {
   private firstStepRevealed = false;
   private holdingSyntax = false;
   private revealScale = 1;
+  private catchUpActive = false;
+  private catchUpExitReadyMs = 0;
+  private catchUpReenterHoldMs = 0;
   private arrivalWindowChars = 0;
   private arrivalWindowStartAt: number;
   private lastInputAt: number;
@@ -673,6 +683,11 @@ export class StreamRevealEngine {
     }
   }
 
+  /** 当前是否处于 Codex 式滞回追赶档。 */
+  isCatchingUp(): boolean {
+    return this.catchUpActive;
+  }
+
   /** 设置滚动跟随层回传的闭环背压倍率（[0.55, 1]），仅作用于在线 PLL 流速。 */
   setRevealScale(scale: number): void {
     if (!Number.isFinite(scale)) {
@@ -704,6 +719,9 @@ export class StreamRevealEngine {
       this.firstStepRevealed = this.cursor > 0;
       this.holdingSyntax = false;
       this.revealScale = 1;
+      this.catchUpActive = false;
+      this.catchUpExitReadyMs = 0;
+      this.catchUpReenterHoldMs = 0;
       this.primed = nextStreaming && nextSource.length > 0;
       this.settledAt = null;
       this.phase = nextStreaming ? (nextSource.length > 0 ? "streaming" : "idle") : "done";
@@ -799,6 +817,9 @@ export class StreamRevealEngine {
         this.phase = "done";
         this.settledAt = null;
         this.holdingSyntax = false;
+        this.catchUpActive = false;
+        this.catchUpExitReadyMs = 0;
+        this.catchUpReenterHoldMs = 0;
       }
       return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
     }
@@ -807,6 +828,9 @@ export class StreamRevealEngine {
 
     if (isClosed) {
       this.holdingSyntax = false;
+      this.catchUpActive = false;
+      this.catchUpExitReadyMs = 0;
+      this.catchUpReenterHoldMs = 0;
       // 收尾阶段：若已超过 2 倍期限则立刻兜底落位。
       if (this.settledAt !== null && now - this.settledAt > this.settleDeadlineMs * 2) {
         this.cursor = this.source.length;
@@ -836,8 +860,8 @@ export class StreamRevealEngine {
       return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
     }
 
-    // 在线流式态：极端洪峰快进硬顶保护（如后台唤醒或整段缓存注入）。
-    if (backlog > LIVE_LAG_UNIT_CEILING) {
+    // 在线流式态：极端后台唤醒洪峰快进硬顶保护（>2400 字时兜底快进至 1600 字积压）。
+    if (backlog > LIVE_LAG_UNIT_HARD_CEILING) {
       const jumpTarget = Math.max(this.cursor, this.source.length - LIVE_LAG_FAST_FORWARD_TARGET);
       const safeJump = clampToGraphemeBoundary(this.source, jumpTarget, false);
       if (safeJump > this.cursor) {
@@ -867,18 +891,53 @@ export class StreamRevealEngine {
       );
       liveCps = this.currentCps;
     } else {
-      // PLL 恒速巡航：以到达率 EMA 为前馈基准，叠加温和水位比例校正 + 非对称飞轮惯性
+      // PLL 恒速巡航 + Codex 式双档滞回追赶（取代 420 字硬跳，高速爆发平滑追平且防档位抖动）
       const targetLag = this.arrivalCpsEma * TARGET_HORIZON_SECONDS;
+      const catchUpEnterUnits = Math.max(CATCHUP_ENTER_MIN_UNITS, this.arrivalCpsEma * 1.2);
+
+      if (this.catchUpActive) {
+        if (effectiveBacklog <= targetLag * 1.5) {
+          this.catchUpExitReadyMs += dtMs;
+          if (this.catchUpExitReadyMs >= CATCHUP_EXIT_HOLD_MS) {
+            this.catchUpActive = false;
+            this.catchUpExitReadyMs = 0;
+            this.catchUpReenterHoldMs = CATCHUP_REENTER_HOLD_MS;
+          }
+        } else {
+          this.catchUpExitReadyMs = 0;
+        }
+      } else {
+        if (this.catchUpReenterHoldMs > 0) {
+          this.catchUpReenterHoldMs = Math.max(0, this.catchUpReenterHoldMs - dtMs);
+        }
+        if (
+          effectiveBacklog > CATCHUP_SEVERE_UNITS ||
+          (effectiveBacklog > catchUpEnterUnits && this.catchUpReenterHoldMs <= 0)
+        ) {
+          this.catchUpActive = true;
+          this.catchUpExitReadyMs = 0;
+        }
+      }
+
       const lagError = effectiveBacklog - targetLag;
-      const desiredCps = Math.min(
+      let desiredCps = Math.min(
         MAX_LIVE_SPEED_CPS,
         Math.max(MIN_LIVE_SPEED_CPS, this.arrivalCpsEma + lagError / CORRECTION_TAU_SECONDS),
       );
-      const overdrive =
-        targetLag > 8 && effectiveBacklog > targetLag * 2.2
-          ? Math.max(0.32, 1 - (effectiveBacklog - targetLag * 2.2) / (targetLag * 3))
-          : 1;
-      const adaptTau = (desiredCps >= this.currentCps ? ADAPT_UP_TAU_MS : ADAPT_DOWN_TAU_MS) * overdrive;
+      let adaptTau: number;
+      if (this.catchUpActive) {
+        desiredCps = Math.min(
+          MAX_LIVE_SPEED_CPS,
+          Math.max(desiredCps, effectiveBacklog / CATCHUP_DRAIN_SECONDS),
+        );
+        adaptTau = CATCHUP_ADAPT_TAU_MS;
+      } else {
+        const overdrive =
+          targetLag > 8 && effectiveBacklog > targetLag * 2.2
+            ? Math.max(0.32, 1 - (effectiveBacklog - targetLag * 2.2) / (targetLag * 3))
+            : 1;
+        adaptTau = (desiredCps >= this.currentCps ? ADAPT_UP_TAU_MS : ADAPT_DOWN_TAU_MS) * overdrive;
+      }
       const alpha = 1 - Math.exp(-dtMs / adaptTau);
       this.currentCps = this.currentCps + (desiredCps - this.currentCps) * alpha;
 
@@ -961,6 +1020,9 @@ export class StreamRevealEngine {
     this.exact = this.cursor;
     this.holdingSyntax = false;
     this.revealScale = 1;
+    this.catchUpActive = false;
+    this.catchUpExitReadyMs = 0;
+    this.catchUpReenterHoldMs = 0;
     this.settledAt = null;
     this.phase = this.streaming ? (this.source.length > 0 ? "streaming" : "idle") : "done";
     return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);

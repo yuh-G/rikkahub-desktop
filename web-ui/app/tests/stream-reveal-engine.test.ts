@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   clampToGraphemeBoundary,
-  LIVE_LAG_UNIT_CEILING,
+  LIVE_LAG_UNIT_HARD_CEILING,
+  MAX_LIVE_SPEED_CPS,
   StreamRevealEngine,
 } from "../lib/stream-reveal-engine";
 
@@ -27,14 +28,86 @@ describe("StreamRevealEngine", () => {
     expect(frame1.isAnimating).toBe(true);
   });
 
-  test("超高速洪峰触发 LIVE_LAG_UNIT_CEILING=420 快进硬顶，控制视觉滞后上限", () => {
-    const huge = "你好世界".repeat(300); // 1200 字
+  test("Codex 式双档追赶：注入 1200 字平滑加速追平无瞬跳，注入 3000 字触发 2400 硬顶兜底", () => {
+    // (a) 1200 字爆发：不瞬移硬跳，每帧步进不超过 MAX_LIVE_SPEED_CPS*0.032+1，1.5s 内回落至 <320
+    const burst = "你好世界".repeat(300); // 1200 字
     const engine = new StreamRevealEngine("", true, 0);
-    engine.sync(huge, true, 33);
+    let source = burst;
+    engine.sync(source, true, 33);
 
-    const snap = engine.step(16, 49);
-    expect(huge.length - snap.cursor).toBeLessThanOrEqual(LIVE_LAG_UNIT_CEILING);
-    expect(snap.cursor).toBeGreaterThan(0);
+    let now = 33;
+    let prevCursor = 0;
+    const maxStepPerFrame = MAX_LIVE_SPEED_CPS * 0.032 + 1;
+    for (let f = 0; f < 94; f += 1) {
+      now += 16;
+      // 每 160ms 续喂少量文本，确保停留在在线追赶档而非静默排空
+      if (f > 0 && f % 10 === 0) {
+        source += "一二三四";
+        engine.sync(source, true, now);
+      }
+      const snap = engine.step(16, now);
+      expect(snap.cursor - prevCursor).toBeLessThanOrEqual(maxStepPerFrame);
+      prevCursor = snap.cursor;
+    }
+    expect(source.length - prevCursor).toBeLessThan(320);
+
+    // (b) 3000 字极端后台唤醒：单帧触发 2400 硬顶保护
+    const huge = "你好世界".repeat(750); // 3000 字
+    const hardEngine = new StreamRevealEngine("", true, 0);
+    hardEngine.sync(huge, true, 33);
+    const hardSnap = hardEngine.step(16, 49);
+    expect(huge.length - hardSnap.cursor).toBeLessThanOrEqual(LIVE_LAG_UNIT_HARD_CEILING);
+    expect(hardSnap.cursor).toBeGreaterThan(0);
+  });
+
+  test("Codex 滞回防抖：积压在 320 附近反复震荡时，250ms 内不会反复切换追赶档位", () => {
+    const engine = new StreamRevealEngine("初始文本内容", true, 0);
+    let source = "初始文本内容";
+    let now = 0;
+
+    // 注入 380 字触发进入追赶档
+    now += 32;
+    source += "甲".repeat(380);
+    engine.sync(source, true, now);
+    now += 16;
+    engine.step(16, now);
+    expect(engine.isCatchingUp()).toBe(true);
+
+    // 持续推进直到自然退出追赶档（满足 250ms 退出保持窗）
+    let exitAt = -1;
+    for (let i = 0; i < 120; i += 1) {
+      now += 16;
+      if (i % 10 === 0) {
+        source += "乙";
+        engine.sync(source, true, now);
+      }
+      engine.step(16, now);
+      if (!engine.isCatchingUp()) {
+        exitAt = now;
+        break;
+      }
+    }
+    expect(exitAt).toBeGreaterThan(0);
+
+    // 刚退出后的 200ms 内，即使把积压反复顶到 360（>320 且 <900），滞回锁禁止立即重入
+    let toggles = 0;
+    let prevGear = engine.isCatchingUp();
+    for (let elapsed = 16; elapsed <= 200; elapsed += 16) {
+      now += 16;
+      const curBacklog = source.length - engine.getSnapshot().cursor;
+      if (curBacklog < 360) {
+        source += "丙".repeat(360 - curBacklog);
+        engine.sync(source, true, now);
+      }
+      engine.step(16, now);
+      const gear = engine.isCatchingUp();
+      if (gear !== prevGear) {
+        toggles += 1;
+        prevGear = gear;
+      }
+    }
+    expect(toggles).toBe(0);
+    expect(engine.isCatchingUp()).toBe(false);
   });
 
   test("流结束进入 settling 相位，在 90~260ms 内匀速滑完并保持 isAnimating=true 直到收官", () => {
