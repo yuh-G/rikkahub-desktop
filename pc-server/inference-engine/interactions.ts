@@ -21,16 +21,18 @@
 // arguments_delta(累积)、服务端工具 call/result(delta 与 step 同名)。
 // 未知事件/未知 delta 官方要求"log and skip"——容错跳过,不抛错。
 
-import type { Assistant, JsonValue, Message, Model, Provider, ApiMessage } from "../foundation/types";
+import type { Assistant, JsonValue, Message, MessagePart, Model, Provider, ApiMessage } from "../foundation/types";
 import { id, isRecord, parseDataUrl } from "../foundation/utils";
 import { decideAppToolPermission } from "../tools/approval";
-import { toolResultTextForApi } from "../tools/format";
+import { parseToolInput, toolArgumentsJson, toolResultTextForApi } from "../tools/format";
 import { appendReasoningDelta, finishReasoningParts } from "./parts";
 import type { StreamHooksWithSink } from "./events";
 import {
   apiContentText,
   googleFunctionDeclarations,
+  groupAssistantPartsByToolBoundary,
   hasBuiltInTool,
+  materializeMessageParts,
   supportsAbility,
   supportsOutputModality,
 } from "./message-builder";
@@ -38,7 +40,6 @@ import { isThinkingLevelGeminiModel, reasoningLevelNormalized } from "../model-p
 import { readWithIdleTimeout } from "../foundation/net";
 import { STREAM_IDLE_TIMEOUT_MS, runStreamingToolLoop, type ProviderRoundAdapter } from "./tool-loop";
 import { textBody } from "../model-providers";
-import { groupAssistantPartsByToolBoundary } from "./message-builder";
 
 export interface InteractionsStreamRoundResult {
   textOut: string;
@@ -166,15 +167,7 @@ export function interactionsStepsFromParts(messageParts: Array<Record<string, un
       const callId = String(tool.toolCallId ?? id());
       const name = String(tool.toolName ?? "");
       if (!name) continue;
-      let args: Record<string, JsonValue> = {};
-      if (typeof tool.input === "string" && tool.input) {
-        try {
-          const parsed = JSON.parse(tool.input);
-          if (isRecord(parsed)) args = parsed as Record<string, JsonValue>;
-        } catch {
-          // 空/坏参数串:发空对象。
-        }
-      }
+      const args = parseToolInput(toolArgumentsJson(tool.input));
       const sig = isRecord(tool.metadata) ? tool.metadata.interactions_signature : undefined;
       calls.push({
         type: "function_call",
@@ -198,34 +191,35 @@ function dataUrlToInline(url: string): Record<string, JsonValue> {
   return { mime_type: parsed.mime, data: parsed.data };
 }
 
-/** Interactions 完整请求体。镜像安卓 InteractionsAPI.buildRequestBody。
- *  与 generateContent 路(buildGoogleRequestBody)的关键差异:历史 assistant 轮经
- *  interactionsStepsFromParts 从落库 parts 重建(签名保真——messagesForApi 的
- *  chat-completions 形态不带签名);本轮之后的会话内回放走 replaySteps(encodeNextTurn)。 */
-export function buildInteractionsRequestBody(
-  messagesForApi: ApiMessage[],
-  historyAssistantParts: Array<Record<string, unknown>>[],
+function interactionsUserStepFromParts(
+  parts: MessagePart[],
+  modelItem?: Model,
+): Record<string, JsonValue> | null {
+  const elements: Array<Record<string, JsonValue>> = [];
+  for (const item of materializeMessageParts(parts, modelItem)) {
+    if (item.kind === "text") {
+      if (item.text) elements.push({ type: "text", text: item.text });
+    } else if (item.parsed) {
+      elements.push({
+        type: "image",
+        mime_type: item.parsed.mime,
+        data: item.parsed.data,
+      });
+    } else if (item.url) {
+      elements.push({ type: "image", uri: item.url });
+    }
+  }
+  return elements.length > 0 ? { type: "user_input", content: elements } : null;
+}
+
+function finalizeInteractionsBody(
+  systemText: string,
+  input: Array<Record<string, JsonValue>>,
   modelItem: Model,
   assistant: Assistant,
   functionTools: any[],
 ): Record<string, JsonValue> {
-  const systemContent = messagesForApi.find((item) => item.role === "system")?.content;
   const hasImageOutput = supportsOutputModality(modelItem, "IMAGE");
-
-  // input:历史 assistant 轮按工具边界重建(thought/function_call 带签名回传),
-  // 其余轮(user/system 之外)沿用 messagesForApi 的通用编码。
-  const input: Array<Record<string, JsonValue>> = [];
-  let historyIndex = 0;
-  for (const item of messagesForApi) {
-    if (item.role === "assistant") {
-      input.push(...interactionsStepsFromParts(historyAssistantParts[historyIndex] ?? []));
-      historyIndex += 1;
-      continue;
-    }
-    const elements = contentElementsFromApiItem(item);
-    if (elements) input.push(elements);
-  }
-
   const config: Record<string, JsonValue> = {};
   if (assistant.temperature != null) config.temperature = assistant.temperature;
   if (assistant.topP != null) config.top_p = assistant.topP;
@@ -251,7 +245,8 @@ export function buildInteractionsRequestBody(
   }
 
   return {
-    ...(systemContent && !hasImageOutput ? { system_instruction: apiContentText(systemContent) } : {}),
+    ...(modelItem.modelId ? { model: modelItem.modelId } : {}),
+    ...(systemText && !hasImageOutput ? { system_instruction: systemText } : {}),
     input,
     store: false as JsonValue,
     ...(Object.keys(config).length ? { generation_config: config } : {}),
@@ -260,8 +255,65 @@ export function buildInteractionsRequestBody(
   };
 }
 
+/** Interactions 一跳直出请求体构造(镜像 Android InteractionsAPI.buildRequestBody):
+ *  直接从富化后的 Message[] 构造 input steps:
+ *  - USER / TOOL 消息经 materializeMessageParts 直出 user_input(彻底修复纯文本消息被折叠为裸 string 后丢空);
+ *  - ASSISTANT 消息经 interactionsStepsFromParts 原样重建 thought / model_output / function_call / function_result。 */
+export function buildInteractionsRequestBodyFromUiMessages(
+  systemText: string,
+  messages: Message[],
+  modelItem: Model,
+  assistant: Assistant,
+  functionTools: any[],
+): Record<string, JsonValue> {
+  const input: Array<Record<string, JsonValue>> = [];
+  for (const msg of messages) {
+    if (msg.role === "SYSTEM") continue;
+    if (msg.role === "ASSISTANT") {
+      input.push(...interactionsStepsFromParts(msg.parts as unknown as Array<Record<string, unknown>>));
+      continue;
+    }
+    const step = interactionsUserStepFromParts(msg.parts, modelItem);
+    if (step) input.push(step);
+  }
+  return finalizeInteractionsBody(systemText, input, modelItem, assistant, functionTools);
+}
+
+/** 过渡兼容包装(Stage 4 切换 chat-generation 后清理):同步修复字符串 content 丢失问题。 */
+export function buildInteractionsRequestBody(
+  messagesForApi: ApiMessage[],
+  historyAssistantParts: Array<Record<string, unknown>>[],
+  modelItem: Model,
+  assistant: Assistant,
+  functionTools: any[],
+): Record<string, JsonValue> {
+  const systemContent = messagesForApi.find((item) => item.role === "system")?.content;
+  const input: Array<Record<string, JsonValue>> = [];
+  let historyIndex = 0;
+  for (const item of messagesForApi) {
+    if (item.role === "system") continue;
+    if (item.role === "assistant") {
+      input.push(...interactionsStepsFromParts(historyAssistantParts[historyIndex] ?? []));
+      historyIndex += 1;
+      continue;
+    }
+    const elements = contentElementsFromApiItem(item);
+    if (elements) input.push(elements);
+  }
+  return finalizeInteractionsBody(
+    systemContent ? apiContentText(systemContent) : "",
+    input,
+    modelItem,
+    assistant,
+    functionTools,
+  );
+}
+
 /** 单条非 assistant 消息 → user_input step(或 null 跳过)。 */
 function contentElementsFromApiItem(item: ApiMessage): Record<string, JsonValue> | null {
+  if (typeof item.content === "string") {
+    return item.content ? { type: "user_input", content: [{ type: "text", text: item.content }] } : null;
+  }
   const content = Array.isArray(item.content) ? item.content : [];
   const elements = (content as Array<Record<string, JsonValue>>)
     .map((part) => interactionsContentElement(part))
@@ -596,7 +648,7 @@ export async function streamInteractionsChatWithTools(
         result: [{ type: "text", text: toolResultTextForApi({ output }) || " " }],
       }));
       input = [...input, ...round.replaySteps, ...resultSteps];
-      return { ...body, input };
+      return { model: body.model ?? modelId, ...body, input };
     },
     logResponseBody(result) {
       return textBody((result.replay as InteractionsStreamRoundResult).raw);
@@ -611,7 +663,7 @@ export async function streamInteractionsChatWithTools(
       return { ...requestBody, input: steps };
     },
   };
-  return runStreamingToolLoop(adapter, { ...body, input, store: false }, assistant, signal, hooks);
+  return runStreamingToolLoop(adapter, { model: body.model ?? modelId, ...body, input, store: false }, assistant, signal, hooks);
 }
 
 /** SSE 帧里抽 data: 载荷(与 parseSseChunks 同语义,Interactions 事件单行)。 */

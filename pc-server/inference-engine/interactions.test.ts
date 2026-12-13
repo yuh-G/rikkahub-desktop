@@ -5,6 +5,7 @@
 // 签名进 replaySteps 与工具卡 metadata)、usage 口径(total_output+total_thought)。
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import type { Assistant } from "../foundation/types";
+import { message } from "../foundation/utils";
 
 // 展开真实模块只覆盖目标导出:bun 的 mock.module 跨测试文件不回收(见 tool-loop.test.ts)。
 import * as actualLogs from "../api/logs";
@@ -13,7 +14,12 @@ import * as actualSse from "../api/sse";
 mock.module("../api/logs", () => ({ ...actualLogs, addLog: () => {} }));
 mock.module("../api/sse", () => ({ ...actualSse, touchStream: () => {} }));
 
-const { buildInteractionsRequestBody, interactionsThinkingLevelFor, streamInteractionsChatWithTools } = await import("./interactions");
+const {
+  buildInteractionsRequestBody,
+  buildInteractionsRequestBodyFromUiMessages,
+  interactionsThinkingLevelFor,
+  streamInteractionsChatWithTools,
+} = await import("./interactions");
 
 // Assistant 形状须可被 spread(buildInteractionsRequestBody 的覆盖写法),不能用 as never。
 const assistant = { id: "a1", mcpServers: [], reasoningLevel: "high" } as unknown as Assistant;
@@ -87,9 +93,9 @@ describe("buildInteractionsRequestBody", () => {
   test("历史 assistant parts 重建:thought(带签名)→thought step;无签名思考不回传;工具组 call+result 成对", () => {
     const body = buildInteractionsRequestBody(
       [
-        { role: "user", content: [{ type: "text", text: "第一问" }] },
+        { role: "user", content: "第一问(真实链路纯文本字符串形态)" },
         { role: "assistant", content: "" },
-        { role: "user", content: [{ type: "text", text: "第二问" }] },
+        { role: "user", content: "第二问" },
       ],
       [[
         { type: "reasoning", reasoning: "思考过", metadata: { interactions_signature: "sig-x" } },
@@ -99,10 +105,67 @@ describe("buildInteractionsRequestBody", () => {
       assistant,
       [],
     );
+    expect(body.model).toBe("gemini-3.5-flash");
     const steps = body.input as Array<Record<string, unknown>>;
     expect(steps.map((s) => s.type)).toEqual(["user_input", "thought", "model_output", "user_input"]);
+    expect(steps[0]).toEqual({ type: "user_input", content: [{ type: "text", text: "第一问(真实链路纯文本字符串形态)" }] });
     expect(steps[1]).toEqual({ type: "thought", signature: "sig-x", summary: [{ type: "text", text: "思考过" }] });
     expect(steps[2]).toEqual({ type: "model_output", content: [{ type: "text", text: "第一答" }] });
+  });
+
+  test("一跳直出 buildInteractionsRequestBodyFromUiMessages:纯文本用户消息不丢失,带图消息与带签名工具历史完整还原", () => {
+    const visionModel = {
+      modelId: "gemini-3.5-flash",
+      abilities: ["REASONING", "TOOL"],
+      inputModalities: ["TEXT", "IMAGE"],
+    } as never;
+    const history = [
+      message("USER", [{ type: "text", text: "纯文本首问" }]),
+      message("ASSISTANT", [
+        { type: "reasoning", reasoning: "先推理", createdAt: "2026-01-01T00:00:00Z", metadata: { interactions_signature: "tsig-hist" } },
+        {
+          type: "tool",
+          toolCallId: "fc_1",
+          toolName: "do_it",
+          input: '{"a":42}',
+          output: [{ type: "text", text: "42 ok" }],
+          approvalState: { type: "auto" },
+          metadata: { interactions_signature: "fsig-hist" },
+        },
+        { type: "text", text: "首轮回复" },
+      ]),
+      message("USER", [
+        { type: "image", url: "data:image/png;base64,QUJD" },
+        { type: "text", text: "看图追问" },
+      ]),
+    ];
+
+    const body = buildInteractionsRequestBodyFromUiMessages(
+      "系统设定",
+      history,
+      visionModel,
+      assistant,
+      [],
+    );
+
+    expect(body.model).toBe("gemini-3.5-flash");
+    expect(body.system_instruction).toBe("系统设定");
+    expect(body.store).toBe(false);
+    const steps = body.input as Array<Record<string, unknown>>;
+    expect(steps).toEqual([
+      { type: "user_input", content: [{ type: "text", text: "纯文本首问" }] },
+      { type: "thought", signature: "tsig-hist", summary: [{ type: "text", text: "先推理" }] },
+      { type: "function_call", id: "fc_1", name: "do_it", arguments: { a: 42 }, signature: "fsig-hist" },
+      { type: "function_result", call_id: "fc_1", name: "do_it", result: [{ type: "text", text: "42 ok" }] },
+      { type: "model_output", content: [{ type: "text", text: "首轮回复" }] },
+      {
+        type: "user_input",
+        content: [
+          { type: "image", mime_type: "image/png", data: "QUJD" },
+          { type: "text", text: "看图追问" },
+        ],
+      },
+    ]);
   });
 });
 
@@ -141,6 +204,7 @@ describe("streamInteractionsChatWithTools", () => {
 
     expect(out).toBe("完成");
     expect(requests[0]!.url).toContain("/interactions");
+    expect(requests[0]!.body.model).toBe("gemini-3.5-flash");
     expect(requests[0]!.body.store).toBe(false);
     // 工具执行参数 = arguments_delta 累积。
     expect(createdEvents[0]).toMatchObject({ input: '{"a":1}' });
