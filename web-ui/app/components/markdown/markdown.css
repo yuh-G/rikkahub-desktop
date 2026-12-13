@@ -9,6 +9,12 @@
   @apply mt-3;
 }
 
+/* 仅隔离样式/计数器作用域，保留原生垂直外边距折叠以维持分块接缝零跳变 */
+.rk-markdown-chunk,
+.rk-markdown-tail-inner {
+  contain: style;
+}
+
 /* 流式前缀冻结分块接缝零跳变：允许相邻分块容器之间原生垂直外边距折叠，与完成态单实例布局逐像素一致 */
 .markdown > .rk-markdown-chunk + .rk-markdown-chunk,
 .markdown > .rk-markdown-chunk + .rk-markdown-live-tail {
@@ -154,6 +160,8 @@
    外观随组件走而非渲染上下文;.markdown 作用域只保留行内代码与 legacy pre。 */
 .code-block {
   @apply my-3 rounded-xl border border-border/60 overflow-hidden bg-card;
+  /* 布局与样式围栏：隔离多张代码卡之间的重排/行号计数器传播（不设 paint 以免裁切卡片外阴影） */
+  contain: layout style;
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.04),
     0 4px 16px rgb(0 0 0 / 0.06);
@@ -194,6 +202,11 @@
 }
 
 /* Tables (GFM) */
+.rk-markdown-table-wrap {
+  /* 表格自动列宽布局与样式隔离在卡片内部，避免流式末段或邻近表格触发整条长消息重排 */
+  contain: layout style;
+}
+
 .markdown table {
   @apply my-4 w-full border-collapse overflow-hidden rounded-lg border border-border;
 }
