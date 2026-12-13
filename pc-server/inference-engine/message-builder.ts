@@ -217,38 +217,6 @@ export function normalizeClaudeToolUseId(rawId: string): string {
 }
 
 
-export function claudeContentFromApiContent(content: any): Array<ClaudeTextBlock | ClaudeImageBlock> | string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return String(content ?? "");
-  const out: Array<ClaudeTextBlock | ClaudeImageBlock> = [];
-  for (const part of content) {
-    if (!isRecord(part)) continue;
-    if (part.type === "image_url") {
-      const imageUrlObj = isRecord(part.image_url) ? part.image_url : {};
-      const dataUrl = String(imageUrlObj.url ?? "");
-      const parsed = parseDataUrl(dataUrl);
-      if (parsed) {
-        out.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: parsed.mime,
-            data: parsed.data,
-          },
-        });
-      } else if (dataUrl) {
-        out.push({ type: "text", text: `[Image: ${dataUrl}]` });
-      }
-      continue;
-    }
-    if (part.type === "text") {
-      out.push({ type: "text", text: String(part.text ?? "") });
-    }
-  }
-  return out;
-}
-
-
 export function claudeCacheControlEphemeral(providerItem: Provider): ClaudeCacheControl {
   return {
     type: "ephemeral",
@@ -259,12 +227,6 @@ export function claudeCacheControlEphemeral(providerItem: Provider): ClaudeCache
 
 export function claudeTextBlock(text: string): ClaudeTextBlock {
   return { type: "text", text };
-}
-
-
-export function claudeContentBlocks(content: any): Array<ClaudeTextBlock | ClaudeImageBlock> {
-  const converted = claudeContentFromApiContent(content);
-  return Array.isArray(converted) ? converted : [claudeTextBlock(String(converted ?? ""))];
 }
 
 
@@ -314,29 +276,6 @@ export function claudeToolResultBlockFromToolPart(part: Record<string, unknown>)
     type: "tool_result",
     tool_use_id: normalizeClaudeToolUseId(String(part.toolCallId ?? "")),
     content: claudeBlocksFromUiParts(output),
-  };
-}
-
-
-export function claudeToolUseBlock(toolCall: any): ClaudeToolUseBlock {
-  const fn = toolCall?.function ?? {};
-  return {
-    type: "tool_use",
-    id: normalizeClaudeToolUseId(String(toolCall?.id ?? id())),
-    name: String(fn.name ?? ""),
-    input: parseToolInput(fn.arguments),
-  };
-}
-
-
-export function claudeToolResultBlock(toolMessage: ApiMessage): ClaudeToolResultBlock {
-  const outputParts = Array.isArray(toolMessage._rikkahub_tool_output_parts)
-    ? claudeBlocksFromUiParts(toolMessage._rikkahub_tool_output_parts)
-    : claudeContentBlocks(toolMessage.content).filter((b) => b.type !== "text" || b.text.trim().length > 0);
-  return {
-    type: "tool_result",
-    tool_use_id: normalizeClaudeToolUseId(String(toolMessage.tool_call_id ?? "")),
-    content: outputParts.length > 0 ? outputParts : [claudeTextBlock(UNRESOLVED_TOOL_RESULT_TEXT)],
   };
 }
 
@@ -507,47 +446,6 @@ export function claudeMessagesFromUiMessages(
 }
 
 
-export function claudeMessagesFromApiMessages(messages: ApiMessage[], providerItem: Provider): ClaudeWireMessage[] {
-  const items: ClaudeWireMessage[] = messages
-    .filter((item) => item.role !== "system")
-    .flatMap((item): ClaudeWireMessage[] => {
-      if (item.role === "assistant") {
-        const content = claudeContentBlocks(item.content).filter(
-          (block) => block.type !== "text" || block.text.trim().length > 0,
-        );
-        const toolCalls = Array.isArray(item.tool_calls) ? item.tool_calls : [];
-        const toolUseBlocks = toolCalls.map(claudeToolUseBlock).filter((block) => block.name);
-        const blocks: ClaudeContentBlock[] = [...content, ...toolUseBlocks];
-        return blocks.length ? [{ role: "assistant", content: blocks }] : [];
-      }
-      if (item.role === "tool") {
-        return [{ role: "user", content: [claudeToolResultBlock(item)] }];
-      }
-      const userBlocks = claudeContentBlocks(item.content).filter(
-        (block) => block.type !== "text" || block.text.trim().length > 0,
-      );
-      return userBlocks.length ? [{ role: "user", content: userBlocks }] : [];
-    });
-
-  const isToolResultUser = (entry: ClaudeWireMessage) =>
-    entry.role === "user" &&
-    entry.content.length > 0 &&
-    entry.content.every((block) => block.type === "tool_result");
-  const mergedItems: ClaudeWireMessage[] = [];
-  for (const item of items) {
-    const prevIdx = mergedItems.length - 1;
-    const prev = prevIdx >= 0 ? mergedItems[prevIdx] : undefined;
-    if (isToolResultUser(item) && prev !== undefined && isToolResultUser(prev)) {
-      prev.content = [...prev.content, ...item.content];
-    } else {
-      mergedItems.push(item);
-    }
-  }
-
-  return applyClaudeMessagesCacheControl(mergedItems, providerItem);
-}
-
-
 export function claudeToolsFromOpenAiTools(tools: any[], providerItem: Provider) {
   return tools
     .map((tool, index) => {
@@ -613,41 +511,6 @@ export function googleFunctionDeclarations(tools: any[]) {
     })
     .filter(Boolean);
 }
-
-// 把单条 OpenAI 格式 content 转成 Gemini parts（text / inlineData）。
-
-export function googlePartsFromApiContent(content: any): Record<string, JsonValue>[] {
-  if (typeof content === "string") {
-    return content ? [{ text: content }] : [];
-  }
-  if (!Array.isArray(content)) {
-    const text = String(content ?? "");
-    return text ? [{ text }] : [];
-  }
-  const parts: Record<string, JsonValue>[] = [];
-  for (const item of content) {
-    if (!isRecord(item)) continue;
-    if (item.type === "text") {
-      const text = String(item.text ?? "");
-      if (text) parts.push({ text });
-    } else if (item.type === "image_url") {
-      const dataUrl = String((item.image_url as any)?.url ?? "");
-      const parsed = parseDataUrl(dataUrl);
-      if (parsed) {
-        parts.push({ inlineData: { mimeType: parsed.mime, data: parsed.data } });
-      } else if (dataUrl) {
-        parts.push({ text: `[Image: ${dataUrl}]` });
-      }
-    }
-  }
-  return parts;
-}
-
-// 把 OpenAI 格式的 messagesForApi 转成 Gemini contents。镜像安卓
-// GoogleProvider.buildContents/addModelMessage/addUserMessage：
-// - system 消息单独抽出，不进 contents
-// - assistant 的 tool_calls → functionCall part
-// - role:"tool" 结果 → functionResponse part（Gemini 中以 user role 发送）
 
 /** Gemini generateContent 一跳直出编码器(镜像 Android GoogleProvider.buildContents):
  *  - USER / TOOL 消息经 materializeMessageParts 直转 text / inlineData;
@@ -761,40 +624,6 @@ export function googleContentsFromUiMessages(
   return contents;
 }
 
-export function googleContentsFromApiMessages(messages: ApiMessage[]): Record<string, JsonValue>[] {
-  const contents: Record<string, JsonValue>[] = [];
-  for (const item of messages) {
-    if (item.role === "system") continue;
-    if (item.role === "tool") {
-      contents.push({
-        role: "user",
-        parts: [{
-          functionResponse: {
-            name: String((item as any).name ?? ""),
-            response: { result: apiContentText(item.content) },
-          },
-        }],
-      });
-      continue;
-    }
-    if (item.role === "assistant") {
-      const parts = googlePartsFromApiContent(item.content);
-      const toolCalls = Array.isArray(item.tool_calls) ? item.tool_calls : [];
-      for (const call of toolCalls) {
-        const fn = (call as any)?.function ?? {};
-        const name = String(fn.name ?? "");
-        if (!name) continue;
-        parts.push({ functionCall: { name, args: parseToolInput(fn.arguments) } });
-      }
-      if (parts.length) contents.push({ role: "model", parts });
-      continue;
-    }
-    const parts = googlePartsFromApiContent(item.content);
-    if (parts.length) contents.push({ role: "user", parts });
-  }
-  return contents;
-}
-
 // 构建 Gemini 的 generationConfig（含 thinkingConfig）。镜像安卓
 // GoogleProvider.buildCompletionRequestBody:366-409。
 
@@ -874,36 +703,6 @@ export function groupAssistantPartsByToolBoundary(parts: MessagePart[]): Array<
   return groups;
 }
 
-
-/** role:"tool" 结果消息（内部 ApiMessage 形态）。`name` 是给协议转换层（Google
- *  functionResponse 经 `(item as any).name` 取用）留的路标，`_rikkahub_tool_output_parts`
- *  携带完整输出 parts 供 Claude 侧富媒体投影（claudeToolResultBlock）——两者都**不是
- *  chat-completions 线上字段**：name 是部分严格网关 400 的来源（安卓 6e98691c 同步移除），
- *  内部 parts 更会原样进 JSON.stringify 泄漏到第三方请求体。出线上前必须经
- *  chatCompletionsWireMessages 投影剥除。 */
-export function toolResultApiMessage(part: Record<string, unknown>): ApiMessage {
-  return {
-    role: "tool",
-    name: String(part.toolName ?? ""),
-    tool_call_id: String(part.toolCallId ?? ""),
-    content: toolResultTextForApi(part),
-    _rikkahub_tool_output_parts: Array.isArray(part.output) ? part.output : [],
-  };
-}
-
-/** chat-completions 出线投影：剥掉 role:"tool" 消息上仅供协议转换层消费的内部字段。
- *  Anthropic 路（claudeMessagesFromApiMessages 重建对象）与 Google 路
- *  （googleContentsFromApiMessages 重建对象）天然洗掉这些字段，唯独 chat-completions
- *  路把 messagesForApi 直接 JSON.stringify——收敛在这里投影一次，三个出线口共享
- *  同一份 messagesForApi 而互不侵蚀。新引擎接入时同理：转换层想吃什么内部字段都行，
- *  只要出线前过一遍本投影（或自建消息对象）。 */
-export function chatCompletionsWireMessages(messages: ApiMessage[]): ApiMessage[] {
-  return messages.map((item) => {
-    if (item?.role !== "tool") return item;
-    const { name: _name, _rikkahub_tool_output_parts: _parts, ...wire } = item as Record<string, unknown>;
-    return wire as ApiMessage;
-  });
-}
 
 /** OpenAI Chat Completions 一跳直出编码器:直接产出干净线上 messages,
  *  role:"tool" 消息仅携带标准 { role, tool_call_id, content },无需偷塞私有字段与出线洗白。 */
@@ -995,75 +794,6 @@ export function appendOpenAiAssistantWireMessages(items: ApiMessage[], message: 
         tool_call_id: String(part.toolCallId ?? ""),
         content: toolResultTextForApi(part),
       });
-    }
-  }
-  flushAssistant();
-}
-
-export function appendAssistantApiMessages(items: ApiMessage[], message: Message, includeReasoning: boolean) {
-  const groups = groupAssistantPartsByToolBoundary(message.parts);
-  const contentBuffer: string[] = [];
-  let reasoningBuffer = "";
-
-  const flushAssistant = (tools: JsonValue[] = []) => {
-    const content = contentBuffer.join("\n").trim();
-    const reasoning = reasoningBuffer.trim();
-    if (!content && !reasoning && tools.length === 0) return;
-    const payload: ApiMessage = {
-      role: "assistant",
-      content,
-    };
-    if (includeReasoning && reasoning) payload.reasoning_content = reasoning;
-    if (tools.length) {
-      payload.tool_calls = tools.map((tool) => {
-        const record = isRecord(tool) ? tool : {};
-        return {
-          id: String(record.toolCallId ?? id()),
-          type: "function",
-          function: {
-            name: String(record.toolName ?? ""),
-            arguments: toolArgumentsJson(record.input),
-          },
-        };
-      });
-    }
-    items.push(payload);
-    contentBuffer.length = 0;
-    // 同一条 ASSISTANT 消息里 reasoning 只贴在它后面"第一组"
-    // tool_calls 上（与安卓 addAssistantMessages 行为一致：reasoning
-    // 在 Tools group 输出后不会被复用）。
-    reasoningBuffer = "";
-  };
-
-  for (const group of groups) {
-    if (group.kind === "content") {
-      for (const part of group.parts) {
-        if (!isRecord(part)) continue;
-        if (part.type === "reasoning") {
-          const reasoning = String(part.reasoning ?? "").trim();
-          if (reasoning) reasoningBuffer += `${reasoningBuffer ? "\n" : ""}${reasoning}`;
-          continue;
-        }
-        if (part.type === "text") {
-          const text = String(part.text ?? "").trim();
-          if (text) contentBuffer.push(text);
-          continue;
-        }
-        if (part.type === "image" || part.type === "document" || part.type === "audio" || part.type === "video") {
-          const url = String(part.url ?? "");
-          const name = String(part.fileName ?? part.type);
-          if (url) contentBuffer.push(`[${name}] ${url}`);
-          continue;
-        }
-      }
-      continue;
-    }
-    // Tools group：所有连续的 tool 调用合并到同一条 assistant 消息里，
-    // 紧跟它们的 role:"tool" 结果消息。
-    flushAssistant(group.tools);
-    for (const part of group.tools) {
-      if (!isRecord(part)) continue;
-      items.push(toolResultApiMessage(part));
     }
   }
   flushAssistant();
@@ -1194,22 +924,6 @@ export function responseApiIncludeForProvider(providerItem: Provider, modelItem:
   return responseProviderCapabilities(providerItem).supportsEncryptedContent
     ? ["reasoning.encrypted_content"]
     : undefined;
-}
-
-
-export function apiContentText(content: unknown) {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => {
-        if (typeof part === "string") return part;
-        if (isRecord(part)) return String(part.text ?? part.content ?? "");
-        return "";
-      })
-      .filter(Boolean)
-      .join("\n");
-  }
-  return "";
 }
 
 

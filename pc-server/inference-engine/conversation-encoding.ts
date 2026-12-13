@@ -1,23 +1,42 @@
-// inference-engine/conversation-encoding.ts — 会话 → 三家 Provider 请求体的编码层
-// （模板变量、提示词注入、OpenAI messages / Responses API input / Google contents 构建）
-// 纪律：纯搬迁自 server.ts（阶段 5.3d），行为不变。
+// inference-engine/conversation-encoding.ts — 会话单次富化与请求编码入口
+// 纪律:单次完成系统提示词组装、消息富化(message-enrichment)与 notice 原位展开,
+// 产出协议无关的 PreparedConversation,供五条协议一跳直出消费(彻底废除二次富化与 OpenAI 中转层)。
 
-import type { ApiMessage, Assistant, Conversation, JsonValue, Message, Model } from "../foundation/types";
-import { applyPlaceholders, cloneJson, getStringArray, message, renderTemplate, textFromParts } from "../foundation/utils";
+import type { Assistant, Conversation, JsonValue, Message, Model, Provider } from "../foundation/types";
+import type { ShapingContext } from "../model-providers/auth/shaping";
+import { applyPlaceholders, cloneJson, getStringArray, isRecord, message, renderTemplate, textFromParts } from "../foundation/utils";
 import { state } from "../persistence/json-store";
 import { frozenContextBlocks } from "./context-snapshots";
 import { buildSearchContext } from "../search";
 import { findModel } from "../model-providers";
 import { listSkills } from "../tools/skills";
 import { conversationFunctionTools } from "../tools/bound";
-import { GOOGLE_SAFETY_SETTINGS, apiContentFromParts, apiContentText, appendAssistantApiMessages, googleContentsFromApiMessages, googleFunctionDeclarations, googleGenerationConfig, hasBuiltInTool, hostOfProvider, responseApiMessagesFromUiMessages, supportsAbility, supportsOutputModality } from "./message-builder";
+import {
+  GOOGLE_SAFETY_SETTINGS,
+  googleContentsFromUiMessages,
+  googleFunctionDeclarations,
+  googleGenerationConfig,
+  hasBuiltInTool,
+  hostOfProvider,
+  openAiChatMessagesFromUiMessages,
+  responseApiMessagesFromUiMessages,
+  supportsAbility,
+  supportsInputModality,
+  supportsOutputModality,
+} from "./message-builder";
 import { responsesHistoryReasoningAllowed } from "../model-providers/request-dialect";
 import { isEmptyAssistantPlaceholder } from "./parts";
 import { enrichMessages, templateVariables } from "./message-enrichment";
 import { expandNotices } from "./notices";
 
-// 消息模板/时间提醒/lorebook+模式注入/滞回截断 已上收至 message-enrichment.ts
-// (引擎无关层);本文件只负责"富化产物 → 三家 Provider 请求体"的编码。
+export interface PreparedConversation {
+  /** 完整组装后的系统提示词(人设模板 + skills + search + 冻结记忆快照 + before/after 系统位注入);无内容时为 "" */
+  systemText: string;
+  /** 富化、窗口截断与 notice 原位展开后的非 SYSTEM 消息序列(仅 USER / ASSISTANT / TOOL) */
+  messages: Message[];
+  provider: Provider;
+  model: Model;
+}
 
 function buildSkillsContext(assistant: Assistant) {
   const enabled = new Set(getStringArray(assistant.enabledSkills));
@@ -33,8 +52,12 @@ ${body}
 </available_skills>`;
 }
 
-export function buildGoogleRequestBody(messagesForApi: ApiMessage[], modelItem: Model, assistant: Assistant) {
-  const systemContent = messagesForApi.find((item) => item.role === "system")?.content;
+export function buildGoogleRequestBody(
+  systemText: string,
+  messages: Message[],
+  modelItem: Model,
+  assistant: Assistant,
+) {
   const hasImageOutput = supportsOutputModality(modelItem, "IMAGE");
   const functionTools = supportsAbility(modelItem, "TOOL")
     ? conversationFunctionTools(assistant, modelItem)
@@ -54,28 +77,25 @@ export function buildGoogleRequestBody(messagesForApi: ApiMessage[], modelItem: 
       : undefined;
   const body: Record<string, JsonValue> = {
     // system 在图片输出模型上不发送，对齐安卓 buildCompletionRequestBody:352。
-    ...(systemContent && !hasImageOutput
-      ? { systemInstruction: { parts: [{ text: apiContentText(systemContent) }] } }
+    ...(systemText && !hasImageOutput
+      ? { systemInstruction: { parts: [{ text: systemText }] } }
       : {}),
     generationConfig: googleGenerationConfig(modelItem, assistant),
-    contents: googleContentsFromApiMessages(messagesForApi),
+    contents: googleContentsFromUiMessages(messages, modelItem),
     ...(tools ? { tools } : {}),
     safetySettings: GOOGLE_SAFETY_SETTINGS,
   };
   return body;
 }
 
-// 按工具边界把 ASSISTANT 消息的 parts 分组。镜像安卓
-// ai/src/main/java/me/rerere/ai/provider/providers/ProviderMessageUtils.kt 的
-// groupPartsByToolBoundary：连续的"已执行 tool" parts 合为一组，与它们之前的
-// content（含 reasoning）共同组成一条 assistant 消息，避免把同一个 reasoning
-// 在多次 tool flush 中提前清空——这是 DeepSeek V4 thinking 模式要求每条带
-// tool_calls 的 assistant 消息都必须携带 reasoning_content 的核心修复点。
-//
-// 本函数现在只做"选路 + system 装配 + 空占位剔除",消息加工(模板/提醒/注入/截断)
-// 全部委托 message-enrichment.enrichMessages——pi 工作区引擎吃同一份裁决。
-function conversationTransformedMessages(conversation: Conversation, assistant: Assistant) {
-  const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
+/** 单次会话富化出口:选路 + system 装配 + 空占位剔除 + enrichMessages + expandNotices。
+ *  单轮生成在入口只调用一次,五条协议与 OAuth shapingContext 共享同一份 PreparedConversation。 */
+export function prepareConversationForApi(
+  conversation: Conversation,
+  assistant: Assistant,
+  pickedOverride?: { provider: Provider; model: Model },
+): PreparedConversation {
+  const picked = pickedOverride ?? findModel(assistant.chatModelId ?? state.settings.chatModelId);
   // 1.5.0 跟进安卓 Migration_16_17:truncateIndex("清除上下文"分割线)机制废弃,
   // 上下文裁剪只剩两条正交机制——助手级 contextMessageLimit 切片 + 压缩对话历史。
   const visibleNodes = conversation.messages;
@@ -94,10 +114,9 @@ function conversationTransformedMessages(conversation: Conversation, assistant: 
   const conversationSystemPrompt = assistant.allowConversationSystemPrompt
     ? String(conversation.systemPrompt ?? "").trim()
     : "";
-  const effectiveSystemPrompt = conversationSystemPrompt || assistant.systemPrompt.trim();
-  // 专题11-P1-2:system 各区块按“稳定→易变”排列。专题12 进一步把记忆/最近会话
-  // 冻结为会话级快照(context-snapshots.ts)。P6 退役:原居首的工作区段已移除——
-  // 工作区可用必走 pi 会话(agent 身份由 pi 系统提示词+appendSystemPrompt 承载)。
+  const effectiveSystemPrompt = conversationSystemPrompt || String(assistant.systemPrompt ?? "").trim();
+  // 专题11-P1-2:system 各区块按"稳定→易变"排列。专题12 进一步把记忆/最近会话
+  // 冻结为会话级快照(context-snapshots.ts)。
   const systemParts = [
     effectiveSystemPrompt
       ? renderTemplate(effectiveSystemPrompt, templateVariables("", "system", assistant, picked.model))
@@ -121,86 +140,91 @@ function conversationTransformedMessages(conversation: Conversation, assistant: 
 
   // 系统位注入(before/after_system_prompt)并入 system 面:before 在前、after 在后,
   // 与安卓 PromptInjectionTransformer 的 system 位语义一致;无 system 时注入单独成条。
-  const systemWithInjections = [
+  const rawSystemText = [
     enriched.systemInjectionBefore,
     systemMessage ? textFromParts(systemMessage.parts) : "",
     enriched.systemInjectionAfter,
   ].filter(Boolean).join("\n");
 
-  const internalMessages: Message[] = [];
-  if (systemWithInjections) {
-    internalMessages.push(message("SYSTEM", [{ type: "text", text: systemWithInjections }]));
-  }
+  const systemText = rawSystemText
+    ? applyPlaceholders(
+        rawSystemText,
+        templateVariables(rawSystemText, "system", assistant, picked.model),
+      )
+    : "";
+
   // notice 在输入变换之后拆开(照 APP):变换不碰它,前缀不变。
-  internalMessages.push(...expandNotices(enriched.messages));
-  return { messages: internalMessages, picked };
+  const messages = expandNotices(enriched.messages);
+  return {
+    systemText,
+    messages,
+    provider: picked.provider,
+    model: picked.model,
+  };
+}
+
+/** 从单次富化产物派生 OAuth 请求整形上下文(服务 Copilot X-Initiator / Copilot-Vision-Request),
+ *  无需把磁盘图片提前读成 base64。 */
+export function shapingContextFromPrepared(prepared: PreparedConversation): ShapingContext {
+  const last = prepared.messages[prepared.messages.length - 1];
+  let lastMessageRole: string | undefined;
+  if (!last) {
+    lastMessageRole = prepared.systemText ? "system" : undefined;
+  } else if (last.role === "USER") {
+    lastMessageRole = "user";
+  } else if (last.role === "TOOL") {
+    lastMessageRole = "tool";
+  } else {
+    const lastPart = last.parts[last.parts.length - 1];
+    lastMessageRole = isRecord(lastPart) && lastPart.type === "tool" ? "tool" : "assistant";
+  }
+
+  const stripImageForOcr = !supportsInputModality(prepared.model, "IMAGE");
+  const hasImages = prepared.messages.some((msg) => {
+    if (msg.role === "ASSISTANT") return false;
+    return msg.parts.some((part) => {
+      if (!isRecord(part) || part.type !== "image") return false;
+      const url = String(part.url ?? "").trim();
+      if (!url) return false;
+      if (stripImageForOcr) {
+        const metadata = isRecord(part.metadata) ? part.metadata : {};
+        if (String(metadata.ocrText ?? "").trim()) return false;
+      }
+      return true;
+    });
+  });
+
+  return { lastMessageRole, hasImages };
 }
 
 export function conversationMessagesForApi(
   conversation: Conversation,
   assistant: Assistant,
-  // 对齐安卓 commit e63d017：OpenAI providerSetting.includeHistoryReasoning
-  // 控制是否把历史 assistant 消息的 reasoning_content 回传给上游。默认 true，
-  // 与安卓 ChatCompletionsAPI.buildMessages 的默认值一致。
   includeHistoryReasoning: boolean = true,
 ) {
-  const { messages: transformedMessages, picked } = conversationTransformedMessages(conversation, assistant);
-
-  const items: ApiMessage[] = [];
-  for (const selected of transformedMessages) {
-    const role = selected.role === "SYSTEM" ? "system" : selected.role === "TOOL" ? "tool" : selected.role === "ASSISTANT" ? "assistant" : "user";
-    if (selected.role === "ASSISTANT") {
-      appendAssistantApiMessages(items, selected, includeHistoryReasoning);
-      continue;
-    }
-    const rawContent = textFromParts(selected.parts);
-    const content = apiContentFromParts(selected.parts, rawContent, picked.model);
-    if (!content) continue;
-    items.push({ role, content });
-  }
-  return items;
+  const prepared = prepareConversationForApi(conversation, assistant);
+  return openAiChatMessagesFromUiMessages(
+    prepared.systemText,
+    prepared.messages,
+    prepared.model,
+    includeHistoryReasoning,
+  );
 }
 
-/** Interactions 路的历史 assistant parts:与 messagesForApi 的 assistant 消息按下标
- *  对齐(两者都出自 conversationTransformedMessages 的同一次富化,顺序天然一致)。
- *  供应商签名(interactions_signature)只活在落库 parts 的 metadata 里——chat-completions
- *  形态的 messagesForApi 带不上它,Interactions 的无状态回传必须回源头取。 */
-export function conversationAssistantHistoryParts(
-  conversation: Conversation,
-  assistant: Assistant,
-  messagesForApi: ApiMessage[],
-): Array<Record<string, unknown>[]> {
-  const expected = messagesForApi.filter((item) => item?.role === "assistant").length;
-  const { messages: transformedMessages } = conversationTransformedMessages(conversation, assistant);
-  const parts: Array<Record<string, unknown>[]> = [];
-  for (const selected of transformedMessages) {
-    if (selected.role !== "ASSISTANT") continue;
-    parts.push(selected.parts as unknown as Array<Record<string, unknown>>);
-    if (parts.length >= expected) break;
-  }
-  return parts;
-}
-
-export function conversationResponseApiInput(conversation: Conversation, assistant: Assistant) {  const { messages: transformedMessages, picked } = conversationTransformedMessages(conversation, assistant);
+export function conversationResponseApiInputFromPrepared(prepared: PreparedConversation) {
   // 历史思考项回传方言：仅官方 OpenAI 主机（第三方 Responses 端点形态各异，火山
   // 直接 400，见 responsesHistoryReasoningAllowed 头注）；另尊重 provider 级
-  // includeHistoryReasoning 开关（与 chat-completions 路径 e63d017 同语义——
-  // Responses 路径只有 openai 型 provider 会走到，无需再判 type）。
-  const includeReasoningItems = responsesHistoryReasoningAllowed(hostOfProvider(picked.provider))
-    && picked.provider.includeHistoryReasoning !== false;
-  return responseApiMessagesFromUiMessages(transformedMessages, picked.model, includeReasoningItems);
+  // includeHistoryReasoning 开关。
+  const includeReasoningItems =
+    responsesHistoryReasoningAllowed(hostOfProvider(prepared.provider)) &&
+    prepared.provider.includeHistoryReasoning !== false;
+  return responseApiMessagesFromUiMessages(prepared.messages, prepared.model, includeReasoningItems);
+}
+
+export function conversationResponseApiInput(conversation: Conversation, assistant: Assistant) {
+  return conversationResponseApiInputFromPrepared(prepareConversationForApi(conversation, assistant));
 }
 
 export function conversationResponseApiInstructions(conversation: Conversation, assistant: Assistant) {
-  const { messages: transformedMessages, picked } = conversationTransformedMessages(conversation, assistant);
-  return transformedMessages
-    .filter((item) => item.role === "SYSTEM")
-    .map((item) =>
-      applyPlaceholders(
-        textFromParts(item.parts),
-        templateVariables(textFromParts(item.parts), "system", assistant, picked.model),
-      )
-    )
-    .filter(Boolean)
-    .join("\n");
+  return prepareConversationForApi(conversation, assistant).systemText;
 }

@@ -14,14 +14,14 @@ import { requiredOutputCap } from "../model-providers/model-limits";
 import { claudePromptCachingEnabled } from "../model-providers/prompt-cache-defaults";
 import {
   claudeCacheControlEphemeral,
-  claudeMessagesFromApiMessages,
+  claudeMessagesFromUiMessages,
   claudeSystemContent,
   claudeThinkingPayload,
   claudeToolsFromOpenAiTools,
-  chatCompletionsWireMessages,
   hostOfProvider,
   isModelAllowTemperature,
   openAiChatCompletionsModalities,
+  openAiChatMessagesFromUiMessages,
   reasoningPayloadForProvider,
   responseApiBuiltInTools,
   responseApiFunctionTool,
@@ -31,10 +31,9 @@ import {
 } from "./message-builder";
 import {
   buildGoogleRequestBody,
-  conversationAssistantHistoryParts,
-  conversationMessagesForApi,
-  conversationResponseApiInput,
-  conversationResponseApiInstructions,
+  conversationResponseApiInputFromPrepared,
+  prepareConversationForApi,
+  shapingContextFromPrepared,
 } from "./conversation-encoding";
 import {
   fetchClaudeTextWithTools,
@@ -77,18 +76,10 @@ export async function callProvider(
   // 消息端点在凭据解析后拼:订阅供应商的 baseUrl 可能由凭证派生(Copilot 的 proxy-ep)。
   const url = endpointFor(providerItem, resolvedAuth.baseUrl);
   const headers = applyRequestHeaders({ "Content-Type": "application/json", ...credentialHeaders }, assistant, providerItem, picked.model, conversation.id);
-  // 对齐 e63d017：OpenAI 路径才让 includeHistoryReasoning 生效；
-  // claude/google 不走 OpenAI assistant 序列化，一律保持 true。
-  const includeHistoryReasoning =
-    providerItem.type === "openai" ? providerItem.includeHistoryReasoning !== false : true;
-  const messagesForApi = conversationMessagesForApi(conversation, assistant, includeHistoryReasoning);
-  // 动态头取值依据(仅 Copilot 的 X-Initiator/Copilot-Vision-Request 消费)。
-  const shapingContext = {
-    lastMessageRole: messagesForApi[messagesForApi.length - 1]?.role,
-    hasImages: messagesForApi.some(
-      (m) => Array.isArray(m.content) && m.content.some((p) => p?.type === "image_url" || p?.type === "input_image"),
-    ),
-  };
+  // 单次会话富化:模板/提醒/世界书与模式注入/窗口截断/notice 展开全链路只跑一次,
+  // 五条协议与 OAuth shapingContext 共享同一份 PreparedConversation。
+  const prepared = prepareConversationForApi(conversation, assistant, picked);
+  const shapingContext = shapingContextFromPrepared(prepared);
   let body: Record<string, any>;
   // 订阅供应商整形(§13.3 全路径覆盖,与辅助调用同一时机):body 定稿后、applyCustomBody 前。
   const shaped = (draft: Record<string, any>) => {
@@ -99,28 +90,25 @@ export async function callProvider(
   };
 
   if (providerItem.type === "google") {
-    // issue10：Gemini 鉴权走 x-goog-api-key 头（与安卓非 Vertex 路径、Cherry Studio 一致）。
-    // 此前用 ?key= query，官方两者都收，但主流中转网关只解析 header，query 会被判 invalid key。
+    // Gemini 鉴权走 x-goog-api-key 头（与安卓非 Vertex 路径一致）。
     // 订阅供应商:google 暂无 oauth 形态,apiKey 恒空时 credentialHeaders 已含解析头。
     if (providerItem.authMode !== "oauth") headers["x-goog-api-key"] = providerItem.apiKey;
     const baseUrl = providerItem.baseUrl;
-    // Interactions API 开关(APP 2.5.6 2cd62ad2,GA 2026-06):google 型供应商级开关,
-    // 默认关走 generateContent。历史 assistant 轮签名保真需要落库 parts(messagesForApi
-    // 的 chat-completions 形态不带签名),经 conversationAssistantHistoryParts 取。
+    // Interactions API 开关(APP 2.5.6 2cd62ad2,GA 2026-06):google 型供应商级开关,默认关走 generateContent。
     if (providerItem.useInteractionsApi === true && hooks?.message != null) {
       const functionTools = supportsAbility(picked.model, "TOOL")
         ? conversationFunctionTools(assistant, picked.model)
         : [];
       body = buildInteractionsRequestBody(
-        messagesForApi,
-        conversationAssistantHistoryParts(conversation, assistant, messagesForApi),
+        prepared.systemText,
+        prepared.messages,
         picked.model,
         assistant,
         functionTools,
       );
       return streamInteractionsChatWithTools(baseUrl, headers, selectedModel, applyCustomBody(shaped(body), assistant, picked.model), providerItem, assistant, signal, hooks);
     }
-    body = buildGoogleRequestBody(messagesForApi, picked.model, assistant);
+    body = buildGoogleRequestBody(prepared.systemText, prepared.messages, picked.model, assistant);
     const finalBody = applyCustomBody(shaped(body), assistant, picked.model);
     // 有 hooks（来自会话）时走 SSE 流式 + 工具循环；辅助调用无 hooks 时退回非流式。
     if (hooks?.message != null) {
@@ -135,8 +123,6 @@ export async function callProvider(
     // apiKey 轨保持 x-api-key。互斥,不双发。
     if (providerItem.authMode !== "oauth") headers["x-api-key"] = providerItem.apiKey;
     headers["anthropic-version"] = "2023-06-01";
-    const messages = messagesForApi;
-    const systemContent = messages.find((item) => item.role === "system")?.content;
     const functionTools = supportsAbility(picked.model, "TOOL")
       ? conversationFunctionTools(assistant, picked.model)
       : [];
@@ -156,8 +142,8 @@ export async function callProvider(
       // {context:1048576, output:1048576} 占位行,把窗口尺寸当输出上限发了出去。
       max_tokens: requiredOutputCap(modelsDevCache, providerItem, picked.model.modelId, assistant.maxTokens),
       stream: canStream,
-      system: claudeSystemContent(systemContent, providerItem),
-      messages: claudeMessagesFromApiMessages(messages, providerItem),
+      system: claudeSystemContent(prepared.systemText, providerItem),
+      messages: claudeMessagesFromUiMessages(prepared.messages, providerItem, picked.model, reasoningActive),
       // 顶层 cache_control: 让 Anthropic 自动管理缓存断点
       // 对齐安卓 ClaudeProvider.kt:275-278 (commit d2e52106)
       ...(claudePromptCachingEnabled(providerItem)
@@ -184,15 +170,14 @@ export async function callProvider(
   if (providerItem.useResponseApi) {
     const functionTools = supportsAbility(picked.model, "TOOL") ? conversationFunctionTools(assistant, picked.model) : [];
     const builtInTools = responseApiBuiltInTools(picked.model);
-    const systemContent = conversationResponseApiInstructions(conversation, assistant);
     const reasoning = responseApiReasoningForProvider(providerItem, picked.model, assistant.reasoningLevel);
     const include = responseApiIncludeForProvider(providerItem, picked.model);
     body = {
       model: selectedModel,
       stream: false,
       store: false,
-      ...(systemContent ? { instructions: systemContent } : {}),
-      input: conversationResponseApiInput(conversation, assistant),
+      ...(prepared.systemText ? { instructions: prepared.systemText } : {}),
+      input: conversationResponseApiInputFromPrepared(prepared),
       ...(isModelAllowTemperature(picked.model) ? { temperature: assistant.temperature ?? undefined } : {}),
       ...(isModelAllowTemperature(picked.model) ? { top_p: assistant.topP ?? undefined } : {}),
       ...(assistant.maxTokens != null ? { max_output_tokens: assistant.maxTokens } : {}),
@@ -209,10 +194,15 @@ export async function callProvider(
     return fetchText(url, headers, applyCustomBody(shaped(body), assistant, picked.model), providerItem, (raw) => raw.output_text ?? raw.output?.flatMap((item: any) => item.content ?? []).map((item: any) => item.text ?? "").join("\n"), signal);
   }
   const tools = supportsAbility(picked.model, "TOOL") ? conversationFunctionTools(assistant, picked.model) : [];
+  const includeHistoryReasoning = providerItem.includeHistoryReasoning !== false;
   body = {
     model: selectedModel,
-    // chat-completions 出线前剥 tool 消息的内部字段（name/_rikkahub_tool_output_parts）。
-    messages: chatCompletionsWireMessages(messagesForApi),
+    messages: openAiChatMessagesFromUiMessages(
+      prepared.systemText,
+      prepared.messages,
+      picked.model,
+      includeHistoryReasoning,
+    ),
     temperature: isModelAllowTemperature(picked.model) ? assistant.temperature ?? undefined : undefined,
     top_p: isModelAllowTemperature(picked.model) ? assistant.topP ?? undefined : undefined,
     // 上限字段名走统一请求方言（model-providers/request-dialect）：官方 OpenAI 口
@@ -238,6 +228,26 @@ export async function callProviderStreaming(
     ? { provider: ctx.snapshot.provider, model: ctx.snapshot.model }
     : findModel(assistant.chatModelId ?? state.settings.chatModelId);
   const providerItem = picked.provider;
+  // hooks 的 message/node 是活视图:工具循环骨架与 provider reader 直接读 hooks.message
+  // (usage 合并 / 思维链收口 / 快照模式的可见文本回读 / 下一轮编码取 reasoning),
+  // steer 分裂换绑后这些读写必须落到新节点,所以不能在这里取值缓存。
+  const hooks: StreamHooksWithSink = {
+    get message() {
+      return target.message;
+    },
+    get node() {
+      return target.node;
+    },
+    conversation,
+    sink: ctx.sink,
+    executeTool: ctx.executeTool,
+    onSteerBoundary: ctx.onSteerBoundary,
+  };
+  if (providerItem.type !== "openai") {
+    // 非 OpenAI 路径直接进入 callProvider 统一执行一次鉴权解析与一次会话富化,避免双遍执行。
+    return callProvider(conversation, ctx.signal, hooks, { assistant, provider: picked.provider, model: picked.model });
+  }
+
   const selectedModel = picked.model.modelId === "auto" ? "gpt-4o-mini" : picked.model.modelId;
   // 订阅供应商:凭据在服务端 oauth 里,apiKey 恒空——先解析(可能触发锁内刷新),
   // Authorization 由 credentialHeaders 供给,不再裸拼 apiKey。
@@ -253,21 +263,9 @@ export async function callProviderStreaming(
   );
   const openRouterSessionId =
     hostOfProvider(providerItem) === "openrouter.ai" ? conversation.id : undefined;
-  const messagesForApi = conversationMessagesForApi(
-    conversation,
-    assistant,
-    // 对齐 e63d017：OpenAI 类型 provider 才尊重 includeHistoryReasoning 选项；
-    // 默认 true，仅当用户显式关闭时才不回传历史 reasoning_content。
-    providerItem.type === "openai" ? providerItem.includeHistoryReasoning !== false : true,
-  );
+  const prepared = prepareConversationForApi(conversation, assistant, picked);
   const tools = supportsAbility(picked.model, "TOOL") ? conversationFunctionTools(assistant, picked.model) : [];
-  // 动态头取值依据(仅 Copilot 的 X-Initiator/Copilot-Vision-Request 消费)。
-  const shapingContext = {
-    lastMessageRole: messagesForApi[messagesForApi.length - 1]?.role,
-    hasImages: messagesForApi.some(
-      (m) => Array.isArray(m.content) && m.content.some((p) => p?.type === "image_url" || p?.type === "input_image"),
-    ),
-  };
+  const shapingContext = shapingContextFromPrepared(prepared);
   // 订阅供应商整形(§13.3 全路径覆盖):body 定稿后、applyCustomBody 前。
   const shaped = (draft: Record<string, any>) => {
     if (providerItem.authMode === "oauth" && providerItem.oauth) {
@@ -275,41 +273,20 @@ export async function callProviderStreaming(
     }
     return draft;
   };
-  // hooks 的 message/node 是活视图:工具循环骨架与 provider reader 直接读 hooks.message
-  // (usage 合并 / 思维链收口 / 快照模式的可见文本回读 / 下一轮编码取 reasoning),
-  // steer 分裂换绑后这些读写必须落到新节点,所以不能在这里取值缓存。
-  const hooks: StreamHooksWithSink = {
-    get message() {
-      return target.message;
-    },
-    get node() {
-      return target.node;
-    },
-    conversation,
-    sink: ctx.sink,
-    executeTool: ctx.executeTool,
-    // steering 轮边界透传(用户问题②):协调器装配的排水回调直抵工具循环骨架,
-    // 引擎层零感知副作用。
-    onSteerBoundary: ctx.onSteerBoundary,
-  };
-  if (providerItem.type !== "openai") {
-    // 把本函数已解析的快照透传，确保 claude/google 路径与 openai 路径读到同一代配置
-    return callProvider(conversation, ctx.signal, hooks, { assistant, provider: picked.provider, model: picked.model });
-  }
+
   if (providerItem.useResponseApi) {
     const responseTools = [
       ...tools.map(responseApiFunctionTool),
       ...responseApiBuiltInTools(picked.model),
     ];
-    const systemContent = conversationResponseApiInstructions(conversation, assistant);
     const reasoning = responseApiReasoningForProvider(providerItem, picked.model, assistant.reasoningLevel);
     const include = responseApiIncludeForProvider(providerItem, picked.model);
     const body = applyCustomBody(shaped({
       model: selectedModel,
       stream: true,
       store: false,
-      ...(systemContent ? { instructions: systemContent } : {}),
-      input: conversationResponseApiInput(conversation, assistant),
+      ...(prepared.systemText ? { instructions: prepared.systemText } : {}),
+      input: conversationResponseApiInputFromPrepared(prepared),
       ...(isModelAllowTemperature(picked.model) ? { temperature: assistant.temperature ?? undefined } : {}),
       ...(isModelAllowTemperature(picked.model) ? { top_p: assistant.topP ?? undefined } : {}),
       ...(assistant.maxTokens != null ? { max_output_tokens: assistant.maxTokens } : {}),
@@ -321,10 +298,15 @@ export async function callProviderStreaming(
     // 订阅供应商整形:Codex 需 include reasoning.encrypted_content、不识别 max_output_tokens。
     return fetchOpenAiTextStreaming(url, headers, body, providerItem, assistant, hooks, ctx.signal);
   }
+  const includeHistoryReasoning = providerItem.includeHistoryReasoning !== false;
   const body = applyCustomBody(shaped({
     model: selectedModel,
-    // 同非流式路径：出线前剥 tool 消息的内部字段。
-    messages: chatCompletionsWireMessages(messagesForApi),
+    messages: openAiChatMessagesFromUiMessages(
+      prepared.systemText,
+      prepared.messages,
+      picked.model,
+      includeHistoryReasoning,
+    ),
     temperature: isModelAllowTemperature(picked.model) ? assistant.temperature ?? undefined : undefined,
     top_p: isModelAllowTemperature(picked.model) ? assistant.topP ?? undefined : undefined,
     // 上限字段名走统一请求方言（与非流式路径同一行注释所指）。

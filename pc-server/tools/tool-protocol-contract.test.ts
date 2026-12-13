@@ -18,14 +18,16 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-import type { Message, ToolPart } from "../foundation/types";
+import type { Assistant, Message, Model, Provider, ToolPart } from "../foundation/types";
 import { message } from "../foundation/utils";
 import {
-  appendAssistantApiMessages,
-  claudeToolResultBlock,
-  googleContentsFromApiMessages,
+  claudeMessagesFromUiMessages,
+  claudeToolResultBlockFromToolPart,
+  googleContentsFromUiMessages,
+  openAiChatMessagesFromUiMessages,
   responseApiMessagesFromUiMessages,
 } from "../inference-engine/message-builder";
+import { buildInteractionsRequestBody } from "../inference-engine/interactions";
 import { chatToolCallsFromNormalized, responseApiToolCallItems } from "../inference-engine/providers";
 import { createPiSessionFromView } from "../pi-engine/session-view";
 import { sessionViewOf } from "../test-utils/engine-session-view";
@@ -68,33 +70,46 @@ describe("A 行为:退化工具卡在每条上线路径都不得投影成空", (
     expect(call.call_id).toBe(output.call_id);
   });
 
-  test("chat-completions 历史编码 + Google contents(经同一 ApiMessage 中间层)", () => {
-    const items: Array<Record<string, unknown>> = [];
-    appendAssistantApiMessages(items as never, assistantRow(), true);
+  test("chat-completions 一跳历史编码 + Google generateContent / Interactions 一跳编码", () => {
+    const items = openAiChatMessagesFromUiMessages("", [assistantRow()], undefined, true);
     const assistantTurn = items.find((item) => Array.isArray(item.tool_calls))!;
     const toolTurn = items.find((item) => item.role === "tool")!;
     const toolCalls = assistantTurn.tool_calls as Array<{ function: { arguments: string } }>;
     expect(nonEmpty(toolCalls[0]!.function.arguments)).toBe(true);
     expect(nonEmpty(toolTurn.content)).toBe(true);
 
-    // Google 侧消费同一中间层:functionCall.args 是对象(空对象合法),functionResponse
-    // 的 result 文本不得为空——Gemini 不按必填拒,但"无结果"的表述必须与另两系一致。
-    const contents = googleContentsFromApiMessages(items as never);
+    // Google generateContent 一跳直出:functionResponse 的 result 文本不得为空。
+    const contents = googleContentsFromUiMessages([assistantRow()]);
     const responseTurn = contents.find((entry) =>
       Array.isArray(entry.parts) && entry.parts.some((part) => part && typeof part === "object" && "functionResponse" in part),
     )!;
     const fr = (responseTurn.parts as Array<Record<string, any>>)[0]!.functionResponse;
     expect(nonEmpty(fr.response.result)).toBe(true);
+
+    // Google Interactions 一跳直出:function_result 的 result 文本不得为空。
+    const interactionsBody = buildInteractionsRequestBody(
+      "",
+      [assistantRow()],
+      { modelId: "gemini-3.5-flash" } as unknown as Model,
+      { id: "a1" } as unknown as Assistant,
+      [],
+    );
+    const frStep = (interactionsBody.input as Array<Record<string, any>>).find((s) => s.type === "function_result")!;
+    expect(nonEmpty(frStep.result)).toBe(true);
   });
 
-  test("Claude tool_result(Anthropic 明确拒空 text block)", () => {
-    const block = claudeToolResultBlock({
-      role: "tool",
-      tool_call_id: DEGENERATE.toolCallId,
-      content: "",
-      _rikkahub_tool_output_parts: [],
-    } as never);
+  test("Claude 一跳编码与 tool_result(Anthropic 明确拒空 text block)", () => {
+    const block = claudeToolResultBlockFromToolPart(DEGENERATE as unknown as Record<string, unknown>);
     expect(nonEmpty(block.content)).toBe(true);
+
+    const wire = claudeMessagesFromUiMessages(
+      [assistantRow()],
+      { type: "claude", promptCaching: false } as unknown as Provider,
+    );
+    const toolResultMsg = wire.find((m) => m.role === "user")!;
+    const trBlock = toolResultMsg.content[0] as { type: string; content: unknown };
+    expect(trBlock.type).toBe("tool_result");
+    expect(nonEmpty(trBlock.content)).toBe(true);
   });
 
   test("流式续传投影(本轮 encodeNextTurn 的唯一入口)", () => {
