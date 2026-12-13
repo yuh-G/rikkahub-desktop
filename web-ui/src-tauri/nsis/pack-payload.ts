@@ -61,6 +61,19 @@ export interface UnpackedRkpkEntry {
   data: Uint8Array;
 }
 
+interface BunZstdApi {
+  zstdCompressSync(data: Uint8Array, options?: { level?: number }): Uint8Array;
+  zstdDecompressSync(data: Uint8Array): Uint8Array;
+}
+
+function getBunZstd(): BunZstdApi {
+  const bunGlobal = (globalThis as { Bun?: BunZstdApi }).Bun;
+  if (!bunGlobal || typeof bunGlobal.zstdCompressSync !== "function") {
+    throw new Error("pack-payload.ts requires the Bun runtime (Bun.zstdCompressSync)");
+  }
+  return bunGlobal;
+}
+
 /**
  * Normalizes path separators to '\' and rejects empty paths, control characters,
  * drive letters / NTFS alternate data streams (':'), rooted paths, and '..' traversal.
@@ -300,7 +313,7 @@ export function buildRkpkOverlayFromFiles(
     throw new Error(`Internal RKPK stream cursor mismatch (${cursor} !== ${totalUncompressed})`);
   }
 
-  const compressedU8 = Bun.zstdCompressSync(rawStream, { level: zstdLevel });
+  const compressedU8 = getBunZstd().zstdCompressSync(rawStream, { level: zstdLevel });
   const compressedStream = Buffer.from(
     compressedU8.buffer,
     compressedU8.byteOffset,
@@ -349,7 +362,7 @@ export function unpackRkpkOverlay(containerBytes: Uint8Array): UnpackedRkpkEntry
     throw new Error(`RKPK SHA-256 mismatch: expected ${footer.sha256Hex}, got ${actualShaHex}`);
   }
 
-  const decompressedU8 = Bun.zstdDecompressSync(compressedSlice);
+  const decompressedU8 = getBunZstd().zstdDecompressSync(compressedSlice);
   if (decompressedU8.byteLength !== footer.uncompressedSize) {
     throw new Error(
       `RKPK uncompressed size mismatch: expected ${footer.uncompressedSize}, got ${decompressedU8.byteLength}`,
