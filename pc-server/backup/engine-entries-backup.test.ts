@@ -11,7 +11,7 @@ process.env.RIKKAHUB_PC_DATA_DIR = mkdtempSync(join(tmpdir(), "rkh-engine-entrie
 const jsonStore = await import("../persistence/json-store");
 const { defaultState } = await import("../app-config/defaults");
 const conversations = await import("../conversations");
-const { appendEngineEntries, engineVisibleDigest, sealEngineEntries, writeEngineSessionHeader } = await import("../conversations/engine-entries");
+const { appendEngineEntries, engineVisibleDigest, readEngineTables, sealEngineEntries, writeEngineSessionHeader } = await import("../conversations/engine-entries");
 const { createSettingsBackupZipToPath } = await import("./export");
 const { readZipEntries } = await import("../files/index");
 const { message } = await import("../foundation/utils");
@@ -99,5 +99,29 @@ describe("引擎私有条目备份面", () => {
     conversations.resetConversationsDbTo(all, undefined, { sessions: [], entries: [] });
     expect(rowsOf()).toEqual([]);
     expect(db.prepare("SELECT COUNT(*) AS n FROM pc_engine_session WHERE conversation_id = ?").get(CONVERSATION_ID)).toEqual({ n: 0 });
+  });
+
+  test("读取导出的 pc_conversations.db 后严格 close(true) 与立即删除目录不触发 Windows EBUSY", () => {
+    const tempDumpDir = mkdtempSync(join(tmpdir(), "rkh-dump-close-"));
+    const zipPath = join(tempDumpDir, "backup.zip");
+    createSettingsBackupZipToPath(zipPath);
+    const entries = readZipEntries(readFileSync(zipPath));
+    const dumpBytes = entries.find((entry) => entry.name === "pc_conversations.db")?.data;
+    expect(dumpBytes).toBeDefined();
+    const dumpPath = join(tempDumpDir, "pc_conversations.db");
+    writeFileSync(dumpPath, dumpBytes!);
+
+    const dump = new Database(dumpPath, { readonly: true });
+    try {
+      const loaded = conversations.loadAllConversationsFromDb(dump);
+      expect(loaded.some((c) => c.id === CONVERSATION_ID)).toBe(true);
+      const engineTables = readEngineTables(dump);
+      expect(engineTables).not.toBeNull();
+    } finally {
+      dump.close(true);
+    }
+
+    // 全部语句都已 finalize 后,Windows 上立即递归删除不会报 EBUSY
+    expect(() => rmSync(tempDumpDir, { recursive: true, force: true })).not.toThrow();
   });
 });

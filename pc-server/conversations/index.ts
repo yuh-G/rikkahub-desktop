@@ -269,9 +269,16 @@ function openConversationsDbUnsafe(): InstanceType<typeof Database> {
 export function loadConversationMetasFromDb(db: InstanceType<typeof Database>): Conversation[] {
   // SELECT *:本函数也服务老 pc_conversations.db dump 的读回(备份 2.0),老 dump 没有
   // 后加的注入绑定列,显式列名会直接查询失败;缺列按空集容错。
-  const convRows = db.prepare(
+  const stmt = db.prepare(
     "SELECT * FROM pc_conversation ORDER BY create_at DESC, id DESC",
-  ).all() as PcConversationRow[];
+  );
+  const convRows = (() => {
+    try {
+      return stmt.all() as PcConversationRow[];
+    } finally {
+      stmt.finalize();
+    }
+  })();
   return convRows.map((row) => ({
     id: row.id,
     assistantId: row.assistant_id,
@@ -305,9 +312,16 @@ export function safeParseJsonArray(text: string | null | undefined): JsonValue[]
 
 /** 读取单个会话的消息树(按 node_index 组装)。懒加载的按需读取原语。 */
 export function loadConversationNodesFromDb(db: InstanceType<typeof Database>, conversationId: string): MessageNode[] {
-  const nodeRows = db.prepare(
+  const stmt = db.prepare(
     "SELECT id, node_index, messages, select_index FROM pc_message_node WHERE conversation_id = ? ORDER BY node_index ASC",
-  ).all(conversationId) as PcMessageNodeRow[];
+  );
+  const nodeRows = (() => {
+    try {
+      return stmt.all(conversationId) as PcMessageNodeRow[];
+    } finally {
+      stmt.finalize();
+    }
+  })();
   return nodeRows.map((nr) => ({
     id: nr.id,
     messages: safeParseMessageArray(nr.messages),
@@ -794,14 +808,26 @@ export function exportPcConversationsDump(targetPath: string): number {
     // 工作区表在活库懒建(workspace/index.ts 的 db()):用户从未建过工作区时 main 侧该表
     // 不存在,SELECT 会让整个会话备份导出失败。按存在性探测——无则 dump 留空表(恢复侧
     // 重灌 0 行,语义等价"无工作区")。
-    const hasWorkspaceTable = db.prepare(
+    const workspaceCheckStmt = db.prepare(
       "SELECT name FROM main.sqlite_master WHERE type='table' AND name='pc_workspace'",
-    ).get();
+    );
+    const hasWorkspaceTable = (() => {
+      try {
+        return workspaceCheckStmt.get();
+      } finally {
+        workspaceCheckStmt.finalize();
+      }
+    })();
     if (hasWorkspaceTable) {
       db.exec("INSERT INTO pcdump.pc_workspace SELECT id, name, type, root, permission_preset, trusted_at, create_at, update_at, last_access_at FROM main.pc_workspace");
     }
     copyEngineTablesInto(db, "pcdump");
-    return (db.prepare("SELECT COUNT(*) AS n FROM pcdump.pc_conversation").get() as { n: number }).n;
+    const countStmt = db.prepare("SELECT COUNT(*) AS n FROM pcdump.pc_conversation");
+    try {
+      return (countStmt.get() as { n: number }).n;
+    } finally {
+      countStmt.finalize();
+    }
   } finally {
     db.exec("DETACH DATABASE pcdump");
   }

@@ -1,7 +1,7 @@
 // api/handlers/data.ts — 数据备份路由（data/webdav/*、data/s3/*、data/export|import|register-schema）
 // 纪律：纯搬迁自 server.ts routeApi()；备份 zip 结构与 Android 互导契约冻结。
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { S3Config, State, WebDavConfig } from "../../foundation/types";
@@ -406,9 +406,22 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
     // the upload completes, regardless of which path we took.
     const importStartedAt = Date.now();
     const customJsBefore = customJsScriptSignatures(state.settings);
-    const tmpRoot = join(dataDir, ".import-tmp");
+    const tmpParent = join(dataDir, ".import-tmp");
+    const tmpRoot = join(tmpParent, `run-${importStartedAt}-${Math.random().toString(36).slice(2, 8)}`);
     try {
-      rmSync(tmpRoot, { recursive: true, force: true });
+      if (existsSync(tmpParent)) {
+        try {
+          for (const entry of readdirSync(tmpParent)) {
+            try {
+              rmSync(join(tmpParent, entry), { recursive: true, force: true });
+            } catch {
+              /* Windows 杀软/句柄瞬时占用:留待下次导入清扫 */
+            }
+          }
+        } catch {
+          /* 父目录不可读时忽略,后续 mkdirSync 会报明确错误 */
+        }
+      }
       mkdirSync(tmpRoot, { recursive: true });
       // The on-disk temp file MUST end in `.zip` even though we don't know the format yet —
       // PowerShell's `Expand-Archive` checks the extension (not magic bytes) and refuses
@@ -506,7 +519,18 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
     } finally {
       // Always clean up the upload temp dir on success or failure. Avoids accumulating
       // 10+ GB of stale uploads on disk if the user retries.
-      try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* best-effort */ }
+      try {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      } catch {
+        /* best-effort:瞬时占用留待下次导入清扫 */
+      }
+      try {
+        if (existsSync(tmpParent) && readdirSync(tmpParent).length === 0) {
+          rmdirSync(tmpParent);
+        }
+      } catch {
+        /* 非空或占用时保留空壳无碍 */
+      }
     }
   }
   return null;

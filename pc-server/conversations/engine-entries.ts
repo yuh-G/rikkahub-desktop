@@ -256,13 +256,31 @@ export function copyEngineTablesInto(db: Db, schema: string): void {
 
 /** 两表原始行(payload / header 保持 JSON 文本)。任一表不存在(format 3 之前的转储)返回 null。 */
 export function readEngineTables(db: Db): PcEngineTablesRows | null {
-  for (const table of ENGINE_TABLES) {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) return null;
+  const tableCheck = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+  try {
+    for (const table of ENGINE_TABLES) {
+      if (!tableCheck.get(table)) return null;
+    }
+  } finally {
+    tableCheck.finalize();
   }
-  return {
-    sessions: db.prepare(`SELECT ${ENGINE_TABLE_COLUMNS.pc_engine_session} FROM pc_engine_session`).all() as PcEngineSessionRow[],
-    entries: db.prepare(`SELECT ${ENGINE_TABLE_COLUMNS.pc_engine_entry} FROM pc_engine_entry ORDER BY conversation_id, engine, seq`).all() as PcEngineEntryRow[],
-  };
+  const sessionStmt = db.prepare(`SELECT ${ENGINE_TABLE_COLUMNS.pc_engine_session} FROM pc_engine_session`);
+  const sessions = (() => {
+    try {
+      return sessionStmt.all() as PcEngineSessionRow[];
+    } finally {
+      sessionStmt.finalize();
+    }
+  })();
+  const entryStmt = db.prepare(`SELECT ${ENGINE_TABLE_COLUMNS.pc_engine_entry} FROM pc_engine_entry ORDER BY conversation_id, engine, seq`);
+  const entries = (() => {
+    try {
+      return entryStmt.all() as PcEngineEntryRow[];
+    } finally {
+      entryStmt.finalize();
+    }
+  })();
+  return { sessions, entries };
 }
 
 /** 活库重灌前的现有行。读失败(库损坏,bak 重灌的场景)按无行处理:私有条目可由中立记录重建。 */
