@@ -45,6 +45,11 @@ export const EMPTY_FROZEN_PREFIX: FrozenPrefix = {
 export const STREAM_TAIL_PROMOTE_THRESHOLD = 1800;
 /** 永不晋升的尾部块数(见文件头"保守锚点")。 */
 export const STREAM_PROMOTE_HOLDBACK_BLOCKS = 2;
+/**
+ * 晋升后活动尾部至少保留的字符数(对齐 420ms 跨行墨水显影最大在途跨度 380 字素):
+ * 防止新段落刚吐出寥寥数字符触发晋升时,将上一段末尾仍在淡入阴影中的文字切出 liveTail 导致瞬时跳黑。
+ */
+export const STREAM_TAIL_MIN_RETAIN_CHARS = 380;
 /** 晋升尝试失败后,尾部需再增长这么多才重试(见 attemptedTailLength)。 */
 export const STREAM_PROMOTE_RETRY_GROWTH = 1024;
 
@@ -145,8 +150,9 @@ export function scanUnclosedFence(scan: FenceScan, text: string): boolean {
 
 /**
  * 流式活动尾部的细粒度重渲间隔：
- * - 普通散文 <= 12KB 保持 0ms 满帧同步直通；
- * - 巨型未闭合代码块或超长表格走 33ms(~30fps) / 66ms(~15fps) 帧同步降频，取代旧 160ms/320ms 跳帧。
+ * - 普通散文每满 1.8KB 即自动分块晋升，活动尾部常驻 < 4KB，全程保持 0ms (60/120Hz) 满帧同步直通；
+ * - 无法分块晋升的巨型单块（如高速流式大表格 >=4KB 或未闭合长代码围栏 >=4KB）切入 33ms/66ms 帧同步降频，
+ *   保护 >200 tokens/s 高速流在 120Hz 屏幕上的主线程满帧预算。
  */
 export function streamTailRenderIntervalMs(
   tailLength: number,
@@ -154,14 +160,14 @@ export function streamTailRenderIntervalMs(
   isLowFps = false,
 ): number {
   if (inUnclosedFence) {
-    if (tailLength >= 24 * 1024) return 66;
-    if (isLowFps && tailLength >= 4 * 1024) return 66;
-    if (tailLength >= 8 * 1024) return 33;
+    if (tailLength >= 16 * 1024) return 66;
+    if (isLowFps && tailLength >= 3 * 1024) return 66;
+    if (tailLength >= 4 * 1024) return 33;
     return 0;
   }
-  if (tailLength >= 24 * 1024) return 66;
-  if (isLowFps && tailLength >= 8 * 1024) return 66;
-  if (tailLength >= 12 * 1024) return 33;
+  if (tailLength >= 16 * 1024) return 66;
+  if (isLowFps && tailLength >= 4 * 1024) return 66;
+  if (tailLength >= 4 * 1024) return 33;
   return 0;
 }
 
@@ -188,7 +194,24 @@ export function advanceFrozenPrefix(
   if (blocks.length <= STREAM_PROMOTE_HOLDBACK_BLOCKS) {
     return { ...base, attemptedTailLength: tail.length };
   }
-  const promoted = blocks.slice(0, blocks.length - STREAM_PROMOTE_HOLDBACK_BLOCKS).join("");
+  let cutIndex = blocks.length - STREAM_PROMOTE_HOLDBACK_BLOCKS;
+  let retainedChars = 0;
+  for (let i = cutIndex; i < blocks.length; i += 1) {
+    retainedChars += blocks[i]!.length;
+  }
+  // 确保晋升后留在 liveTail 的末尾字数覆盖在途墨水淡入窗口，且切分点紧接空行分隔符（封口前一块）
+  while (cutIndex > 0 && retainedChars < STREAM_TAIL_MIN_RETAIN_CHARS) {
+    cutIndex -= 1;
+    retainedChars += blocks[cutIndex]!.length;
+  }
+  while (cutIndex > 0 && blocks[cutIndex - 1]!.trim() === "") {
+    cutIndex -= 1;
+    retainedChars += blocks[cutIndex]!.length;
+  }
+  if (cutIndex <= 0) {
+    return { ...base, attemptedTailLength: tail.length };
+  }
+  const promoted = blocks.slice(0, cutIndex).join("");
   // 防御:块切分保拼接(token.raw 串接)是 marked 的既有行为;若上游漂移导致拼不回
   // 原文,放弃本次晋升——"前缀是 content 字面前缀"的不变式优先于性能。
   if (!tail.startsWith(promoted)) {

@@ -7,8 +7,8 @@ import {
   createFenceScan,
   EMPTY_FROZEN_PREFIX,
   scanUnclosedFence,
-  STREAM_PROMOTE_HOLDBACK_BLOCKS,
   STREAM_PROMOTE_RETRY_GROWTH,
+  STREAM_TAIL_MIN_RETAIN_CHARS,
   STREAM_TAIL_PROMOTE_THRESHOLD,
   streamTailRenderIntervalMs,
 } from "~/components/markdown/frozen-prefix";
@@ -118,20 +118,34 @@ describe("advanceFrozenPrefix", () => {
     expect(prefix.chunks.length).toBe(2);
     expect(prefix.chunks.join("")).toBe(upper(prefix.raw));
   });
+
+  test("高速流淡入不断尾保护：新段刚起头不足 380 字时，上一自然段保留在 liveTail 完成淡入且接缝仍以空行对齐", () => {
+    // 前 5 段约 2030 字（已超 1800 晋升阈值），第 6 段刚刚吐出 6 个字
+    const content = `${paragraphs(5)}\n\n刚起头六个字`;
+    const next = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, content, identity);
+    const tail = content.slice(next.raw.length);
+
+    expect(next.raw.length).toBeGreaterThan(0);
+    // 第 4 段仍在淡入窗口内，必须与刚起头的末段一起留在活动尾部，绝不被提前切进冻结块
+    expect(tail).toContain("第4段");
+    expect(tail).toContain("刚起头六个字");
+    expect(tail.length).toBeGreaterThanOrEqual(STREAM_TAIL_MIN_RETAIN_CHARS);
+    expect(tail.startsWith("\n\n")).toBe(true);
+  });
 });
 
 describe("streamTailRenderIntervalMs & scanUnclosedFence(巨型尾部自适应节奏档位)", () => {
-  test("普通散文 <=12KB 保持 0ms 满帧，未闭合代码围栏与低帧率按档降频", () => {
+  test("普通散文 <4KB 保持 0ms 满帧，巨型单块表格/未闭合代码围栏 >=4KB 按档降频保 120Hz", () => {
     expect(streamTailRenderIntervalMs(0, false, false)).toBe(0);
-    expect(streamTailRenderIntervalMs(12 * 1024 - 1, false, false)).toBe(0);
-    expect(streamTailRenderIntervalMs(12 * 1024, false, false)).toBe(33);
-    expect(streamTailRenderIntervalMs(24 * 1024, false, false)).toBe(66);
-    expect(streamTailRenderIntervalMs(8 * 1024, false, true)).toBe(66);
+    expect(streamTailRenderIntervalMs(4 * 1024 - 1, false, false)).toBe(0);
+    expect(streamTailRenderIntervalMs(4 * 1024, false, false)).toBe(33);
+    expect(streamTailRenderIntervalMs(16 * 1024, false, false)).toBe(66);
+    expect(streamTailRenderIntervalMs(4 * 1024, false, true)).toBe(66);
 
-    expect(streamTailRenderIntervalMs(8 * 1024 - 1, true, false)).toBe(0);
-    expect(streamTailRenderIntervalMs(8 * 1024, true, false)).toBe(33);
-    expect(streamTailRenderIntervalMs(24 * 1024, true, false)).toBe(66);
-    expect(streamTailRenderIntervalMs(4 * 1024, true, true)).toBe(66);
+    expect(streamTailRenderIntervalMs(4 * 1024 - 1, true, false)).toBe(0);
+    expect(streamTailRenderIntervalMs(4 * 1024, true, false)).toBe(33);
+    expect(streamTailRenderIntervalMs(16 * 1024, true, false)).toBe(66);
+    expect(streamTailRenderIntervalMs(3 * 1024, true, true)).toBe(66);
   });
 
   test("scanUnclosedFence 增量识别未闭合与已闭合代码围栏（支持 ``` 与 ~~~）", () => {
