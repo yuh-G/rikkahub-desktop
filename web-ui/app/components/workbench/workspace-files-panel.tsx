@@ -9,6 +9,7 @@ import {
   FileImage,
   Folder,
   FolderOpen,
+  FolderTree,
   Loader2,
   RefreshCw,
 } from "lucide-react";
@@ -37,6 +38,9 @@ import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import { useWorkspaceStore } from "~/stores/workspace-store";
+
+import { useOptionalWorkbench } from "./workbench-context";
+import { WorkbenchHeaderBar } from "./workbench-host";
 
 // 文件面板(M3-5,方案 §4.4):Workbench 面板类型 "workspace-files"。
 // 懒加载文件树 + 单击预览(文本/图片) + 右键(重命名/删除/在资源管理器中显示)
@@ -77,8 +81,17 @@ function formatSize(size: number): string {
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 
-export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
+export function WorkspaceFilesPanel({
+  workspaceId,
+  initialFile,
+  onClose,
+}: {
+  workspaceId: string;
+  initialFile?: string;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
+  const workbench = useOptionalWorkbench();
   const workspace = useWorkspaceStore((state) => state.workspaces.find((item) => item.id === workspaceId));
   // 目录 → 子条目;undefined=未加载。version 用于强刷(重命名/删除后重载受影响目录)。
   const [children, setChildren] = React.useState<Record<string, FileEntry[] | undefined>>({});
@@ -107,6 +120,17 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
   React.useEffect(() => {
     void loadDir("");
   }, [loadDir]);
+
+  React.useEffect(() => {
+    workbench?.setSizeMode(preview !== null ? "expanded" : "compact");
+  }, [preview, workbench]);
+
+  React.useEffect(() => {
+    if (initialFile) {
+      void openPreview(initialFile);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile, workspaceId]);
 
   const toggleDir = (relPath: string) => {
     setExpanded((prev) => {
@@ -278,19 +302,34 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
   };
 
   if (!workspace) {
-    return <div className="p-4 text-muted-foreground text-sm">{t("workbench.files.workspace_missing")}</div>;
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <WorkbenchHeaderBar icon={<FolderTree className="size-4" />} title={t("workbench.files.title")} onClose={onClose} />
+        <div className="p-4 text-xs text-[var(--ds-text-tertiary)]">{t("workbench.files.workspace_missing")}</div>
+      </div>
+    );
   }
 
   if (preview) {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className="flex items-center gap-2 border-b px-2 py-1.5">
-          <Button type="button" size="icon-sm" variant="ghost" onClick={() => setPreview(null)} aria-label={t("workbench.files.back")}>
-            <ArrowLeft className="size-4" />
-          </Button>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={preview.path}>{preview.path}</span>
-          {preview.data ? <span className="shrink-0 text-micro text-muted-foreground">{formatSize(preview.data.size)}</span> : null}
-        </div>
+        <WorkbenchHeaderBar
+          onClose={onClose}
+          leading={
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              onClick={() => setPreview(null)}
+              aria-label={t("workbench.files.back")}
+            >
+              <ArrowLeft className="size-4" />
+            </Button>
+          }
+          title={preview.path}
+          subtitle={preview.data ? formatSize(preview.data.size) : undefined}
+        />
         <div className="min-h-0 flex-1 overflow-auto">
           {preview.data === null ? (
             <div className="flex h-full items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
@@ -319,36 +358,46 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-mini text-muted-foreground" title={workspace.root}>
+      <WorkbenchHeaderBar
+        icon={<FolderTree className="size-4" />}
+        title={workspace.name}
+        onClose={onClose}
+        actions={
+          <>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              aria-label={t("workbench.files.agents_edit")}
+              title={t("workbench.files.agents_edit")}
+              onClick={() => void openAgentsDialog()}
+            >
+              <BookOpenText className="size-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              aria-label={t("workbench.files.refresh")}
+              title={t("workbench.files.refresh")}
+              onClick={() => {
+                const dirs = Array.from(expanded);
+                if (!dirs.includes("")) dirs.unshift("");
+                setChildren({});
+                for (const dir of dirs) void loadDir(dir);
+              }}
+            >
+              <RefreshCw className="size-3.5" />
+            </Button>
+          </>
+        }
+      />
+      <div className="flex items-center gap-1.5 px-3 pt-1.5 pb-1">
+        <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-[var(--ds-text-tertiary)]" title={workspace.root}>
           {workspace.root}
         </span>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={t("workbench.files.agents_edit")}
-          title={t("workbench.files.agents_edit")}
-          onClick={() => void openAgentsDialog()}
-        >
-          <BookOpenText className="size-3.5" />
-        </Button>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={t("workbench.files.refresh")}
-          title={t("workbench.files.refresh")}
-          onClick={() => {
-            // 保留已展开的目录状态,逐一刷新而非把整棵树全部折叠。
-            const dirs = Array.from(expanded);
-            if (!dirs.includes("")) dirs.unshift("");
-            setChildren({});
-            for (const dir of dirs) void loadDir(dir);
-          }}
-        >
-          <RefreshCw className="size-3.5" />
-        </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto py-1">{renderEntries("", 0)}</div>
 

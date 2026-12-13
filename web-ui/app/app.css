@@ -219,6 +219,7 @@
   --ds-switch-thumb-on: #ffffff;
   --ds-selection-bg: color-mix(in srgb, var(--ds-brand-primary) 20%, transparent);
   --ds-queue-surface: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --ds-workbench-right-surface: color-mix(in srgb, var(--ds-surface-300), var(--ds-surface-200) 55%);
   --ds-popover: var(--popover);
   --ds-menu-bg: color-mix(in oklch, var(--popover) 96%, white);
   --ds-menu-shadow-plate: none;
@@ -439,6 +440,7 @@
     0 12px 36px -8px rgba(0, 0, 0, 0.3);
   --ds-menu-shadow-inset: none;
   --ds-queue-surface: color-mix(in srgb, var(--foreground) 11%, transparent);
+  --ds-workbench-right-surface: color-mix(in srgb, var(--ds-surface-300), var(--ds-text-primary) 2.5%);
   --ds-popover: var(--popover);
   --ds-menu-bg: var(--ds-surface-400);
   --ds-overlay: rgba(0, 0, 0, 0.62);
@@ -1397,6 +1399,25 @@
   inset: 0;
   border-radius: inherit;
   box-shadow: var(--ds-menu-shadow-inset);
+  pointer-events: none;
+}
+
+/* 右侧工作台叠层底板(Layered Sheet Tuck):
+   主对话面板打开工作台时保留右侧 18px 大圆角与 elevation-100 投影(z-index: 2),
+   右侧工作台以微退后的 --ds-workbench-right-surface 向左延伸 -22px 垫入主卡圆角下方,
+   彻底取代生硬的 1px 竖分割线与 6 点灰方块把手。 */
+.rk-workbench-sheet {
+  position: relative;
+  background-color: var(--ds-workbench-right-surface);
+}
+.rk-workbench-sheet::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -22px;
+  width: 24px;
+  background-color: var(--ds-workbench-right-surface);
   pointer-events: none;
 }
 
