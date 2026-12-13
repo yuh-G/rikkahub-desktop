@@ -83,16 +83,18 @@ describe("streamClaudeChatWithTools", () => {
     expect(out).toBe("完成");
     expect(executed).toEqual([{ name: "do_it", args: '{"a":1}' }]);
 
-    // 第二轮请求体：assistant 回放轮(thinking+signature 与 tool_use)+ user tool_result 轮
+    // 第二轮请求体：assistant 回放轮(完整 thinking 正文 + signature 与 tool_use)+ user tool_result 轮
     expect(requestBodies).toHaveLength(2);
     const secondMessages = requestBodies[1]!.messages as Array<{ role: string; content: unknown }>;
     expect(secondMessages).toHaveLength(3);
     const assistantReplay = secondMessages[1]!;
     expect(assistantReplay.role).toBe("assistant");
     const replayBlocks = assistantReplay.content as Array<Record<string, unknown>>;
-    // 现状(切换前旧实现同):thinking_delta 只累积进 thinkingOut 不写回 block,回放的
-    // thinking 恒为 content_block_start 快照(通常空);signature 才是 Anthropic 的校验关键。
-    expect(replayBlocks.find((b) => b.type === "thinking")).toEqual({ type: "thinking", thinking: "", signature: "sig123" });
+    expect(replayBlocks.find((b) => b.type === "thinking")).toEqual({
+      type: "thinking",
+      thinking: "思考中",
+      signature: "sig123",
+    });
     const toolUseReplay = replayBlocks.find((b) => b.type === "tool_use")!;
     expect(toolUseReplay.id).toBe("toolu_1");
     expect(toolUseReplay.name).toBe("do_it");
@@ -102,8 +104,16 @@ describe("streamClaudeChatWithTools", () => {
     expect(resultBlocks[0]!.type).toBe("tool_result");
     expect(resultBlocks[0]!.tool_use_id).toBe("toolu_1");
 
-    // sink 事件链：thinking 增量、工具卡创建、工具输入增量、工具结果、usage、最终文本
+    // sink 事件链：thinking 增量、签名落盘事件、工具卡创建、工具结果、usage、最终文本
     expect(events.some((e) => e.kind === "reasoning_delta" && e.text === "思考中")).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.kind === "reasoning_delta" &&
+          e.text === "" &&
+          (e.metadata as Record<string, unknown> | undefined)?.signature === "sig123",
+      ),
+    ).toBe(true);
     expect(events.some((e) => e.kind === "tool_call_created" && e.toolCallId === "toolu_1")).toBe(true);
     expect(events.some((e) => e.kind === "tool_result" && e.toolCallId === "toolu_1")).toBe(true);
     expect(events.some((e) => e.kind === "usage")).toBe(true);
@@ -159,6 +169,90 @@ describe("streamClaudeChatWithTools", () => {
     await expect(
       streamClaudeChatWithTools("https://api.test/v1/messages", {}, { model: "m", messages: [] }, providerItem, assistant, undefined, hooks),
     ).rejects.toThrow("Overloaded");
+  });
+
+  test("流式工具前文本、redacted_thinking、空文本块过滤与 ReasoningPart.metadata.signature 落盘", async () => {
+    const { createGenerationEventApplier } = await import("../conversations/generation-apply");
+    const mixedToolRound = sse([
+      ["message_start", { message: { usage: { input_tokens: 15 } } }],
+      ["content_block_start", { index: 0, content_block: { type: "thinking", thinking: "" } }],
+      ["content_block_delta", { index: 0, delta: { type: "thinking_delta", thinking: "先分析" } }],
+      ["content_block_delta", { index: 0, delta: { type: "signature_delta", signature: "sig_part1_" } }],
+      ["content_block_delta", { index: 0, delta: { type: "signature_delta", signature: "part2" } }],
+      ["content_block_stop", { index: 0 }],
+      ["content_block_start", { index: 1, content_block: { type: "redacted_thinking", data: "encrypted_redacted_blob" } }],
+      ["content_block_stop", { index: 1 }],
+      ["content_block_start", { index: 2, content_block: { type: "text", text: "" } }],
+      ["content_block_delta", { index: 2, delta: { type: "text_delta", text: "我来调用工具查询" } }],
+      ["content_block_stop", { index: 2 }],
+      // 空文本块必须被过滤，避免触发上游 text content blocks must be non-empty 400
+      ["content_block_start", { index: 3, content_block: { type: "text", text: "" } }],
+      ["content_block_stop", { index: 3 }],
+      ["content_block_start", { index: 4, content_block: { type: "tool_use", id: "toolu_2", name: "lookup" } }],
+      ["content_block_delta", { index: 4, delta: { type: "input_json_delta", partial_json: '{"q":"ok"}' } }],
+      ["content_block_stop", { index: 4 }],
+      ["message_delta", { delta: { stop_reason: "tool_use" }, usage: { output_tokens: 12 } }],
+      ["message_stop", {}],
+    ]);
+
+    const requestBodies: Array<Record<string, unknown>> = [];
+    const streams = [mixedToolRound, finalRoundStream];
+    globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
+      requestBodies.push(JSON.parse(String(init.body)));
+      return new Response(streams.shift() ?? "", {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as typeof fetch;
+
+    const message = {
+      id: "m1",
+      role: "ASSISTANT" as const,
+      parts: [] as Array<Record<string, unknown>>,
+      annotations: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      finishedAt: null,
+    };
+    const conversation = { id: "c1", title: "t" };
+    const node = { id: "n1" };
+    const sink = createGenerationEventApplier({
+      conversation: conversation as never,
+      node: node as never,
+      message: message as never,
+    });
+    const hooks = {
+      conversation,
+      node,
+      message,
+      sink,
+      executeTool: async () => ({ output: [{ type: "text", text: "done" }] }),
+    } as never;
+
+    const out = await streamClaudeChatWithTools(
+      "https://api.test/v1/messages",
+      { "x-api-key": "k" },
+      { model: "claude-test", messages: [{ role: "user", content: "hi" }] },
+      providerItem,
+      assistant,
+      undefined,
+      hooks,
+    );
+
+    expect(out).toBe("我来调用工具查询\n完成");
+    const secondMessages = requestBodies[1]!.messages as Array<{ role: string; content: unknown }>;
+    const replayBlocks = secondMessages[1]!.content as Array<Record<string, unknown>>;
+    expect(replayBlocks).toEqual([
+      { type: "thinking", thinking: "先分析", signature: "sig_part1_part2" },
+      { type: "redacted_thinking", data: "encrypted_redacted_blob" },
+      { type: "text", text: "我来调用工具查询" },
+      { type: "tool_use", id: "toolu_2", name: "lookup", input: { q: "ok" } },
+    ]);
+
+    // 验证落盘到 Message.parts：仅有 1 个非空 ReasoningPart 且携带完整 signature，绝不产生空白思考卡
+    const reasoningParts = message.parts.filter((p) => p.type === "reasoning");
+    expect(reasoningParts).toHaveLength(1);
+    expect(reasoningParts[0]!.reasoning).toBe("先分析");
+    expect((reasoningParts[0]!.metadata as Record<string, unknown>)?.signature).toBe("sig_part1_part2");
   });
 });
 
@@ -223,7 +317,14 @@ describe("streamClaudeChatWithTools 非流式模式", () => {
     expect(replayBlocks.find((b) => b.type === "thinking")).toEqual({ type: "thinking", thinking: "思考中", signature: "sig123" });
     expect(replayBlocks.find((b) => b.type === "tool_use")!.id).toBe("toolu_1");
 
-    expect(events.some((e) => e.kind === "reasoning_delta" && e.text === "思考中")).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.kind === "reasoning_delta" &&
+          e.text === "思考中" &&
+          (e.metadata as Record<string, unknown> | undefined)?.signature === "sig123",
+      ),
+    ).toBe(true);
     expect(events.some((e) => e.kind === "tool_call_created" && e.toolCallId === "toolu_1")).toBe(true);
     expect(events.some((e) => e.kind === "usage")).toBe(true);
     expect(events.some((e) => e.kind === "text_delta" && e.text === "完成")).toBe(true);

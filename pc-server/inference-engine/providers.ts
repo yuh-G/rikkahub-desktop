@@ -333,7 +333,12 @@ export async function readClaudeStreamingRound(
         hooks.sink?.({ kind: "text_delta", text: String(block.text) });
       } else if (type === "thinking" && block.thinking) {
         thinkingOut += block.thinking;
-        hooks.sink?.({ kind: "reasoning_delta", text: String(block.thinking) });
+        const sig = typeof block.signature === "string" && block.signature ? block.signature : undefined;
+        hooks.sink?.({
+          kind: "reasoning_delta",
+          text: String(block.thinking),
+          ...(sig ? { metadata: { signature: sig } } : {}),
+        });
       }
       return;
     }
@@ -343,9 +348,13 @@ export async function readClaudeStreamingRound(
       const block = blocks.get(index) ?? {};
       if (dtype === "text_delta" && typeof delta.text === "string") {
         textOut += delta.text;
+        block.text = String(block.text ?? "") + delta.text;
+        blocks.set(index, block);
         hooks.sink?.({ kind: "text_delta", text: delta.text });
       } else if (dtype === "thinking_delta" && typeof delta.thinking === "string") {
         thinkingOut += delta.thinking;
+        block.thinking = String(block.thinking ?? "") + delta.thinking;
+        blocks.set(index, block);
         hooks.sink?.({ kind: "reasoning_delta", text: delta.thinking });
       } else if (dtype === "signature_delta" && typeof delta.signature === "string") {
         block.signature = String(block.signature ?? "") + delta.signature;
@@ -381,6 +390,18 @@ export async function readClaudeStreamingRound(
         } catch {
           block.input = block._inputBuffer;
         }
+      } else if (
+        block.type === "thinking" &&
+        typeof block.thinking === "string" &&
+        block.thinking.length > 0 &&
+        typeof block.signature === "string" &&
+        block.signature.length > 0
+      ) {
+        hooks.sink?.({
+          kind: "reasoning_delta",
+          text: "",
+          metadata: { signature: block.signature },
+        });
       }
       delete block._inputBuffer;
       blocks.set(index, block);
@@ -463,7 +484,12 @@ export async function readClaudeJsonRound(
     const type = String(block.type ?? "");
     if (type === "thinking" && typeof block.thinking === "string" && block.thinking) {
       thinkingOut += block.thinking;
-      hooks.sink?.({ kind: "reasoning_delta", text: block.thinking });
+      const sig = typeof block.signature === "string" && block.signature ? block.signature : undefined;
+      hooks.sink?.({
+        kind: "reasoning_delta",
+        text: block.thinking,
+        ...(sig ? { metadata: { signature: sig } } : {}),
+      });
     } else if (type === "text" && typeof block.text === "string" && block.text) {
       textOut += block.text;
       hooks.sink?.({ kind: "text_delta", text: block.text });
@@ -555,17 +581,29 @@ export async function streamClaudeChatWithTools(
       // tool_use entries) before sending the tool_result user turn. Strip our internal markers
       // and pass the rest through.
       const assistantBlocksForReplay = round.blocks
-        .filter((block) => block && (block.type === "text" || block.type === "thinking" || block.type === "tool_use"))
+        .filter((block) => {
+          if (!block) return false;
+          if (block.type === "tool_use" || block.type === "thinking" || block.type === "redacted_thinking") {
+            return true;
+          }
+          if (block.type === "text") {
+            return String(block.text ?? "").trim().length > 0;
+          }
+          return false;
+        })
         .map((block) => {
           if (block.type === "tool_use") {
             return { type: "tool_use", id: block.id, name: block.name, input: block.input ?? {} };
           }
           if (block.type === "thinking") {
             return block.signature
-              ? { type: "thinking", thinking: block.thinking ?? "", signature: block.signature }
-              : { type: "thinking", thinking: block.thinking ?? "" };
+              ? { type: "thinking", thinking: String(block.thinking ?? ""), signature: String(block.signature) }
+              : { type: "thinking", thinking: String(block.thinking ?? "") };
           }
-          return { type: "text", text: block.text ?? "" };
+          if (block.type === "redacted_thinking") {
+            return { type: "redacted_thinking", data: String(block.data ?? "") };
+          }
+          return { type: "text", text: String(block.text ?? "") };
         });
       // 最终轮 steer 续采样(无工具结果)只回放 assistant 轮:Anthropic 拒收空 content 的
       // user turn,补发文本由 appendSteeringUserTurns 自成一条 user turn。
@@ -811,6 +849,7 @@ function applyGoogleRoundChunk(
           input: JSON.stringify(args),
           // Gemini 函数调用整体到达，建卡即参数齐备的终局审批态
           approvalState: decideAppToolPermission(name, assistant, hooks.conversation, JSON.stringify(args)),
+          ...(thoughtSignature ? { metadata: { thoughtSignature } } : {}),
         });
         touchStream(hooks);
       }
