@@ -128,7 +128,7 @@ function SegmentedTrack({
         <div
           aria-hidden
           className={cn(
-            "pointer-events-none absolute top-0 left-0 rounded-[var(--ds-radius-pill)] bg-[var(--ds-surface-100)] shadow-[var(--ds-elevation-100)]",
+            "pointer-events-none absolute top-0 left-0 rounded-[var(--ds-radius-pill)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)]",
             indicator.animated &&
               "transition-[transform,width] duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
           )}

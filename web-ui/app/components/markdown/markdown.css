@@ -138,16 +138,20 @@
    合成单字形读代码碍眼。 */
 .markdown .inline-code,
 .inline-code {
-  @apply relative rounded border border-border/60 bg-muted/70 px-[0.32rem] py-[0.12rem] font-mono text-[0.92em];
+  @apply relative rounded-[6px] border-0 px-[0.35rem] py-[0.12rem] font-mono text-[0.92em];
+  background-color: var(--ds-on-surface);
+  color: var(--ds-text-primary);
   font-feature-settings: "calt" 0, "liga" 0, "clig" 0;
 }
 
 /* Legacy Code - Block (fallback):非 CodeBlock 组件渲染的裸 pre。
    必须排在 .code-block-content pre 之前:正文代码块里两条规则等特异度(0,1,1)
-   且同为非分层,同分靠源序——legacy 放后面会把组件代码块的 p-3 抬成 p-4
-   (padding/圆角同源序沦陷,仅 margin/边框因组件侧 !important 幸免)。 */
+   且同为非分层,同分靠源序——legacy 放后面会把组件代码块的 p-3 抬成 p-4。 */
 .markdown pre {
-  @apply my-4 rounded-lg border border-border p-4 overflow-x-auto;
+  @apply my-4 overflow-x-auto border-0 p-4;
+  border-radius: var(--ds-radius-lg);
+  background-color: var(--ds-code-bg);
+  box-shadow: var(--ds-tool-card-shadow);
 }
 
 .markdown pre code {
@@ -155,24 +159,21 @@
   font-feature-settings: "calt" 0, "liga" 0, "clig" 0;
 }
 
-/* Code Block with Header(产品稿:圆角卡片 + 柔和抬升阴影 + 淡边框)。
-   选择器不带 .markdown 前缀:CodeBlock 已被消息正文之外复用(工具卡/抽屉),
-   外观随组件走而非渲染上下文;.markdown 作用域只保留行内代码与 legacy pre。 */
+/* Code Block with Header:无 1px 线框，采用统一主题代码面(--ds-code-bg) + 0.5px 光学内微环，
+   彻底消除 Catppuccin 冷蓝紫底色与暖纸/深墨主题的色温打架。 */
 .code-block {
-  @apply my-3 rounded-xl border border-border/60 overflow-hidden bg-card;
+  @apply my-3 overflow-hidden border-0;
+  border-radius: var(--ds-radius-lg);
+  background-color: var(--ds-code-bg);
   /* 布局与样式围栏：隔离多张代码卡之间的重排/行号计数器传播（不设 paint 以免裁切卡片外阴影） */
   contain: layout style;
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.04),
-    0 4px 16px rgb(0 0 0 / 0.06);
-}
-
-.dark .code-block {
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  box-shadow: var(--ds-tool-card-shadow);
 }
 
 .code-block-header {
-  @apply flex items-center justify-between gap-2 px-2 py-1 bg-muted/40 border-b border-border/60;
+  @apply flex items-center justify-between gap-2 px-3 py-1.5;
+  background-color: var(--ds-code-header-bg);
+  border-bottom: 1px solid var(--ds-on-surface);
 }
 
 .code-block-language {

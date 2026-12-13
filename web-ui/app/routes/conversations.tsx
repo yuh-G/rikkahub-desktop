@@ -2627,7 +2627,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
               )}
             >
               {dropZone === zone ? (
-                <span className="rikkahub-animate-scale-in rounded-full bg-[var(--ds-surface-100)] px-2.5 py-1 text-mini font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-elevation-100)]">
+                <span className="rikkahub-animate-scale-in rounded-full bg-[var(--ds-surface-elevated)] px-2.5 py-1 text-mini font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-elevation-100)]">
                   {t(
                     zone === "center"
                       ? "workspace.tabs.drop_hint_merge"
@@ -3291,7 +3291,7 @@ function ConversationsPageInner() {
               标签栏只列本组成员 + 自己的内容列),与二级分栏"每列一条会话标签栏"同构;
               组间由画布色缝隙分隔 —— "两个组"是比"同组两列"更重的边界。 */}
           {groups.length === 1 || isMobile ? (
-            <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[18px] bg-[var(--ds-on-surface)] pt-[2px]">
+            <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[var(--ds-radius-lg)] bg-[var(--ds-tab-band-bg)] pt-[2px]">
               {/* 一级容器标签行:窗控/拖拽由上方 WindowControlsBar 负责,本行纯交互。
                   z-[3] 压过白面板的 elevation-100 外环阴影:否则那道
                   0.5px 暗环会横穿焦点标签与面板的连接处,连体处凭空多出一条缝。 */}
@@ -3309,7 +3309,7 @@ function ConversationsPageInner() {
               {/* 白色圆角内容面板:surface-200 底 + elevation-100,盖住撞色带主体,
                   焦点页签经连接条与面板连体;底部圆角与 wrapper 的 18px 对齐。
                   分栏:面板内是 1..MAX_PANES 个会话列(同容器的二级窗格)+ 工作台面板的横向可调组。 */}
-              <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[18px] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
+              <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
                 {!isMobile ? (
                   <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
                     {columns.map((column, index) => (
@@ -3396,7 +3396,7 @@ function ConversationsPageInner() {
                       minSize="18%"
                       className="flex min-h-0 flex-col"
                     >
-                      <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[18px] bg-[var(--ds-on-surface)] pt-[2px]">
+                      <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[var(--ds-radius-lg)] bg-[var(--ds-tab-band-bg)] pt-[2px]">
                         {/* z-[3] 同单组分支:压过面板阴影外环,连体处不出缝(见上方注释) */}
                         <div className="relative z-[3] flex h-[31px] shrink-0 items-end gap-1 px-1">
                           <div className="relative flex h-full min-w-0 flex-1 items-end">
@@ -3408,7 +3408,7 @@ function ConversationsPageInner() {
                             />
                           </div>
                         </div>
-                        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[18px] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
+                        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
                           <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
                             {groupColumns.map((column, index) => (
                               <React.Fragment key={`${column.container}:${column.paneIndex}`}>

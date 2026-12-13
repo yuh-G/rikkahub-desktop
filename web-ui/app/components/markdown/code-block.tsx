@@ -397,10 +397,10 @@ const CodeBlockBody = React.memo(
   }) => {
     const preStyle = React.useMemo(
       () => ({
-        backgroundColor: tokenized.bg,
+        backgroundColor: "transparent",
         color: tokenized.fg,
       }),
-      [tokenized.bg, tokenized.fg],
+      [tokenized.fg],
     );
 
     return (
@@ -686,7 +686,7 @@ function CodeBlockContent({
       )}
     >
       <CodeBlockBody
-        className={cn("dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)]", preClassName)}
+        className={cn("dark:!text-[var(--shiki-dark)]", preClassName)}
         showLineNumbers={showLineNumbers}
         tokenized={displayedTokenized}
         wrapLines={wrapLines}

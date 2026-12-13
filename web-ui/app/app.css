@@ -98,6 +98,7 @@
   /* 抬升微卡片/分段激活滑块/侧栏选中药丸/气泡提示:亮色取纯白 100，暗色重映射至 400 */
   --ds-surface-elevated: var(--ds-surface-100);
   --ds-surface-input: var(--ds-surface-100);
+  --ds-user-bubble: #ece8de;
   --ds-code-bg: var(--ds-surface-300);
   --ds-code-header-bg: color-mix(in srgb, var(--ds-text-primary) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: rgba(45, 71, 57, 0.055);
@@ -235,6 +236,7 @@
   --ds-surface-400: var(--background);
   --ds-surface-elevated: var(--ds-surface-100);
   --ds-surface-input: var(--card);
+  --ds-user-bubble: color-mix(in srgb, var(--foreground) 6.5%, var(--ds-surface-200));
   --ds-code-bg: color-mix(in srgb, var(--foreground) 4.5%, var(--ds-surface-200));
   --ds-code-header-bg: color-mix(in srgb, var(--foreground) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: color-mix(in srgb, var(--foreground) 6%, transparent);
@@ -378,6 +380,7 @@
   --ds-surface-400: #2f3331;
   --ds-surface-elevated: var(--ds-surface-400);
   --ds-surface-input: #272b29;
+  --ds-user-bubble: #262c29;
   --ds-code-bg: #171a18;
   --ds-code-header-bg: rgba(255, 255, 255, 0.025);
   --ds-tab-band-bg: rgba(255, 255, 255, 0.04);
@@ -451,6 +454,7 @@
   --ds-surface-400: color-mix(in srgb, var(--popover) 88%, white);
   --ds-surface-elevated: var(--ds-surface-400);
   --ds-surface-input: color-mix(in srgb, var(--card) 90%, white);
+  --ds-user-bubble: color-mix(in srgb, var(--foreground) 8%, var(--ds-surface-200));
   --ds-code-bg: color-mix(in srgb, var(--card) 86%, black);
   --ds-code-header-bg: color-mix(in srgb, var(--foreground) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: color-mix(in srgb, var(--foreground) 5%, transparent);
@@ -809,14 +813,11 @@
 .message-markdown .inline-code,
 .message-markdown code:not(pre code),
 [data-message-role] .message-markdown code:not(pre code) {
-  border-radius: 0.375rem;
-  background: var(--muted) !important;
-  color: var(--primary) !important;
-  padding: 0.1rem 0.32rem !important;
-  /* 唯一等宽令牌(全应用单源,见 :root --rikkahub-code-font);连字关闭随 .inline-code
-     组件类走(markdown.css 单源,所有渲染上下文覆盖),不再在此锚定祖先。 */
+  border-radius: 6px;
+  background: var(--ds-on-surface) !important;
+  color: var(--ds-text-primary) !important;
+  padding: 0.1rem 0.35rem !important;
   font-family: var(--rikkahub-code-font) !important;
-  /* 行内代码字号单源:与 markdown.css .inline-code 的 0.92em 对齐(旧值 0.95em 两处打架) */
   font-size: 0.92em !important;
 }
 

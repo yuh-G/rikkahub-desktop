@@ -26,7 +26,7 @@ function Slider({
       </SliderPrimitive.Track>
       <SliderPrimitive.Thumb
         data-slot="slider-thumb"
-        className="relative block h-4 w-[26px] cursor-grab outline-none active:cursor-grabbing data-[disabled]:pointer-events-none before:absolute before:inset-y-0 before:right-0 before:w-[200vw] before:rounded-r-full before:bg-[var(--ds-brand-primary)] after:absolute after:inset-[2px] after:rounded-full after:bg-[var(--ds-surface-100)] after:transition-shadow after:duration-(--ds-duration-base) after:ease-(--ds-ease-swift) active:after:shadow-[var(--ds-elevation-200)] focus-visible:after:shadow-[0_0_0_2px_var(--ring)]"
+        className="relative block h-4 w-[26px] cursor-grab outline-none active:cursor-grabbing data-[disabled]:pointer-events-none before:absolute before:inset-y-0 before:right-0 before:w-[200vw] before:rounded-r-full before:bg-[var(--ds-brand-primary)] after:absolute after:inset-[2px] after:rounded-full after:bg-[var(--ds-switch-thumb-on)] after:shadow-[0_0_0_0.5px_rgba(0,0,0,0.12)] after:transition-shadow after:duration-(--ds-duration-base) after:ease-(--ds-ease-swift) active:after:shadow-[var(--ds-elevation-200)] focus-visible:after:shadow-[0_0_0_2px_var(--ring)]"
       />
     </SliderPrimitive.Root>
   )
