@@ -7,16 +7,33 @@
 //   第 2 层：账号订阅（6 项）→ 第 3 层：更多预置供应商（10 项）→ 第 4 层：云厂商（6 项）。
 
 import type { OAuthFlowId, Provider } from "../foundation/types";
+import type { PresetQuotaStrategy } from "./usage/types";
 
 export type ProviderCatalogTier = "oauth" | "official" | "cloud";
+export type ProviderProtocolKind = "openai" | "claude" | "google";
+
+/** 识别预置族 ID 所需的最小结构视图（前后端共享，无需在调用方强转类型）。 */
+export interface PresetIdentifiableProvider {
+  readonly id: string;
+  readonly presetId?: string | null;
+  readonly oauthFlow?: OAuthFlowId | string | null;
+  readonly oauth?: { readonly flow?: OAuthFlowId | string | null } | null;
+  readonly oauthStatus?: { readonly flow?: string | null } | null;
+}
 
 export interface ProviderCatalogEntry {
   readonly id: string;
   readonly tier: ProviderCatalogTier;
   readonly core: boolean;
-  readonly type: "openai" | "google" | "claude";
+  readonly type: ProviderProtocolKind;
   readonly name: string;
   readonly baseUrl: string;
+  /** 官方多协议端点登记（仅登记与出厂 baseUrl 不同的已实证镜像；同 base 多协议无需登记）。 */
+  readonly formatBases?: Partial<Record<ProviderProtocolKind, string>>;
+  /** 厂商迁域弃用的历史出厂地址：既计入未配置机器地址，也在加载与切格式时幂等自愈到当前出厂地址。 */
+  readonly autoHealBaseUrls?: readonly string[];
+  /** 历史冻结旧出厂地址：仅用于老用户收纳判定视为未改过，不强制改写已配凭据的老地址。 */
+  readonly legacyBaseUrls?: readonly string[];
   readonly shortDescription: string;
   readonly description?: string;
   readonly enabledByDefault?: boolean;
@@ -35,6 +52,8 @@ export interface ProviderCatalogEntry {
   };
   /** 金额轴余额的已知 ISO 4217 币种（仅目录元数据，不落盘，不入 APP 备份；未知或自定义供应商省略）。 */
   readonly balanceCurrency?: string;
+  /** 编译期强制声明的额度/余额策略（零占位；由 catalog-quota-contract.test.ts 门禁锁死）。 */
+  readonly quotaStrategy: PresetQuotaStrategy;
   readonly keywords?: readonly string[];
 }
 
@@ -46,6 +65,10 @@ export const MINIMAX_PROVIDER_ID = "b4deabea-20fb-4101-a74c-65679c7e4754";
 export const ZHIPU_PROVIDER_ID = "3bc40dc1-b11a-46fa-863b-6306971223be";
 export const VOLCENGINE_PROVIDER_ID = "3dfd6f9b-f9d9-417f-80c1-ff8d77184191";
 export const TENCENT_PROVIDER_ID = "ef5d149b-8e34-404b-818c-6ec242e5c3c5";
+export const DEEPSEEK_PROVIDER_ID = "f099ad5b-ef03-446d-8e78-7e36787f780b";
+export const STEPFUN_PROVIDER_ID = "f4f8870e-82d3-495b-9b64-d58e508b3b2c";
+export const MIMO_PROVIDER_ID = "a2bafe83-eaf8-47bf-a8c7-3dd82d89f637";
+export const OPENROUTER_PROVIDER_ID = "d5734028-d39b-4d41-9841-fd648d65440e";
 export const NA_API_PROVIDER_ID = "e7a2b5c3-8f4d-4e6a-9b1c-3d5f7e8a2c04";
 
 // 钠API 预置模型（老用户 models 为空时补全；新出厂默认填入）。
@@ -74,6 +97,14 @@ export const CORE_PROVIDER_ID_SET: ReadonlySet<string> = new Set(CORE_PROVIDER_I
 /**
  * 全量预置供应商目录（添加供应商 / 订阅页按 tier 分组原序渲染）。
  * 第 1 层（自定义配置）为自由新建入口，不在此表；本表覆盖第 2/3/4 层共 22 家。
+ *
+ * 新增预置供应商四维规范（Single Source of Truth）：
+ * ① 推理面：`type` + `baseUrl` + 可选多协议官方镜像 `formatBases`（及迁域自愈 `autoHealBaseUrls`）；
+ *    `base-urls.ts` 与 `state-load.ts` 均自动从此表派生，不再手抄第二份 UUID/URL 表；
+ * ② 模型发现面：若某格式镜像未在同前缀托管 `/v1/models` 或要求 `Bearer` 鉴权头，在 `models-endpoint.ts` 登记规则；
+ * ③ 额度/余额面：必填 `quotaStrategy`（编译期禁止占位），所有已登记协议地址与多开副本均须命中同一策略；
+ * ④ 自动门禁：`catalog-quota-contract.test.ts` 与 `provider-base-urls.test.ts` 自动对全目录及其全部协议变体、
+ *    多开副本执行往返防漂移、端点合法性与额度路由一致性校验。
  */
 export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   // ── 第 2 层级：账号订阅（OAuth，6 项）─────────────────────────────────────
@@ -89,6 +120,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     oauthFlow: "openai-chatgpt",
     companionOf: OPENAI_PROVIDER_ID,
     useResponseApi: true,
+    quotaStrategy: { kind: "upstream-unexposed", reason: "openai-chatgpt-direct-token-no-rest-usage-api" },
     keywords: ["openai", "chatgpt", "subscription", "oauth", "plus", "pro"],
   },
   {
@@ -104,6 +136,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     companionOf: OPENAI_PROVIDER_ID,
     useResponseApi: true,
     legacy: true,
+    quotaStrategy: { kind: "oauth-window", probeId: "openai-codex-usage" },
     keywords: ["openai", "chatgpt", "codex", "legacy", "oauth"],
   },
   {
@@ -118,6 +151,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     oauthFlow: "anthropic",
     companionOf: ANTHROPIC_PROVIDER_ID,
     workspaceOnly: true,
+    quotaStrategy: { kind: "oauth-window", probeId: "claude-oauth-usage" },
     keywords: ["anthropic", "claude", "pro", "max", "oauth"],
   },
   {
@@ -132,6 +166,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     oauthFlow: "xai",
     companionOf: XAI_PROVIDER_ID,
     useResponseApi: true,
+    quotaStrategy: { kind: "oauth-window", probeId: "xai-grok-usage" },
     keywords: ["xai", "grok", "supergrok", "twitter", "oauth"],
   },
   {
@@ -144,6 +179,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     shortDescription: "使用 GitHub Copilot 订阅登录,无需 API Key",
     authMode: "oauth",
     oauthFlow: "github-copilot",
+    quotaStrategy: { kind: "oauth-window", probeId: "github-copilot-usage" },
     keywords: ["github", "copilot", "oauth"],
   },
   {
@@ -157,6 +193,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authMode: "oauth",
     oauthFlow: "kimi-coding",
     companionOf: MOONSHOT_PROVIDER_ID,
+    quotaStrategy: { kind: "oauth-window", probeId: "kimi-coding-usage" },
     keywords: ["kimi", "moonshot", "月之暗面", "oauth"],
   },
 
@@ -170,6 +207,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://api.openai.com/v1",
     shortDescription: "OpenAI 官方 API",
     presetModelIds: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o-mini"],
+    quotaStrategy: { kind: "upstream-unexposed", reason: "openai-api-key-has-no-balance-endpoint" },
     keywords: ["openai", "gpt", "chatgpt"],
   },
   {
@@ -181,6 +219,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://api.anthropic.com/v1",
     shortDescription: "Anthropic Claude 原生 API",
     presetModelIds: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001"],
+    quotaStrategy: { kind: "upstream-unexposed", reason: "anthropic-api-key-has-no-balance-endpoint" },
     keywords: ["anthropic", "claude"],
   },
   {
@@ -190,9 +229,11 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     type: "google",
     name: "Gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    formatBases: { openai: "https://generativelanguage.googleapis.com/v1beta/openai" },
     shortDescription: "谷歌官方 Gemini API",
     enabledByDefault: true,
     presetModelIds: ["gemini-2.5-flash", "gemini-2.5-pro"],
+    quotaStrategy: { kind: "upstream-unexposed", reason: "google-gemini-api-key-has-no-balance-endpoint" },
     keywords: ["google", "gemini", "谷歌"],
   },
   {
@@ -204,18 +245,21 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: "https://api.x.ai/v1",
     shortDescription: "xAI Grok 官方 API",
     useResponseApi: true,
+    quotaStrategy: { kind: "upstream-unexposed", reason: "xai-api-key-has-no-balance-endpoint" },
     keywords: ["xai", "grok"],
   },
   {
-    id: "f099ad5b-ef03-446d-8e78-7e36787f780b",
+    id: DEEPSEEK_PROVIDER_ID,
     tier: "official",
     core: true,
     type: "openai",
     name: "DeepSeek",
     baseUrl: "https://api.deepseek.com/v1",
+    formatBases: { claude: "https://api.deepseek.com/anthropic" },
     shortDescription: "DeepSeek 官方 API",
     balanceOption: { enabled: true, apiPath: "/user/balance", resultPath: "balance_infos[0].total_balance" },
     balanceCurrency: "CNY",
+    quotaStrategy: { kind: "amount", probeId: "deepseek-balance", currency: "CNY" },
     keywords: ["deepseek", "深度求索"],
   },
   {
@@ -225,6 +269,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     type: "openai",
     name: "智谱",
     baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    formatBases: { claude: "https://open.bigmodel.cn/api/anthropic" },
     shortDescription: "智谱 AI 开放平台 GLM API",
     // 钱包余额(2026-10-18 实测口径):GET /api/biz/account/query-customer-account-report,
     // 无公开文档但官方有意开放——/api/biz/ 下其余接口对推理 Key 一律 403,唯此接口放行,
@@ -232,6 +277,12 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // 故模板登记绝对 URL。data.availableBalance = 扣除冻结后的可用余额,人民币。
     balanceOption: { enabled: true, apiPath: "https://open.bigmodel.cn/api/biz/account/query-customer-account-report", resultPath: "data.availableBalance" },
     balanceCurrency: "CNY",
+    quotaStrategy: {
+      kind: "hybrid",
+      windowProbeId: "zhipu-coding-plan",
+      balanceProbeId: "zhipu-balance",
+      currency: "CNY",
+    },
     keywords: ["zhipu", "glm", "bigmodel", "智谱"],
   },
   {
@@ -241,9 +292,11 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     type: "openai",
     name: "月之暗面",
     baseUrl: "https://api.moonshot.cn/v1",
+    formatBases: { claude: "https://api.moonshot.cn/anthropic" },
     shortDescription: "月之暗面 Kimi 官方 API",
     balanceOption: { enabled: true, apiPath: "/users/me/balance", resultPath: "data.available_balance" },
     balanceCurrency: "CNY",
+    quotaStrategy: { kind: "amount", probeId: "moonshot-balance", currency: "CNY" },
     keywords: ["moonshot", "kimi", "月之暗面"],
   },
   {
@@ -253,32 +306,38 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     type: "claude",
     name: "MiniMax",
     // 2026-12 官方文档域全面切换 api.minimax.cn(旧域 api.minimaxi.com 当前仍解析同 IP,
-    // 但已不再是文档口径)。存量旧出厂地址由 state-load 的幂等改写随迁移自愈。
+    // 但已不再是文档口径)。存量旧出厂地址由 state-load 与 base-urls 统一读取 autoHealBaseUrls 自愈。
     baseUrl: "https://api.minimax.cn/anthropic/v1",
+    formatBases: { openai: "https://api.minimax.cn/v1" },
+    autoHealBaseUrls: ["https://api.minimaxi.com/anthropic/v1", "https://api.minimaxi.com/anthropic"],
     shortDescription: "MiniMax 官方 Anthropic 兼容端点",
+    quotaStrategy: { kind: "window", probeId: "minimax-coding-plan" },
     keywords: ["minimax", "海螺"],
   },
   {
-    id: "f4f8870e-82d3-495b-9b64-d58e508b3b2c",
+    id: STEPFUN_PROVIDER_ID,
     tier: "official",
     core: false,
     type: "openai",
     name: "阶跃星辰",
     baseUrl: "https://api.stepfun.com/v1",
+    formatBases: { claude: "https://api.stepfun.com/step_plan" },
     shortDescription: "阶跃星辰 StepFun 官方 API",
     // 官方账户接口 GET {base}/accounts(2026-12-11 核实):{ balance, total_cash_balance,
     // total_voucher_balance },balance 为现金余额,人民币。apiPath 相对 baseUrl(已含 /v1)。
     balanceOption: { enabled: true, apiPath: "/accounts", resultPath: "balance" },
     balanceCurrency: "CNY",
+    quotaStrategy: { kind: "amount", probeId: "stepfun-balance", currency: "CNY" },
     keywords: ["stepfun", "step", "阶跃星辰"],
   },
   {
-    id: "a2bafe83-eaf8-47bf-a8c7-3dd82d89f637",
+    id: MIMO_PROVIDER_ID,
     tier: "official",
     core: false,
     type: "openai",
     name: "MIMO",
     baseUrl: "https://api.xiaomimimo.com/v1",
+    formatBases: { claude: "https://api.xiaomimimo.com/anthropic" },
     shortDescription: "小米 MiMo 官方 OpenAI 兼容 API",
     // 官方「查询账号余额」接口(2026-11-03 上线,2026-12-11 核实:
     // https://mimo.mi.com/docs/zh-CN/api/asset/balance-get):GET /v1/platform/balance,
@@ -286,6 +345,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // (balance_infos[0].total_available,字符串两位小数;总额度=现金+赠金+可用授信,已加回冻结)。
     balanceOption: { enabled: true, apiPath: "/platform/balance", resultPath: "balance_infos[0].total_available" },
     balanceCurrency: "CNY",
+    quotaStrategy: { kind: "amount", probeId: "mimo-balance", currency: "CNY" },
     keywords: ["mimo", "xiaomi", "小米"],
   },
 
@@ -301,13 +361,12 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     description: "钠 API 提供 ChatGPT、Claude、Gemini 等 100+ 全球顶级模型接口,Focusing on competitive pricing and superior stability.",
     presetModelIds: NA_API_PRESET_MODELS,
     // 余额模板不登记(2026-12-11 实测证伪):钠API 是 NewAPI 系,/v1/credits 不存在(404);
-    // OpenAI 兼容 billing 双端点拿不到账户剩余余额——subscription 报的是「令牌额度」
-    // (无限额度 key 返回 1 亿占位),usage 的口径与控制台对不上(用户实测 ¥35.04 vs
-    // 真值 ¥79.88)。存量 enabled:true 的旧出厂模板由 state-load 幂等改写翻为禁用。
+    // 由 relay-auto 引擎按同源 NewAPI 协议静默嗅探（/api/usage/token/ 及可选系统访问令牌）。
+    quotaStrategy: { kind: "relay-auto" },
     keywords: ["naapi", "钠ai", "钠api", "聚合", "中转"],
   },
   {
-    id: "d5734028-d39b-4d41-9841-fd648d65440e",
+    id: OPENROUTER_PROVIDER_ID,
     tier: "cloud",
     core: false,
     type: "openai",
@@ -316,6 +375,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     shortDescription: "OpenRouter 中转站",
     balanceOption: { enabled: true, apiPath: "/credits", resultPath: "data.total_credits - data.total_usage" },
     balanceCurrency: "USD",
+    quotaStrategy: { kind: "amount", probeId: "openrouter-balance", currency: "USD" },
     keywords: ["openrouter", "聚合", "gateway"],
   },
   {
@@ -328,6 +388,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     shortDescription: "Vercel AI Gateway",
     balanceOption: { enabled: true, apiPath: "/credits", resultPath: "balance" },
     balanceCurrency: "USD",
+    quotaStrategy: { kind: "amount", probeId: "vercel-balance", currency: "USD" },
     keywords: ["vercel", "gateway"],
   },
   {
@@ -337,7 +398,9 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     type: "openai",
     name: "阿里云百炼",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    formatBases: { claude: "https://dashscope.aliyuncs.com/apps/anthropic" },
     shortDescription: "阿里云百炼 DashScope / Qwen 官方平台",
+    quotaStrategy: { kind: "upstream-unexposed", reason: "dashscope-api-key-has-no-balance-endpoint" },
     keywords: ["aliyun", "alibaba", "dashscope", "qwen", "通义", "阿里", "百炼"],
   },
   {
@@ -347,7 +410,9 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     type: "openai",
     name: "火山引擎",
     baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    formatBases: { claude: "https://ark.cn-beijing.volces.com/api/compatible" },
     shortDescription: "字节跳动火山引擎方舟 / 豆包平台",
+    quotaStrategy: { kind: "window", probeId: "volcengine-coding-plan", requiresCredentials: true },
     keywords: ["volcengine", "bytedance", "ark", "doubao", "火山", "豆包", "字节"],
   },
   {
@@ -357,7 +422,9 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     type: "openai",
     name: "腾讯混元",
     baseUrl: "https://tokenhub.tencentmaas.com/v1",
+    legacyBaseUrls: ["https://api.hunyuan.cloud.tencent.com/v1"],
     shortDescription: "腾讯云 MaaS 混元 TokenHub 平台",
+    quotaStrategy: { kind: "upstream-unexposed", reason: "tencent-tokenhub-api-key-has-no-balance-endpoint" },
     keywords: ["tencent", "hunyuan", "tokenhub", "腾讯", "混元"],
   },
 ];
@@ -387,12 +454,10 @@ export function isCoreProviderId(providerId: string): boolean {
 }
 
 /** 识别供应商所属的预置族 ID：优先取显式 presetId（多开副本），其次按自身 id 反查预置目录。 */
-export function presetIdOfProvider(
-  provider: Pick<Provider, "id" | "presetId" | "oauthFlow"> & { oauth?: { flow?: OAuthFlowId } | null },
-): string | null {
+export function presetIdOfProvider(provider: PresetIdentifiableProvider): string | null {
   if (typeof provider.presetId === "string" && provider.presetId.trim()) return provider.presetId;
   if (CATALOG_BY_ID.has(provider.id)) return provider.id;
-  const flow = provider.oauth?.flow ?? provider.oauthFlow;
+  const flow = provider.oauth?.flow ?? provider.oauthStatus?.flow ?? provider.oauthFlow;
   if (flow) {
     const byFlow = PROVIDER_CATALOG.find((entry) => entry.oauthFlow === flow);
     if (byFlow) return byFlow.id;
@@ -401,9 +466,7 @@ export function presetIdOfProvider(
 }
 
 /** 识别供应商的归属宿主预置 ID（例如 ChatGPT / ChatGPT (Codex) 归属 OpenAI，用于紧跟对应官方供应商落位）。 */
-export function companionParentIdOfProvider(
-  provider: Pick<Provider, "id" | "presetId" | "oauthFlow"> & { oauth?: { flow?: OAuthFlowId } | null },
-): string | null {
+export function companionParentIdOfProvider(provider: PresetIdentifiableProvider): string | null {
   const presetId = presetIdOfProvider(provider);
   if (!presetId) return null;
   return CATALOG_BY_ID.get(presetId)?.companionOf ?? null;
@@ -417,9 +480,6 @@ export function companionParentIdOfProvider(
  * - 已有模型列表（非核心 13 家出厂 models 均为空）
  * - 改过 baseUrl / 改过名称（排除历史已知改名） / 填过自定义请求头 / 改过余额配置
  */
-const LEGACY_PRESET_BASE_URLS: Readonly<Record<string, readonly string[]>> = {
-  [TENCENT_PROVIDER_ID]: ["https://api.hunyuan.cloud.tencent.com/v1"],
-};
 const LEGACY_PRESET_NAMES: Readonly<Record<string, readonly string[]>> = {
   [TENCENT_PROVIDER_ID]: ["腾讯Hunyuan", "腾讯混元"],
   "386e0f29-8228-4512-affe-8fd8add82d88": ["Vercel AI Gateway", "Vercel"],
@@ -436,9 +496,17 @@ export function isPresetProviderConfigured(provider: Provider): boolean {
   const entry = CATALOG_BY_ID.get(provider.id);
   if (!entry) return true;
   const currentUrl = String(provider.baseUrl ?? "").trim().replace(/\/+$/, "");
-  const defaultUrl = entry.baseUrl.trim().replace(/\/+$/, "");
-  const legacyUrls = LEGACY_PRESET_BASE_URLS[entry.id] ?? [];
-  if (currentUrl && currentUrl !== defaultUrl && !legacyUrls.includes(currentUrl)) return true;
+  const allowedUrls = new Set<string>(
+    [
+      entry.baseUrl,
+      ...Object.values(entry.formatBases ?? {}),
+      ...(entry.autoHealBaseUrls ?? []),
+      ...(entry.legacyBaseUrls ?? []),
+    ]
+      .filter((u): u is string => typeof u === "string" && u.trim() !== "")
+      .map((u) => u.trim().replace(/\/+$/, "")),
+  );
+  if (currentUrl && !allowedUrls.has(currentUrl)) return true;
   const currentName = String(provider.name ?? "").trim();
   const allowedNames = LEGACY_PRESET_NAMES[entry.id] ?? [entry.name];
   if (currentName && !allowedNames.includes(currentName)) return true;

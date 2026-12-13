@@ -10,7 +10,7 @@ import { join, relative } from "node:path";
 
 import { applyModelOutlet } from "../pi-engine/model-bridge";
 import type { ModelRequestRecord } from "./contract";
-import { createModelOutlet } from "./model-outlet";
+import { clearModelOutletBearerCacheForTest, createModelOutlet } from "./model-outlet";
 
 const identity = { providerId: "p1", providerName: "出口测试" };
 
@@ -25,6 +25,12 @@ beforeAll(() => {
       received.push({ url: req.url, method: req.method, headers: req.headers, body: await req.text() });
       const path = new URL(req.url).pathname;
       if (path === "/fail") return new Response('{"error":{"message":"quota exceeded"}}', { status: 429 });
+      if (path === "/bearer-only") {
+        if (!req.headers.get("authorization")?.startsWith("Bearer sk-relay-outlet") || req.headers.has("x-api-key")) {
+          return new Response('{"error":{"message":"未提供令牌"}}', { status: 401 });
+        }
+        return new Response("data: bearer-ok\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
       return new Response("data: hello\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
     },
   });
@@ -101,6 +107,46 @@ describe("A 行为:模型出口", () => {
     await flushLogs();
     expect(records[0]).toMatchObject({ ok: false, status: 0, method: "GET" });
     expect(records[0]!.error).toBeTruthy();
+  });
+
+  test("第三方 Claude 中转站 Bearer-only：首包 401 自动改发纯 Bearer 并按 origin+keyHash 记忆，换 Key 重新协商", async () => {
+    clearModelOutletBearerCacheForTest();
+    try {
+      const { records, outlet } = outletWithLog();
+      const beforeCount = received.length;
+      const res1 = await outlet(`${server.url}bearer-only`, {
+        method: "POST",
+        headers: { "x-api-key": "sk-relay-outlet", "anthropic-version": "2023-06-01" },
+        body: "{}",
+      });
+      expect(res1.status).toBe(200);
+      expect(await res1.text()).toBe("data: bearer-ok\n\n");
+      await flushLogs();
+      // 首轮发了 2 次上游请求（x-api-key 401 → Bearer 200），但日志只记 1 条成功结果。
+      expect(received.length - beforeCount).toBe(2);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({ ok: true, status: 200 });
+
+      // 同 origin + 同 key 命中记忆，直接 1 次纯 Bearer 请求成功。
+      const res2 = await outlet(`${server.url}bearer-only`, {
+        method: "POST",
+        headers: { "x-api-key": "sk-relay-outlet", "anthropic-version": "2023-06-01" },
+        body: "{}",
+      });
+      expect(res2.status).toBe(200);
+      expect(received.length - beforeCount).toBe(3);
+
+      // 同 origin 更换 API Key 时不误复用旧 key 缓存，须重新走 x-api-key 优先协商（再发 2 次上游请求）。
+      const res3 = await outlet(`${server.url}bearer-only`, {
+        method: "POST",
+        headers: { "x-api-key": "sk-relay-outlet-rotated", "anthropic-version": "2023-06-01" },
+        body: "{}",
+      });
+      expect(res3.status).toBe(200);
+      expect(received.length - beforeCount).toBe(5);
+    } finally {
+      clearModelOutletBearerCacheForTest();
+    }
   });
 
   test("pi 运行时注入:google 两条轨不带 fetch(上游拒收),其余轨带出口", () => {

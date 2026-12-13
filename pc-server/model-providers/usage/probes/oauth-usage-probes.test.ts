@@ -13,6 +13,7 @@ import { openaiCodexUsageProbe } from "./openai-codex-usage";
 import { kimiCodingUsageProbe } from "./kimi-coding-usage";
 import { githubCopilotUsageProbe } from "./github-copilot-usage";
 import { xaiGrokUsageProbe } from "./xai-grok-usage";
+import { parseOpenAiCodexRateLimitHeaders } from "../passive-headers";
 import type { UsageHttpInit, UsageHttpResponse } from "../http";
 
 const oauthOf = (flow: NonNullable<ProviderOAuth["flow"]>): ProviderOAuth => ({
@@ -45,13 +46,15 @@ const jsonResponse = (body: unknown, status = 200): UsageHttpResponse => {
 const FIXED_NOW = 1_733_333_333_000;
 const ctxOf = (
   handler: (url: string, init?: UsageHttpInit) => UsageHttpResponse | Promise<UsageHttpResponse>,
-  credential: { access?: string; accountId?: string } = { access: "tok" },
+  credential: { access?: string; accountId?: string; refresh?: string; enterpriseUrl?: string } = { access: "tok" },
 ) => ({
   http: (async (url: string, init?: UsageHttpInit) => await handler(url, init)) as never,
   now: () => FIXED_NOW,
   oauthCredential: (async () => ({
     access: credential.access ?? "",
     ...(credential.accountId ? { accountId: credential.accountId } : {}),
+    ...(credential.refresh ? { refresh: credential.refresh } : {}),
+    ...(credential.enterpriseUrl ? { enterpriseUrl: credential.enterpriseUrl } : {}),
   })) as never,
 });
 
@@ -193,10 +196,27 @@ describe("ChatGPT 订阅探针(openai-codex-usage)", () => {
     expect(capped.windows).toEqual([{ kind: "monthly", usedPercent: 75, windowMinutes: 43200, resetsAt: 1_735_000_000_000 }]);
   });
 
-  test("matches 命中两个 ChatGPT flow,不认别家", () => {
-    expect(openaiCodexUsageProbe.matches(provider({ authMode: "oauth", oauth: oauthOf("openai-chatgpt") }))).toBe(true);
+  test("matches 仅命中旧版 openai-codex，绝不跨作用域匹配新版 openai-chatgpt", () => {
     expect(openaiCodexUsageProbe.matches(provider({ authMode: "oauth", oauth: oauthOf("openai-codex") }))).toBe(true);
+    expect(openaiCodexUsageProbe.matches(provider({ authMode: "oauth", oauth: oauthOf("openai-chatgpt") }))).toBe(false);
     expect(openaiCodexUsageProbe.matches(provider({ authMode: "oauth", oauth: oauthOf("anthropic") }))).toBe(false);
+  });
+
+  test("parseOpenAiCodexRateLimitHeaders 被动解析 x-codex-* 响应头（含 planType 与 0% 占位过滤）", () => {
+    const headers = new Headers({
+      "x-codex-plan-type": "plus",
+      "x-codex-primary-used-percent": "22",
+      "x-codex-primary-window-minutes": "300",
+      "x-codex-primary-reset-at": "1793777289",
+      "x-codex-secondary-used-percent": "0",
+      "x-codex-secondary-window-minutes": "0",
+    });
+    const parsed = parseOpenAiCodexRateLimitHeaders(headers, FIXED_NOW);
+    expect(parsed).toEqual({
+      planType: "plus",
+      windows: [{ kind: "session", usedPercent: 22, windowMinutes: 300, resetsAt: 1_793_777_289_000 }],
+    });
+    expect(parseOpenAiCodexRateLimitHeaders(new Headers(), FIXED_NOW)).toBeNull();
   });
 });
 
@@ -256,15 +276,129 @@ describe("Kimi 订阅探针(kimi-coding-usage)", () => {
   });
 });
 
-describe("登记位探针(Copilot / Grok)", () => {
-  test("flow 命中但查询给出明确「暂未接入」文案(unavailable,不是含糊的没有读数)", async () => {
-    expect(githubCopilotUsageProbe.matches(provider({ authMode: "oauth", oauth: oauthOf("github-copilot") }))).toBe(true);
-    expect(xaiGrokUsageProbe.matches(provider({ authMode: "oauth", oauth: oauthOf("xai") }))).toBe(true);
+describe("Copilot 订阅探针 (github-copilot-usage)", () => {
+  test("使用 credential.refresh 令牌与 GHES enterpriseUrl，识别 access_type_sku Free 档并跳过 has_quota:false", async () => {
+    let sawUrl = "";
+    let sawAuth = "";
+    const res = await githubCopilotUsageProbe.fetch(
+      provider({ authMode: "oauth", oauth: oauthOf("github-copilot") }),
+      ctxOf(
+        (url, init) => {
+          sawUrl = url;
+          sawAuth = init?.headers?.Authorization ?? "";
+          return jsonResponse({
+            copilot_plan: "individual",
+            access_type_sku: "free_limited_copilot",
+            quota_reset_date: "2030-02-01T00:00:00Z",
+            quota_snapshots: {
+              premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 0, unlimited: false, has_quota: false },
+              chat: { entitlement: 50, remaining: 35, percent_remaining: 70, unlimited: false, has_quota: true },
+              completions: { entitlement: 2000, remaining: 2000, percent_remaining: 100, unlimited: true, has_quota: true },
+            },
+          });
+        },
+        { access: "short-lived", refresh: "gho_real_oauth_token", enterpriseUrl: "https://ghe.corp.example" },
+      ),
+    );
+    expect(sawUrl).toBe("https://api.ghe.corp.example/copilot_internal/user");
+    expect(sawAuth).toBe("Bearer gho_real_oauth_token");
+    expect(res.planType).toBe("Copilot Free");
+    expect(res.windows).toEqual([
+      { kind: "monthly", usedPercent: 30, windowMinutes: 43200, label: "Chat", resetsAt: Date.parse("2030-02-01T00:00:00Z") },
+    ]);
+  });
+
+  test("全部配额均为 unlimited 时输出 credits(unlimited:true) 而不报错", async () => {
+    const res = await githubCopilotUsageProbe.fetch(
+      provider({ authMode: "oauth", oauth: oauthOf("github-copilot") }),
+      ctxOf(
+        () =>
+          jsonResponse({
+            copilot_plan: "business",
+            quota_snapshots: {
+              chat: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true, has_quota: true },
+              premium_interactions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true, has_quota: true },
+            },
+          }),
+        { refresh: "gho_biz" },
+      ),
+    );
+    expect(res.planType).toBe("Copilot Business");
+    expect(res.windows).toEqual([]);
+    expect(res.amounts).toEqual([{ kind: "credits", unlimited: true }]);
+  });
+});
+
+describe("Grok 订阅探针 (xai-grok-usage)", () => {
+  test("周度 credits 百分比 + /v1/settings 套餐显示名 + X-XAI-Token-Auth 头", async () => {
+    let sawAuthHeader = "";
+    const res = await xaiGrokUsageProbe.fetch(
+      provider({ authMode: "oauth", oauth: oauthOf("xai") }),
+      ctxOf((url, init) => {
+        if (url.includes("/v1/billing?format=credits")) {
+          sawAuthHeader = init?.headers?.["X-XAI-Token-Auth"] ?? "";
+          return jsonResponse({
+            config: {
+              subscriptionTier: "SUPERGROK_HEAVY",
+              creditUsagePercent: 36,
+              currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2030-01-01T00:00:00Z", end: "2030-01-08T00:00:00Z" },
+            },
+          });
+        }
+        if (url.endsWith("/v1/settings")) {
+          return jsonResponse({ settings: { subscription_tier_display: "SuperGrok Heavy" } });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+    expect(sawAuthHeader).toBe("xai-grok-cli");
+    expect(res.planType).toBe("SuperGrok Heavy");
+    expect(res.windows).toEqual([
+      { kind: "weekly", usedPercent: 36, windowMinutes: 10080, resetsAt: Date.parse("2030-01-08T00:00:00Z") },
+    ]);
+  });
+
+  test("免费账号省略 creditUsagePercent 时绝不造假 0%，统一计费账号自动回落 /v1/billing 月度限额", async () => {
+    // Free tier 省略 creditUsagePercent 且回落 /billing 也无月限额 → unavailable(no_plan)
     await expect(
-      githubCopilotUsageProbe.fetch(provider({ authMode: "oauth", oauth: oauthOf("github-copilot") }), ctxOf(() => jsonResponse({}))),
-    ).rejects.toMatchObject({ failureKind: "unavailable", message: expect.stringContaining("暂未接入") });
-    await expect(
-      xaiGrokUsageProbe.fetch(provider({ authMode: "oauth", oauth: oauthOf("xai") }), ctxOf(() => jsonResponse({}))),
-    ).rejects.toMatchObject({ failureKind: "unavailable", message: expect.stringContaining("暂未接入") });
+      xaiGrokUsageProbe.fetch(
+        provider({ authMode: "oauth", oauth: oauthOf("xai") }),
+        ctxOf(() =>
+          jsonResponse({
+            config: {
+              subscriptionTier: "SUBSCRIPTION_TIER_FREE",
+              billingPeriodStart: "2030-01-01T00:00:00Z",
+              billingPeriodEnd: "2030-01-08T00:00:00Z",
+              currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2030-01-01T00:00:00Z", end: "2030-01-08T00:00:00Z" },
+            },
+          }),
+        ),
+      ),
+    ).rejects.toMatchObject({ failureKind: "unavailable", code: "no_plan" });
+
+    // Unified billing 月限额回落
+    const unified = await xaiGrokUsageProbe.fetch(
+      provider({ authMode: "oauth", oauth: oauthOf("xai") }),
+      ctxOf((url) => {
+        if (url.includes("?format=credits")) {
+          return jsonResponse({ config: { isUnifiedBillingUser: true } });
+        }
+        if (url.endsWith("/v1/billing")) {
+          return jsonResponse({
+            config: {
+              monthlyLimit: { val: "100" },
+              used: { val: "25" },
+              billingPeriodStart: "2030-01-01T00:00:00Z",
+              billingPeriodEnd: "2030-01-31T00:00:00Z",
+            },
+          });
+        }
+        return jsonResponse({ subscription_tier: "SUPERGROK" });
+      }),
+    );
+    expect(unified.planType).toBe("SuperGrok");
+    expect(unified.windows).toEqual([
+      { kind: "monthly", usedPercent: 25, windowMinutes: 43200, resetsAt: Date.parse("2030-01-31T00:00:00Z") },
+    ]);
   });
 });

@@ -9,7 +9,7 @@ import { Database } from "bun:sqlite";
 import type { AssistantMemory, Conversation, JsonValue, Message, MessageNode, MessagePart, PcWorkspaceRow, State, StoredFile } from "../foundation/types";
 import { guessMimeFromExt, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
 import { insertListItem } from "../foundation/list-insert";
-import { ANDROID_EXTRA_PRESET_PROVIDER_IDS, CORE_PROVIDER_IDS, catalogEntryById, presetIdOfProvider } from "../model-providers/catalog";
+import { ANDROID_EXTRA_PRESET_PROVIDER_IDS, CORE_PROVIDER_IDS, catalogEntryById, companionParentIdOfProvider, presetIdOfProvider } from "../model-providers/catalog";
 import { normalizeUserContextLength, resolveContextWindow } from "../model-providers/model-limits";
 import { modelsDevCache } from "../inference-engine/providers";
 import { dataDir, filesDir, skillsDir, statePath } from "../foundation/paths";
@@ -121,8 +121,12 @@ export function mergeKeyedCollectionById<T extends { id: string; apiKey?: unknow
     if (idx === undefined) {
       idxById.set(appItem.id, result.length);
       result.push(appItem);
-    } else if (String(appItem.apiKey ?? "").trim() && !String(result[idx].apiKey ?? "").trim()) {
-      result[idx] = appItem; // APP 有 key、PC 没有 → 用 APP
+    } else if (
+      String(appItem.apiKey ?? "").trim() &&
+      !String(result[idx].apiKey ?? "").trim() &&
+      (result[idx] as { oauth?: unknown }).oauth == null
+    ) {
+      result[idx] = appItem; // APP 有 key、PC 没有（且非已登录 OAuth 行）→ 用 APP
     }
   }
   return result;
@@ -176,7 +180,11 @@ export function mergeAppProvidersIntoPc<T extends { id: string; type?: unknown; 
     const appItem = sanitizeAndroidImportedModels(rawAppItem);
     const idx = result.findIndex((item) => item.id === appItem.id);
     if (idx >= 0) {
-      if (String(appItem.apiKey ?? "").trim() && !String(result[idx]!.apiKey ?? "").trim()) {
+      if (
+        String(appItem.apiKey ?? "").trim() &&
+        !String(result[idx]!.apiKey ?? "").trim() &&
+        (result[idx] as { oauth?: unknown }).oauth == null
+      ) {
         // 采纳 APP 的 key/模型定义时，保留桌面端已配置的 PC-only 用量字段（usageOption / balanceApiKey），
         // 避免导入 APP 备份把本机配好的火山 AK/SK 或 OpenRouter 管理密钥静默冲掉。
         const existingPc = result[idx] as Record<string, unknown>;
@@ -194,6 +202,7 @@ export function mergeAppProvidersIntoPc<T extends { id: string; type?: unknown; 
     result = insertListItem(result, appItem, {
       getId: (item) => item.id,
       getFamilyKey: (item) => presetIdOfProvider(item as any),
+      getCompanionParentKey: (item) => companionParentIdOfProvider(item as any),
       anchorIds: CORE_PROVIDER_IDS,
     });
   }
@@ -628,24 +637,32 @@ export function applyAndroidZipBackupFromPath(zipPath: string): { settingsImport
     }
   }
 
-  // PC-origin zip fast path: if pc-backup.json exists, this came from a PC export — restore
-  // settings + generatedImages + memories + files metadata (from pc-backup.json) and
-  // conversations (from rikka_hub.db), then re-link file bytes from upload/. logs/stats are
-  // machine-local (in-memory / per-install accumulator) and are NOT carried in the backup.
-  // The Android settings.json path below still exists for Android-origin zips, which don't
-  // ship pc-backup.json.
-  const pcBackupPath = join(extractDir, "pc-backup.json");
-  if (existsSync(pcBackupPath)) {
-    return applyPcBackupFromExtractDir(extractDir, pcBackupPath);
-  }
-  // R4-2:安卓 zip 合并路径同样覆盖回滚——settings 七层合并/附件注册/会话暂存任一步
-  // 失败都不能留下半合并状态。段体原样抽出为独立函数,行为不变。
-  const rollbackRestore = captureRestoreRollbackPoint();
   try {
-    return applyAndroidOriginZipFromExtractDir(extractDir);
-  } catch (err) {
-    rollbackRestore(err);
-    throw err;
+    // PC-origin zip fast path: if pc-backup.json exists, this came from a PC export — restore
+    // settings + generatedImages + memories + files metadata (from pc-backup.json) and
+    // conversations (from rikka_hub.db), then re-link file bytes from upload/. logs/stats are
+    // machine-local (in-memory / per-install accumulator) and are NOT carried in the backup.
+    // The Android settings.json path below still exists for Android-origin zips, which don't
+    // ship pc-backup.json.
+    const pcBackupPath = join(extractDir, "pc-backup.json");
+    if (existsSync(pcBackupPath)) {
+      return applyPcBackupFromExtractDir(extractDir, pcBackupPath);
+    }
+    // R4-2:安卓 zip 合并路径同样覆盖回滚——settings 七层合并/附件注册/会话暂存任一步
+    // 失败都不能留下半合并状态。段体原样抽出为独立函数,行为不变。
+    const rollbackRestore = captureRestoreRollbackPoint();
+    try {
+      return applyAndroidOriginZipFromExtractDir(extractDir);
+    } catch (err) {
+      rollbackRestore(err);
+      throw err;
+    }
+  } finally {
+    try {
+      rmSync(extractDir, { recursive: true, force: true });
+    } catch {
+      /* Windows 瞬时句柄占用时交由外层 tmpRoot 清扫 */
+    }
   }
 }
 
@@ -975,9 +992,6 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
   broadcastSettings();
   broadcastList();
 
-  // Clean up the extracted/ subdir; the caller owns and cleans tmpRoot (which still holds
-  // the original streamed zip until they decide to remove the whole thing).
-  rmSync(extractDir, { recursive: true, force: true });
   return { settingsImported, filesImported, skillsImported, conversationsImported, dbReadError, report };
 }
 
@@ -1032,7 +1046,15 @@ function importPcConversationsDump(dumpPath: string): number {
     if (engineTables) state.pcEngineTables = engineTables;
     return conversations.length;
   } finally {
-    try { db.close(); } catch { /* best-effort:句柄随 GC 释放 */ }
+    try {
+      db.close(true);
+    } catch {
+      try {
+        db.close();
+      } catch {
+        /* 兜底忽略重复关闭错误 */
+      }
+    }
   }
 }
 

@@ -280,8 +280,13 @@ export interface ProviderProfile {
    *  自动探测;enabled:false 关闭,adapter 手动指定探针,credentials 存探针附加凭据
    *  (如智谱团队版组织/项目、火山 AK/SK)。与余额(金额)两轴独立。 */
   usageOption?: {
+    /** "auto"（缺省）= 全自动识别；"custom" = 用户自定义路径与 JSON 表达式；"off" = 关闭该供应商一切查账。 */
+    mode?: "auto" | "custom" | "off";
+    /** 历史字段兼容：旧版 enabled === false 等价于 mode === "off"。 */
     enabled?: boolean;
+    /** 历史字段兼容：仅向后兼容旧 state 中手选过 zhipu-coding-plan-team 等探针的行。 */
     adapter?: string;
+    /** 专属可选附加凭据（火山 AK/SK、智谱团队组织/项目 ID、NewAPI 系统访问令牌/User ID）。 */
     credentials?: Record<string, string>;
   };
   /** 所属预置目录项的固定 UUID(多开同族识别与删后原位恢复)。 */

@@ -19,6 +19,7 @@ import { matchesWindowProbe, USAGE_PROBE_META } from "../probe-meta";
 import type { UsageProbe, UsageProbeContext } from "../registry";
 import {
   parseUsageResetTimestamp,
+  rollingWindowResetTimestamp,
   UsageProbeError,
   usagePercent,
   type UsageAmount,
@@ -56,7 +57,7 @@ function claudeTopWindow(
   if (!isRecord(raw)) return null;
   const usedPercent = usagePercent(asFiniteNumber(raw.utilization) ?? asFiniteNumber(raw.used_percentage) ?? Number.NaN);
   if (usedPercent === null) return null;
-  const resetsAt = usedPercent > 0 ? parseUsageResetTimestamp(raw.resets_at) : null;
+  const resetsAt = rollingWindowResetTimestamp(usedPercent, raw.resets_at);
   return {
     kind,
     usedPercent,
@@ -176,7 +177,7 @@ export const claudeOauthUsageProbe: UsageProbe = {
         const scopeModel =
           isRecord(limit.scope) && isRecord(limit.scope.model) ? nonEmptyString(limit.scope.model.display_name) : null;
         if (scopeModel) seenScopedLabels.add(scopeModel.toLowerCase());
-        const resetsAt = usedPercent > 0 ? parseUsageResetTimestamp(limit.resets_at) : null;
+        const resetsAt = rollingWindowResetTimestamp(usedPercent, limit.resets_at);
         windows.push({
           kind: "scoped",
           usedPercent,

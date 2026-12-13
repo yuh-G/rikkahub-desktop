@@ -13,6 +13,9 @@ import type { UsageHttpInit, UsageHttpResponse } from "../http";
 import { zhipuCodingPlanProbe, zhipuQuotaOriginOf } from "./zhipu-coding-plan";
 import { zhipuCodingPlanTeamProbe } from "./zhipu-coding-plan-team";
 import { minimaxCodingPlanProbe } from "./minimax-coding-plan";
+import { mimoTokenPlanProbe } from "./mimo-token-plan";
+import { opencodeGoUsageProbe } from "./opencode-go-usage";
+import { kimiCodingUsageProbe } from "./kimi-coding-usage";
 import { UsageProbeError } from "../types";
 
 const provider = (extra: Record<string, unknown>): Provider =>
@@ -95,9 +98,10 @@ describe("智谱套餐探针(zhipu-coding-plan)", () => {
     ).rejects.toMatchObject({ failureKind: "unavailable", message: expect.stringContaining("余额查询") });
   });
 
-  test("matches:预置族命中;z.ai 自定义域名命中;无关域名不命中", () => {
+  test("matches: 严格按当前实际 baseUrl 域名匹配；借智谱预置卡改填第三方中转 URL 时不命中", () => {
     expect(zhipuCodingPlanProbe.matches(provider({ id: ZHIPU_PROVIDER_ID }))).toBe(true);
     expect(zhipuCodingPlanProbe.matches(provider({ baseUrl: "https://api.z.ai/api/paas/v4" }))).toBe(true);
+    expect(zhipuCodingPlanProbe.matches(provider({ id: ZHIPU_PROVIDER_ID, baseUrl: "https://my-relay.example.org/v1" }))).toBe(false);
     expect(zhipuCodingPlanProbe.matches(provider({ baseUrl: "https://api.deepseek.com/v1" }))).toBe(false);
     expect(zhipuQuotaOriginOf("https://dev.bigmodel.cn/api/paas/v4")).toBe("https://dev.bigmodel.cn");
     expect(zhipuQuotaOriginOf("https://evil.example.com/api/paas/v4")).toBeNull();
@@ -113,12 +117,14 @@ describe("智谱套餐探针(zhipu-coding-plan)", () => {
 });
 
 describe("智谱团队版探针(zhipu-coding-plan-team)", () => {
-  test("固定国内站 + ?type=2 + 组织/项目头;matches 恒 false(仅手动指定)", async () => {
+  test("固定国内站 + ?type=2 + 组织/项目头; 填齐团队凭据自动命中，未填时不命中", async () => {
     let sawUrl = "";
     let sawHeaders: Record<string, string> = {};
     const row = provider({
-      usageOption: { adapter: "zhipu-coding-plan-team", credentials: { zhipu_organization_id: "org-1", zhipu_project_id: "prj-9" } },
+      usageOption: { credentials: { zhipu_organization_id: "org-1", zhipu_project_id: "prj-9" } },
     });
+    expect(zhipuCodingPlanTeamProbe.matches(row)).toBe(true);
+    expect(zhipuCodingPlanProbe.matches(row)).toBe(false);
     const result = await zhipuCodingPlanTeamProbe.fetch(
       row,
       ctxOf((url, init) => {
@@ -171,24 +177,60 @@ describe("MiniMax 套餐探针(minimax-coding-plan)", () => {
         }));
       }),
     );
-    expect(sawUrl).toBe("https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains");
+    expect(sawUrl).toBe("https://api.minimaxi.com/v1/token_plan/remains");
     expect(result.windows).toEqual([
       { kind: "session", usedPercent: 23, windowMinutes: 300, resetsAt: 1_733_333_333_000 },
       { kind: "weekly", usedPercent: 60, windowMinutes: 10080, resetsAt: 1_733_390_000_000 },
     ]);
   });
 
+  test("新端点 404 时平滑回退到旧路径 /v1/api/openplatform/coding_plan/remains；未消耗窗口不返回虚假重置时间；有消耗时优先 remains_time", async () => {
+    const urls: string[] = [];
+    const fallbackResult = await minimaxCodingPlanProbe.fetch(
+      provider({ baseUrl: "https://api.minimax.io/anthropic", type: "claude" }),
+      ctxOf((url) => {
+        urls.push(url);
+        if (url.endsWith("/v1/token_plan/remains")) return jsonResponse("not found", 404);
+        return jsonResponse({
+          base_resp: { status_code: 0, status_msg: "" },
+          model_remains: [
+            {
+              model_name: "MiniMax-M2.5",
+              current_interval_used_percent: "8%",
+              remains_time: 7_200_000,
+              end_time: 1_733_399_999_000,
+              current_weekly_status: 1,
+              current_weekly_remaining_percent: 100,
+              weekly_remains_time: 604_800_000,
+              weekly_end_time: 1_733_999_999_000,
+            },
+          ],
+        });
+      }),
+    );
+    expect(urls).toEqual([
+      "https://api.minimax.io/v1/token_plan/remains",
+      "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
+    ]);
+    expect(fallbackResult.windows).toEqual([
+      { kind: "session", usedPercent: 8, windowMinutes: 300, resetsAt: 1_733_333_333_000 + 7_200_000 },
+      { kind: "weekly", usedPercent: 0, windowMinutes: 10080 },
+    ]);
+  });
+
   test("weekly_status=2(耗尽)照常展示剩余 0=已用 100;=3(无周限额)跳过", async () => {
     const exhausted = await minimaxCodingPlanProbe.fetch(
-      provider({ id: MINIMAX_PROVIDER_ID }),
+      provider({ id: MINIMAX_PROVIDER_ID, baseUrl: "https://api.minimax.cn/anthropic/v1" }),
       ctxOf(() => jsonResponse(remains({ current_interval_remaining_percent: 50, current_weekly_status: 2, current_weekly_remaining_percent: 0 }))),
     );
     expect(exhausted.windows?.map((w) => [w.kind, w.usedPercent])).toEqual([["session", 50], ["weekly", 100]]);
     const noWeekly = await minimaxCodingPlanProbe.fetch(
-      provider({ id: MINIMAX_PROVIDER_ID }),
+      provider({ id: MINIMAX_PROVIDER_ID, baseUrl: "https://api.minimax.cn/anthropic/v1" }),
       ctxOf(() => jsonResponse(remains({ current_interval_remaining_percent: 50, current_weekly_status: 3, current_weekly_remaining_percent: 100 }))),
     );
     expect(noWeekly.windows?.map((w) => w.kind)).toEqual(["session"]);
+    // 借 MiniMax 预置卡改填第三方 URL 不命中
+    expect(minimaxCodingPlanProbe.matches(provider({ id: MINIMAX_PROVIDER_ID, baseUrl: "https://my-relay.example.org/v1" }))).toBe(false);
   });
 
   test("base_resp 1004 = 凭据过期;无 general 条目 = 未订阅", async () => {
@@ -200,8 +242,8 @@ describe("MiniMax 套餐探针(minimax-coding-plan)", () => {
     ).rejects.toMatchObject({ failureKind: "unavailable", message: expect.stringContaining("Coding Plan") });
   });
 
-  test("matches:预置族/三个推理域名命中,海外站查海外站", async () => {
-    expect(minimaxCodingPlanProbe.matches(provider({ id: MINIMAX_PROVIDER_ID }))).toBe(true);
+  test("matches: 三个官方推理域名命中，海外站查海外站", async () => {
+    expect(minimaxCodingPlanProbe.matches(provider({ id: MINIMAX_PROVIDER_ID, baseUrl: "https://api.minimax.cn/anthropic/v1" }))).toBe(true);
     expect(minimaxCodingPlanProbe.matches(provider({ baseUrl: "https://api.minimax.io/v1" }))).toBe(true);
     expect(minimaxCodingPlanProbe.matches(provider({ baseUrl: "https://api.deepseek.com/v1" }))).toBe(false);
     let sawUrl = "";
@@ -212,7 +254,80 @@ describe("MiniMax 套餐探针(minimax-coding-plan)", () => {
         return jsonResponse(remains({ current_interval_remaining_percent: 10 }));
       }),
     );
-    expect(sawUrl).toBe("https://api.minimax.io/v1/api/openplatform/coding_plan/remains");
+    expect(sawUrl).toBe("https://api.minimax.io/v1/token_plan/remains");
+  });
+});
+
+describe("小米 MiMo Token Plan / OpenCode Go / Kimi API Key 套餐探针", () => {
+  test("mimo-token-plan: 匹配 token-plan-cn 域或 tp- Key，正确解析 UTC YYYY-MM-DD HH:mm:ss 截止时间", async () => {
+    expect(mimoTokenPlanProbe.matches(provider({ baseUrl: "https://token-plan-cn.xiaomimimo.com/v1", apiKey: "sk-x" }))).toBe(true);
+    expect(mimoTokenPlanProbe.matches(provider({ baseUrl: "https://api.xiaomimimo.com/v1", apiKey: "tp-123" }))).toBe(true);
+    expect(mimoTokenPlanProbe.matches(provider({ baseUrl: "https://api.xiaomimimo.com/v1", apiKey: "sk-123" }))).toBe(false);
+
+    const res = await mimoTokenPlanProbe.fetch(
+      provider({ baseUrl: "https://token-plan-cn.xiaomimimo.com/v1", apiKey: "tp-123" }),
+      ctxOf((url) => {
+        expect(url).toBe("https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan");
+        return jsonResponse({
+          quota: { total_credits: 1000, used_credits: 250 },
+          period: { end_at: "2030-05-01 00:00:00" },
+        });
+      }),
+    );
+    expect(res.planType).toBe("Token Plan");
+    expect(res.windows).toEqual([
+      { kind: "pool", usedPercent: 25, labelKey: "token_plan", resetsAt: Date.parse("2030-05-01T00:00:00Z") },
+    ]);
+  });
+
+  test("opencode-go-usage: 匹配 /zen/go 与 /inference/go，0% 省略占位 resetsAt，403 报 no_plan", async () => {
+    expect(opencodeGoUsageProbe.matches(provider({ baseUrl: "https://opencode.ai/zen/go/v1" }))).toBe(true);
+    expect(opencodeGoUsageProbe.matches(provider({ baseUrl: "https://opencode.ai/inference/go" }))).toBe(true);
+    expect(opencodeGoUsageProbe.matches(provider({ baseUrl: "https://opencode.ai/zen/v1" }))).toBe(false);
+
+    const res = await opencodeGoUsageProbe.fetch(
+      provider({ baseUrl: "https://opencode.ai/zen/go/v1", type: "claude" }),
+      ctxOf(() =>
+        jsonResponse({
+          usage: {
+            rolling: { percent: 0, resetsAt: "2030-01-01T05:00:00Z" },
+            weekly: { percent: 45, resetsAt: "2030-01-07T00:00:00Z" },
+            monthly: { percent: 12, resetsAt: "2030-02-01T00:00:00Z" },
+          },
+        }),
+      ),
+    );
+    expect(res.planType).toBe("OpenCode Go");
+    expect(res.windows).toEqual([
+      { kind: "session", usedPercent: 0, windowMinutes: 300 },
+      { kind: "weekly", usedPercent: 45, windowMinutes: 10080, resetsAt: Date.parse("2030-01-07T00:00:00Z") },
+      { kind: "monthly", usedPercent: 12, windowMinutes: 43200, resetsAt: Date.parse("2030-02-01T00:00:00Z") },
+    ]);
+
+    await expect(
+      opencodeGoUsageProbe.fetch(provider({ baseUrl: "https://opencode.ai/zen/go" }), ctxOf(() => jsonResponse("no sub", 403))),
+    ).rejects.toMatchObject({ failureKind: "unavailable", code: "no_plan" });
+  });
+
+  test("kimi-coding-usage: API Key 模式下填 api.kimi.com/coding 或在 moonshot 域填 sk-kimi- 均自动命中", async () => {
+    expect(kimiCodingUsageProbe.matches(provider({ baseUrl: "https://api.kimi.com/coding/v1" }))).toBe(true);
+    expect(kimiCodingUsageProbe.matches(provider({ baseUrl: "https://api.kimi.ai/coding" }))).toBe(true);
+    expect(kimiCodingUsageProbe.matches(provider({ baseUrl: "https://api.moonshot.cn/v1", apiKey: "sk-standard" }))).toBe(false);
+    expect(kimiCodingUsageProbe.matches(provider({ baseUrl: "https://api.moonshot.cn/anthropic", apiKey: "sk-kimi-abc" }))).toBe(true);
+
+    let sawUrl = "";
+    const res = await kimiCodingUsageProbe.fetch(
+      provider({ baseUrl: "https://api.moonshot.cn/anthropic", apiKey: "sk-kimi-abc", type: "claude" }),
+      ctxOf((url) => {
+        sawUrl = url;
+        return jsonResponse({
+          usage: { limit: 100, used: 25, resetTime: "2030-01-07T00:00:00Z" },
+          limits: [{ window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" }, detail: { limit: 50, used: 10, resetTime: "2030-01-01T05:00:00Z" } }],
+        });
+      }),
+    );
+    expect(sawUrl).toBe("https://api.kimi.com/coding/v1/usages");
+    expect(res.windows?.map((w) => [w.kind, w.usedPercent])).toEqual([["session", 20], ["weekly", 25]]);
   });
 });
 

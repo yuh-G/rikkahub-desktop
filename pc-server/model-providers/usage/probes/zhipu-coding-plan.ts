@@ -12,7 +12,7 @@ import { asFiniteNumber, isRecord, nonEmptyString, requireProviderApiKey } from 
 import type { UsageProbe, UsageProbeContext } from "../registry";
 import {
   hostOfBaseUrl,
-  parseUsageResetTimestamp,
+  rollingWindowResetTimestamp,
   UsageProbeError,
   usagePercent,
   type UsageProbeResult,
@@ -72,7 +72,7 @@ function zhipuWindowOf(limit: unknown): UsageWindow | null {
     label = "MCP";
   } else if (windowMinutes === USAGE_MONTHLY_MINUTES) kind = "monthly";
   else kind = "scoped";
-  const resetsAt = parseUsageResetTimestamp(limit.nextResetTime);
+  const resetsAt = rollingWindowResetTimestamp(usedPercent, limit.nextResetTime);
   return {
     kind,
     usedPercent,

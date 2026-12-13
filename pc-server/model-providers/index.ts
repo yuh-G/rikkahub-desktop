@@ -13,6 +13,21 @@ import {
   type ProviderCatalogEntry,
 } from "./catalog";
 import { isKimiK3Model, isKimiReasoningModel } from "./request-dialect";
+import { resolveModelsEndpoint } from "./models-endpoint";
+export {
+  resolveModelsEndpoint,
+  resolveModelsEndpointCandidates,
+  type ResolvedModelsEndpoint,
+} from "./models-endpoint";
+export {
+  BUILTIN_BASE_URLS,
+  DEFAULT_BASE_URLS,
+  LEGACY_BASE_URLS,
+  PROVIDER_FORMAT_BASES,
+  baseUrlForKindSwitch,
+  isMachineBaseUrl,
+  type ProviderKind,
+} from "./base-urls";
 
 export {
   ANDROID_EXTRA_PRESET_PROVIDER_IDS,
@@ -258,21 +273,19 @@ export function textBody(value: string, limit?: number): string {
 }
 
 export function modelsEndpointFor(providerItem: Provider) {
-  const base = providerItem.baseUrl.replace(/\/+$/, "");
-  if (providerItem.type === "google") return `${base}/models?pageSize=100`;
-  // claude 拼接标准化(A):同 endpointFor,剥尾部 /v1 拼 /v1/models,带不带 /v1 都能工作。
-  if (providerItem.type === "claude") return `${base.replace(/\/v1$/, "")}/v1/models`;
-  return `${base}/models`;
+  return resolveModelsEndpoint(providerItem.type, providerItem.baseUrl).endpoint;
 }
 
 export function providerHeaders(providerItem: Provider) {
   const headers: Record<string, string> = {};
-  if (providerItem.type === "openai") headers.Authorization = `Bearer ${providerItem.apiKey}`;
+  const rawKey = String(providerItem.apiKey ?? "");
+  const key = rawKey.trim() ? rawKey.trim().replace(/^Bearer\s+/i, "").trim() : rawKey;
+  if (providerItem.type === "openai") headers.Authorization = `Bearer ${key}`;
   // issue10: Gemini 鉴权统一走 x-goog-api-key 头（与安卓非 Vertex 路径、Cherry Studio 一致）。
   // 之前用 ?key= query，官方 API 两者都收，但主流中转网关只解析 header，query 会被判 invalid key。
-  if (providerItem.type === "google") headers["x-goog-api-key"] = providerItem.apiKey;
+  if (providerItem.type === "google") headers["x-goog-api-key"] = key;
   if (providerItem.type === "claude") {
-    headers["x-api-key"] = providerItem.apiKey;
+    headers["x-api-key"] = key;
     headers["anthropic-version"] = "2023-06-01";
   }
   return headers;

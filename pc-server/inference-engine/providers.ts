@@ -19,6 +19,8 @@ import {
   textBody,
 } from "../model-providers";
 import { contextWindowFor } from "../model-providers/model-limits";
+import { fetchClaudeMessagesWithBearerFallback } from "../model-providers/claude-auth";
+import { capturePassiveProviderUsageHeaders } from "../model-providers/usage/passive-headers";
 import { addLog } from "../api/logs";
 import { touchStream } from "../api/sse";
 import { MAX_TOOL_STEPS, mergeTokenUsage, runStreamingToolLoop, toolCallContext, STREAM_IDLE_TIMEOUT_MS, type ProviderRoundAdapter, type NormalizedToolCall } from "./tool-loop";
@@ -186,7 +188,12 @@ export async function fetchText(
   const started = Date.now();
   // 日志与请求共用发出去的这份字符串:长会话的请求体随上下文变长,不为日志再序列化一遍
   const requestText = JSON.stringify(body);
-  const response = await fetch(url, { method: "POST", headers, body: requestText, signal });
+  const { response, usedHeaders } =
+    providerItem.type === "claude"
+      ? await fetchClaudeMessagesWithBearerFallback(providerItem, headers, (effectiveHeaders) =>
+          fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+        )
+      : { response: await fetch(url, { method: "POST", headers, body: requestText, signal }), usedHeaders: headers };
   const rawText = await response.text();
   let raw: any = {};
   try {
@@ -203,7 +210,7 @@ export async function fetchText(
     kind: "provider:chat",
     durationMs: Date.now() - started,
     method: "POST",
-    requestHeaders: headers,
+    requestHeaders: usedHeaders,
     responseHeaders: Object.fromEntries(response.headers.entries()),
     requestBody: requestText,
     responseBody: textBody(rawText),
@@ -501,14 +508,20 @@ export async function streamClaudeChatWithTools(
     providerItem,
     logUrl: url,
     logHeaders: headers,
-    fetchRound: (_requestBody, _round, sig, nonStream, bodyText) => fetch(url, {
-      method: "POST",
-      headers: nonStream ? headers : { ...headers, Accept: "text/event-stream" },
-      body: bodyText,
-      signal: sig,
-      // 注意:无需在此传 Bun timeout 键。net.ts 的 fetch 拦截器已对所有走 globalThis.fetch
-      // 的调用统一注入 timeout:0(禁用 Bun 300s socket 空闲定时器),计时权归 headerTimeoutMs。
-    }),
+    fetchRound: (_requestBody, _round, sig, nonStream, bodyText) =>
+      fetchClaudeMessagesWithBearerFallback(
+        providerItem,
+        nonStream ? headers : { ...headers, Accept: "text/event-stream" },
+        (effectiveHeaders) =>
+          fetch(url, {
+            method: "POST",
+            headers: effectiveHeaders,
+            body: bodyText,
+            signal: sig,
+            // 注意:无需在此传 Bun timeout 键。net.ts 的 fetch 拦截器已对所有走 globalThis.fetch
+            // 的调用统一注入 timeout:0(禁用 Bun 300s socket 空闲定时器),计时权归 headerTimeoutMs。
+          }),
+      ).then((outcome) => outcome.response),
     // R3-1:头超时统一 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式——
     // 非流式响应头要等全文生成完,长思考模型 5 分钟以上很常见,300s 会误杀)。
     headerTimeoutMs: () => 600_000,
@@ -610,7 +623,11 @@ export async function fetchClaudeTextWithTools(
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
     const started = Date.now();
     const requestText = JSON.stringify(currentBody);
-    const response = await fetch(url, { method: "POST", headers, body: requestText, signal });
+    const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
+      providerItem,
+      headers,
+      (effectiveHeaders) => fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+    );
     const rawText = await response.text();
     let raw: any = {};
     try {
@@ -627,13 +644,14 @@ export async function fetchClaudeTextWithTools(
       kind: round === 0 ? "provider:chat" : "provider:chat:tool_result",
       durationMs: Date.now() - started,
       method: "POST",
-      requestHeaders: headers,
+      requestHeaders: usedHeaders,
       responseHeaders: Object.fromEntries(response.headers.entries()),
       requestBody: requestText,
       responseBody: textBody(rawText),
       error: response.ok ? undefined : textBody(rawText),
     });
     if (!response.ok) throw upstreamHttpError(providerItem, url, response.status, rawText);
+    capturePassiveProviderUsageHeaders(providerItem, response.headers);
 
     const content: JsonValue[] = Array.isArray(raw.content) ? raw.content : [];
     const text = claudeTextFromContent(content);
@@ -994,7 +1012,11 @@ export async function fetchOpenAiText(
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
     const started = Date.now();
     const requestText = JSON.stringify(currentBody);
-    const response = await fetch(url, { method: "POST", headers, body: requestText, signal });
+    const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
+      providerItem,
+      headers,
+      (effectiveHeaders) => fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+    );
     const rawText = await response.text();
     let raw: any = {};
     try {
@@ -1011,13 +1033,14 @@ export async function fetchOpenAiText(
       kind: round === 0 ? "provider:chat" : "provider:chat:tool_result",
       durationMs: Date.now() - started,
       method: "POST",
-      requestHeaders: headers,
+      requestHeaders: usedHeaders,
       responseHeaders: Object.fromEntries(response.headers.entries()),
       requestBody: requestText,
       responseBody: textBody(rawText),
       error: response.ok ? undefined : textBody(rawText),
     });
     if (!response.ok) throw upstreamHttpError(providerItem, url, response.status, rawText);
+    capturePassiveProviderUsageHeaders(providerItem, response.headers);
 
     const assistantMessage = raw.choices?.[0]?.message ?? {};
     const content = completionMessageText(raw);
@@ -1485,7 +1508,18 @@ export async function fetchClaudeAuxiliaryStream(
 ) {
   const started = Date.now();
   const requestText = JSON.stringify(body);
-  const response = await fetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
+  const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
+    providerItem,
+    { ...headers, Accept: "text/event-stream" },
+    (effectiveHeaders) =>
+      fetchWithTimeout(url, {
+        method: "POST",
+        headers: effectiveHeaders,
+        body: requestText,
+        timeoutMs: AUX_STREAM_TIMEOUT_MS,
+        signal,
+      }),
+  );
   if (!response.ok) {
     const text = await response.text();
     addLog({
@@ -1497,7 +1531,7 @@ export async function fetchClaudeAuxiliaryStream(
       kind: "provider:aux:stream",
       durationMs: Date.now() - started,
       method: "POST",
-      requestHeaders: headers,
+      requestHeaders: usedHeaders,
       responseHeaders: Object.fromEntries(response.headers.entries()),
       requestBody: requestText,
       responseBody: textBody(text),
@@ -1517,7 +1551,7 @@ export async function fetchClaudeAuxiliaryStream(
     kind: "provider:aux:stream",
     durationMs: Date.now() - started,
     method: "POST",
-    requestHeaders: headers,
+    requestHeaders: usedHeaders,
     responseHeaders: Object.fromEntries(response.headers.entries()),
     requestBody: requestText,
     responseBody: textBody(text),
@@ -1854,6 +1888,7 @@ export async function fetchOpenAiTextStreaming(
     // 非流式从 300s 对齐流式 600s——非流式响应头要等全文生成完,长思考模型误杀风险更高)。
     headerTimeoutMs: () => 600_000,
     async readRound(response, sig) {
+      capturePassiveProviderUsageHeaders(providerItem, response.headers);
       const r = await readOpenAiResponseIntoMessage(response, hooks, sig, assistant);
       // 稀疏数组洞与无名条目过滤:Responses API 流按 output_index 建槽,function_call 与
       // web_search_call 混发时索引不连续产生 undefined 洞(gpt-5.5 + web_search 崩溃 bug);

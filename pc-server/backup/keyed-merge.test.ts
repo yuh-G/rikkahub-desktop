@@ -62,6 +62,15 @@ describe("mergeKeyedCollectionById(七层合并·层3)", () => {
     const app = [{ id: "x" } as { id: string; apiKey?: string }];
     expect(mergeKeyedCollectionById(pc, app)[0].apiKey).toBe("sk-pc");
   });
+
+  test("PC 已登录 OAuth 订阅(apiKey 为空但 oauth 非空)不被 APP 同 id 条目覆盖", () => {
+    const pc = [{ id: OPENAI_ID, apiKey: "", oauth: { accessToken: "tok" }, name: "ChatGPT" }];
+    const app = [{ id: OPENAI_ID, apiKey: "sk-app", name: "OpenAI" } as { id: string; apiKey: string; oauth?: { accessToken: string }; name: string }];
+    const merged = mergeKeyedCollectionById(pc, app);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].oauth).toEqual({ accessToken: "tok" });
+    expect(merged[0].apiKey).toBe("");
+  });
 });
 
 describe("助手合并后还原桌面端的引擎插件绑定", () => {

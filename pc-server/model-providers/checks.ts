@@ -5,12 +5,20 @@ import { updateSettings } from "../app-config";
 import { fetchWithTimeout, readWithIdleTimeout } from "../foundation/net";
 import { balanceEndpointOf, balanceValueOf, ParseError } from "./usage/balance-endpoint";
 import { usageFetchJsonIn } from "./usage/http";
+import { capturePassiveProviderUsageHeaders } from "./usage/passive-headers";
 import { balanceAxisSupportedFor } from "./usage/probe-meta";
 import type { Assistant, Model, Provider } from "../foundation/types";
 import { state } from "../persistence/json-store";
 import { addLog } from "../api/logs";
 import { findAssistant } from "../assistants";
-import { applyCustomBody, jsonBody, modelsEndpointFor, normalizeFetchedModels, applyRequestHeaders, providerCustomHeaderRecords, providerTestCorePassed, providerTestModel, textBody } from "./index";
+import { applyCustomBody, jsonBody, normalizeFetchedModels, applyRequestHeaders, providerCustomHeaderRecords, providerTestCorePassed, providerTestModel, resolveModelsEndpointCandidates, textBody } from "./index";
+import {
+  canNegotiateClaudeBearer,
+  cleanProviderApiKey,
+  fetchClaudeMessagesWithBearerFallback,
+  hasAuthorizationHeader,
+  toClaudeBearerOnlyHeaders,
+} from "./claude-auth";
 import { applyShaping, bundledModelsFor, isOAuthProvider, oauthFlowFor, resolveProviderAuthForProvider } from "./auth";
 import { hostOfProvider } from "../inference-engine/message-builder";
 import { deltaReasoningContent, deltaTextContent, modelsDevCache, parseSseChunks, responseEventToDelta, upstreamHttpError } from "../inference-engine/providers";
@@ -80,28 +88,87 @@ export async function fetchProviderModels(providerItem: Provider) {
       preview: `订阅供应商的模型目录随应用内置(${models.length} 个模型),不经上游模型列表接口获取。`,
     };
   }
-  const endpoint = modelsEndpointFor(providerItem);
+  const candidates = resolveModelsEndpointCandidates(providerItem.type, providerItem.baseUrl);
   const started = Date.now();
-  const headers = await headersForProvider(providerItem);
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(endpoint, { headers });
-  } catch (err) {
-    const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-    addLog({
-      providerId: providerItem.id,
-      providerName: providerItem.name,
-      url: endpoint,
-      ok: false,
-      status: 0,
-      kind: "provider:models",
-      durationMs: Date.now() - started,
-      method: "GET",
-      requestHeaders: headers,
-      error: detail,
-    });
-    throw new Error(`获取模型列表失败：请求未能发送到供应商。\n${detail}\n\n请检查 Base URL、API Key、代理、防火墙或供应商服务状态。`);
+  const baseHeaders = await headersForProvider(providerItem);
+  const cleanedKey = cleanProviderApiKey(providerItem.apiKey);
+
+  let endpoint = candidates[0]!.endpoint;
+  let usedHeaders: Record<string, string> = { ...baseHeaders };
+  let response!: Response;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
+    endpoint = candidate.endpoint;
+    const preferBearer =
+      candidate.requiresBearerAuth &&
+      providerItem.type === "claude" &&
+      providerItem.authMode !== "oauth" &&
+      !hasAuthorizationHeader(baseHeaders) &&
+      cleanedKey.length > 0;
+    usedHeaders = preferBearer ? toClaudeBearerOnlyHeaders(baseHeaders, cleanedKey) : { ...baseHeaders };
+
+    try {
+      response = await fetchWithTimeout(endpoint, { headers: usedHeaders });
+    } catch (err) {
+      const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      addLog({
+        providerId: providerItem.id,
+        providerName: providerItem.name,
+        url: endpoint,
+        ok: false,
+        status: 0,
+        kind: "provider:models",
+        durationMs: Date.now() - started,
+        method: "GET",
+        requestHeaders: usedHeaders,
+        error: detail,
+      });
+      throw new Error(`获取模型列表失败：请求未能发送到供应商。\n${detail}\n\n请检查 Base URL、API Key、代理、防火墙或供应商服务状态。`);
+    }
+
+    // 第三方 Claude 中转站（OpenAI 路由中间件系网关、OneAPI 衍生站等）常把 /v1/models 挂在 OpenAI Bearer 路由下，
+    // 仅发 x-api-key 会报 401「未提供令牌」。非官方域且非 sk-ant- 密钥遇 401/403 时自动改发纯 Bearer 重试一次。
+    if (
+      (response.status === 401 || response.status === 403) &&
+      !preferBearer &&
+      canNegotiateClaudeBearer(providerItem, baseHeaders)
+    ) {
+      response.body?.cancel().catch(() => {
+        // 已关闭的响应体 cancel 可能抛错，安全忽略。
+      });
+      usedHeaders = toClaudeBearerOnlyHeaders(baseHeaders, cleanedKey);
+      try {
+        response = await fetchWithTimeout(endpoint, { headers: usedHeaders });
+      } catch (err) {
+        const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        addLog({
+          providerId: providerItem.id,
+          providerName: providerItem.name,
+          url: endpoint,
+          ok: false,
+          status: 0,
+          kind: "provider:models",
+          durationMs: Date.now() - started,
+          method: "GET",
+          requestHeaders: usedHeaders,
+          error: detail,
+        });
+        throw new Error(`获取模型列表失败：请求未能发送到供应商。\n${detail}\n\n请检查 Base URL、API Key、代理、防火墙或供应商服务状态。`);
+      }
+    }
+
+    if (response.ok) break;
+
+    if ((response.status === 404 || response.status === 405) && i < candidates.length - 1) {
+      response.body?.cancel().catch(() => {
+        // 丢弃 404/405 响应体，继续尝试下一个剥离兼容子路径后的候选端点。
+      });
+      continue;
+    }
+    break;
   }
+
   const text = await response.text();
   let raw: any = {};
   try {
@@ -118,7 +185,7 @@ export async function fetchProviderModels(providerItem: Provider) {
     kind: "provider:models",
     durationMs: Date.now() - started,
     method: "GET",
-    requestHeaders: headers,
+    requestHeaders: usedHeaders,
     responseHeaders: Object.fromEntries(response.headers.entries()),
     responseBody: textBody(text),
     error: response.ok ? undefined : textBody(text),
@@ -143,19 +210,33 @@ export async function fetchProviderModels(providerItem: Provider) {
  *  仍用主 apiKey(管理类密钥调不了推理端点,反之亦然)。openai 型余额的鉴权头恒为
  *  Authorization: Bearer(providerHeaders),故只覆盖这一头。纯函数,导出供行为锁测试。 */
 export function applyBalanceApiKeyOverride(providerItem: Provider, headers: Record<string, string>): void {
-  const key = String(providerItem.balanceApiKey ?? "").trim();
+  const key = cleanProviderApiKey(providerItem.balanceApiKey).trim();
   if (key) headers.Authorization = `Bearer ${key}`;
+}
+
+/** 余额/自定义接口通用鉴权头补全：
+ *  1) 先应用 balanceApiKey 覆盖（若有）；
+ *  2) 对非 OpenAI 格式（Claude 仅带 x-api-key、Google 仅带 x-goog-api-key）自动补齐
+ *     Authorization: Bearer <apiKey>（若自定义头未显式设置 Authorization），
+ *     解除全协议查账限制。 */
+export function ensureUsageAuthHeaders(providerItem: Provider, headers: Record<string, string>): void {
+  applyBalanceApiKeyOverride(providerItem, headers);
+  if (providerItem.authMode === "oauth") return;
+  const hasAuthHeader = Object.keys(headers).some((key) => key.toLowerCase() === "authorization");
+  if (hasAuthHeader) return;
+  const apiKey = cleanProviderApiKey(providerItem.apiKey).trim();
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 }
 
 export async function fetchProviderBalance(providerItem: Provider) {
   const option = providerItem.balanceOption ?? { enabled: false, apiPath: "", resultPath: "" };
   if (!option.enabled) throw new Error("余额查询未启用");
-  if (!balanceAxisSupportedFor(providerItem)) throw new Error("余额查询仅支持 OpenAI-compatible 供应商");
+  if (!balanceAxisSupportedFor(providerItem)) throw new Error("订阅供应商不支持自定义余额接口");
   const apiPath = String(option.apiPath ?? "").trim();
   if (!apiPath) throw new Error("余额 API Path 为空");
   const endpoint = balanceEndpointOf(providerItem.baseUrl, apiPath);
   const headers = await headersForProvider(providerItem);
-  applyBalanceApiKeyOverride(providerItem, headers);
+  ensureUsageAuthHeaders(providerItem, headers);
   // 统一复用 usage/http 出站层（redirect:"error" 防凭据泄露、1 MiB 体量上限、不污染模型统计）。
   const response = await usageFetchJsonIn(providerItem, endpoint, { headers, logKind: "provider:balance" });
   if (!response.ok) {
@@ -358,15 +439,29 @@ export async function runProviderCheck(providerItem: Provider, mode: "non_stream
     applyShaping(providerItem.oauth.flow, headers, body, providerItem.oauth.credential);
   }
   let response: Response;
+  let usedHeaders = headers;
   try {
-    response = await fetchWithTimeout(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      // 流式测试响应体可合法慢速产出(下游另有 120s 空闲超时),总时长给 300s 上限;
-      // 非流式/工具测试 60s 足够。
-      timeoutMs: mode === "stream" ? 300_000 : 60_000,
-    });
+    if (providerItem.type === "claude") {
+      const outcome = await fetchClaudeMessagesWithBearerFallback(providerItem, headers, (effectiveHeaders) =>
+        fetchWithTimeout(url, {
+          method: "POST",
+          headers: effectiveHeaders,
+          body: JSON.stringify(body),
+          timeoutMs: mode === "stream" ? 300_000 : 60_000,
+        }),
+      );
+      response = outcome.response;
+      usedHeaders = outcome.usedHeaders;
+    } else {
+      response = await fetchWithTimeout(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        // 流式测试响应体可合法慢速产出(下游另有 120s 空闲超时),总时长给 300s 上限;
+        // 非流式/工具测试 60s 足够。
+        timeoutMs: mode === "stream" ? 300_000 : 60_000,
+      });
+    }
   } catch (err) {
     const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     addLog({
@@ -378,7 +473,7 @@ export async function runProviderCheck(providerItem: Provider, mode: "non_stream
       kind: `provider:test:${mode}`,
       durationMs: Date.now() - started,
       method: "POST",
-      requestHeaders: headers,
+      requestHeaders: usedHeaders,
       requestBody: jsonBody(body),
       responseBody: "",
       error: detail,
@@ -392,6 +487,9 @@ export async function runProviderCheck(providerItem: Provider, mode: "non_stream
     };
   }
   let text = "";
+  if (response.ok) {
+    capturePassiveProviderUsageHeaders(providerItem, response.headers);
+  }
   try {
     text = mode === "stream" && response.ok ? await readProviderTestStream(response, providerItem) : await response.text();
   } catch (err) {
@@ -405,7 +503,7 @@ export async function runProviderCheck(providerItem: Provider, mode: "non_stream
       kind: `provider:test:${mode}`,
       durationMs: Date.now() - started,
       method: "POST",
-      requestHeaders: headers,
+      requestHeaders: usedHeaders,
       responseHeaders: Object.fromEntries(response.headers.entries()),
       requestBody: jsonBody(body),
       responseBody: textBody(text),
@@ -428,7 +526,7 @@ export async function runProviderCheck(providerItem: Provider, mode: "non_stream
     kind: `provider:test:${mode}`,
     durationMs: Date.now() - started,
     method: "POST",
-    requestHeaders: headers,
+    requestHeaders: usedHeaders,
     responseHeaders: Object.fromEntries(response.headers.entries()),
     requestBody: jsonBody(body),
     responseBody: textBody(text),

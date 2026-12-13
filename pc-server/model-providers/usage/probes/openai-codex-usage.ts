@@ -12,6 +12,7 @@ import type { UsageProbe, UsageProbeContext } from "../registry";
 import {
   parseUsageResetTimestamp,
   remainingToUsedPercent,
+  rollingWindowResetTimestamp,
   UsageProbeError,
   usagePercent,
   type UsageAmount,
@@ -40,7 +41,7 @@ function codexRateLimitWindow(raw: unknown): UsageWindow | null {
   const { kind, minutes } =
     seconds !== null && seconds > 0 ? codexWindowKind(seconds) : { kind: "scoped" as UsageWindowKind, minutes: 0 };
   // 已用 0：上游 reset_at 是占位值，省略（不展示虚假倒计时）。
-  const resetsAt = usedPercent > 0 ? parseUsageResetTimestamp(raw.reset_at) : null;
+  const resetsAt = rollingWindowResetTimestamp(usedPercent, raw.reset_at);
   return {
     kind,
     usedPercent,

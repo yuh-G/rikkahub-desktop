@@ -2,35 +2,45 @@
 // 仅提供类型化 RPC + SSE 订阅 + 浏览器安全的能力预解析导出，不绑死任何具体展示形态。
 
 import {
+  hasCustomUserBalanceOption,
   resolveUsageCapability,
-  USAGE_PROBE_META_LIST,
 } from "@server/model-providers/usage/probe-meta";
-import type {
-  UsageAmount,
-  UsageAxis,
-  UsageCapability,
-  UsageFailureCode,
-  UsageFailureInfo,
-  UsageProbeMeta,
-  UsageReading,
-  UsageReadingWithNotes,
-  UsageSnapshot,
-  UsageSnapshotStatus,
-  UsageWindow,
+import {
+  hostOfBaseUrl,
+  oauthFlowIdOf,
+  type DetectedRelayProtocol,
+  type UsageAdvancedProfile,
+  type UsageAmount,
+  type UsageAxis,
+  type UsageCapability,
+  type UsageFailureCode,
+  type UsageFailureInfo,
+  type UsageMode,
+  type UsageProbeMeta,
+  type UsageReading,
+  type UsageReadingWithNotes,
+  type UsageRouteKind,
+  type UsageSnapshot,
+  type UsageSnapshotStatus,
+  type UsageWindow,
 } from "@server/model-providers/usage/types";
 import api from "./api";
 import { onAppEvent } from "./app-events";
 
-export { resolveUsageCapability, USAGE_PROBE_META_LIST };
+export { hasCustomUserBalanceOption, hostOfBaseUrl, oauthFlowIdOf, resolveUsageCapability };
 export type {
+  DetectedRelayProtocol,
+  UsageAdvancedProfile,
   UsageAmount,
   UsageAxis,
   UsageCapability,
   UsageFailureCode,
   UsageFailureInfo,
+  UsageMode,
   UsageProbeMeta,
   UsageReading,
   UsageReadingWithNotes,
+  UsageRouteKind,
   UsageSnapshot,
   UsageSnapshotStatus,
   UsageWindow,

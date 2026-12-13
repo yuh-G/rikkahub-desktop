@@ -138,9 +138,9 @@ describe("火山探针(volcengine-coding-plan)", () => {
     ).rejects.toMatchObject({ failureKind: "unavailable", message: expect.stringContaining("Agent Plan") });
   });
 
-  test("matches 认 *.volces.com 与预置 presetId;请求头带签名三件套并返回 preview", async () => {
+  test("matches 严格认 *.volces.com（借火山预置卡改填第三方 URL 不跨站命中）;请求头带签名三件套并返回 preview", async () => {
     expect(volcengineCodingPlanProbe.matches(provider({}))).toBe(true);
-    expect(volcengineCodingPlanProbe.matches(provider({ id: VOLCENGINE_PROVIDER_ID, baseUrl: "https://custom.relay/v1" }))).toBe(true);
+    expect(volcengineCodingPlanProbe.matches(provider({ id: VOLCENGINE_PROVIDER_ID, baseUrl: "https://custom.relay/v1" }))).toBe(false);
     expect(volcengineCodingPlanProbe.matches(provider({ baseUrl: "https://ark.volces.com.example.com/v1" }))).toBe(false);
     expect(volcengineCodingPlanProbe.matches(provider({ baseUrl: "https://api.deepseek.com/v1" }))).toBe(false);
     let sawHeaders: Record<string, string> = {};

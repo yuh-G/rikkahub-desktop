@@ -1,7 +1,7 @@
 // model-providers/usage/registry.ts — 窗口轴探针注册表与解析（由 probe-meta.ts 编译期穷尽驱动）。
 //
 // 两轴纪律：本表只收「窗口探针」（厂商套餐/订阅适配器，产百分比多窗口读数）；金额轴
-// （expression-balance）是正交的第二轴，由执行器并行调度并合并入同一份 UsageReading。
+// （第一方原生余额探针 / 自定义表达式探针）与同源中转嗅探由执行器统一编排并合并入同一 UsageReading。
 //
 // 编译期单源防漂移：WINDOW_PROBE_BY_ID 以 Record<UsageProbeId, UsageProbe> 强制穷尽，
 // USAGE_WINDOW_PROBES 直接按 USAGE_PROBE_META_LIST 表序派生，前后端清单与顺序永不分歧。
@@ -14,6 +14,8 @@ import { zhipuCodingPlanProbe } from "./probes/zhipu-coding-plan";
 import { zhipuCodingPlanTeamProbe } from "./probes/zhipu-coding-plan-team";
 import { minimaxCodingPlanProbe } from "./probes/minimax-coding-plan";
 import { volcengineCodingPlanProbe } from "./probes/volcengine-coding-plan";
+import { mimoTokenPlanProbe } from "./probes/mimo-token-plan";
+import { opencodeGoUsageProbe } from "./probes/opencode-go-usage";
 import { claudeOauthUsageProbe } from "./probes/claude-oauth-usage";
 import { openaiCodexUsageProbe } from "./probes/openai-codex-usage";
 import { kimiCodingUsageProbe } from "./probes/kimi-coding-usage";
@@ -27,6 +29,8 @@ export interface UsageProbeContext {
   readonly now: () => number;
   /** OAuth 订阅令牌（执行器绑 freshSubscriptionCredential 锁内刷新；测试注入假令牌）。 */
   readonly oauthCredential: (provider: Provider) => Promise<UsageOAuthCredentialView>;
+  /** 是否为用户手动强制刷新（允许中转站嗅探穿透 "none" 缓存重探）。 */
+  readonly force?: boolean;
 }
 
 export interface UsageProbe {
@@ -42,6 +46,8 @@ const WINDOW_PROBE_BY_ID: Readonly<Record<UsageProbeId, UsageProbe>> = {
   "zhipu-coding-plan-team": zhipuCodingPlanTeamProbe,
   "minimax-coding-plan": minimaxCodingPlanProbe,
   "volcengine-coding-plan": volcengineCodingPlanProbe,
+  "mimo-token-plan": mimoTokenPlanProbe,
+  "opencode-go-usage": opencodeGoUsageProbe,
   "claude-oauth-usage": claudeOauthUsageProbe,
   "openai-codex-usage": openaiCodexUsageProbe,
   "kimi-coding-usage": kimiCodingUsageProbe,

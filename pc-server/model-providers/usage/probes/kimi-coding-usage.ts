@@ -12,7 +12,7 @@ import { matchesWindowProbe, USAGE_PROBE_META } from "../probe-meta";
 import type { UsageProbe, UsageProbeContext } from "../registry";
 import {
   hostOfBaseUrl,
-  parseUsageResetTimestamp,
+  rollingWindowResetTimestamp,
   UsageProbeError,
   usagePercent,
   type UsageProbeResult,
@@ -25,6 +25,8 @@ import {
 const KIMI_USAGE_HOSTS: Readonly<Record<string, string>> = {
   "api.kimi.com": "https://api.kimi.com",
   "api.kimi.ai": "https://api.kimi.ai",
+  "api.moonshot.cn": "https://api.kimi.com",
+  "api.moonshot.ai": "https://api.kimi.ai",
 };
 
 /** limit/remaining 旧计数 → 已用百分比。 */
@@ -37,7 +39,7 @@ function counterWindow(raw: unknown, kind: UsageWindow["kind"], windowMinutes: n
   if (used === null) return null;
   const usedPercent = usagePercent((used / limit) * 100);
   if (usedPercent === null) return null;
-  const resetsAt = parseUsageResetTimestamp(raw.resetTime ?? raw.resetAt);
+  const resetsAt = rollingWindowResetTimestamp(usedPercent, raw.resetTime ?? raw.resetAt);
   return { kind, usedPercent, windowMinutes, ...(resetsAt !== null ? { resetsAt } : {}) };
 }
 
@@ -66,7 +68,7 @@ function ratioWindow(
   if (ratio === null) return null;
   const usedPercent = usagePercent(ratio * 100);
   if (usedPercent === null) return null;
-  const resetsAt = parseUsageResetTimestamp(raw.reset_time);
+  const resetsAt = rollingWindowResetTimestamp(usedPercent, raw.reset_time);
   return {
     kind,
     usedPercent,

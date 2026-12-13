@@ -58,12 +58,15 @@ export function ProviderTestPanel({
   fetchedModels,
   onBeforeTest,
   onSettings,
+  onTestComplete,
 }: {
   draft: ProviderProfile;
   fetchedModels: ProviderModel[];
   /** 测试前确保服务端拿到当前草稿(无条件落一次)。 */
   onBeforeTest: () => Promise<void>;
   onSettings: (settings: Settings) => void;
+  /** 测试完成后通知父组件（供额度条静默补刷或拾取被动响应头）。 */
+  onTestComplete?: () => void;
 }) {
   const { t } = useTranslation();
   const [testing, setTesting] = React.useState(false);
@@ -149,6 +152,7 @@ export function ProviderTestPanel({
           }),
         );
         onSettings(await api.get<Settings>("settings"));
+        onTestComplete?.();
         toast.success(t("settings:providers.test_img_ok"));
       } catch (error) {
         const message = error instanceof Error ? error.message : t("settings:providers.test_img_failed");
@@ -197,6 +201,7 @@ export function ProviderTestPanel({
           }),
         );
         onSettings(await api.get<Settings>("settings"));
+        onTestComplete?.();
         reportChecks(fallback.checks ?? [], t("settings:providers.test_done_ok"));
         return;
       }
@@ -267,6 +272,7 @@ export function ProviderTestPanel({
         }
       }
       onSettings(await api.get<Settings>("settings"));
+      onTestComplete?.();
       reportChecks(checks, t("settings:providers.test_success"));
     } catch (error) {
       const message = error instanceof Error ? error.message : t("settings:providers.test_failed");

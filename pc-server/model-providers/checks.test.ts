@@ -3,8 +3,9 @@
 import { describe, expect, it } from "bun:test";
 
 import { upstreamHttpError } from "../inference-engine/providers";
-import { endpointFor, fetchProviderModels } from "./checks";
-import { modelsEndpointFor, provider, providerHeaders } from "./index";
+import { endpointFor, fetchProviderModels, runProviderCheck } from "./checks";
+import { clearClaudeBearerCacheForTest } from "./claude-auth";
+import { modelsEndpointFor, provider, providerHeaders, resolveModelsEndpoint, resolveModelsEndpointCandidates } from "./index";
 
 function make(input: Parameters<typeof provider>[0]) {
   return provider({ apiKey: "sk-test", ...input });
@@ -116,6 +117,206 @@ describe("modelsEndpointFor URL 拼接", () => {
     expect(
       modelsEndpointFor(make({ id: "g", name: "G", baseUrl: "https://generativelanguage.googleapis.com/v1beta", type: "google" })),
     ).toBe("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100");
+  });
+
+  it("不提供 /anthropic/v1/models 的官方兼容镜像自动映射至规范 /models 端点并补发 Bearer 鉴权", async () => {
+    expect(resolveModelsEndpoint("claude", "https://api.moonshot.cn/anthropic")).toEqual({
+      endpoint: "https://api.moonshot.cn/v1/models",
+      requiresBearerAuth: true,
+    });
+    expect(resolveModelsEndpoint("claude", "https://api.moonshot.ai/anthropic/v1")).toEqual({
+      endpoint: "https://api.moonshot.ai/v1/models",
+      requiresBearerAuth: true,
+    });
+    expect(resolveModelsEndpoint("claude", "https://dashscope.aliyuncs.com/apps/anthropic")).toEqual({
+      endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/models",
+      requiresBearerAuth: true,
+    });
+    expect(resolveModelsEndpoint("claude", "https://dashscope-intl.aliyuncs.com/apps/anthropic/v1")).toEqual({
+      endpoint: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models",
+      requiresBearerAuth: true,
+    });
+    expect(resolveModelsEndpoint("claude", "https://api.xiaomimimo.com/anthropic")).toEqual({
+      endpoint: "https://api.xiaomimimo.com/v1/models",
+      requiresBearerAuth: true,
+    });
+    expect(resolveModelsEndpoint("claude", "https://ark.cn-beijing.volces.com/api/compatible")).toEqual({
+      endpoint: "https://ark.cn-beijing.volces.com/api/compatible/v1/models",
+      requiresBearerAuth: true,
+    });
+    expect(resolveModelsEndpoint("claude", "https://ark.cn-beijing.volces.com/api/coding")).toEqual({
+      endpoint: "https://ark.cn-beijing.volces.com/api/coding/v1/models",
+      requiresBearerAuth: true,
+    });
+    expect(resolveModelsEndpoint("claude", "https://api.anthropic.com/v1")).toEqual({
+      endpoint: "https://api.anthropic.com/v1/models",
+      requiresBearerAuth: false,
+    });
+    expect(resolveModelsEndpoint("claude", "https://api.deepseek.com/anthropic")).toEqual({
+      endpoint: "https://api.deepseek.com/anthropic/v1/models",
+      requiresBearerAuth: false,
+    });
+
+    const store = await import("../persistence/json-store");
+    const prevState = store.state;
+    store.setState({
+      ...prevState,
+      stats: prevState?.stats ?? { totalRequests: 0, failedRequests: 0, byProvider: {}, byGroup: {} },
+      logs: prevState?.logs ?? [],
+    });
+    const originalFetch = globalThis.fetch;
+    let sawUrl = "";
+    let sawAuth = "";
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      sawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      sawAuth = headers.get("Authorization") ?? "";
+      return new Response(JSON.stringify({ data: [{ id: "kimi-k2.5" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    try {
+      const moonshot = make({
+        id: "moonshot",
+        name: "月之暗面",
+        baseUrl: "https://api.moonshot.cn/anthropic",
+        type: "claude",
+        apiKey: "Bearer sk-moonshot-1",
+      });
+      const result = await fetchProviderModels(moonshot);
+      expect(sawUrl).toBe("https://api.moonshot.cn/v1/models");
+      expect(sawAuth).toBe("Bearer sk-moonshot-1");
+      expect(result.endpoint).toBe("https://api.moonshot.cn/v1/models");
+      expect(result.models.map((m) => m.modelId)).toEqual(["kimi-k2.5"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      store.setState(prevState);
+    }
+  });
+
+  it("第三方 Claude 兼容中转站 /v1/models 遇 401 自动改发纯 Bearer；未知 /anthropic 子路径 404 自动回退根 /v1/models；官方域与 sk-ant- 密钥永不误切 Bearer", async () => {
+    const store = await import("../persistence/json-store");
+    const { defaultSettings } = await import("../app-config/defaults");
+    const prevState = store.state;
+    store.setState({
+      ...prevState,
+      settings: prevState?.settings ?? defaultSettings(),
+      stats: prevState?.stats ?? { totalRequests: 0, failedRequests: 0, byProvider: {}, byGroup: {} },
+      logs: [],
+    });
+    const originalFetch = globalThis.fetch;
+    try {
+      // 1) 第三方兼容网关：/v1/models 仅认 Authorization: Bearer，发 x-api-key 回 401「未提供令牌」
+      const relayBearerCalls: Array<{ url: string; auth: string | null; xApiKey: string | null }> = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = new Headers(init?.headers);
+        relayBearerCalls.push({ url, auth: headers.get("Authorization"), xApiKey: headers.get("x-api-key") });
+        if (!headers.get("Authorization")) {
+          return new Response(JSON.stringify({ error: { message: "未提供令牌", type: "relay_api_error" } }), { status: 401 });
+        }
+        return new Response(JSON.stringify({ data: [{ id: "claude-sonnet-4-6" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+
+      const relayBearerProvider = make({
+        id: "relay-bearer",
+        name: "RelayGate",
+        baseUrl: "https://relay.example.net",
+        type: "claude",
+        apiKey: "sk-relay-1",
+      });
+      const relayBearerRes = await fetchProviderModels(relayBearerProvider);
+      expect(relayBearerRes.endpoint).toBe("https://relay.example.net/v1/models");
+      expect(relayBearerRes.models.map((m) => m.modelId)).toEqual(["claude-sonnet-4-6"]);
+      expect(relayBearerCalls).toEqual([
+        { url: "https://relay.example.net/v1/models", auth: null, xApiKey: "sk-relay-1" },
+        { url: "https://relay.example.net/v1/models", auth: "Bearer sk-relay-1", xApiKey: null },
+      ]);
+
+      // 2) 未知第三方中转站以 /anthropic 结尾：/anthropic/v1/models 404 → 自动回退 {root}/v1/models + Bearer
+      expect(resolveModelsEndpointCandidates("claude", "https://my-relay.example.com/anthropic").map((c) => c.endpoint)).toEqual([
+        "https://my-relay.example.com/anthropic/v1/models",
+        "https://my-relay.example.com/v1/models",
+        "https://my-relay.example.com/models",
+      ]);
+      const relayCalls: Array<{ url: string; auth: string | null }> = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = new Headers(init?.headers);
+        relayCalls.push({ url, auth: headers.get("Authorization") });
+        if (url.includes("/anthropic/")) return new Response("not found", { status: 404 });
+        return new Response(JSON.stringify({ data: [{ id: "claude-opus-4-6" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+      const relayRes = await fetchProviderModels(
+        make({ id: "relay", name: "Relay", baseUrl: "https://my-relay.example.com/anthropic", type: "claude", apiKey: "sk-relay" }),
+      );
+      expect(relayRes.endpoint).toBe("https://my-relay.example.com/v1/models");
+      expect(relayRes.models.map((m) => m.modelId)).toEqual(["claude-opus-4-6"]);
+      expect(relayCalls).toEqual([
+        { url: "https://my-relay.example.com/anthropic/v1/models", auth: null },
+        { url: "https://my-relay.example.com/v1/models", auth: "Bearer sk-relay" },
+      ]);
+
+      // 3) 官方 api.anthropic.com 与 sk-ant- 密钥（含 CF 反代）遇 401 绝不误切 Bearer（仅 1 次请求）
+      let officialCalls = 0;
+      globalThis.fetch = (async () => {
+        officialCalls += 1;
+        return new Response('{"error":{"type":"authentication_error"}}', { status: 401 });
+      }) as unknown as typeof fetch;
+      await expect(
+        fetchProviderModels(make({ id: "ant", name: "Anthropic", baseUrl: "https://api.anthropic.com/v1", type: "claude", apiKey: "sk-any" })),
+      ).rejects.toThrow();
+      expect(officialCalls).toBe(1);
+
+      officialCalls = 0;
+      await expect(
+        fetchProviderModels(make({ id: "cfp", name: "CFProxy", baseUrl: "https://my-proxy.workers.dev", type: "claude", apiKey: "sk-ant-api03-secret" })),
+      ).rejects.toThrow();
+      expect(officialCalls).toBe(1);
+
+      // 4) runProviderCheck（POST /v1/messages）：Bearer-only 中转站遇 401 自动协商并记住，第二次首包直发 Bearer
+      clearClaudeBearerCacheForTest();
+      const checkCalls: Array<{ auth: string | null; xApiKey: string | null }> = [];
+      globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        checkCalls.push({ auth: headers.get("Authorization"), xApiKey: headers.get("x-api-key") });
+        if (headers.get("Authorization") !== "Bearer sk-bearer-only") {
+          return new Response('{"error":{"message":"未提供令牌"}}', { status: 401 });
+        }
+        return new Response(JSON.stringify({ content: [{ type: "text", text: "hi" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+      const bearerRelay = make({
+        id: "bearer-relay",
+        name: "BearerRelay",
+        baseUrl: "https://bearer-only.example.com",
+        type: "claude",
+        apiKey: "sk-bearer-only",
+      });
+      const firstCheck = await runProviderCheck(bearerRelay, "non_stream", "claude-sonnet-4-6");
+      expect(firstCheck.ok).toBe(true);
+      expect(checkCalls).toEqual([
+        { auth: null, xApiKey: "sk-bearer-only" },
+        { auth: "Bearer sk-bearer-only", xApiKey: null },
+      ]);
+      const secondCheck = await runProviderCheck(bearerRelay, "non_stream", "claude-sonnet-4-6");
+      expect(secondCheck.ok).toBe(true);
+      expect(checkCalls).toHaveLength(3);
+      expect(checkCalls[2]).toEqual({ auth: "Bearer sk-bearer-only", xApiKey: null });
+    } finally {
+      clearClaudeBearerCacheForTest();
+      globalThis.fetch = originalFetch;
+      store.setState(prevState);
+    }
   });
 });
 

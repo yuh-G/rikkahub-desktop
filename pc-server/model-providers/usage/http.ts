@@ -29,6 +29,9 @@ export interface UsageHttpInit {
   readonly body?: string;
   readonly timeoutMs?: number;
   readonly logKind?: "provider:usage" | "provider:balance";
+  /** 试探性探测（中转站嗅探 / OpenRouter /credits 回落前试探）：未命中或网络错误时不写入统计日志，
+   *  防止 404/403 刷屏污染「统计日志」页；2xx 命中仍照常记日志。 */
+  readonly suppressFailureLog?: boolean;
 }
 
 export type UsageHttp = (url: string, init?: UsageHttpInit) => Promise<UsageHttpResponse>;
@@ -52,7 +55,9 @@ async function readResponseTextBounded(response: Response, maxBytes: number): Pr
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
+        await reader.cancel().catch(() => {
+          // 响应体已超限并准备抛错，取消流时的二次异常可安全忽略。
+        });
         throw new UsageProbeError(`响应体超过上限（>${Math.round(maxBytes / 1024)} KB）`, "unavailable", "parse_error");
       }
       chunks.push(value);
@@ -71,12 +76,15 @@ export async function usageFetchJsonIn(
   provider: Provider,
   url: string,
   init: UsageHttpInit = {},
+  recordLog: typeof addLog = addLog,
 ): Promise<UsageHttpResponse> {
   const started = Date.now();
   const method = init.method ?? "GET";
   const logKind = init.logKind ?? "provider:usage";
   const providerId = provider.id ?? "";
   const providerName = provider.name ?? "";
+  const suppressFailureLog = init.suppressFailureLog === true;
+
   let response: Response;
   try {
     response = await fetchWithTimeout(url, {
@@ -88,18 +96,20 @@ export async function usageFetchJsonIn(
     });
   } catch (err) {
     const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-    addLog({
-      providerId,
-      providerName,
-      url,
-      ok: false,
-      status: 0,
-      kind: logKind,
-      durationMs: Date.now() - started,
-      method,
-      requestHeaders: init.headers ?? {},
-      error: detail,
-    });
+    if (!suppressFailureLog) {
+      recordLog({
+        providerId,
+        providerName,
+        url,
+        ok: false,
+        status: 0,
+        kind: logKind,
+        durationMs: Date.now() - started,
+        method,
+        requestHeaders: init.headers ?? {},
+        error: detail,
+      });
+    }
     if (/redirect/i.test(detail)) {
       throw new UsageProbeError(`用量接口触发重定向，已拒绝以防凭据泄露：${detail}`, "unavailable", "auth_rejected");
     }
@@ -111,19 +121,21 @@ export async function usageFetchJsonIn(
     text = await readResponseTextBounded(response, MAX_USAGE_RESPONSE_BYTES);
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    addLog({
-      providerId,
-      providerName,
-      url,
-      ok: false,
-      status: response.status,
-      kind: logKind,
-      durationMs: Date.now() - started,
-      method,
-      requestHeaders: init.headers ?? {},
-      responseHeaders: Object.fromEntries(response.headers.entries()),
-      error: detail,
-    });
+    if (!suppressFailureLog) {
+      recordLog({
+        providerId,
+        providerName,
+        url,
+        ok: false,
+        status: response.status,
+        kind: logKind,
+        durationMs: Date.now() - started,
+        method,
+        requestHeaders: init.headers ?? {},
+        responseHeaders: Object.fromEntries(response.headers.entries()),
+        error: detail,
+      });
+    }
     throw err;
   }
 
@@ -131,22 +143,26 @@ export async function usageFetchJsonIn(
   try {
     json = text ? JSON.parse(text) : null;
   } catch {
+    // 非 JSON 响应体保持 json: null，由探针按协议判断是否视为未命中或 parse_error。
     json = null;
   }
-  addLog({
-    providerId,
-    providerName,
-    url,
-    ok: response.ok,
-    status: response.status,
-    kind: logKind,
-    durationMs: Date.now() - started,
-    method,
-    requestHeaders: init.headers ?? {},
-    responseHeaders: Object.fromEntries(response.headers.entries()),
-    responseBody: textBody(text),
-    error: response.ok ? undefined : textBody(text),
-  });
+
+  if (response.ok || !suppressFailureLog) {
+    recordLog({
+      providerId,
+      providerName,
+      url,
+      ok: response.ok,
+      status: response.status,
+      kind: logKind,
+      durationMs: Date.now() - started,
+      method,
+      requestHeaders: init.headers ?? {},
+      responseHeaders: Object.fromEntries(response.headers.entries()),
+      responseBody: textBody(text),
+      error: response.ok ? undefined : textBody(text),
+    });
+  }
   return { status: response.status, ok: response.ok, headers: response.headers, text, json };
 }
 

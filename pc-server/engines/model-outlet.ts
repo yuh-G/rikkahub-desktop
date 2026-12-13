@@ -14,6 +14,50 @@
 import type { ModelRequestRecord } from "./contract";
 
 const RESPONSE_BODY_LIMIT = 2000;
+const MAX_NEGOTIATED_KEYS = 128;
+/** 子进程内自包含记忆：哪些第三方 Anthropic 兼容中转站 (origin, keyHash) 经 401/403 实测确认为 Bearer-only 鉴权。 */
+const negotiatedBearerKeys = new Set<string>();
+
+/** 零依赖 32 位 FNV-1a 指纹（避免引入 node:crypto 触发引擎子进程隔离守卫，同时内存中不存明文密钥）。 */
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/** 仅对「携带 x-api-key、未带 Authorization、非 api.anthropic.com、非 sk-ant- 官方密钥」的第三方中转请求
+ *  启用 401/403 → 纯 Authorization: Bearer 自动协商，避免破坏官方 Anthropic 或纯反代。 */
+function canNegotiateOutletBearer(url: string, headers: Headers): { cacheKey: string; apiKey: string } | null {
+  if (headers.has("authorization")) return null;
+  const rawKey = headers.get("x-api-key");
+  if (!rawKey) return null;
+  const apiKey = rawKey.trim().replace(/^Bearer\s+/i, "").trim();
+  if (!apiKey || apiKey.startsWith("sk-ant-")) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname.toLowerCase() === "api.anthropic.com") return null;
+    return { cacheKey: `${parsed.origin}|${fnv1aHex(apiKey)}`, apiKey };
+  } catch {
+    // 非法 URL 不协商，原样透传给底层 fetch。
+    return null;
+  }
+}
+
+function rememberNegotiatedBearerKey(cacheKey: string): void {
+  if (negotiatedBearerKeys.size >= MAX_NEGOTIATED_KEYS && !negotiatedBearerKeys.has(cacheKey)) {
+    const oldest = negotiatedBearerKeys.values().next().value;
+    if (oldest !== undefined) negotiatedBearerKeys.delete(oldest);
+  }
+  negotiatedBearerKeys.add(cacheKey);
+}
+
+/** 测试隔离用：清空模型出口的 Bearer 协商记忆。 */
+export function clearModelOutletBearerCacheForTest(): void {
+  negotiatedBearerKeys.clear();
+}
 
 export interface ModelOutletIdentity {
   providerId: string;
@@ -101,7 +145,32 @@ export function createModelOutlet(identity: ModelOutletIdentity, log: ModelReque
   return async function modelOutlet(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
     const started = Date.now();
     const request = await normalizeRequest(input, init);
-    const promise = globalThis.fetch(request.url, request.init);
+    const headers = request.init.headers instanceof Headers ? request.init.headers : new Headers(request.init.headers);
+    const negotiable = canNegotiateOutletBearer(request.url, headers);
+
+    let promise: Promise<Response>;
+    if (negotiable && negotiatedBearerKeys.has(negotiable.cacheKey)) {
+      headers.delete("x-api-key");
+      headers.set("Authorization", `Bearer ${negotiable.apiKey}`);
+      promise = globalThis.fetch(request.url, { ...request.init, headers });
+    } else if (negotiable) {
+      promise = (async () => {
+        const first = await globalThis.fetch(request.url, { ...request.init, headers });
+        if (first.status !== 401 && first.status !== 403) return first;
+        first.body?.cancel().catch(() => {
+          // 已关闭的响应体 cancel 可能抛错，安全忽略。
+        });
+        const bearerHeaders = new Headers(headers);
+        bearerHeaders.delete("x-api-key");
+        bearerHeaders.set("Authorization", `Bearer ${negotiable.apiKey}`);
+        const second = await globalThis.fetch(request.url, { ...request.init, headers: bearerHeaders });
+        if (second.ok) rememberNegotiatedBearerKey(negotiable.cacheKey);
+        return second;
+      })();
+    } else {
+      promise = globalThis.fetch(request.url, { ...request.init, headers });
+    }
+
     recordModelResponse(
       {
         identity,

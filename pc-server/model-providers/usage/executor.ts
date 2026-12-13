@@ -1,22 +1,28 @@
 // model-providers/usage/executor.ts — 用量读数执行器与内存快照存储：
-// 解析探针 → 并行执行两轴 → 合并并盖戳 → 瞬时故障保旧降级（stale + 过期窗剔除）→
+// 按模式与当前真实 baseUrl/oauthFlow 路由 → 并行执行窗口与第一方金额轴（或同源中转嗅探）→
+// 合并并盖戳（双轨自动静默吞 no_plan）→ 瞬时故障保旧降级（stale + 过期窗剔除）→
 // 单飞合并（single-flight）+ 代际守卫（generation）→ SSE 增量广播。
 //
 // 核心不变量：
 // 1. 窗口轴与金额轴在 axis === "all" 时通过 Promise.all 并行拉取，互不阻塞；
-//    也支持 axis === "windows" / "balance" 按轴定向刷新。
+//    双轨并行（如智谱按量账号：钱包成功 + 套餐报 no_plan）静默吸收 no_plan，不产生冗余警告。
 // 2. 瞬时失败（transient：网络/超时/429/5xx）保留宽限期内的上次成功读数并剔除已过重置点的窗口
-//    （status = "stale"），避免状态栏/设置页闪烁；确定性失败（unavailable：未登录/缺凭据/
-//    鉴权被拒/无套餐）立即清旧读数（status = "unavailable"），绝不让过期数值复活。
+//    （status = "stale"）；确定性失败（unavailable：未登录/缺凭据/无套餐/鉴权被拒/无接口）立即清旧读数。
 // 3. 配置/凭据/登录态变更或删除供应商时调用 invalidateProviderUsage，递增代际号使所有
-//    飞行中的旧请求自动作废，彻底杜绝跨账号/跨配置串台。
-// 4. 非强制刷新（force: false，供未来状态栏/定时调度）自动遵守 Retry-After 与 maxAgeMs 门控；
-//    用户主动点击刷新（force: true）穿透门控但仍共享同轴单飞请求。
+//    飞行中的旧请求自动作废，并联动清理中转协议指纹缓存。
+// 4. 非强制刷新（force: false）自动遵守 Retry-After 与 maxAgeMs 门控；
+//    手动刷新（force: true）穿透门控但仍共享同轴单飞请求。
 
 import { textBody } from "../index";
 import type { Provider } from "../../foundation/types";
 import { freshSubscriptionCredential } from "../auth/resolve";
 import { usageFetchJsonIn, type UsageHttp } from "./http";
+import {
+  hasVolcengineCredentials,
+  isUpstreamUnexposedFor,
+  resolveUsageCapability,
+  usageModeOf,
+} from "./probe-meta";
 import {
   resolveWindowProbeIn,
   usageEnabledFor,
@@ -30,12 +36,23 @@ import {
   EXPRESSION_BALANCE_PROBE_ID,
 } from "./probes/expression-balance";
 import {
+  FIRST_PARTY_BALANCE_PROBES,
+  resolveFirstPartyBalanceProbeIn,
+} from "./probes/first-party-balance";
+import {
+  invalidateRelayProtocolCache,
+  relayAutoProbe,
+} from "./probes/relay-auto-probe";
+import {
   createIdleUsageSnapshot,
+  isPublicHttpsUrl,
+  normalizeUsageWindows,
   pruneExpiredWindows,
   UsageProbeError,
   usageReadingFresh,
   USAGE_RATE_LIMITED_STALE_MAX_AGE_MS,
   USAGE_STALE_MAX_AGE_MS,
+  type FirstPartyBalanceProbeId,
   type UsageAxis,
   type UsageFailureInfo,
   type UsageOAuthCredentialView,
@@ -51,6 +68,12 @@ export interface UsageExecutorDeps {
   readonly now: () => number;
   /** OAuth 订阅令牌解析（默认绑 freshSubscriptionCredential；测试注入假令牌）。 */
   readonly oauthCredential: (provider: Provider) => Promise<UsageOAuthCredentialView>;
+  /** 第一方原生余额探针集（默认绑 FIRST_PARTY_BALANCE_PROBES；测试可覆写）。 */
+  readonly firstPartyBalanceProbes?: Readonly<Record<FirstPartyBalanceProbeId, UsageProbe>>;
+  /** 第三方中转站自动嗅探探针（默认绑 relayAutoProbe；测试可覆写）。 */
+  readonly relayProbe?: UsageProbe | null;
+  /** 是否为用户手动强制刷新（透传给中转站嗅探以穿透 "none" 缓存）。 */
+  readonly force?: boolean;
 }
 
 interface ProbeOutcome {
@@ -97,27 +120,96 @@ async function runProbe(
 }
 
 /** 纯执行入口（无缓存副作用；测试通过 *In 注入假探针与假 HTTP）。
- *  - axis = "all"     : 窗口轴与金额轴并行拉取，部分失败挂 failures，全失败抛主诉错误（窗口优先）。
- *  - axis = "windows" : 仅拉取窗口轴探针。
- *  - axis = "balance" : 仅拉取金额轴表达式余额。 */
+ *  - mode = "off"    : 抛 unavailable(not_configured)
+ *  - mode = "custom" : 跑自定义 expressionBalanceProbe（全协议可用）
+ *  - mode = "auto"   : 官方无接口 0 请求短路 → 已知第一方/OAuth 并行窗口+原生余额（双轨自动吞 no_plan）→
+ *                      未知公网 HTTPS 中转站同源瀑布流静默嗅探。 */
 export async function fetchProviderUsageIn(
   provider: Provider,
   deps: UsageExecutorDeps,
   axis: UsageAxis = "all",
 ): Promise<UsageReadingWithNotes> {
-  const ctx: UsageProbeContext = { http: deps.http, now: deps.now, oauthCredential: deps.oauthCredential };
+  const ctx: UsageProbeContext = {
+    http: deps.http,
+    now: deps.now,
+    oauthCredential: deps.oauthCredential,
+    force: deps.force,
+  };
   const runWindows = axis === "all" || axis === "windows";
   const runBalance = axis === "all" || axis === "balance";
+  const mode = usageModeOf(provider);
 
-  const windowProbe = runWindows && usageEnabledFor(provider) ? resolveWindowProbeIn(provider, deps.probes) : null;
-  const shouldRunBalance = runBalance && expressionBalanceApplicable(provider);
+  if (mode === "off") {
+    throw new UsageProbeError(
+      axis === "windows" ? "该供应商没有可用的套餐额度探针" : "该供应商已关闭额度查询",
+      "unavailable",
+      "not_configured",
+    );
+  }
 
   const tasks: Array<Promise<{ kind: "window" | "balance"; outcome: ProbeOutcome }>> = [];
-  if (windowProbe) {
-    tasks.push(runProbe(windowProbe, provider, ctx).then((outcome) => ({ kind: "window", outcome })));
-  }
-  if (shouldRunBalance) {
-    tasks.push(runProbe(expressionBalanceProbe, provider, ctx).then((outcome) => ({ kind: "balance", outcome })));
+
+  if (mode === "custom") {
+    // 兼容历史：若未显式停用窗口轴且测试/旧配置命中了窗口探针，仍允许并行跑窗口轴。
+    const windowProbe = runWindows && usageEnabledFor(provider) ? resolveWindowProbeIn(provider, deps.probes) : null;
+    if (windowProbe) {
+      tasks.push(runProbe(windowProbe, provider, ctx).then((outcome) => ({ kind: "window", outcome })));
+    }
+    if (runBalance && expressionBalanceApplicable(provider)) {
+      tasks.push(runProbe(expressionBalanceProbe, provider, ctx).then((outcome) => ({ kind: "balance", outcome })));
+    }
+  } else {
+    // mode === "auto"
+    if (isUpstreamUnexposedFor(provider)) {
+      throw new UsageProbeError("该供应商官方未开放额度查询接口", "unavailable", "not_supported");
+    }
+
+    const windowProbe = runWindows && usageEnabledFor(provider) ? resolveWindowProbeIn(provider, deps.probes) : null;
+    const balanceRegistry = deps.firstPartyBalanceProbes ?? FIRST_PARTY_BALANCE_PROBES;
+    const firstPartyBalanceProbe = runBalance ? resolveFirstPartyBalanceProbeIn(provider, balanceRegistry) : null;
+
+    if (windowProbe) {
+      // 火山引擎未填齐 IAM AK/SK 时静默跳过网络调用，返回 missing_credentials（前端 0px 隐形）。
+      if (windowProbe.meta.id === "volcengine-coding-plan" && !hasVolcengineCredentials(provider)) {
+        const creds = provider.usageOption?.credentials ?? {};
+        const missingField = !String(creds.volcengine_access_key_id ?? "").trim()
+          ? "volcengine_access_key_id"
+          : "volcengine_secret_access_key";
+        tasks.push(
+          Promise.resolve({
+            kind: "window" as const,
+            outcome: {
+              probeId: windowProbe.meta.id,
+              result: null,
+              error: new UsageProbeError(
+                "填写火山 AccessKey ID / Secret 后可自动查询方舟套餐额度",
+                "unavailable",
+                "missing_credentials",
+                { missingField },
+              ),
+            },
+          }),
+        );
+      } else {
+        tasks.push(runProbe(windowProbe, provider, ctx).then((outcome) => ({ kind: "window", outcome })));
+      }
+    }
+
+    if (firstPartyBalanceProbe) {
+      tasks.push(runProbe(firstPartyBalanceProbe, provider, ctx).then((outcome) => ({ kind: "balance", outcome })));
+    }
+
+    // 未命中已知第一方 / OAuth 时，对公网 HTTPS 域名自动执行同源第三方中转站嗅探。
+    // 已知第一方窗口域（如 MiniMax / 火山）在局部 axis="balance" 或旧版关闭窗口轴时，绝不误落中转嗅探。
+    const isKnownFirstPartyHost =
+      resolveWindowProbeIn(provider, deps.probes) !== null ||
+      resolveFirstPartyBalanceProbeIn(provider, balanceRegistry) !== null;
+    if (tasks.length === 0 && !isKnownFirstPartyHost && axis !== "windows" && provider.authMode !== "oauth") {
+      const relayProbe = deps.relayProbe === undefined ? relayAutoProbe : deps.relayProbe;
+      if (relayProbe && isPublicHttpsUrl(provider.baseUrl)) {
+        tasks.push(runProbe(relayProbe, provider, ctx).then((outcome) => ({ kind: "balance", outcome })));
+      }
+    }
   }
 
   if (tasks.length === 0) {
@@ -137,13 +229,24 @@ export async function fetchProviderUsageIn(
   const failed = outcomes.filter((outcome) => outcome.error !== null);
   if (succeeded.length === 0) {
     // 窗口轴错误优先作为主诉
-    throw (windowOutcome?.error ?? failed[0]!.error!);
+    throw windowOutcome?.error ?? failed[0]!.error!;
   }
 
   const windowResult = windowOutcome?.result ?? null;
   const balanceResult = balanceOutcome?.result ?? null;
   const amounts = [...(windowResult?.amounts ?? []), ...(balanceResult?.amounts ?? [])];
-  const failures: UsageReadingFailureNote[] = failed.map((outcome) => ({
+  const windows = normalizeUsageWindows([...(windowResult?.windows ?? []), ...(balanceResult?.windows ?? [])]);
+
+  // 双轨静默吸收黄金法则：如智谱按量付费账户，钱包余额已成功查出而套餐探针报 no_plan，
+  // 属于正常账号形态而非故障，静默吞掉不写入 failures，保持界面绝对干净。
+  const relevantFailures = failed.filter((outcome) => {
+    if (outcome === windowOutcome && balanceResult !== null && outcome.error?.code === "no_plan") {
+      return false;
+    }
+    return true;
+  });
+
+  const failures: UsageReadingFailureNote[] = relevantFailures.map((outcome) => ({
     probeId: outcome.probeId,
     code: outcome.error!.code,
     message: outcome.error!.message,
@@ -153,11 +256,18 @@ export async function fetchProviderUsageIn(
   }));
 
   const rawPreview = windowResult?.preview ?? balanceResult?.preview ?? "";
+  const planType = windowResult?.planType ?? balanceResult?.planType;
+  const detectedProtocol = windowResult?.detectedProtocol ?? balanceResult?.detectedProtocol;
+  const primaryProbeId = windowResult
+    ? windowOutcome!.probeId
+    : balanceOutcome?.probeId ?? EXPRESSION_BALANCE_PROBE_ID;
+
   return {
-    windows: windowResult?.windows ?? [],
+    windows,
     amounts,
-    ...(windowResult?.planType ? { planType: windowResult.planType } : {}),
-    probeId: windowResult ? windowProbe!.meta.id : EXPRESSION_BALANCE_PROBE_ID,
+    ...(planType ? { planType } : {}),
+    ...(detectedProtocol ? { detectedProtocol } : {}),
+    probeId: primaryProbeId,
     fetchedAt: deps.now(),
     preview: textBody(rawPreview),
     ...(failures.length > 0 ? { failures } : {}),
@@ -253,6 +363,7 @@ export interface RefreshUsageOptions {
 export interface UsageStore {
   refresh(provider: Provider, opts?: RefreshUsageOptions): Promise<UsageSnapshot>;
   recordBalance(provider: Provider, balance: number, preview: string, currencyCode?: string): UsageSnapshot;
+  recordPassive(provider: Provider, result: UsageProbeResult, probeId: string): UsageSnapshot;
   get(providerId: string): UsageSnapshot;
   list(providerIds: readonly string[]): Record<string, UsageSnapshot>;
   invalidate(providerId: string): void;
@@ -261,7 +372,7 @@ export interface UsageStore {
 
 /** 工厂化存储（测试可构造独立实例，不污染进程全局单例）。 */
 export function createUsageStore(
-  createDeps: (provider: Provider) => UsageExecutorDeps,
+  createDeps: (provider: Provider, opts?: RefreshUsageOptions) => UsageExecutorDeps,
   onUpdate?: (snapshot: UsageSnapshot) => void,
 ): UsageStore {
   const snapshots = new Map<string, UsageSnapshot>();
@@ -292,6 +403,7 @@ export function createUsageStore(
 
     invalidate(providerId: string): void {
       generations.set(providerId, (generations.get(providerId) ?? 0) + 1);
+      invalidateRelayProtocolCache(providerId);
       // 仅清掉该 provider 挂着的单飞引用，避免旧请求复用
       for (const key of inFlight.keys()) {
         if (key.startsWith(`${providerId}:`)) inFlight.delete(key);
@@ -307,6 +419,7 @@ export function createUsageStore(
       generations.clear();
       inFlight.clear();
       snapshots.clear();
+      invalidateRelayProtocolCache();
     },
 
     recordBalance(provider: Provider, balance: number, preview: string, currencyCode?: string): UsageSnapshot {
@@ -340,10 +453,29 @@ export function createUsageStore(
       });
     },
 
+    recordPassive(provider: Provider, result: UsageProbeResult, probeId: string): UsageSnapshot {
+      const now = createDeps(provider).now();
+      const reading: UsageReadingWithNotes = {
+        windows: normalizeUsageWindows(result.windows ?? []),
+        amounts: result.amounts ?? [],
+        ...(result.planType ? { planType: result.planType } : {}),
+        probeId,
+        fetchedAt: now,
+        ...(result.preview ? { preview: textBody(result.preview) } : {}),
+      };
+      return commit({
+        providerId: provider.id,
+        status: "ok",
+        reading,
+        failure: null,
+        updatedAt: now,
+      });
+    },
+
     async refresh(provider: Provider, opts: RefreshUsageOptions = {}): Promise<UsageSnapshot> {
       const axis: UsageAxis = opts.axis ?? "all";
       const force = opts.force ?? true;
-      const deps = createDeps(provider);
+      const deps = createDeps(provider, opts);
       const now = deps.now();
       const prev = snapshots.get(provider.id) ?? null;
 
@@ -370,7 +502,7 @@ export function createUsageStore(
       let task!: Promise<UsageSnapshot>;
       task = (async (): Promise<UsageSnapshot> => {
         try {
-          const reading = await fetchProviderUsageIn(provider, deps, axis);
+          const reading = await fetchProviderUsageIn(provider, { ...deps, force }, axis);
           const next: UsageSnapshot = {
             providerId: provider.id,
             status: "ok",
@@ -379,8 +511,7 @@ export function createUsageStore(
             updatedAt: reading.fetchedAt,
           };
           if (currentGen(provider.id) !== startGen) return next;
-          // 仅全轴刷新写入共享快照；局部轴刷新（如设置页单点窗口或单点余额）按轴无损并入缓存，
-          // 防止刷新余额冲掉已查出的套餐窗口，或反之。
+          // 仅全轴刷新写入共享快照；局部轴刷新按轴无损并入缓存，防止互相覆盖。
           if (axis === "all" || !snapshots.get(provider.id)?.reading) {
             return commit(next);
           }
@@ -389,13 +520,10 @@ export function createUsageStore(
             axis === "windows"
               ? {
                   ...reading,
-                  // 保留之前由 balance-expression 查出的钱包行（若本次窗口探针没自带 amounts）
                   amounts:
                     reading.amounts.length > 0
                       ? reading.amounts
-                      : latestPrev.probeId === EXPRESSION_BALANCE_PROBE_ID
-                        ? latestPrev.amounts
-                        : reading.amounts,
+                      : latestPrev.amounts,
                 }
               : {
                   ...latestPrev,
@@ -403,7 +531,6 @@ export function createUsageStore(
                   fetchedAt: reading.fetchedAt,
                   preview: reading.preview,
                 };
-          // 广播合并后的完整快照，同时给本次调用方返回本次定向请求的精准读数
           commit({
             providerId: provider.id,
             status: "ok",
@@ -417,8 +544,6 @@ export function createUsageStore(
           const currentCached = snapshots.get(provider.id) ?? null;
           const failedSnapshot = resolveSnapshotOnFailure(provider.id, currentCached, probeError, deps.now());
           if (currentGen(provider.id) !== startGen) return failedSnapshot;
-          // 局部轴诊断失败不得抹除共享缓存里另一轴的有效数据（例如智谱按量用户点查套餐返回
-          // no_plan，不应把共享快照里已查出的钱包余额清空）；调用方仍收到本次局部轴的精确失败快照。
           const otherAxisHasData =
             (axis === "windows" && (currentCached?.reading?.amounts.length ?? 0) > 0) ||
             (axis === "balance" && (currentCached?.reading?.windows.length ?? 0) > 0);
@@ -435,17 +560,25 @@ export function createUsageStore(
   };
 }
 
-function defaultDepsFor(provider: Provider): UsageExecutorDeps {
+function defaultDepsFor(provider: Provider, opts?: RefreshUsageOptions): UsageExecutorDeps {
   return {
     probes: USAGE_WINDOW_PROBES,
+    firstPartyBalanceProbes: FIRST_PARTY_BALANCE_PROBES,
+    relayProbe: relayAutoProbe,
+    force: opts?.force,
     http: (url, init) => usageFetchJsonIn(provider, url, init),
     now: () => Date.now(),
     oauthCredential: async (item) => {
       try {
         const credential = await freshSubscriptionCredential(item);
+        const enterpriseUrl = (credential as { enterpriseUrl?: unknown }).enterpriseUrl;
         return {
           access: String(credential.access ?? ""),
-          ...(typeof credential.accountId === "string" && credential.accountId ? { accountId: credential.accountId } : {}),
+          ...(typeof credential.accountId === "string" && credential.accountId
+            ? { accountId: credential.accountId }
+            : {}),
+          ...(typeof credential.refresh === "string" && credential.refresh ? { refresh: credential.refresh } : {}),
+          ...(typeof enterpriseUrl === "string" && enterpriseUrl ? { enterpriseUrl } : {}),
         };
       } catch (err) {
         throw classifyOAuthCredentialError(err);
@@ -463,16 +596,17 @@ export function refreshProviderUsage(provider: Provider, opts?: RefreshUsageOpti
   return defaultUsageStore.refresh(provider, opts);
 }
 
-/** 批量刷新多个供应商（有界并发，自动跳过既无窗口探针也未启用余额轴的供应商）。 */
+/** 批量刷新多个供应商（有界并发，仅刷新当前配置具备自动查询资格的供应商）。 */
 export async function refreshProvidersUsage(
   providers: readonly Provider[],
   opts: Omit<RefreshUsageOptions, "axis"> & { concurrency?: number } = {},
 ): Promise<Record<string, UsageSnapshot>> {
   const concurrency = Math.max(1, Math.min(8, opts.concurrency ?? 4));
   const eligible = providers.filter((provider) => {
-    const hasWindow = usageEnabledFor(provider) && resolveWindowProbeIn(provider, USAGE_WINDOW_PROBES) !== null;
-    const hasBalance = expressionBalanceApplicable(provider);
-    return hasWindow || hasBalance;
+    const cap = resolveUsageCapability(provider);
+    if (!cap.autoQueryable) return false;
+    if (provider.authMode === "oauth") return provider.oauth != null;
+    return Boolean(String(provider.apiKey ?? "").trim() || String(provider.balanceApiKey ?? "").trim());
   });
   const results: Record<string, UsageSnapshot> = {};
   let cursor = 0;
@@ -498,6 +632,15 @@ export function recordBalanceUsage(
   currencyCode?: string,
 ): UsageSnapshot {
   return defaultUsageStore.recordBalance(provider, balance, preview, currencyCode);
+}
+
+/** 将被动响应头捕获到的用量读数（如 openai-chatgpt 的 x-codex-* 头）写穿至统一快照与 SSE 广播。 */
+export function recordPassiveUsage(
+  provider: Provider,
+  result: UsageProbeResult,
+  probeId = "passive-headers",
+): UsageSnapshot {
+  return defaultUsageStore.recordPassive(provider, result, probeId);
 }
 
 /** 读取单个供应商最近一次快照；从未查过返回 status:"idle" 快照。 */

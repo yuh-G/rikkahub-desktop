@@ -118,8 +118,13 @@ export interface Provider {
   // 探针元数据(UsageProbeMeta.credentialFields)定义。金额轴余额仍是 balanceOption,
   // 两轴独立。安卓端 kotlinx ignoreUnknownKeys 忽略,PC→APP 导出剥离(含敏感凭据)。
   usageOption?: {
+    /** "auto"（缺省）= 全自动识别；"custom" = 用户自定义路径与 JSON 表达式；"off" = 关闭该供应商一切查账。 */
+    mode?: "auto" | "custom" | "off";
+    /** 历史字段兼容：旧版 enabled === false 等价于 mode === "off"。 */
     enabled?: boolean;
+    /** 历史字段兼容：仅向后兼容旧 state 中手选过 zhipu-coding-plan-team 等探针的行。 */
     adapter?: string;
+    /** 专属可选附加凭据（火山 AK/SK、智谱团队组织/项目 ID、NewAPI 系统访问令牌/User ID）。 */
     credentials?: Record<string, string>;
   };
   balanceOption: {

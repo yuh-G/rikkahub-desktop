@@ -14,7 +14,7 @@ import { asFiniteNumber, isRecord } from "../parse-utils";
 import type { UsageProbe, UsageProbeContext } from "../registry";
 import {
   hostOfBaseUrl,
-  parseUsageResetTimestamp,
+  rollingWindowResetTimestamp,
   UsageProbeError,
   usagePercent,
   type UsageProbeResult,
@@ -118,7 +118,7 @@ function isVolcRateLimitCode(code: string): boolean {
 }
 
 function volcWindow(kind: UsageWindowKind, windowMinutes: number, usedPercent: number, resetsAt: unknown): UsageWindow {
-  const reset = parseUsageResetTimestamp(resetsAt);
+  const reset = rollingWindowResetTimestamp(usedPercent, resetsAt);
   return { kind, usedPercent, windowMinutes, ...(reset !== null ? { resetsAt: reset } : {}) };
 }
 

@@ -17,6 +17,7 @@ import {
   providerUsageConfigChanged,
   resolveSnapshotOnFailure,
 } from "./executor";
+import { DEEPSEEK_PROVIDER_ID, MINIMAX_PROVIDER_ID, MOONSHOT_PROVIDER_ID, OPENAI_PROVIDER_ID, ZHIPU_PROVIDER_ID } from "../catalog";
 import { UsageProbeError, type UsageProbeResult, type UsageSnapshot } from "./types";
 
 const baseProvider = (overrides: Partial<Provider> = {}): Provider =>
@@ -188,6 +189,70 @@ describe("fetchProviderUsageIn — 两轴合并", () => {
     expect(reading.amounts).toEqual([{ kind: "currency", balance: 2.5 }]);
     expect(reading.probeId).toBe("balance-expression");
   });
+
+  test("执行器窗口契约兜底：任何探针返回已用 0% 的滚动窗口都自动剥除占位 resetsAt，固定账期 pool 保留", async () => {
+    const reading = await fetchProviderUsageIn(
+      baseProvider(),
+      depsOf(async () => jsonResponse({}), [
+        fakeProbe("zhipu-coding-plan", {
+          windows: [
+            { kind: "session", usedPercent: 0, windowMinutes: 300, resetsAt: FIXED_NOW + 18_000_000 },
+            { kind: "weekly", usedPercent: 25, windowMinutes: 10080, resetsAt: FIXED_NOW + 604_800_000 },
+            { kind: "pool", usedPercent: 0, labelKey: "token_plan", resetsAt: FIXED_NOW + 86_400_000 },
+          ],
+        }),
+      ]),
+    );
+    expect(reading.windows).toEqual([
+      { kind: "session", usedPercent: 0, windowMinutes: 300 },
+      { kind: "weekly", usedPercent: 25, windowMinutes: 10080, resetsAt: FIXED_NOW + 604_800_000 },
+      { kind: "pool", usedPercent: 0, labelKey: "token_plan", resetsAt: FIXED_NOW + 86_400_000 },
+    ]);
+  });
+
+  test("历史 usageOption.enabled:false 在第一方余额厂商照跑官方余额，在纯窗口第一方厂商不误落中转站探测", async () => {
+    const moonshot = baseProvider({
+      id: MOONSHOT_PROVIDER_ID,
+      type: "claude",
+      baseUrl: "https://api.moonshot.cn/anthropic",
+      apiKey: "sk-standard",
+      usageOption: { enabled: false },
+    });
+    let sawMoonshotUrl = "";
+    const moonshotReading = await fetchProviderUsageIn(
+      moonshot,
+      depsOf(async (url) => {
+        sawMoonshotUrl = url;
+        return jsonResponse({ data: { available_balance: 49.58 } });
+      }),
+    );
+    expect(sawMoonshotUrl).toBe("https://api.moonshot.cn/v1/users/me/balance");
+    expect(moonshotReading.amounts).toEqual([
+      { kind: "currency", balance: 49.58, currencyCode: "CNY", labelKey: "wallet" },
+    ]);
+
+    const minimax = baseProvider({
+      id: MINIMAX_PROVIDER_ID,
+      type: "claude",
+      baseUrl: "https://api.minimax.io/anthropic",
+      apiKey: "sk-mm",
+      usageOption: { enabled: false },
+    });
+    let relayCalls = 0;
+    await expect(
+      fetchProviderUsageIn(
+        minimax,
+        depsOf(
+          async () => {
+            relayCalls += 1;
+            return jsonResponse({});
+          },
+          USAGE_WINDOW_PROBES,
+        ),
+      ),
+    ).rejects.toMatchObject({ failureKind: "unavailable" });
+    expect(relayCalls).toBe(0);
+  });
 });
 
 describe("expressionBalanceProbe — 金额轴探针行为", () => {
@@ -225,7 +290,7 @@ describe("expressionBalanceProbe — 金额轴探针行为", () => {
     };
     const result = await expressionBalanceProbe.fetch(provider, ctxOf(http));
     expect(sawUrl).toBe("https://open.bigmodel.cn/api/biz/account/query-customer-account-report");
-    expect(result.amounts).toEqual([{ kind: "currency", balance: 12.34 }]);
+    expect(result.amounts).toEqual([{ kind: "currency", balance: 12.34, currencyCode: "CNY" }]);
   });
 
   test("路径没取到数值 → unavailable(不合成 0)", async () => {
@@ -254,22 +319,113 @@ describe("expressionBalanceProbe — 金额轴探针行为", () => {
     });
   });
 
-  test("expressionBalanceApplicable 只认 openai 型 + 开关开 + apiPath 非空", () => {
+  test("expressionBalanceApplicable 全协议通吃（OpenAI/Claude/Google），仅排除 OAuth 与空路径", () => {
     const on = baseProvider({ balanceOption: { enabled: true, apiPath: "/credits", resultPath: "x" } });
     expect(expressionBalanceApplicable(on)).toBe(true);
     expect(expressionBalanceApplicable(baseProvider({ balanceOption: { enabled: false, apiPath: "/credits", resultPath: "x" } }))).toBe(false);
     expect(expressionBalanceApplicable(baseProvider({ balanceOption: { enabled: true, apiPath: "  ", resultPath: "x" } }))).toBe(false);
     expect(
       expressionBalanceApplicable(baseProvider({ type: "claude", balanceOption: { enabled: true, apiPath: "/x", resultPath: "x" } })),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      expressionBalanceApplicable(baseProvider({ type: "google", balanceOption: { enabled: true, apiPath: "/x", resultPath: "x" } })),
+    ).toBe(true);
     expect(
       expressionBalanceApplicable(baseProvider({ authMode: "oauth", balanceOption: { enabled: true, apiPath: "/x", resultPath: "x" } })),
     ).toBe(false);
   });
 
-  test("预置供应商金额轴自动携带目录币种（DeepSeek=CNY、OpenRouter=USD），自定义省略币种", async () => {
+  test("Claude / Google 格式自定义余额自动补齐 Authorization: Bearer", async () => {
+    let sawClaudeAuth = "";
+    const claudeCustom = baseProvider({
+      type: "claude",
+      apiKey: "sk-claude-relay",
+      balanceOption: { enabled: true, apiPath: "/wallet", resultPath: "balance" },
+    });
+    await expressionBalanceProbe.fetch(
+      claudeCustom,
+      ctxOf(async (_url, init) => {
+        sawClaudeAuth = init?.headers?.Authorization ?? "";
+        return jsonResponse({ balance: 11.5 });
+      }),
+    );
+    expect(sawClaudeAuth).toBe("Bearer sk-claude-relay");
+
+    let sawGoogleAuth = "";
+    const googleCustom = baseProvider({
+      type: "google",
+      apiKey: "sk-google-relay",
+      balanceOption: { enabled: true, apiPath: "/wallet", resultPath: "balance" },
+    });
+    await expressionBalanceProbe.fetch(
+      googleCustom,
+      ctxOf(async (_url, init) => {
+        sawGoogleAuth = init?.headers?.Authorization ?? "";
+        return jsonResponse({ balance: 22 });
+      }),
+    );
+    expect(sawGoogleAuth).toBe("Bearer sk-google-relay");
+  });
+
+  test("智谱双轨静默吞 no_plan；借预置卡改填中转 URL 绝不跨站发往官方域；官方无接口 0 请求短路", async () => {
+    // 1) 智谱按量账户：钱包成功 + 套餐报 no_plan → 静默吞掉 no_plan，failures 为 undefined
+    const zhipuPayg = baseProvider({
+      id: ZHIPU_PROVIDER_ID,
+      baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+      apiKey: "zhipu-key",
+    });
+    const zhipuRes = await fetchProviderUsageIn(zhipuPayg, {
+      probes: [failingProbe("zhipu-coding-plan", new UsageProbeError("无套餐", "unavailable", "no_plan"))],
+      http: (async (url: string) => {
+        expect(url).toBe("https://open.bigmodel.cn/api/biz/account/query-customer-account-report");
+        return jsonResponse({ success: true, data: { availableBalance: 66.6 } });
+      }) as never,
+      now: () => FIXED_NOW,
+      oauthCredential: (async () => ({ access: "t" })) as never,
+    });
+    expect(zhipuRes.amounts).toEqual([{ kind: "currency", balance: 66.6, currencyCode: "CNY", labelKey: "wallet" }]);
+    expect(zhipuRes.failures).toBeUndefined();
+
+    // 2) 借 DeepSeek / OpenAI 预置卡改填第三方中转 URL → 走同源中转嗅探，绝不打 api.deepseek.com
+    const seenUrls: string[] = [];
+    const hijackedDeepSeek = baseProvider({
+      id: DEEPSEEK_PROVIDER_ID,
+      baseUrl: "https://my-custom-relay.example.org/v1",
+      balanceOption: { enabled: true, apiPath: "/user/balance", resultPath: "balance_infos[0].total_balance" },
+    });
+    const relayRes = await fetchProviderUsageIn(hijackedDeepSeek, {
+      probes: [],
+      http: (async (url: string) => {
+        seenUrls.push(url);
+        if (url === "https://my-custom-relay.example.org/api/usage/token/") {
+          return jsonResponse({ code: true, data: { unlimited_quota: true, user_quota: { total_available: 10_000_000 } } });
+        }
+        return jsonResponse("404", 404);
+      }) as never,
+      now: () => FIXED_NOW,
+      oauthCredential: (async () => ({ access: "t" })) as never,
+    });
+    expect(seenUrls).toEqual(["https://my-custom-relay.example.org/api/usage/token/"]);
+    expect(relayRes.amounts).toEqual([{ kind: "currency", balance: 20, labelKey: "wallet" }]);
+
+    // 3) 官方无查账接口域（api.openai.com）→ 0 请求短路返回 not_supported
+    let openAiCalls = 0;
+    await expect(
+      fetchProviderUsageIn(
+        baseProvider({ id: OPENAI_PROVIDER_ID, baseUrl: "https://api.openai.com/v1" }),
+        depsOf(async () => {
+          openAiCalls += 1;
+          return jsonResponse({});
+        }),
+      ),
+    ).rejects.toMatchObject({ failureKind: "unavailable", code: "not_supported" });
+    expect(openAiCalls).toBe(0);
+  });
+
+  test("预置供应商金额轴按实际域名携带币种（DeepSeek=CNY、OpenRouter=USD），改填自定义域名省略币种", async () => {
     const deepseek = baseProvider({
       id: "f099ad5b-ef03-446d-8e78-7e36787f780b",
+      baseUrl: "https://api.deepseek.com/v1",
       balanceOption: { enabled: true, apiPath: "/user/balance", resultPath: "balance_infos[0].total_balance" },
     });
     const dsRes = await expressionBalanceProbe.fetch(
@@ -278,8 +434,20 @@ describe("expressionBalanceProbe — 金额轴探针行为", () => {
     );
     expect(dsRes.amounts).toEqual([{ kind: "currency", balance: 12.5, currencyCode: "CNY" }]);
 
+    const hijackedDeepseek = baseProvider({
+      id: "f099ad5b-ef03-446d-8e78-7e36787f780b",
+      baseUrl: "https://api.example.com/v1",
+      balanceOption: { enabled: true, apiPath: "/user/balance", resultPath: "balance_infos[0].total_balance" },
+    });
+    const hijackedRes = await expressionBalanceProbe.fetch(
+      hijackedDeepseek,
+      ctxOf(async () => jsonResponse({ balance_infos: [{ total_balance: "12.5" }] })),
+    );
+    expect(hijackedRes.amounts).toEqual([{ kind: "currency", balance: 12.5 }]);
+
     const openrouter = baseProvider({
       id: "d5734028-d39b-4d41-9841-fd648d65440e",
+      baseUrl: "https://openrouter.ai/api/v1",
       balanceOption: { enabled: true, apiPath: "/credits", resultPath: "data.total_credits - data.total_usage" },
     });
     const orRes = await expressionBalanceProbe.fetch(

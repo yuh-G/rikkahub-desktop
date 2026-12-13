@@ -7,7 +7,10 @@ import {
   claudePromptCacheWarmingEnabled,
   claudePromptCachingEnabled,
 } from "@server/model-providers/prompt-cache-defaults";
+import { resolveModelsEndpoint } from "@server/model-providers/models-endpoint";
+import type { UsageCapability, UsageMode } from "@server/model-providers/usage/types";
 import { createId } from "~/lib/id";
+import { isBalanceResultPathValid } from "~/lib/json-expression";
 import type { ProviderProfile } from "~/types";
 import { textValue } from "~/components/settings/shared";
 
@@ -76,31 +79,63 @@ export function balanceOptionOf(provider: ProviderProfile): Record<string, unkno
     : {};
 }
 
-/** usageOption 的安全视图(缺省形态视为「未配置」):enabled 缺省 true(探针可用即启用)。 */
+/** usageOption 的安全视图(缺省形态视为「自动识别」)。 */
 export function usageOptionOf(provider: ProviderProfile): {
+  mode?: UsageMode;
   enabled: boolean;
   adapter: string;
   credentials: Record<string, string>;
 } {
   const option = provider.usageOption && typeof provider.usageOption === "object" ? provider.usageOption : {};
+  const mode =
+    option.mode === "auto" || option.mode === "custom" || option.mode === "off" ? option.mode : undefined;
   const credentials =
     option.credentials && typeof option.credentials === "object" && !Array.isArray(option.credentials)
       ? (option.credentials as Record<string, string>)
       : {};
   return {
+    ...(mode ? { mode } : {}),
     enabled: option.enabled !== false,
     adapter: String(option.adapter ?? ""),
     credentials,
   };
 }
 
-// NewAPI 系站点钱包余额快填(自定义供应商用;500,000 配额=1 美元为 NewAPI 默认口径,已实测旁证):
-// 端点挂在站点根({origin}/api/usage/token/,不在 baseUrl 前缀下),需站点控制台给 Key
-// 打开「允许查询用户额度」才会返回 data.user_quota;默认不启用,用户自查自开。
-export const NEWAPI_BALANCE_QUICK_FILL = {
-  apiPath: "/api/usage/token/",
-  resultPath: "data.user_quota.total_available / 500000",
-} as const;
+/** 判定当前供应商草稿是否具备后台静默自动查询额度的前置条件（有凭据 + 能力允许）。 */
+export function isReadyForAutoQuota(provider: ProviderProfile, capability: UsageCapability): boolean {
+  if (!capability.autoQueryable || capability.usageMode === "off") return false;
+  if (provider.authMode === "oauth") return provider.oauthStatus?.signedIn === true;
+  const hasKey = textValue(provider.apiKey).trim() !== "" || textValue(provider.balanceApiKey).trim() !== "";
+  if (!hasKey) return false;
+  if (capability.usageMode === "custom") {
+    const opt = balanceOptionOf(provider);
+    return textValue(opt.apiPath).trim() !== "" && isBalanceResultPathValid(textValue(opt.resultPath));
+  }
+  return true;
+}
+
+/** 与额度/余额结果相关的配置指纹（仅当这些字段发生实质变更时才在自动保存后重查）。 */
+export function usageConfigFingerprint(provider: ProviderProfile): string {
+  return JSON.stringify([
+    provider.id,
+    textValue(provider.type),
+    textValue(provider.baseUrl).trim(),
+    textValue(provider.apiKey).trim(),
+    textValue(provider.balanceApiKey).trim(),
+    provider.authMode ?? "apiKey",
+    provider.oauthStatus?.signedIn === true,
+    provider.usageOption ?? null,
+    provider.balanceOption ?? null,
+    provider.customHeaders ?? [],
+  ]);
+}
+
+/** 窗口已用百分比 → 展示用剩余百分比（0–100 整数；先四舍五入已用再互补，避免 20.5% 错成剩余 80%）。 */
+export function windowRemainingPercent(usedPercent: number): number {
+  if (!Number.isFinite(usedPercent)) return 0;
+  const clampedUsed = Math.min(100, Math.max(0, Math.round(usedPercent)));
+  return 100 - clampedUsed;
+}
 
 export interface ResetDurationParts {
   readonly days: number;
@@ -153,13 +188,7 @@ export function endpointPreview(provider: ProviderProfile): string {
 }
 
 export function modelListEndpointPreview(provider: ProviderProfile): string {
-  const kind = providerKind(provider) as ProviderKind;
-  const base = textValue(provider.baseUrl).replace(/\/+$/, "");
-  if (!base) return kind === "google" ? "/models?pageSize=100" : "/models";
-  if (kind === "google") return `${base}/models?pageSize=100`;
-  // claude 拼接标准化(A):与服务端 modelsEndpointFor 同款规则。
-  if (kind === "claude") return `${base.replace(/\/v1$/, "")}/v1/models`;
-  return `${base}/models`;
+  return resolveModelsEndpoint(providerKind(provider), textValue(provider.baseUrl)).endpoint;
 }
 
 export function createProvider(): ProviderProfile {
@@ -214,7 +243,7 @@ export function normalizeKindPatch(provider: ProviderProfile, kind: ProviderKind
   return {
     ...provider,
     type: kind,
-    baseUrl: baseUrlForKindSwitch(provider.id, textValue(provider.baseUrl), kind),
+    baseUrl: baseUrlForKindSwitch(provider, textValue(provider.baseUrl), kind),
     useResponseApi: kind === "openai" ? provider.useResponseApi === true : false,
     // Interactions 是 google 型专属开关,切走 google 即归位关闭(避免残留 true 影响其它协议)。
     useInteractionsApi: kind === "google" ? provider.useInteractionsApi === true : false,

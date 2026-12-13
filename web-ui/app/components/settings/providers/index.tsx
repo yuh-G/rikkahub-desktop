@@ -11,12 +11,10 @@ import { AIIcon } from "~/components/ui/ai-icon";
 import { claudePromptCachingDefault, claudePromptCachingEnabled } from "@server/model-providers/prompt-cache-defaults";
 import { presetIdOfProvider, type ProviderCatalogEntry } from "@server/model-providers/catalog";
 import {
-  refreshProviderUsageSnapshot,
+  hasCustomUserBalanceOption,
+  hostOfBaseUrl,
   resolveUsageCapability,
-  USAGE_PROBE_META_LIST,
-  type UsageAmount,
-  type UsageReadingWithNotes,
-  type UsageSnapshot,
+  type UsageMode,
 } from "~/services/usage-api";
 import { Button } from "~/components/ui/button";
 import {
@@ -71,21 +69,21 @@ import {
   defaultPathForKind,
   endpointPreview,
   hasCustomEndpointPath,
+  isReadyForAutoQuota,
   KIND_LABEL_KEYS,
   modelListEndpointPreview,
-  NEWAPI_BALANCE_QUICK_FILL,
   normalizeKindPatch,
   OPENAI_FORMATS,
   PROVIDER_KINDS,
   providerFormatLabelKey,
   providerGetKeyUrl,
   providerKind,
-  resetDurationParts,
   usageOptionOf,
 } from "~/components/settings/providers/common";
 import { ProviderCatalogView } from "~/components/settings/providers/catalog-view";
 import { ProviderLoginPanel } from "~/components/settings/providers/login-panel";
 import { ProviderModelList } from "~/components/settings/providers/model-list";
+import { ProviderQuotaBar, useProviderAutoQuota } from "~/components/settings/providers/quota-bar";
 import { ProviderTestPanel } from "~/components/settings/providers/test-panel";
 
 export function ProvidersSection({
@@ -123,19 +121,18 @@ export function ProvidersSection({
     selected ? clone(selected) : null,
   );
   const [fetchingModels, setFetchingModels] = React.useState(false);
-  const [checkingBalance, setCheckingBalance] = React.useState(false);
-  const [balanceResult, setBalanceResult] = React.useState("");
-  const [checkingUsage, setCheckingUsage] = React.useState(false);
-  const [usageSnapshot, setUsageSnapshot] = React.useState<UsageSnapshot | null>(null);
   const [fetchedModels, setFetchedModels] = React.useState<ProviderModel[]>([]);
+  const notifyQuotaSavedRef = React.useRef<((saved: ProviderProfile) => void) | null>(null);
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
   const autosave = useAutosaveDraft(
     async () => {
       if (!draft) return;
-      await api.post("settings/provider", draft);
+      const savedDraft = draft;
+      await api.post("settings/provider", savedDraft);
       patchSettingsLocal((current) => ({
-        providers: current.providers.map((provider) => (provider.id === draft.id ? draft : provider)),
+        providers: current.providers.map((provider) => (provider.id === savedDraft.id ? savedDraft : provider)),
       }));
+      notifyQuotaSavedRef.current?.(savedDraft);
     },
     { onSaveError: (error) => toast.error((error as Error).message || t("settings:providers.autosave_failed")) },
   );
@@ -158,8 +155,6 @@ export function ProvidersSection({
     setDraft(next ? clone(next) : null);
     autosave.reset();
     setFetchedModels([]);
-    setBalanceResult("");
-    setUsageSnapshot(null);
   }, [selectedId]);
 
   // 登录/登出是服务端写路径(commitLogin 置 enabled=true 并铺入捆绑模型,logoutProvider 置
@@ -181,27 +176,60 @@ export function ProvidersSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn, selected?.id]);
 
+  // 测试/手动刷新额度前的"确保服务端拿到当前草稿"。force:与原实现一致,无条件落一次。
+  const save = React.useCallback(() => autosave.saveNow({ force: true }), [autosave]);
+
+  // 连接卡内联额度条自动触发状态机（所有 hook 位于条件早退之前，严守 React Hook 顺序）。
+  const quota = useProviderAutoQuota({
+    draft,
+    signedIn,
+    onBeforeManualRefresh: save,
+  });
+  notifyQuotaSavedRef.current = quota.notifySaved;
+
   if (!draft) return null;
   const balanceOption = balanceOptionOf(draft);
   const usageOption = usageOptionOf(draft);
-  // 前后端同源能力预解析：自动识别命中的探针（如火山引擎）也能直接拿到 credentialFields，
-  // 不必强迫用户先手选下拉项才渲染 AK/SK 输入框。
   const usageCapability = resolveUsageCapability(draft);
-  const usageAdapterMeta = usageCapability.activeWindowProbe;
-  // usageOption 的最小形态写回:enabled 仅在 false 时落键(缺省=开),adapter 仅手动指定时
-  // 落键(缺省=自动探测),credentials 仅非空时落键——存档里不携带「等于缺省」的冗余键。
-  const patchUsageOption = (patch: { enabled?: boolean; adapter?: string | null; credentials?: Record<string, string> }) => {
-    const current = usageOptionOf(draft);
-    const enabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
-    const adapter = "adapter" in patch ? patch.adapter : current.adapter || null;
-    const credentials = patch.credentials ?? current.credentials;
+
+  const patchUsageCredentials = (patch: Record<string, string>) => {
+    const merged: Record<string, string> = { ...usageOption.credentials, ...patch };
+    const cleaned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(merged)) {
+      if (String(v ?? "").trim() !== "") cleaned[k] = v;
+    }
+    const mode = usageOption.mode;
     patchDraft({
       usageOption: {
-        ...(enabled === false ? { enabled: false } : {}),
-        ...(adapter ? { adapter } : {}),
-        ...(Object.keys(credentials).length > 0 ? { credentials } : {}),
+        ...(mode && mode !== "auto" ? { mode } : {}),
+        ...(Object.keys(cleaned).length > 0 ? { credentials: cleaned } : {}),
       },
     });
+  };
+
+  const patchUsageMode = (nextMode: UsageMode) => {
+    const cleanedCreds: Record<string, string> = {};
+    for (const [k, v] of Object.entries(usageOption.credentials)) {
+      if (String(v ?? "").trim() !== "") cleanedCreds[k] = v;
+    }
+    const nextPatch: Partial<ProviderProfile> = {
+      usageOption: {
+        ...(nextMode !== "auto" ? { mode: nextMode } : hasCustomUserBalanceOption(draft) ? { mode: "auto" } : {}),
+        ...(Object.keys(cleanedCreds).length > 0 ? { credentials: cleanedCreds } : {}),
+      },
+    };
+    if (nextMode === "custom") {
+      const curBal = balanceOptionOf(draft);
+      nextPatch.balanceOption = {
+        ...curBal,
+        enabled: true,
+        apiPath: textValue(curBal.apiPath) || "/credits",
+        resultPath: textValue(curBal.resultPath) || "data.total_credits",
+      };
+    } else if (nextMode === "auto" && hasCustomUserBalanceOption(draft)) {
+      nextPatch.balanceOption = { ...balanceOptionOf(draft), enabled: false };
+    }
+    patchDraft(nextPatch);
   };
   const kind = providerKind(draft) as ProviderKind;
   const providerHeaders = (Array.isArray(draft.customHeaders) ? draft.customHeaders : []).map((header) => ({
@@ -213,8 +241,6 @@ export function ProvidersSection({
     autosave.markDirty();
     setDraft((current) => (current ? { ...current, ...patch } : current));
   };
-  // 测试/查余额前的"确保服务端拿到当前草稿"。force:与原实现一致,无条件落一次。
-  const save = () => autosave.saveNow({ force: true });
   const fetchModels = async () => {
     // 订阅供应商:凭据在服务端 oauth 里,前端 apiKey 恒空——闸门看 oauthStatus 而非 apiKey。
     if (draft.authMode !== "oauth" && !textValue(draft.apiKey).trim()) {
@@ -223,12 +249,13 @@ export function ProvidersSection({
     }
     setFetchingModels(true);
     try {
-      await api.post("settings/provider", draft);
+      await save();
       const result = await api.post<{ endpoint: string; models: ProviderModel[] }>(
         "settings/provider/models",
         { providerId: draft.id },
       );
       setFetchedModels(result.models);
+      quota.notifyActivity();
       toast.success(t("settings:providers.fetched_models", { count: result.models.length }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("settings:providers.fetch_failed"));
@@ -259,7 +286,7 @@ export function ProvidersSection({
     }
     setFetchingModels(true);
     try {
-      await api.post("settings/provider", draft);
+      await save();
       const result = await api.post<{ endpoint: string; models: ProviderModel[] }>(
         "settings/provider/models",
         { providerId: draft.id },
@@ -272,69 +299,13 @@ export function ProvidersSection({
       const models = result.models.map(applyAutoModelType);
       setFetchedModels(result.models);
       patchDraft({ enabled: true, models });
+      quota.notifyActivity();
       toast.success(t("settings:providers.enabled_models", { count: models.length }));
     } catch (error) {
       // 不 patch enabled —— 保持关闭
       toast.error(error instanceof Error ? error.message : t("settings:providers.enable_fetch_failed"));
     } finally {
       setFetchingModels(false);
-    }
-  };
-  const checkBalance = async () => {
-    const targetId = draft.id;
-    setCheckingBalance(true);
-    setBalanceResult(t("settings:providers.balance_querying"));
-    try {
-      await save();
-      const result = await api.post<{ value: string; endpoint: string; preview: string }>(
-        "settings/provider/balance",
-        { providerId: targetId },
-        { timeout: false },
-      );
-      if (lastSelectedRef.current !== targetId) return;
-      setBalanceResult(t("settings:providers.balance_done", { value: result.value, endpoint: result.endpoint, preview: result.preview }));
-      toast.success(t("settings:providers.balance_ok", { value: result.value }));
-    } catch (error) {
-      if (lastSelectedRef.current !== targetId) return;
-      const message = error instanceof Error ? error.message : t("settings:providers.balance_failed");
-      setBalanceResult(message);
-      toast.error(message);
-    } finally {
-      if (lastSelectedRef.current === targetId) setCheckingBalance(false);
-    }
-  };
-  // 套餐额度（窗口轴）查询：定向刷新 axis:"windows"，服务端返回五态 UsageSnapshot，
-  // 瞬时故障保留旧读数（stale）并展示提示，确定性不可用清空旧读数。
-  const checkUsage = async () => {
-    const targetId = draft.id;
-    setCheckingUsage(true);
-    try {
-      await save();
-      const snapshot = await refreshProviderUsageSnapshot(targetId, { axis: "windows", force: true });
-      if (lastSelectedRef.current !== targetId) return;
-      setUsageSnapshot(snapshot);
-      if (snapshot.status === "ok" && snapshot.reading) {
-        if (snapshot.reading.windows.length > 0) {
-          toast.success(t("settings:providers.usage_ok", { count: snapshot.reading.windows.length }));
-        } else {
-          toast.success(t("settings:providers.usage_ok_amounts"));
-        }
-      } else if (snapshot.failure) {
-        toast.error(snapshot.failure.message || t("settings:providers.usage_failed"));
-      }
-    } catch (error) {
-      if (lastSelectedRef.current !== targetId) return;
-      const message = error instanceof Error ? error.message : t("settings:providers.usage_failed");
-      setUsageSnapshot({
-        providerId: targetId,
-        status: "error",
-        reading: null,
-        failure: { code: "network", failureKind: "transient", message, at: Date.now() },
-        updatedAt: Date.now(),
-      });
-      toast.error(message);
-    } finally {
-      if (lastSelectedRef.current === targetId) setCheckingUsage(false);
     }
   };
   const addCustomProvider = async () => {
@@ -364,7 +335,7 @@ export function ProvidersSection({
     setAddingProvider(true);
     try {
       const hasSameFamily = settings.providers.some(
-        (provider) => presetIdOfProvider(provider as any) === entry.id,
+        (provider) => presetIdOfProvider(provider) === entry.id,
       );
       const existingNames = new Set(settings.providers.map((provider) => provider.name));
       const nextId = hasSameFamily ? createId() : entry.id;
@@ -418,7 +389,7 @@ export function ProvidersSection({
     const target = settings.providers.find((provider) => provider.id === targetId);
     if (!target) return;
     const isSub = target.authMode === "oauth";
-    const presetId = presetIdOfProvider(target as any) ?? undefined;
+    const presetId = presetIdOfProvider(target) ?? undefined;
     const oauthFlow = target.oauthFlow ?? target.oauthStatus?.flow;
     const { oauthStatus: _view, ...rest } = target;
     const next: ProviderProfile = {
@@ -458,11 +429,12 @@ export function ProvidersSection({
   const claudeCaching = claudePromptCachingEnabled(draft);
   const warming = cacheWarmingRowOf(draft);
   // 收起时高级区里有非默认配置就亮小圆点,免得默认折叠把用户自己的配置藏起来。
-  // 「Claude 提示缓存」「缓存预热」按端点取默认,官方端点开着不算非默认。
-  const hasNonDefaultUsageOption =
-    !usageOption.enabled ||
-    Boolean(usageOption.adapter) ||
-    Object.values(usageOption.credentials).some((value) => String(value ?? "").trim() !== "");
+  // 「Claude 提示缓存」「缓存预热」按端点取默认,官方端点开着不算非默认；
+  // 额度项在「自动识别」默认态且未填附加凭据时不亮红点（解决预置余额播种误亮小圆点的问题）。
+  const hasNonDefaultQuotaConfig =
+    usageCapability.usageMode !== "auto" ||
+    Object.values(usageOption.credentials).some((value) => String(value ?? "").trim() !== "") ||
+    textValue(draft.balanceApiKey).trim() !== "";
   const advancedAttention =
     providerHeaders.some((header) => header.key.trim() !== "") ||
     (!isOauth &&
@@ -471,8 +443,13 @@ export function ProvidersSection({
     (!isOauth && kind === "claude" && claudeCaching !== claudePromptCachingDefault(draft)) ||
     warming.nonDefault ||
     (!isOauth && kind === "google" && draft.useInteractionsApi === true) ||
-    (usageCapability.balanceAxisSupported && balanceOption.enabled === true) ||
-    hasNonDefaultUsageOption;
+    hasNonDefaultQuotaConfig;
+  const showNewApiCredentials =
+    usageCapability.usageMode === "auto" &&
+    (hostOfBaseUrl(textValue(draft.baseUrl)) === "naapi.cc" ||
+      quota.snapshot?.reading?.detectedProtocol === "newapi" ||
+      quota.snapshot?.failure?.code === "unlimited_token" ||
+      Boolean(usageOption.credentials.newapi_access_token || usageOption.credentials.newapi_user_id));
   const getKeyUrl = providerGetKeyUrl(textValue(draft.baseUrl));
   const resultPathValid = isBalanceResultPathValid(textValue(balanceOption.resultPath));
 
@@ -694,6 +671,14 @@ export function ProvidersSection({
                 <PasswordInput id={apiKeyInputId} value={textValue(draft.apiKey)} onChange={(apiKey) => patchDraft({ apiKey })} />
               </SettingsField>
             )}
+            <ProviderQuotaBar
+              snapshot={quota.snapshot}
+              capability={usageCapability}
+              ready={isReadyForAutoQuota(draft, usageCapability)}
+              refreshing={quota.refreshing}
+              manualError={quota.manualError}
+              onRefresh={() => void quota.refreshManual()}
+            />
           </SettingsGroup>
 
 
@@ -713,6 +698,7 @@ export function ProvidersSection({
             fetchedModels={fetchedModels}
             onBeforeTest={save}
             onSettings={onSettings}
+            onTestComplete={quota.notifyActivity}
           />
 
 
@@ -803,21 +789,116 @@ export function ProvidersSection({
                   onCheckedChange={(promptCacheWarming) => patchDraft({ promptCacheWarming })}
                 />
               ) : null}
-              {usageCapability.balanceAxisSupported ? (
-                <SettingsSwitchRow
-                  label={t("settings:providers.balance_title")}
-                  description={t("settings:providers.balance_desc")}
-                  checked={balanceOption.enabled === true}
-                  onCheckedChange={(enabled) => patchDraft({ balanceOption: { ...balanceOptionOf(draft), enabled } })}
-                >
-                  {balanceOption.enabled === true ? (
+              {usageCapability.advancedProfile === "volcengine" ? (
+                <div className="space-y-2.5 py-3">
+                  <div>
+                    <div className="text-sm font-medium">{t("settings:providers.quota_volcengine_title")}</div>
+                    <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
+                      {t("settings:providers.quota_volcengine_desc")}
+                    </p>
+                  </div>
+                  <div className="grid gap-3 @xl:grid-cols-2">
+                    <SettingsField label={t("settings:providers.usage_field.volcengine_access_key_id")}>
+                      <Input
+                        value={usageOption.credentials.volcengine_access_key_id ?? ""}
+                        onChange={(event) => patchUsageCredentials({ volcengine_access_key_id: event.target.value })}
+                      />
+                    </SettingsField>
+                    <SettingsField label={t("settings:providers.usage_field.volcengine_secret_access_key")}>
+                      <PasswordInput
+                        value={usageOption.credentials.volcengine_secret_access_key ?? ""}
+                        onChange={(value) => patchUsageCredentials({ volcengine_secret_access_key: value })}
+                      />
+                    </SettingsField>
+                  </div>
+                </div>
+              ) : null}
+              {usageCapability.advancedProfile === "zhipu" ? (
+                <div className="space-y-2.5 py-3">
+                  <div>
+                    <div className="text-sm font-medium">{t("settings:providers.quota_zhipu_team_title")}</div>
+                    <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
+                      {t("settings:providers.quota_zhipu_team_desc")}
+                    </p>
+                  </div>
+                  <div className="grid gap-3 @xl:grid-cols-2">
+                    <SettingsField label={t("settings:providers.usage_field.zhipu_organization_id")}>
+                      <Input
+                        value={usageOption.credentials.zhipu_organization_id ?? ""}
+                        onChange={(event) => patchUsageCredentials({ zhipu_organization_id: event.target.value })}
+                      />
+                    </SettingsField>
+                    <SettingsField label={t("settings:providers.usage_field.zhipu_project_id")}>
+                      <Input
+                        value={usageOption.credentials.zhipu_project_id ?? ""}
+                        onChange={(event) => patchUsageCredentials({ zhipu_project_id: event.target.value })}
+                      />
+                    </SettingsField>
+                  </div>
+                </div>
+              ) : null}
+              {usageCapability.advancedProfile === "openrouter" ? (
+                <div className="py-3">
+                  <SettingsField
+                    label={t("settings:providers.balance_api_key")}
+                    hint={t("settings:providers.quota_openrouter_key_desc")}
+                  >
+                    <PasswordInput
+                      value={textValue(draft.balanceApiKey)}
+                      onChange={(balanceApiKey) => patchDraft({ balanceApiKey })}
+                      placeholder={t("settings:providers.balance_api_key_placeholder")}
+                    />
+                  </SettingsField>
+                </div>
+              ) : null}
+              {usageCapability.advancedProfile === "configurable" ? (
+                <div className="space-y-3 py-3">
+                  <SettingsField
+                    label={t("settings:providers.quota_title")}
+                    hint={t("settings:providers.quota_desc")}
+                  >
+                    <SegmentedControl
+                      aria-label={t("settings:providers.quota_title")}
+                      value={usageCapability.usageMode}
+                      onChange={(mode) => patchUsageMode(mode as UsageMode)}
+                      items={[
+                        { value: "auto", label: t("settings:providers.quota_mode_auto") },
+                        { value: "custom", label: t("settings:providers.quota_mode_custom") },
+                        { value: "off", label: t("settings:providers.quota_mode_off") },
+                      ]}
+                    />
+                  </SettingsField>
+                  {showNewApiCredentials ? (
+                    <div className="space-y-2">
+                      <p className="text-xs text-[var(--ds-text-secondary)]">
+                        {t("settings:providers.quota_newapi_creds_hint")}
+                      </p>
+                      <div className="grid gap-3 @xl:grid-cols-2">
+                        <SettingsField label={t("settings:providers.usage_field.newapi_access_token")}>
+                          <PasswordInput
+                            value={usageOption.credentials.newapi_access_token ?? ""}
+                            onChange={(value) => patchUsageCredentials({ newapi_access_token: value })}
+                          />
+                        </SettingsField>
+                        <SettingsField label={t("settings:providers.usage_field.newapi_user_id")}>
+                          <Input
+                            value={usageOption.credentials.newapi_user_id ?? ""}
+                            onChange={(event) => patchUsageCredentials({ newapi_user_id: event.target.value })}
+                          />
+                        </SettingsField>
+                      </div>
+                    </div>
+                  ) : null}
+                  {usageCapability.usageMode === "custom" ? (
                     <div className="space-y-3">
                       <div className="grid gap-3 @xl:grid-cols-2">
                         <SettingsField label={t("settings:providers.balance_api_path")}>
                           <Input
                             value={textValue(balanceOption.apiPath) || "/credits"}
                             onChange={(event) =>
-                              patchDraft({ balanceOption: { ...balanceOptionOf(draft), apiPath: event.target.value } })
+                              patchDraft({
+                                balanceOption: { ...balanceOptionOf(draft), enabled: true, apiPath: event.target.value },
+                              })
                             }
                           />
                         </SettingsField>
@@ -834,7 +915,9 @@ export function ProvidersSection({
                           <Input
                             value={textValue(balanceOption.resultPath)}
                             onChange={(event) =>
-                              patchDraft({ balanceOption: { ...balanceOptionOf(draft), resultPath: event.target.value } })
+                              patchDraft({
+                                balanceOption: { ...balanceOptionOf(draft), enabled: true, resultPath: event.target.value },
+                              })
                             }
                             aria-invalid={!resultPathValid}
                           />
@@ -850,141 +933,20 @@ export function ProvidersSection({
                           />
                         </SettingsField>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="tertiary"
-                          size="compact"
-                          onClick={() => void checkBalance()}
-                          disabled={checkingBalance}
-                        >
-                          {checkingBalance ? <Loader2 className="animate-spin" /> : <Database />}
-                          {t("settings:providers.query")}
-                        </Button>
-                        {draft.builtIn !== true ? (
-                          <Button
-                            type="button"
-                            variant="tertiary"
-                            size="compact"
-                            title={t("settings:providers.balance_fill_newapi_hint")}
-                            onClick={() =>
-                              patchDraft({
-                                balanceOption: {
-                                  ...balanceOptionOf(draft),
-                                  apiPath: NEWAPI_BALANCE_QUICK_FILL.apiPath,
-                                  resultPath: NEWAPI_BALANCE_QUICK_FILL.resultPath,
-                                },
-                              })
-                            }
-                          >
-                            {t("settings:providers.balance_fill_newapi")}
-                          </Button>
-                        ) : null}
-                      </div>
-                      {balanceResult ? (
-                        <pre className="max-h-56 overflow-auto rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3 text-xs whitespace-pre-wrap">
-                          {balanceResult}
-                        </pre>
-                      ) : null}
+                      <Button
+                        type="button"
+                        variant="tertiary"
+                        size="compact"
+                        onClick={() => void quota.refreshManual()}
+                        disabled={quota.refreshing || !resultPathValid}
+                      >
+                        {quota.refreshing ? <Loader2 className="animate-spin" /> : <Database />}
+                        {t("settings:providers.query")}
+                      </Button>
                     </div>
                   ) : null}
-                </SettingsSwitchRow>
+                </div>
               ) : null}
-              {/* 套餐额度(窗口轴):订阅/编程套餐的百分比多窗口读数,后端探针自动识别;
-                  与上方余额(金额轴)独立。订阅高度特化,不给用户配路径——只留开关、
-                  指定探针下拉(智谱团队版等手动分流)与探针声明的附加凭据输入框。 */}
-              <SettingsSwitchRow
-                label={t("settings:providers.usage_title")}
-                description={t("settings:providers.usage_desc")}
-                checked={usageOption.enabled}
-                onCheckedChange={(enabled) => patchUsageOption({ enabled })}
-              >
-                {usageOption.enabled ? (
-                  <div className="space-y-3">
-                    <div className="grid gap-3 @xl:grid-cols-2">
-                      <SettingsField
-                        label={t("settings:providers.usage_adapter")}
-                        hint={t("settings:providers.usage_adapter_hint")}
-                      >
-                        <Select
-                          value={usageOption.adapter || "auto"}
-                          onValueChange={(adapter) => patchUsageOption({ adapter: adapter === "auto" ? null : adapter })}
-                        >
-                          <SelectTrigger className="w-full max-w-60" aria-label={t("settings:providers.usage_adapter")}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="auto">
-                              {usageCapability.autoWindowProbe
-                                ? t("settings:providers.usage_adapter_auto_matched", {
-                                    probe: t(
-                                      `settings:providers.usage_probe.${usageCapability.autoWindowProbe.id.replace(/-/g, "_")}`,
-                                    ),
-                                  })
-                                : t("settings:providers.usage_adapter_auto")}
-                            </SelectItem>
-                            {USAGE_PROBE_META_LIST.map((meta) => (
-                              <SelectItem key={meta.id} value={meta.id}>
-                                {t(`settings:providers.usage_probe.${meta.id.replace(/-/g, "_")}`)}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </SettingsField>
-                      {(usageAdapterMeta?.credentialFields ?? []).map((field) => (
-                        <SettingsField
-                          key={field.key}
-                          label={t(`settings:providers.usage_field.${field.key}`)}
-                        >
-                          {field.secret ? (
-                            <PasswordInput
-                              value={usageOption.credentials[field.key] ?? ""}
-                              onChange={(value) =>
-                                patchUsageOption({
-                                  credentials: { ...usageOption.credentials, [field.key]: value },
-                                })
-                              }
-                            />
-                          ) : (
-                            <Input
-                              value={usageOption.credentials[field.key] ?? ""}
-                              onChange={(event) =>
-                                patchUsageOption({
-                                  credentials: { ...usageOption.credentials, [field.key]: event.target.value },
-                                })
-                              }
-                            />
-                          )}
-                        </SettingsField>
-                      ))}
-                    </div>
-                    <Button
-                      type="button"
-                      variant="tertiary"
-                      size="compact"
-                      onClick={() => void checkUsage()}
-                      disabled={checkingUsage}
-                    >
-                      {checkingUsage ? <Loader2 className="animate-spin" /> : <Database />}
-                      {t("settings:providers.query")}
-                    </Button>
-                    {usageSnapshot?.failure ? (
-                      <p
-                        className={
-                          usageSnapshot.status === "error"
-                            ? "text-xs text-destructive"
-                            : "text-xs text-[var(--ds-text-secondary)]"
-                        }
-                      >
-                        {usageSnapshot.status === "stale"
-                          ? t("settings:providers.usage_stale_notice", { message: usageSnapshot.failure.message })
-                          : usageSnapshot.failure.message}
-                      </p>
-                    ) : null}
-                    {usageSnapshot?.reading ? <UsageReadingView reading={usageSnapshot.reading} /> : null}
-                  </div>
-                ) : null}
-              </SettingsSwitchRow>
               {/* 供应商级自定义请求头(对齐 APP #1952):全类型通用,三层链最底层。 */}
               <div className="py-3">
                 <SettingsKeyValueList
@@ -1008,111 +970,5 @@ export function ProvidersSection({
         </SettingsStack>
       </div>
     </SettingsSplit>
-  );
-}
-
-function formatMoneyValue(value: number, currencyCode?: string): string {
-  const num = value.toFixed(2);
-  return currencyCode ? `${currencyCode} ${num}` : num;
-}
-
-function UsageAmountRow({ amount }: { amount: UsageAmount }) {
-  const { t } = useTranslation();
-  if (amount.kind === "credits") {
-    return (
-      <div>
-        {t("settings:providers.usage_amount_credits", {
-          balance: amount.unlimited ? "∞" : amount.balance !== undefined ? amount.balance : "—",
-        })}
-      </div>
-    );
-  }
-  const label =
-    amount.label ??
-    (amount.labelKey
-      ? t(`settings:providers.usage_amount_label.${amount.labelKey}`)
-      : t("settings:providers.usage_amount_label.wallet"));
-  // 超额消费上限形态（如 Claude spend / extra_usage）：优先展示 spent / spendLimit，不因无 balance 渲染破折号。
-  if (amount.spent !== undefined && amount.spendLimit !== undefined) {
-    return (
-      <div className="flex items-center justify-between gap-2 tabular-nums">
-        <span>
-          {t("settings:providers.usage_amount_spend", {
-            label,
-            spent: formatMoneyValue(amount.spent, amount.currencyCode),
-            limit: formatMoneyValue(amount.spendLimit, amount.currencyCode),
-          })}
-        </span>
-        {amount.usedPercent !== undefined ? (
-          <span className="text-black/50 dark:text-white/50">{amount.usedPercent.toFixed(0)}%</span>
-        ) : null}
-      </div>
-    );
-  }
-  return (
-    <div>
-      {t("settings:providers.usage_amount_currency", {
-        amount: amount.balance !== undefined ? formatMoneyValue(amount.balance, amount.currencyCode) : "—",
-      })}
-    </div>
-  );
-}
-
-// 套餐额度读数展示：窗口行（本地化标签 + 用量条 + 已用% + 本地化重置倒计时）+ 金额/超额/点数行 + 部分失败 + 原始报文。
-function UsageReadingView({ reading }: { reading: UsageReadingWithNotes }) {
-  const { t } = useTranslation();
-  const now = Date.now();
-  const formatLocalizedReset = (resetsAt?: number): string | null => {
-    const parts = resetDurationParts(resetsAt, now);
-    if (!parts) return null;
-    if (parts.days > 0) return t("settings:providers.usage_duration_dh", { days: parts.days, hours: parts.hours });
-    if (parts.hours > 0) return t("settings:providers.usage_duration_hm", { hours: parts.hours, minutes: parts.minutes });
-    return t("settings:providers.usage_duration_m", { minutes: parts.minutes });
-  };
-  return (
-    <div className="space-y-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3 text-xs">
-      {reading.planType ? (
-        <div className="font-medium">{t("settings:providers.usage_plan", { plan: reading.planType })}</div>
-      ) : null}
-      {reading.windows.map((window, index) => {
-        const reset = formatLocalizedReset(window.resetsAt);
-        const windowLabel =
-          window.label ??
-          (window.labelKey
-            ? t(`settings:providers.usage_window_label.${window.labelKey}`)
-            : t(`settings:providers.usage_window_${window.kind}`));
-        return (
-          <div key={index} className="flex items-center gap-2">
-            <span className="w-20 shrink-0 truncate" title={windowLabel}>
-              {windowLabel}
-            </span>
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
-              <div
-                className="h-full rounded-full bg-current opacity-70"
-                style={{ width: `${Math.min(100, Math.max(0, window.usedPercent))}%` }}
-              />
-            </div>
-            <span className="w-10 shrink-0 text-right tabular-nums">{window.usedPercent.toFixed(0)}%</span>
-            <span className="w-28 shrink-0 text-right text-black/50 dark:text-white/50">
-              {reset ? t("settings:providers.usage_reset_in", { time: reset }) : ""}
-            </span>
-          </div>
-        );
-      })}
-      {reading.amounts.map((amount, index) => (
-        <UsageAmountRow key={index} amount={amount} />
-      ))}
-      {(reading.failures ?? []).map((failure, index) => (
-        <div key={index} className="text-black/50 dark:text-white/50">
-          {t("settings:providers.usage_partial_failure", { message: failure.message })}
-        </div>
-      ))}
-      {reading.preview ? (
-        <details>
-          <summary className="cursor-pointer select-none">{t("settings:providers.usage_preview")}</summary>
-          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap">{reading.preview}</pre>
-        </details>
-      ) : null}
-    </div>
   );
 }
