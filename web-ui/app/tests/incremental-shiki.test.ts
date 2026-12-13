@@ -137,4 +137,22 @@ describe("createStreamingTokenizer", () => {
     expect(renderShape(r1.result.tokens)).toBe(renderShape(r2.result.tokens));
     expect(renderShape(r2.result.tokens)).toBe(renderShape(fullTokenize(code, "tsx").tokens));
   });
+
+  test("共享高亮器中途动态 loadLanguage 重建 embeddedLangsLazy (md) 时不崩溃且结果与全量一致", async () => {
+    const shared = await createHighlighter({
+      langs: [],
+      themes: [THEMES.light, THEMES.dark],
+    });
+    await shared.loadLanguage("md");
+    const tokenizer = createStreamingTokenizer(shared, "md", THEMES);
+    const prefix = "# Title\n- item 1\n";
+    tokenizer.tokenize(prefix);
+    // 动态加载另一门语言会触发 Shiki 重建 md 语法并销毁旧扫描器；续算必须无感自愈而非抛 Not supported!
+    await shared.loadLanguage("json");
+    const next = `${prefix}  continued\n\`\`\`json\n{"ok":true}\n\`\`\`\n`;
+    const { result, wasFullTokenize } = tokenizer.tokenize(next);
+    expect(wasFullTokenize).toBe(true);
+    const expected = shared.codeToTokens(next, { lang: "md", themes: THEMES });
+    expect(renderShape(result.tokens)).toBe(renderShape(expected.tokens));
+  });
 });

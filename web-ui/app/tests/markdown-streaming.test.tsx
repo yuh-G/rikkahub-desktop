@@ -89,6 +89,12 @@ describe("流式前缀冻结(渲染级)", () => {
     const tildeFence = render("~~~python\ndef greet():\n    return 1", true);
     expect(tildeFence).toContain('data-language="python"');
     expect(visibleText(tildeFence)).not.toContain("return1~~");
+
+    // 波浪号围栏内的 \(x\) 与 citation:1 在流式与静态完成态均保持代码字面量，不被 preProcess 误改写
+    const tildeWithSyntax = "~~~txt\nraw \\(x\\) and [citation:1]\n~~~";
+    expect(visibleText(render(tildeWithSyntax, true))).toBe(
+      visibleText(render(tildeWithSyntax, false)),
+    );
   });
 });
 

@@ -110,7 +110,16 @@ const resolvedHighlighters = new Map<
   HighlighterGeneric<BundledLanguage, BundledTheme>
 >();
 const tokensCache = new Map<string, TokenizedCode>();
+/**
+ * 流式在途热槽（每个挂载中的流式代码块仅占 1 键，上限 16 兜底）：
+ * 解决代码块作为末块收官（Markdown isAnimating: true→false）或直接跨 1800 字晋升 FrozenMarkdownChunk 时，
+ * 新实例渲染早于旧实例 passive useEffect 卸载回调导致的缓存未命中、1 帧退灰与全量 span 重建，同时零污染 200 条 LRU 主缓存。
+ */
+const hotStreamingTokens = new Map<string, TokenizedCode>();
+const HOT_STREAMING_LIMIT = 16;
 const subscribers = new Map<string, Set<(result: TokenizedCode) => void>>();
+/** 每次共享底座动态装载新语言后递增：使持有旧 GrammarState（如 md/mdx embeddedLangsLazy）的增量器无感刷新。 */
+let shikiGrammarEpoch = 0;
 
 function resolveShikiLanguage(language: string): BundledLanguage | null {
   const normalized = language.trim().toLowerCase();
@@ -135,13 +144,34 @@ function getTokensCacheKey(code: string, language: BundledLanguage): string {
 
 function readTokensFromCache(cacheKey: string): TokenizedCode | null {
   const cached = tokensCache.get(cacheKey);
-  if (!cached) {
-    return null;
+  if (cached) {
+    tokensCache.delete(cacheKey);
+    tokensCache.set(cacheKey, cached);
+    return cached;
   }
+  const hot = hotStreamingTokens.get(cacheKey);
+  if (hot) {
+    writeTokensToCache(cacheKey, hot);
+    return hot;
+  }
+  return null;
+}
 
-  tokensCache.delete(cacheKey);
-  tokensCache.set(cacheKey, cached);
-  return cached;
+function writeHotStreamingTokens(
+  prevKey: string | null,
+  nextKey: string,
+  tokenized: TokenizedCode,
+): void {
+  if (prevKey && prevKey !== nextKey) {
+    hotStreamingTokens.delete(prevKey);
+  }
+  if (!hotStreamingTokens.has(nextKey) && hotStreamingTokens.size >= HOT_STREAMING_LIMIT) {
+    const oldest = hotStreamingTokens.keys().next().value;
+    if (typeof oldest === "string") {
+      hotStreamingTokens.delete(oldest);
+    }
+  }
+  hotStreamingTokens.set(nextKey, tokenized);
 }
 
 function writeTokensToCache(cacheKey: string, tokenized: TokenizedCode): void {
@@ -271,6 +301,7 @@ function getHighlighter(
   const highlighterPromise = getSharedBaseHighlighter()
     .then(async (highlighter) => {
       await highlighter.loadLanguage(language);
+      shikiGrammarEpoch += 1;
       resolvedHighlighters.set(language, highlighter);
       return highlighter;
     })
@@ -557,11 +588,13 @@ function CodeBlockContent({
   // 超掉 33ms 帧预算)。增量器只重算未完成的尾行(实测 ~0.02ms),已完成行只分词一次。
   const tokenizerRef = React.useRef<{
     language: BundledLanguage;
+    grammarEpoch: number;
     tokenizer: StreamingTokenizer;
     fromStreaming: boolean;
     lastCode: string;
   } | null>(null);
   const lastResultRef = React.useRef<{ cacheKey: string; result: TokenizedCode } | null>(null);
+  const lastHotKeyRef = React.useRef<string | null>(null);
 
   // 同步高亮入口:同帧命中 → 全文缓存 → 增量分词器 → null(该语言高亮器尚未装载,走异步订阅)。
   const highlightSync = React.useCallback(
@@ -580,9 +613,10 @@ function CodeBlockContent({
       const resolved = resolvedHighlighters.get(lang);
       if (!resolved) return null;
       let entry = tokenizerRef.current;
-      if (!entry || entry.language !== lang) {
+      if (!entry || entry.language !== lang || entry.grammarEpoch !== shikiGrammarEpoch) {
         entry = {
           language: lang,
+          grammarEpoch: shikiGrammarEpoch,
           tokenizer: createStreamingTokenizer(resolved, lang, {
             light: SHIKI_THEME_LIGHT,
             dark: SHIKI_THEME_DARK,
@@ -596,9 +630,11 @@ function CodeBlockContent({
       }
       const { result, wasFullTokenize } = entry.tokenizer.tokenize(codeText);
       entry.lastCode = codeText;
-      // 只在"从零全量"时写全文缓存(静态块行为与旧实现一致)。增量帧不写——旧实现
-      // 每帧写一条中间态条目,一次流式就把 200 条缓存全部挤掉(缓存污染)。
       if (wasFullTokenize) writeTokensToCache(key, result);
+      if (fromStreaming) {
+        writeHotStreamingTokens(lastHotKeyRef.current, key, result);
+        lastHotKeyRef.current = key;
+      }
       lastResultRef.current = { cacheKey: key, result };
       return result;
     },
@@ -751,12 +787,16 @@ function CodeBlockContent({
     };
   }, [cacheKey, code, highlightSync, language, rawTokens, shouldHighlight, syncTokenized]);
 
-  // 卸载时把最终 token 写回全文缓存:Virtuoso 滚动导致的卸载/重挂载零成本恢复高亮。
+  // 卸载时把最终 token 写回全文缓存并回收热槽:Virtuoso 滚动或完成态合块零成本恢复高亮。
   React.useEffect(
     () => () => {
       const last = lastResultRef.current;
       if (last && tokenizerRef.current) {
         writeTokensToCache(last.cacheKey, last.result);
+      }
+      if (lastHotKeyRef.current) {
+        hotStreamingTokens.delete(lastHotKeyRef.current);
+        lastHotKeyRef.current = null;
       }
     },
     [],

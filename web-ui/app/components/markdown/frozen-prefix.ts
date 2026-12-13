@@ -175,8 +175,8 @@ export function isStreamingTableBlock(block: string): boolean {
   return secondLine !== null && GFM_TABLE_SEPARATOR_RE.test(secondLine);
 }
 
-/** 判定已完成顶层块是否为不参与墨水淡入的重组件块（围栏代码块或 GFM 表格）。 */
-function isNonFadeHeavyBlock(block: string): boolean {
+/** 判定顶层块是否为不参与墨水淡入与散文折行相位预测的重组件块（围栏代码块或 GFM 表格）。 */
+export function isNonFadeHeavyBlock(block: string): boolean {
   const trimmed = block.trimStart();
   if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
     return true;

@@ -918,7 +918,12 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
     const capped = runChars(600, 0, 0, 0, true);
     expect(Math.min(...capped.scales)).toBeGreaterThanOrEqual(0.99);
 
-    // 阶段 3：代码块结束后紧跟 h2 标题（+64px）与 260 字散文：全程零 0.55x 粘滞降速且零停顿帧
+    // 阶段 3：模拟闭合空行过渡帧（0px 增长、残余滞后 ~14px）后再挂载普通段落 <p> (+36px) 及 <h2> (+64px)：
+    // 衔接宽限窗内不提前自清零，后续首段与标题全程保持 revealScale >= 0.99 且零停顿帧
+    const blankTransition = runChars(6, 0, 0, 0, false);
+    expect(Math.min(...blankTransition.scales)).toBeGreaterThanOrEqual(0.99);
+    const firstPara = runChars(60, 48, 24, 36, false);
+    expect(Math.min(...firstPara.scales)).toBeGreaterThanOrEqual(0.99);
     const post = runChars(260, 48, 24, 64, false);
     expect(Math.min(...post.scales)).toBeGreaterThanOrEqual(0.99);
     expect(post.deltas.filter((d) => d < 0.1).length).toBe(0);

@@ -14,6 +14,7 @@ import {
   createFenceScan,
   EMPTY_FROZEN_PREFIX,
   EMPTY_LIVE_TAIL_BLOCKS,
+  isNonFadeHeavyBlock,
   isStreamingTableBlock,
   parseSingleFencedCodeBlock,
   scanUnclosedFence,
@@ -67,7 +68,7 @@ const STREAMING_REMEND_OPTIONS: RemendOptions = {
 // Regex patterns for preprocessing
 const INLINE_LATEX_REGEX = /\\\((.+?)\\\)/g;
 const BLOCK_LATEX_REGEX = /\\\[(.+?)\\\]/gs;
-const CODE_BLOCK_REGEX = /```[\s\S]*?```|`[^`\n]*`/g;
+const CODE_BLOCK_REGEX = /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g;
 // 块级 LaTeX 内部换行会让 KaTeX 渲染失败。对齐安卓
 // commit 95bef6de，把块公式里的换行（含周围空白）压成单个空格。
 const LATEX_BLOCK_LINE_BREAK_REGEX = /[ \t]*\r?\n[ \t]*/g;
@@ -481,7 +482,7 @@ const Markdown = React.memo(function Markdown({
   const inNonProseTail =
     isAnimating &&
     (tailBlocksState.activeFenceState !== null ||
-      isStreamingTableBlock(tailBlocksState.activeBlock));
+      isNonFadeHeavyBlock(tailBlocksState.activeBlock));
   if (followSignal) {
     followSignal.inNonProseBlock = inNonProseTail;
   }

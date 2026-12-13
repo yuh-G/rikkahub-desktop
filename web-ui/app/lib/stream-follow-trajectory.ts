@@ -435,6 +435,7 @@ export class FollowTrajectoryController {
   private growthSamples = 0;
   private validWrapCount = 0;
   private wasInNonProseBlock = false;
+  private postNonProseGraceMs = 0;
   private structuralJumpRelief = false;
   private mode: FollowTrajectoryMode = "trajectory";
   private revealScale = 1;
@@ -496,6 +497,7 @@ export class FollowTrajectoryController {
     this.growthSamples = 0;
     this.validWrapCount = 0;
     this.wasInNonProseBlock = false;
+    this.postNonProseGraceMs = 0;
     this.structuralJumpRelief = false;
     this.mode = "trajectory";
     this.revealScale = 1;
@@ -586,16 +588,26 @@ export class FollowTrajectoryController {
     this.wasInNonProseBlock = inNonProse;
     const prevFloorBeforeStep = this.lastFloorPx;
     const floorJumpDelta = floorPx - prevFloorBeforeStep;
-    // 常规语速下（<260 cps）单帧跨越 >1.8 倍行高属于标题/卡片外壳等结构边距挂载（而非高速文本洪峰），
-    // 由过阻尼弹簧柔和吸收高度差，不误触发 0.55x 吐字背压造成块后文本粘滞。
-    if (
+    if (inNonProse) {
+      this.postNonProseGraceMs = 0;
+      this.structuralJumpRelief = false;
+    } else if (exitingNonProse) {
+      // 代码块/表格刚封口切回散文后的短衔接窗（480ms）：后续首段 <p> (+36px) 或 <h2> (+64px) 挂载时
+      // 均走柔和弹簧吸收，绝不在闭合空行帧提前自清零而使下一段首帧误触发 0.55x 吐字降速。
+      this.postNonProseGraceMs = 480;
+    } else if (this.postNonProseGraceMs > 0) {
+      this.postNonProseGraceMs = Math.max(0, this.postNonProseGraceMs - dtMs);
+    }
+
+    if (input.speedCps >= 360) {
+      this.postNonProseGraceMs = 0;
+      this.structuralJumpRelief = false;
+    } else if (
       !inNonProse &&
-      (exitingNonProse ||
+      ((this.postNonProseGraceMs > 0 && floorJumpDelta > 0.5) ||
         (floorJumpDelta > this.tracker.currentLineHeightPx * 1.8 && input.speedCps < 260))
     ) {
       this.structuralJumpRelief = true;
-    } else if (input.speedCps >= 320) {
-      this.structuralJumpRelief = false;
     }
 
     if (inNonProse || exitingNonProse) {
@@ -752,10 +764,10 @@ export class FollowTrajectoryController {
       this.mode = lagAfter <= maxLagPx ? "trajectory" : "spring";
       const phaseTarget = phaseInfo ? phaseInfo.targetPx : floorPx;
       const pressureLag = Math.max(0, phaseTarget - this.positionPx - centerLagPx);
-      if (pressureLag <= 2) {
+      if (pressureLag <= 2 && this.postNonProseGraceMs <= 0) {
         this.structuralJumpRelief = false;
       }
-      if (this.structuralJumpRelief) {
+      if (this.structuralJumpRelief || this.postNonProseGraceMs > 0) {
         this.updateRevealScale(1, dtMs);
       } else {
         const capacity = Math.max(1, maxLagPx - centerLagPx);
@@ -777,10 +789,10 @@ export class FollowTrajectoryController {
       this.mode = "trajectory";
 
       const pressureLag = Math.max(0, phaseTarget - this.positionPx - centerLagPx);
-      if (pressureLag <= 2) {
+      if (pressureLag <= 2 && this.postNonProseGraceMs <= 0) {
         this.structuralJumpRelief = false;
       }
-      if (this.structuralJumpRelief) {
+      if (this.structuralJumpRelief || this.postNonProseGraceMs > 0) {
         this.updateRevealScale(1, dtMs);
       } else {
         const capacity = Math.max(1, maxLagPx - centerLagPx);

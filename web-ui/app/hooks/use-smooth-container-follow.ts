@@ -162,12 +162,16 @@ export function useSmoothContainerFollow({
   onPinChangeRef.current = onPinChange;
 
   // 在 streaming: true → false 当次渲染同步衔接静默窗，彻底消除 1 帧退订重建与尾速归零；
-  // 若内层容器（如 <=17 行未触达 420px 上限的代码块）本身从未产生纵向溢出且无跑道需要回收，则 0ms 直接收口，不留空转静默窗。
-  const hasOverflowOrRunway =
-    runwayEl !== null ||
-    (scrollerEl !== null && scrollerEl.scrollHeight > scrollerEl.clientHeight + 1);
+  // 仅在 true → false 下降沿惰性判定溢出（优先读 Phase 1 已采样的 floorRef），杜绝流式渲染期每帧同步读 scrollHeight 引发强制布局。
   const enteringSettleQuiet =
-    prevStreamingRef.current && !streaming && active && enabled && pinned && hasOverflowOrRunway;
+    prevStreamingRef.current &&
+    !streaming &&
+    active &&
+    enabled &&
+    pinned &&
+    (runwayEl !== null ||
+      floorRef.current > 1 ||
+      (scrollerEl !== null && scrollerEl.scrollHeight > scrollerEl.clientHeight + 1));
   const effectiveSettleQuiet = inSettleQuiet || enteringSettleQuiet;
   inSettleQuietRef.current = effectiveSettleQuiet;
 
@@ -241,6 +245,7 @@ export function useSmoothContainerFollow({
       enabled &&
       pinnedRef.current &&
       (runwayEl !== null ||
+        floorRef.current > 1 ||
         (scrollerEl !== null && scrollerEl.scrollHeight > scrollerEl.clientHeight + 1))
     ) {
       setInSettleQuiet(true);
