@@ -10,11 +10,16 @@ import {
   chatCompletionsWireMessages,
   claudeBlocksFromUiParts,
   claudeContentFromApiContent,
+  claudeMessagesFromUiMessages,
   dataUrlForMessageUrl,
   documentPartsFirst,
+  googleContentsFromUiMessages,
   groupAssistantPartsByToolBoundary,
   googleFunctionDeclarations,
   isModelAllowTemperature,
+  materializeMessageParts,
+  normalizeClaudeToolUseId,
+  openAiChatMessagesFromUiMessages,
   reasoningPayloadForProvider,
   responseApiContentFromUiParts,
   responseApiFunctionTool,
@@ -23,8 +28,8 @@ import {
   supportsInputModality,
   toolResultApiMessage,
 } from "./message-builder";
-import type { MessagePart, Model, Provider } from "../foundation/types";
-import { parseDataUrl } from "../foundation/utils";
+import type { Message, MessagePart, Model, Provider } from "../foundation/types";
+import { message, parseDataUrl } from "../foundation/utils";
 
 const textModel = { inputModalities: ["TEXT"] } as unknown as Model;
 const visionModel = { inputModalities: ["TEXT", "IMAGE"] } as unknown as Model;
@@ -150,14 +155,13 @@ describe("claudeContentFromApiContent", () => {
     ]);
   });
 
-  test("非 data-url 图片降级为文本占位，未知 part JSON 兜底", () => {
+  test("非 data-url 图片降级为文本占位，未知脏 part 安全忽略（严禁 JSON.stringify 进提示词）", () => {
     const content = claudeContentFromApiContent([
       { type: "image_url", image_url: { url: "https://x/a.png" } },
       { type: "weird", x: 1 },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
     ]) as Array<{ type: string; text: string }>;
-    expect(content[0]).toEqual({ type: "text", text: "[Image: https://x/a.png]" });
-    expect(content[1].type).toBe("text");
-    expect(JSON.parse(content[1].text)).toEqual({ type: "weird", x: 1 });
+    expect(content).toEqual([{ type: "text", text: "[Image: https://x/a.png]" }]);
   });
 });
 
@@ -656,5 +660,173 @@ describe("shouldUseExternalWebSearch — 内置/外挂搜索互斥", () => {
   test("全局开关关闭时,任何模型都不注入外挂", () => {
     expect(shouldUseExternalWebSearch(false, builtInSearchModel)).toBe(false);
     expect(shouldUseExternalWebSearch(false, null)).toBe(false);
+  });
+});
+
+describe("一跳强类型协议编码与跨供应商边界护栏", () => {
+  const claudeProvider = { type: "claude", promptCaching: false } as unknown as Provider;
+  const claudeModelA = { id: "model-claude-a", modelId: "claude-sonnet-4-6", inputModalities: ["TEXT", "IMAGE"] } as unknown as Model;
+  const claudeModelB = { id: "model-claude-b", modelId: "claude-opus-4-7", inputModalities: ["TEXT", "IMAGE"] } as unknown as Model;
+  const geminiModelA = { id: "model-gemini-a", modelId: "gemini-2.5-pro", inputModalities: ["TEXT", "IMAGE"] } as unknown as Model;
+  const geminiModelB = { id: "model-gemini-b", modelId: "gemini-2.5-flash", inputModalities: ["TEXT", "IMAGE"] } as unknown as Model;
+
+  test("materializeMessageParts 显式忽略 loading/未知脏块，绝不 JSON.stringify 泄漏", () => {
+    const materialized = materializeMessageParts(
+      [
+        { type: "loading", label: "生成中" },
+        { type: "unknown_future_part", rawBase64: "VERY_LARGE_PAYLOAD" } as unknown as MessagePart,
+        { type: "text", text: "正常提问" },
+      ],
+      visionModel,
+    );
+    expect(materialized).toEqual([{ kind: "text", text: "正常提问" }]);
+  });
+
+  test("护栏 1:Claude 历史 thinking 三条件门控(同模型 + 当前启用思考 + 非空 signature)", () => {
+    const signedAssistant: Message = {
+      ...message("ASSISTANT", [
+        { type: "reasoning", reasoning: "内部推演", createdAt: "2026-01-01T00:00:00Z", metadata: { signature: "sig_valid" } },
+        { type: "text", text: "最终回答" },
+      ]),
+      modelId: claudeModelA.id,
+    };
+    const unsignedAssistant: Message = {
+      ...message("ASSISTANT", [
+        { type: "reasoning", reasoning: "无签名兼容端点推演", createdAt: "2026-01-01T00:00:00Z" },
+        { type: "text", text: "回答2" },
+      ]),
+      modelId: claudeModelA.id,
+    };
+    const nextUser = message("USER", [{ type: "text", text: "追问" }]);
+
+    // 三条件全满足 -> 回放 thinking + signature
+    const kept = claudeMessagesFromUiMessages([signedAssistant, nextUser], claudeProvider, claudeModelA, true);
+    expect(kept[0]!.content).toEqual([
+      { type: "thinking", thinking: "内部推演", signature: "sig_valid" },
+      { type: "text", text: "最终回答" },
+    ]);
+
+    // 切到不同模型 -> 安全剥离，防跨模型签名校验 400
+    const switchedModel = claudeMessagesFromUiMessages([signedAssistant, nextUser], claudeProvider, claudeModelB, true);
+    expect(switchedModel[0]!.content).toEqual([{ type: "text", text: "最终回答" }]);
+
+    // 当前请求关闭思考 -> 安全剥离，防 thinking disabled 400
+    const thinkingOff = claudeMessagesFromUiMessages([signedAssistant, nextUser], claudeProvider, claudeModelA, false);
+    expect(thinkingOff[0]!.content).toEqual([{ type: "text", text: "最终回答" }]);
+
+    // 无签名历史思考 -> 安全剥离，防 signature required 400
+    const noSig = claudeMessagesFromUiMessages([unsignedAssistant, nextUser], claudeProvider, claudeModelA, true);
+    expect(noSig[0]!.content).toEqual([{ type: "text", text: "回答2" }]);
+  });
+
+  test("护栏 2:Claude 跨供应商历史长管道符 toolCallId 确定性收口且 tool_use/tool_result 严格配对", () => {
+    expect(normalizeClaudeToolUseId("toolu_01NativeId-OK")).toBe("toolu_01NativeId-OK");
+
+    const foreignIdA = `call_${"a".repeat(45)}|fc_${"b".repeat(40)}_1`;
+    const foreignIdB = `call_${"a".repeat(45)}|fc_${"b".repeat(40)}_2`;
+    const normA = normalizeClaudeToolUseId(foreignIdA);
+    const normB = normalizeClaudeToolUseId(foreignIdB);
+    expect(normA).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(normB).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(normA).not.toBe(normB);
+
+    const history: Message[] = [
+      message("USER", [{ type: "text", text: "q1" }]),
+      message("ASSISTANT", [
+        {
+          type: "tool",
+          toolCallId: foreignIdA,
+          toolName: "read_data",
+          input: '{"k":1}',
+          output: [{ type: "text", text: "ok" }],
+          approvalState: { type: "auto" },
+        },
+        { type: "text", text: "done" },
+      ]),
+    ];
+    const encoded = claudeMessagesFromUiMessages(history, claudeProvider, claudeModelA, false);
+    const toolUse = (encoded[1]!.content[0] as { id: string });
+    const toolResult = (encoded[2]!.content[0] as { tool_use_id: string });
+    expect(toolUse.id).toBe(normA);
+    expect(toolResult.tool_use_id).toBe(normA);
+  });
+
+  test("护栏 3:Gemini generateContent 并行工具结果合并单条 user 消息 + thoughtSignature 同模型门控", () => {
+    const history: Message[] = [
+      message("USER", [{ type: "text", text: "同时查两项" }]),
+      {
+        ...message("ASSISTANT", [
+          {
+            type: "tool",
+            toolCallId: "g1",
+            toolName: "fetch_a",
+            input: '{"x":1}',
+            output: [{ type: "text", text: "resA" }],
+            approvalState: { type: "auto" },
+            metadata: { thoughtSignature: "tsig_1" },
+          },
+          {
+            type: "tool",
+            toolCallId: "g2",
+            toolName: "fetch_b",
+            input: '{"y":2}',
+            output: [{ type: "text", text: "resB" }],
+            approvalState: { type: "auto" },
+          },
+          { type: "text", text: "汇总完毕" },
+        ]),
+        modelId: geminiModelA.id,
+      },
+      message("USER", [{ type: "text", text: "下一问" }]),
+    ];
+
+    const sameModelContents = googleContentsFromUiMessages(history, geminiModelA);
+    // 严格交替: user(q1) -> model(2 functionCalls) -> user(2 functionResponses 合一) -> model(汇总) -> user(q2)
+    expect(sameModelContents.map((c) => c.role)).toEqual(["user", "model", "user", "model", "user"]);
+    expect(sameModelContents[1]!.parts).toEqual([
+      { functionCall: { name: "fetch_a", args: { x: 1 } }, thoughtSignature: "tsig_1" },
+      { functionCall: { name: "fetch_b", args: { y: 2 } } },
+    ]);
+    expect((sameModelContents[2]!.parts as unknown[])).toHaveLength(2);
+
+    // 跨模型切换后自动剥离旧模型 thoughtSignature
+    const crossModelContents = googleContentsFromUiMessages(history, geminiModelB);
+    expect(crossModelContents[1]!.parts).toEqual([
+      { functionCall: { name: "fetch_a", args: { x: 1 } } },
+      { functionCall: { name: "fetch_b", args: { y: 2 } } },
+    ]);
+  });
+
+  test("Responses 视觉模型带 ocrText 时保留图片并同步附带 <image_file_ocr>", () => {
+    const userWithOcr = message("USER", [
+      { type: "image", url: "data:image/png;base64,QUJD", metadata: { ocrText: "发票金额 100" } },
+    ]);
+    const items = responseApiMessagesFromUiMessages([userWithOcr], visionModel);
+    expect(items).toHaveLength(1);
+    expect(items[0]!.content).toEqual([
+      { type: "input_image", image_url: "data:image/png;base64,QUJD" },
+      { type: "input_text", text: "<image_file_ocr>\n发票金额 100\n</image_file_ocr>" },
+    ]);
+  });
+
+  test("openAiChatMessagesFromUiMessages 直接产出无私货字段的线上消息", () => {
+    const history: Message[] = [
+      message("USER", [{ type: "text", text: "hi" }]),
+      message("ASSISTANT", [
+        {
+          type: "tool",
+          toolCallId: "call_clean",
+          toolName: "search_web",
+          input: "{}",
+          output: [{ type: "image", url: "data:image/png;base64,AAAA" }, { type: "text", text: "ok" }],
+          approvalState: { type: "auto" },
+        },
+        { type: "text", text: "done" },
+      ]),
+    ];
+    const wire = openAiChatMessagesFromUiMessages("sys", history, visionModel, true);
+    const toolTurn = wire.find((m) => m.role === "tool")!;
+    expect(toolTurn).toEqual({ role: "tool", tool_call_id: "call_clean", content: "ok" });
+    expect(JSON.stringify(toolTurn)).not.toContain("_rikkahub");
   });
 });

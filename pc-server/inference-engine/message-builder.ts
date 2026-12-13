@@ -4,7 +4,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import type { ApiMessage, Assistant, JsonValue, Message, MessagePart, Model, Provider, ToolOutputEntry } from "../foundation/types";
-import { id, isRecord, parseDataUrl } from "../foundation/utils";
+import { id, isRecord, parseDataUrl, textFromParts } from "../foundation/utils";
 import {
   ARK_SEED2_EFFORT_BY_LEVEL,
   budgetTokensFor,
@@ -70,31 +70,43 @@ export function documentPartsFirst<T>(parts: T[]): T[] {
   return [...parts.filter(isDoc), ...parts.filter((p) => !isDoc(p))];
 }
 
-export function contentPartsForApi(parts: MessagePart[], targetModel?: Model) {
+export type MaterializedPart =
+  | { kind: "text"; text: string }
+  | { kind: "image"; url: string; parsed: { mime: string; data: string } | null };
+
+/** 跨协议单源附件物化层:统一收敛文档前置、旁车文本缓存、非视觉模型 OCR 替换、
+ *  视觉模型 <image_file_ocr> 附注、本地文件 data: URL 物化与音视频占位。
+ *  恒返回强类型判别数组(绝不在此层折叠为裸 string),对未知/运行时脏块显式忽略,
+ *  严禁 JSON.stringify 兜底把多模态载荷泄漏为提示词文本。 */
+export function materializeMessageParts(parts: MessagePart[], targetModel?: Model): MaterializedPart[] {
   const stripImageForOcr = targetModel ? !supportsInputModality(targetModel, "IMAGE") : false;
-  const result: any[] = [];
+  const result: MaterializedPart[] = [];
   for (const part of documentPartsFirst(parts)) {
     if (!isRecord(part)) continue;
-    if (part.type === "text") {
+    if (part.type === "text" || part.type === "notice") {
+      // 只有 notice 的用户消息(空闲时收到运行时通知开的那一轮):发 text,title 只给界面。
+      // 聊天引擎在此前已由 expandNotices 拆开,工作区引擎输入与未拆消息同走此分支。
       const text = String(part.text ?? "");
-      if (text) result.push({ type: "text", text });
+      if (text) result.push({ kind: "text", text });
     } else if (part.type === "image") {
       const metadata = isRecord(part.metadata) ? part.metadata : {};
       const ocrText = String(metadata.ocrText ?? "").trim();
-      // Android OcrTransformer: when chat model has no IMAGE input, replace image with OCR text.
-      // Otherwise (model supports image), keep the image and append OCR text alongside as extra hint.
+      // 对齐 Android OcrTransformer:模型无 IMAGE 输入能力时以 OCR 文本替换图片;
+      // 支持视觉时保留图片并紧随追加 OCR 附注。
       if (stripImageForOcr && ocrText) {
         result.push({
-          type: "text",
+          kind: "text",
           text: `<image_file_ocr>\n${ocrText}\n</image_file_ocr>`,
         });
         continue;
       }
       const url = dataUrlForMessageUrl(String(part.url ?? ""));
-      if (url) result.push({ type: "image_url", image_url: { url } });
+      if (url) {
+        result.push({ kind: "image", url, parsed: parseDataUrl(url) });
+      }
       if (ocrText) {
         result.push({
-          type: "text",
+          kind: "text",
           text: `<image_file_ocr>\n${ocrText}\n</image_file_ocr>`,
         });
       }
@@ -102,64 +114,142 @@ export function contentPartsForApi(parts: MessagePart[], targetModel?: Model) {
       const fileName = String(part.fileName ?? "document");
       const url = String(part.url ?? "");
       const entry = fileEntryFromApiUrl(url);
-      // 3-4:只读旁车缓存,未命中降级 fallback 并后台补抽(此前同步解析大 PDF
-      // 会把整个后端阻塞数秒,其他会话的流式一起冻结)。
+      // 3-4:只读旁车缓存,未命中降级 fallback 并后台补抽(防同步解析大 PDF 阻塞流式)。
       const extractedText = entry ? readExtractedTextSync(entry).trim() : "";
       if (!extractedText && entry) ensureExtractedTextAsync(entry);
       result.push({
-        type: "text",
+        kind: "text",
         text: extractedText
           ? documentPromptText(fileName, extractedText)
           : fallbackDocumentText({ fileName, url, entry: entry ?? null }),
       });
     } else if (part.type === "audio" || part.type === "video") {
       const url = String(part.url ?? "");
-      if (url) result.push({ type: "text", text: `[${part.type}: ${url}]` });
-    } else if (part.type === "notice") {
-      // 只有 notice 的用户消息(APP 空闲时收到运行时通知开的那一轮):发 text,title 只给界面。聊天引擎在这之前已由
-      // expandNotices 拆开,走到这里的是工作区引擎的用户行与本轮输入。
-      const text = String(part.text ?? "");
-      if (text) result.push({ type: "text", text });
+      if (url) result.push({ kind: "text", text: `[${part.type}: ${url}]` });
     }
   }
   return result;
+}
+
+export function contentPartsForApi(parts: MessagePart[], targetModel?: Model) {
+  return materializeMessageParts(parts, targetModel).map((part) =>
+    part.kind === "text"
+      ? { type: "text", text: part.text }
+      : { type: "image_url", image_url: { url: part.url } },
+  );
 }
 
 
 export function apiContentFromParts(parts: MessagePart[], fallbackText = "", targetModel?: Model) {
   const contentParts = contentPartsForApi(parts, targetModel);
   if (contentParts.length === 0) return fallbackText;
-  if (contentParts.length === 1 && contentParts[0].type === "text") return contentParts[0].text;
+  if (contentParts.length === 1 && contentParts[0]!.type === "text") return contentParts[0]!.text;
   return contentParts;
 }
 
+export type ClaudeCacheControl = { type: "ephemeral"; ttl?: "1h" };
 
-export function claudeContentFromApiContent(content: any) {
+export type ClaudeTextBlock = {
+  type: "text";
+  text: string;
+  cache_control?: ClaudeCacheControl;
+};
+
+export type ClaudeImageBlock = {
+  type: "image";
+  source: { type: "base64"; media_type: string; data: string };
+  cache_control?: ClaudeCacheControl;
+};
+
+export type ClaudeThinkingBlock = {
+  type: "thinking";
+  thinking: string;
+  signature: string;
+};
+
+export type ClaudeRedactedThinkingBlock = {
+  type: "redacted_thinking";
+  data: string;
+};
+
+export type ClaudeToolUseBlock = {
+  type: "tool_use";
+  id: string;
+  name: string;
+  input: Record<string, JsonValue>;
+  cache_control?: ClaudeCacheControl;
+};
+
+export type ClaudeToolResultContentBlock = ClaudeTextBlock | ClaudeImageBlock;
+
+export type ClaudeToolResultBlock = {
+  type: "tool_result";
+  tool_use_id: string;
+  content: ClaudeToolResultContentBlock[];
+  cache_control?: ClaudeCacheControl;
+};
+
+export type ClaudeContentBlock =
+  | ClaudeTextBlock
+  | ClaudeImageBlock
+  | ClaudeThinkingBlock
+  | ClaudeRedactedThinkingBlock
+  | ClaudeToolUseBlock
+  | ClaudeToolResultBlock;
+
+export interface ClaudeWireMessage {
+  role: "user" | "assistant";
+  content: ClaudeContentBlock[];
+}
+
+const CLAUDE_TOOL_USE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+/** Anthropic 要求 tool_use.id 与 tool_result.tool_use_id 严格匹配 ^[a-zA-Z0-9_-]{1,64}$。
+ *  原生 ID 走零开销原样直通;跨供应商历史(如 Responses 的长管道符 ID)确定性清洗+哈希收口,
+ *  确保调用与结果两侧恒 1:1 配对且无碰撞。 */
+export function normalizeClaudeToolUseId(rawId: string): string {
+  const trimmed = String(rawId ?? "").trim();
+  if (!trimmed) return `toolu_${id().replace(/[^a-zA-Z0-9_-]/g, "_")}`.slice(0, 64);
+  if (CLAUDE_TOOL_USE_ID_RE.test(trimmed)) return trimmed;
+  const sanitized = trimmed.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 47);
+  const hashHex = BigInt(Bun.hash(trimmed)).toString(16).padStart(16, "0").slice(0, 16);
+  return `${sanitized || "toolu"}_${hashHex}`;
+}
+
+
+export function claudeContentFromApiContent(content: any): Array<ClaudeTextBlock | ClaudeImageBlock> | string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return String(content ?? "");
-  return content.map((part) => {
-    if (part?.type === "image_url") {
-      const dataUrl = String(part.image_url?.url ?? "");
+  const out: Array<ClaudeTextBlock | ClaudeImageBlock> = [];
+  for (const part of content) {
+    if (!isRecord(part)) continue;
+    if (part.type === "image_url") {
+      const imageUrlObj = isRecord(part.image_url) ? part.image_url : {};
+      const dataUrl = String(imageUrlObj.url ?? "");
       const parsed = parseDataUrl(dataUrl);
       if (parsed) {
-        return {
+        out.push({
           type: "image",
           source: {
             type: "base64",
             media_type: parsed.mime,
             data: parsed.data,
           },
-        };
+        });
+      } else if (dataUrl) {
+        out.push({ type: "text", text: `[Image: ${dataUrl}]` });
       }
-      return { type: "text", text: `[Image: ${dataUrl}]` };
+      continue;
     }
-    if (part?.type === "text") return { type: "text", text: String(part.text ?? "") };
-    return { type: "text", text: JSON.stringify(part) };
-  });
+    if (part.type === "text") {
+      out.push({ type: "text", text: String(part.text ?? "") });
+    }
+  }
+  return out;
 }
 
 
-export function claudeCacheControlEphemeral(providerItem: Provider) {
+export function claudeCacheControlEphemeral(providerItem: Provider): ClaudeCacheControl {
   return {
     type: "ephemeral",
     ...(providerItem.promptCacheTtl === "1h" ? { ttl: "1h" } : {}),
@@ -167,24 +257,24 @@ export function claudeCacheControlEphemeral(providerItem: Provider) {
 }
 
 
-export function claudeTextBlock(text: string) {
+export function claudeTextBlock(text: string): ClaudeTextBlock {
   return { type: "text", text };
 }
 
 
-export function claudeContentBlocks(content: any) {
+export function claudeContentBlocks(content: any): Array<ClaudeTextBlock | ClaudeImageBlock> {
   const converted = claudeContentFromApiContent(content);
   return Array.isArray(converted) ? converted : [claudeTextBlock(String(converted ?? ""))];
 }
 
 
-export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]) {
-  const blocks: any[] = [];
+export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]): ClaudeToolResultContentBlock[] {
+  const blocks: ClaudeToolResultContentBlock[] = [];
   for (const part of parts as unknown as Array<Record<string, JsonValue>>) {
     if (!isRecord(part)) continue;
     if (part.type === "text") {
       const text = String(part.text ?? "");
-      if (text) blocks.push({ type: "text", text });
+      if (text.trim().length > 0) blocks.push({ type: "text", text });
     } else if (part.type === "image") {
       const parsed = parseDataUrl(dataUrlForMessageUrl(String(part.url ?? "")));
       if (parsed) {
@@ -212,90 +302,238 @@ export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]) {
     }
   }
   // 无可投影内容时给确定性占位而非空 text block:Anthropic 明确拒空文本块(400
-  // "text content blocks must be non-empty",见下方 claudeMessagesFromApiMessages 头注),
-  // 空 tool_result 正是触发形态。占位与 OpenAI 系的 toolResultTextForApi 同一常量,
-  // 三家 provider 对"有调用无结果"的回灌表述统一。
+  // "text content blocks must be non-empty"),空 tool_result 正是触发形态。占位与
+  // OpenAI 系的 toolResultTextForApi 同一常量,三家 provider 对"有调用无结果"表述统一。
   return blocks.length ? blocks : [claudeTextBlock(UNRESOLVED_TOOL_RESULT_TEXT)];
 }
 
 
-export function claudeToolUseBlock(toolCall: any) {
+export function claudeToolResultBlockFromToolPart(part: Record<string, unknown>): ClaudeToolResultBlock {
+  const output = Array.isArray(part.output) ? (part.output as ToolOutputEntry[]) : [];
+  return {
+    type: "tool_result",
+    tool_use_id: normalizeClaudeToolUseId(String(part.toolCallId ?? "")),
+    content: claudeBlocksFromUiParts(output),
+  };
+}
+
+
+export function claudeToolUseBlock(toolCall: any): ClaudeToolUseBlock {
   const fn = toolCall?.function ?? {};
   return {
     type: "tool_use",
-    id: String(toolCall?.id ?? id()),
+    id: normalizeClaudeToolUseId(String(toolCall?.id ?? id())),
     name: String(fn.name ?? ""),
     input: parseToolInput(fn.arguments),
   };
 }
 
 
-export function claudeToolResultBlock(toolMessage: ApiMessage) {
+export function claudeToolResultBlock(toolMessage: ApiMessage): ClaudeToolResultBlock {
   const outputParts = Array.isArray(toolMessage._rikkahub_tool_output_parts)
     ? claudeBlocksFromUiParts(toolMessage._rikkahub_tool_output_parts)
-    : claudeContentBlocks(toolMessage.content);
+    : claudeContentBlocks(toolMessage.content).filter((b) => b.type !== "text" || b.text.trim().length > 0);
   return {
     type: "tool_result",
-    tool_use_id: String(toolMessage.tool_call_id ?? ""),
-    content: outputParts,
+    tool_use_id: normalizeClaudeToolUseId(String(toolMessage.tool_call_id ?? "")),
+    content: outputParts.length > 0 ? outputParts : [claudeTextBlock(UNRESOLVED_TOOL_RESULT_TEXT)],
   };
 }
 
 
-export function withClaudeCacheOnLastBlock(content: any, providerItem: Provider) {
-  const blocks = claudeContentBlocks(content);
-  if (blocks.length === 0) return blocks;
-  return blocks.map((block, index) =>
-    index === blocks.length - 1 && isRecord(block)
-      ? { ...block, cache_control: claudeCacheControlEphemeral(providerItem) }
-      : block,
+/** Stage 2 纯出线装饰器:只接收已定稿的 ClaudeContentBlock[],在末尾可缓存块挂载 cache_control,
+ *  绝不调用任何内容编码/转换函数(彻底根治 Issue #74 图片块被二次编码为 base64 JSON 文本)。 */
+export function attachClaudeCacheOnLastBlock<T extends ClaudeContentBlock>(
+  blocks: readonly T[],
+  providerItem: Provider,
+): T[] {
+  if (blocks.length === 0) return [];
+  return blocks.map((block, index) => {
+    if (index !== blocks.length - 1) return block;
+    if (block.type === "thinking" || block.type === "redacted_thinking") return block;
+    return { ...block, cache_control: claudeCacheControlEphemeral(providerItem) };
+  });
+}
+
+
+export function applyClaudeMessagesCacheControl(
+  messages: ClaudeWireMessage[],
+  providerItem: Provider,
+): ClaudeWireMessage[] {
+  if (!claudePromptCachingEnabled(providerItem)) return messages;
+  const realUserIndices = messages
+    .map((item, index) => {
+      const hasToolResult = item.content.some((block) => block.type === "tool_result");
+      return item.role === "user" && !hasToolResult ? index : -1;
+    })
+    .filter((index) => index >= 0);
+  const targetIndex = realUserIndices.length >= 2 ? realUserIndices[realUserIndices.length - 2] : -1;
+  if (targetIndex < 0) return messages;
+  return messages.map((item, index) =>
+    index === targetIndex
+      ? { ...item, content: attachClaudeCacheOnLastBlock(item.content, providerItem) }
+      : item,
   );
 }
 
 
-export function claudeSystemContent(system: unknown, providerItem: Provider) {
+export function claudeSystemContent(system: unknown, providerItem: Provider): ClaudeTextBlock[] | undefined {
   const text = String(system ?? "").trim();
   if (!text) return undefined;
   // 对齐安卓 ClaudeProvider.buildMessageRequest：system 始终以 text block 数组发送
   // （无缓存时也用数组，避免部分第三方代理只认数组格式）；开启 promptCaching 时
   // 在最后一个 block 上加 cache_control。
-  if (claudePromptCachingEnabled(providerItem)) return withClaudeCacheOnLastBlock(text, providerItem);
-  return [claudeTextBlock(text)];
+  const blocks: ClaudeTextBlock[] = [claudeTextBlock(text)];
+  return claudePromptCachingEnabled(providerItem)
+    ? attachClaudeCacheOnLastBlock(blocks, providerItem)
+    : blocks;
 }
 
 
-export function claudeMessagesFromApiMessages(messages: ApiMessage[], providerItem: Provider) {
-  const items: any[] = messages
+function claudeUserBlocksFromParts(
+  parts: MessagePart[],
+  targetModel?: Model,
+): Array<ClaudeTextBlock | ClaudeImageBlock> {
+  const blocks: Array<ClaudeTextBlock | ClaudeImageBlock> = [];
+  for (const item of materializeMessageParts(parts, targetModel)) {
+    if (item.kind === "text") {
+      if (item.text.trim().length > 0) {
+        blocks.push({ type: "text", text: item.text });
+      }
+    } else if (item.parsed) {
+      blocks.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: item.parsed.mime,
+          data: item.parsed.data,
+        },
+      });
+    } else if (item.url.trim().length > 0) {
+      blocks.push({ type: "text", text: `[Image: ${item.url}]` });
+    }
+  }
+  return blocks;
+}
+
+
+/** Stage 1(一跳直出编码)+ Stage 2(纯装饰):从富化后的 Message[] 直接编码 Claude 协议消息。
+ *  - 并行工具调用经 groupAssistantPartsByToolBoundary 天然聚入单条 user(tool_result) 消息;
+ *  - 历史 ReasoningPart 执行三条件门控(当前请求启用思考 + 同模型生成 + 非空 signature);
+ *  - 跨供应商历史 toolCallId 经 normalizeClaudeToolUseId 确定性收口至合法字符集与 64 长度内。 */
+export function claudeMessagesFromUiMessages(
+  messages: Message[],
+  providerItem: Provider,
+  targetModel?: Model,
+  reasoningActive = false,
+): ClaudeWireMessage[] {
+  const wireMessages: ClaudeWireMessage[] = [];
+
+  for (const msg of messages) {
+    if (msg.role === "SYSTEM") continue;
+
+    if (msg.role === "ASSISTANT") {
+      const sameModel = Boolean(msg.modelId && targetModel && msg.modelId === targetModel.id);
+      const allowSignedThinking = reasoningActive && sameModel;
+      const groups = groupAssistantPartsByToolBoundary(msg.parts);
+      const contentBuffer: ClaudeContentBlock[] = [];
+
+      for (const group of groups) {
+        if (group.kind === "content") {
+          for (const part of group.parts) {
+            if (!isRecord(part)) continue;
+            if (part.type === "reasoning") {
+              const reasoning = String(part.reasoning ?? "");
+              const metadata = isRecord(part.metadata) ? part.metadata : {};
+              const signature = typeof metadata.signature === "string" ? metadata.signature.trim() : "";
+              if (allowSignedThinking && signature.length > 0) {
+                contentBuffer.push({ type: "thinking", thinking: reasoning, signature });
+              }
+              continue;
+            }
+            if (part.type === "text") {
+              const text = String(part.text ?? "");
+              if (text.trim().length > 0) {
+                contentBuffer.push({ type: "text", text });
+              }
+              continue;
+            }
+            if (part.type === "image" || part.type === "document" || part.type === "audio" || part.type === "video") {
+              const url = String(part.url ?? "");
+              const name = String(part.fileName ?? part.type);
+              if (url) contentBuffer.push({ type: "text", text: `[${name}] ${url}` });
+              continue;
+            }
+          }
+          continue;
+        }
+
+        const validTools = group.tools.filter(
+          (tool): tool is Record<string, JsonValue> => isRecord(tool) && String(tool.toolName ?? "").trim().length > 0,
+        );
+        for (const tool of validTools) {
+          contentBuffer.push({
+            type: "tool_use",
+            id: normalizeClaudeToolUseId(String(tool.toolCallId ?? "")),
+            name: String(tool.toolName ?? "").trim(),
+            input: parseToolInput(toolArgumentsJson(tool.input)),
+          });
+        }
+        if (contentBuffer.length > 0) {
+          wireMessages.push({ role: "assistant", content: [...contentBuffer] });
+          contentBuffer.length = 0;
+        }
+        if (validTools.length > 0) {
+          wireMessages.push({
+            role: "user",
+            content: validTools.map((tool) => claudeToolResultBlockFromToolPart(tool)),
+          });
+        }
+      }
+
+      if (contentBuffer.length > 0) {
+        wireMessages.push({ role: "assistant", content: [...contentBuffer] });
+      }
+      continue;
+    }
+
+    const userBlocks = claudeUserBlocksFromParts(msg.parts, targetModel);
+    if (userBlocks.length > 0) {
+      wireMessages.push({ role: "user", content: userBlocks });
+    }
+  }
+
+  return applyClaudeMessagesCacheControl(wireMessages, providerItem);
+}
+
+
+export function claudeMessagesFromApiMessages(messages: ApiMessage[], providerItem: Provider): ClaudeWireMessage[] {
+  const items: ClaudeWireMessage[] = messages
     .filter((item) => item.role !== "system")
-    .flatMap((item): any[] => {
+    .flatMap((item): ClaudeWireMessage[] => {
       if (item.role === "assistant") {
-        const content = claudeContentBlocks(item.content).filter((block) =>
-          !isRecord(block) || block.type !== "text" || String(block.text ?? "").trim()
+        const content = claudeContentBlocks(item.content).filter(
+          (block) => block.type !== "text" || block.text.trim().length > 0,
         );
         const toolCalls = Array.isArray(item.tool_calls) ? item.tool_calls : [];
         const toolUseBlocks = toolCalls.map(claudeToolUseBlock).filter((block) => block.name);
-        const blocks = [...content, ...toolUseBlocks];
+        const blocks: ClaudeContentBlock[] = [...content, ...toolUseBlocks];
         return blocks.length ? [{ role: "assistant", content: blocks }] : [];
       }
       if (item.role === "tool") {
         return [{ role: "user", content: [claudeToolResultBlock(item)] }];
       }
-      return [{ role: "user", content: claudeContentBlocks(item.content) }];
+      const userBlocks = claudeContentBlocks(item.content).filter(
+        (block) => block.type !== "text" || block.text.trim().length > 0,
+      );
+      return userBlocks.length ? [{ role: "user", content: userBlocks }] : [];
     });
 
-  // 合并连续的 tool_result user message（对齐安卓 ClaudeProvider.addAssistantMessage +
-  // groupPartsByToolBoundary，见 ClaudeProviderMessageTest "parallel tool calls should be in
-  // same assistant message"）。OpenAI 格式把一轮 assistant 并行的多个 tool_use 结果拆成多条
-  // 独立的 role:"tool" 消息，逐条映射会产生连续的 role:"user" message，违反 Anthropic 的
-  // user/assistant 严格交替规则 → 400 "text content blocks must be non-empty"。这里把同一轮的
-  // 所有 tool_result 合并进一个 user message 的 content 数组；只合并前后都是纯 tool_result 的
-  // 相邻项，不触碰普通文本 user message 与 assistant message。
-  const isToolResultUser = (entry: (typeof items)[number]) =>
+  const isToolResultUser = (entry: ClaudeWireMessage) =>
     entry.role === "user" &&
-    Array.isArray(entry.content) &&
     entry.content.length > 0 &&
-    entry.content.every((block: JsonValue) => isRecord(block) && block.type === "tool_result");
-  const mergedItems: typeof items = [];
+    entry.content.every((block) => block.type === "tool_result");
+  const mergedItems: ClaudeWireMessage[] = [];
   for (const item of items) {
     const prevIdx = mergedItems.length - 1;
     const prev = prevIdx >= 0 ? mergedItems[prevIdx] : undefined;
@@ -306,22 +544,7 @@ export function claudeMessagesFromApiMessages(messages: ApiMessage[], providerIt
     }
   }
 
-  if (!claudePromptCachingEnabled(providerItem)) return mergedItems;
-
-  const realUserIndices = mergedItems
-    .map((item, index) => {
-      const content = Array.isArray(item.content) ? item.content : [];
-      const hasOnlyToolResults = content.length > 0 && content.every((block: JsonValue) => isRecord(block) && block.type === "tool_result");
-      return item.role === "user" && !hasOnlyToolResults ? index : -1;
-    })
-    .filter((index) => index >= 0);
-  const targetIndex = realUserIndices.length >= 2 ? realUserIndices[realUserIndices.length - 2] : -1;
-  if (targetIndex < 0) return mergedItems;
-  return mergedItems.map((item, index) =>
-    index === targetIndex
-      ? { ...item, content: withClaudeCacheOnLastBlock(item.content, providerItem) }
-      : item,
-  );
+  return applyClaudeMessagesCacheControl(mergedItems, providerItem);
 }
 
 
@@ -425,6 +648,118 @@ export function googlePartsFromApiContent(content: any): Record<string, JsonValu
 // - system 消息单独抽出，不进 contents
 // - assistant 的 tool_calls → functionCall part
 // - role:"tool" 结果 → functionResponse part（Gemini 中以 user role 发送）
+
+/** Gemini generateContent 一跳直出编码器(镜像 Android GoogleProvider.buildContents):
+ *  - USER / TOOL 消息经 materializeMessageParts 直转 text / inlineData;
+ *  - ASSISTANT 消息按工具边界分组:同一工具组的并行 functionCall 合入单条 model 消息,
+ *    对应的所有并行 functionResponse 合入紧随的单条 user 消息(避免多条独立 user 消息 400);
+ *  - thoughtSignature 仅在同模型(msg.modelId === targetModel.id)时回传,跨模型切换自动剥离。 */
+export function googleContentsFromUiMessages(
+  messages: Message[],
+  targetModel?: Model,
+): Record<string, JsonValue>[] {
+  const contents: Record<string, JsonValue>[] = [];
+
+  for (const msg of messages) {
+    if (msg.role === "SYSTEM") continue;
+
+    if (msg.role === "ASSISTANT") {
+      const sameModel = Boolean(msg.modelId && targetModel && msg.modelId === targetModel.id);
+      const groups = groupAssistantPartsByToolBoundary(msg.parts);
+      const modelPartsBuffer: Record<string, JsonValue>[] = [];
+
+      for (const group of groups) {
+        if (group.kind === "content") {
+          for (const part of group.parts) {
+            if (!isRecord(part)) continue;
+            if (part.type === "text") {
+              const text = String(part.text ?? "").trim();
+              if (text) modelPartsBuffer.push({ text });
+              continue;
+            }
+            if (part.type === "image") {
+              const url = dataUrlForMessageUrl(String(part.url ?? ""));
+              const parsed = parseDataUrl(url);
+              if (parsed) {
+                const metadata = isRecord(part.metadata) ? part.metadata : {};
+                const thoughtSignature =
+                  sameModel && typeof metadata.thoughtSignature === "string" && metadata.thoughtSignature.trim().length > 0
+                    ? metadata.thoughtSignature.trim()
+                    : undefined;
+                modelPartsBuffer.push({
+                  inlineData: { mimeType: parsed.mime, data: parsed.data },
+                  ...(thoughtSignature ? { thoughtSignature } : {}),
+                });
+              } else if (url) {
+                modelPartsBuffer.push({ text: `[image] ${url}` });
+              }
+              continue;
+            }
+            if (part.type === "document" || part.type === "audio" || part.type === "video") {
+              const url = String(part.url ?? "");
+              const name = String(part.fileName ?? part.type);
+              if (url) modelPartsBuffer.push({ text: `[${name}] ${url}` });
+              continue;
+            }
+          }
+          continue;
+        }
+
+        const validTools = group.tools.filter(
+          (tool): tool is Record<string, JsonValue> => isRecord(tool) && String(tool.toolName ?? "").trim().length > 0,
+        );
+        for (const tool of validTools) {
+          const metadata = isRecord(tool.metadata) ? tool.metadata : {};
+          const thoughtSignature =
+            sameModel && typeof metadata.thoughtSignature === "string" && metadata.thoughtSignature.trim().length > 0
+              ? metadata.thoughtSignature.trim()
+              : undefined;
+          modelPartsBuffer.push({
+            functionCall: {
+              name: String(tool.toolName ?? "").trim(),
+              args: parseToolInput(toolArgumentsJson(tool.input)),
+            },
+            ...(thoughtSignature ? { thoughtSignature } : {}),
+          });
+        }
+        if (modelPartsBuffer.length > 0) {
+          contents.push({ role: "model", parts: [...modelPartsBuffer] });
+          modelPartsBuffer.length = 0;
+        }
+        if (validTools.length > 0) {
+          contents.push({
+            role: "user",
+            parts: validTools.map((tool) => ({
+              functionResponse: {
+                name: String(tool.toolName ?? "").trim(),
+                response: { result: toolResultTextForApi(tool) },
+              },
+            })),
+          });
+        }
+      }
+
+      if (modelPartsBuffer.length > 0) {
+        contents.push({ role: "model", parts: [...modelPartsBuffer] });
+      }
+      continue;
+    }
+
+    const parts: Record<string, JsonValue>[] = [];
+    for (const item of materializeMessageParts(msg.parts, targetModel)) {
+      if (item.kind === "text") {
+        if (item.text) parts.push({ text: item.text });
+      } else if (item.parsed) {
+        parts.push({ inlineData: { mimeType: item.parsed.mime, data: item.parsed.data } });
+      } else if (item.url) {
+        parts.push({ text: `[Image: ${item.url}]` });
+      }
+    }
+    if (parts.length > 0) contents.push({ role: "user", parts });
+  }
+
+  return contents;
+}
 
 export function googleContentsFromApiMessages(messages: ApiMessage[]): Record<string, JsonValue>[] {
   const contents: Record<string, JsonValue>[] = [];
@@ -568,6 +903,101 @@ export function chatCompletionsWireMessages(messages: ApiMessage[]): ApiMessage[
     const { name: _name, _rikkahub_tool_output_parts: _parts, ...wire } = item as Record<string, unknown>;
     return wire as ApiMessage;
   });
+}
+
+/** OpenAI Chat Completions 一跳直出编码器:直接产出干净线上 messages,
+ *  role:"tool" 消息仅携带标准 { role, tool_call_id, content },无需偷塞私有字段与出线洗白。 */
+export function openAiChatMessagesFromUiMessages(
+  systemText: string,
+  messages: Message[],
+  targetModel?: Model,
+  includeHistoryReasoning = true,
+): ApiMessage[] {
+  const items: ApiMessage[] = [];
+  if (systemText) {
+    items.push({ role: "system", content: systemText });
+  }
+  for (const selected of messages) {
+    if (selected.role === "SYSTEM") continue;
+    if (selected.role === "ASSISTANT") {
+      appendOpenAiAssistantWireMessages(items, selected, includeHistoryReasoning);
+      continue;
+    }
+    const role = selected.role === "TOOL" ? "tool" : "user";
+    const rawContent = textFromParts(selected.parts);
+    const content = apiContentFromParts(selected.parts, rawContent, targetModel);
+    if (!content) continue;
+    items.push({ role, content });
+  }
+  return items;
+}
+
+export function appendOpenAiAssistantWireMessages(items: ApiMessage[], message: Message, includeReasoning: boolean) {
+  const groups = groupAssistantPartsByToolBoundary(message.parts);
+  const contentBuffer: string[] = [];
+  let reasoningBuffer = "";
+
+  const flushAssistant = (tools: JsonValue[] = []) => {
+    const content = contentBuffer.join("\n").trim();
+    const reasoning = reasoningBuffer.trim();
+    if (!content && !reasoning && tools.length === 0) return;
+    const payload: ApiMessage = {
+      role: "assistant",
+      content,
+    };
+    if (includeReasoning && reasoning) payload.reasoning_content = reasoning;
+    if (tools.length) {
+      payload.tool_calls = tools.map((tool) => {
+        const record = isRecord(tool) ? tool : {};
+        return {
+          id: String(record.toolCallId ?? id()),
+          type: "function",
+          function: {
+            name: String(record.toolName ?? ""),
+            arguments: toolArgumentsJson(record.input),
+          },
+        };
+      });
+    }
+    items.push(payload);
+    contentBuffer.length = 0;
+    reasoningBuffer = "";
+  };
+
+  for (const group of groups) {
+    if (group.kind === "content") {
+      for (const part of group.parts) {
+        if (!isRecord(part)) continue;
+        if (part.type === "reasoning") {
+          const reasoning = String(part.reasoning ?? "").trim();
+          if (reasoning) reasoningBuffer += `${reasoningBuffer ? "\n" : ""}${reasoning}`;
+          continue;
+        }
+        if (part.type === "text") {
+          const text = String(part.text ?? "").trim();
+          if (text) contentBuffer.push(text);
+          continue;
+        }
+        if (part.type === "image" || part.type === "document" || part.type === "audio" || part.type === "video") {
+          const url = String(part.url ?? "");
+          const name = String(part.fileName ?? part.type);
+          if (url) contentBuffer.push(`[${name}] ${url}`);
+          continue;
+        }
+      }
+      continue;
+    }
+    flushAssistant(group.tools);
+    for (const part of group.tools) {
+      if (!isRecord(part)) continue;
+      items.push({
+        role: "tool",
+        tool_call_id: String(part.toolCallId ?? ""),
+        content: toolResultTextForApi(part),
+      });
+    }
+  }
+  flushAssistant();
 }
 
 export function appendAssistantApiMessages(items: ApiMessage[], message: Message, includeReasoning: boolean) {
@@ -880,7 +1310,6 @@ export function responseApiImageGenerationItem(part: Record<string, JsonValue>) 
  *  第三方端点（火山等）解析不了直接 400——判定在调用方（conversationResponseApiInput）
  *  按主机方言 + provider 开关决定，本函数默认 true 跟随 OpenAI 官方语义。 */
 export function responseApiMessagesFromUiMessages(messages: Message[], targetModel?: Model, includeReasoningItems = true) {
-  const stripImageForOcr = targetModel ? !supportsInputModality(targetModel, "IMAGE") : false;
   const items: ApiMessage[] = [];
   for (const messageValue of messages) {
     if (messageValue.role === "SYSTEM") continue;
@@ -939,21 +1368,20 @@ export function responseApiMessagesFromUiMessages(messages: Message[], targetMod
       continue;
     }
     const role = messageValue.role === "TOOL" ? "tool" : "user";
-    const contentParts = documentPartsFirst(messageValue.parts)
-      .map((part) => {
-        if (!isRecord(part)) return null;
-        if (part.type === "text") return part;
-        if (part.type === "image") return responseApiImagePart(part, role, stripImageForOcr);
-        if (part.type === "document") return responseApiDocumentPart(part);
-        if (part.type === "audio" || part.type === "video") return responseApiTextPart(`[${part.type}: ${String(part.url ?? "")}]`, role);
-        return null;
-      })
-      .filter(Boolean) as JsonValue[];
-    const content = responseApiContentFromUiParts(contentParts, role);
-    const hasContent = typeof content === "string"
-      ? content.trim().length > 0
-      : Array.isArray(content) && content.length > 0;
-    if (hasContent) items.push({ role, content });
+    const materialized = materializeMessageParts(messageValue.parts, targetModel);
+    if (materialized.length === 0) continue;
+    if (materialized.length === 1 && materialized[0]!.kind === "text") {
+      if (materialized[0]!.text.trim().length > 0) {
+        items.push({ role, content: materialized[0]!.text });
+      }
+      continue;
+    }
+    const content = materialized.map((part) =>
+      part.kind === "text"
+        ? responseApiTextPart(part.text, role)
+        : { type: "input_image", image_url: part.url },
+    );
+    if (content.length > 0) items.push({ role, content });
   }
   return items;
 }

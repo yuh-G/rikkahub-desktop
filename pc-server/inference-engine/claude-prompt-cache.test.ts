@@ -6,35 +6,54 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  applyClaudeMessagesCacheControl,
   claudeCacheControlEphemeral,
-  claudeMessagesFromApiMessages,
+  claudeMessagesFromUiMessages,
   claudeSystemContent,
   claudeToolsFromOpenAiTools,
+  type ClaudeWireMessage,
 } from "./message-builder";
-import type { ApiMessage, Provider } from "../foundation/types";
+import { message } from "../foundation/utils";
+import type { Message, MessagePart, Model, Provider } from "../foundation/types";
 
 const cachingOff = { type: "claude", promptCaching: false } as unknown as Provider;
 const cachingOn = { type: "claude", promptCaching: true } as unknown as Provider;
 const cachingOn1h = { type: "claude", promptCaching: true, promptCacheTtl: "1h" } as unknown as Provider;
+const officialDefaultOn = { type: "claude", baseUrl: "https://api.anthropic.com/v1" } as unknown as Provider;
+const visionModel = { id: "m-claude", modelId: "claude-sonnet-4-6", inputModalities: ["TEXT", "IMAGE"] } as unknown as Model;
 
 const tools = [
   { function: { name: "alpha", description: "a", parameters: { type: "object", properties: {} } } },
   { function: { name: "beta", description: "b", parameters: { type: "object", properties: {} } } },
 ];
 
-function userMsg(text: string): ApiMessage {
-  return { role: "user", content: text };
+function userMsg(text: string): Message {
+  return message("USER", [{ type: "text", text }]);
 }
 
-function assistantMsg(text: string): ApiMessage {
-  return { role: "assistant", content: text };
+function userPartsMsg(parts: MessagePart[]): Message {
+  return message("USER", parts);
 }
 
-function toolMsg(id: string): ApiMessage {
-  return { role: "tool", tool_call_id: id, content: "result" };
+function assistantMsg(text: string): Message {
+  return message("ASSISTANT", [{ type: "text", text }]);
 }
 
-function cacheMarks(blocks: any[]): any[] {
+function assistantToolMsg(callId: string, answerText: string): Message {
+  return message("ASSISTANT", [
+    {
+      type: "tool",
+      toolCallId: callId,
+      toolName: "alpha",
+      input: "{}",
+      output: [{ type: "text", text: "result" }],
+      approvalState: { type: "auto" },
+    },
+    ...(answerText ? [{ type: "text" as const, text: answerText }] : []),
+  ]);
+}
+
+function cacheMarks(blocks: readonly any[]): any[] {
   return blocks.map((block) => block.cache_control ?? null);
 }
 
@@ -51,12 +70,12 @@ describe("promptCaching=false", () => {
     expect(cacheMarks(system)).toEqual([null]);
     const toolList = claudeToolsFromOpenAiTools(tools, cachingOff) as any[];
     expect(cacheMarks(toolList)).toEqual([null, null]);
-    const messages = claudeMessagesFromApiMessages(
+    const messages = claudeMessagesFromUiMessages(
       [userMsg("q1"), assistantMsg("a1"), userMsg("q2")],
       cachingOff,
     );
-    for (const message of messages) {
-      expect(cacheMarks(message.content)).toEqual(message.content.map(() => null));
+    for (const msg of messages) {
+      expect(cacheMarks(msg.content)).toEqual(msg.content.map(() => null));
     }
   });
 });
@@ -81,19 +100,19 @@ describe("promptCaching=true", () => {
     expect(system[system.length - 1].cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
     const toolList = claudeToolsFromOpenAiTools(tools, cachingOn1h) as any[];
     expect(toolList[toolList.length - 1].cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
-    const messages = claudeMessagesFromApiMessages(
+    const messages = claudeMessagesFromUiMessages(
       [userMsg("q1"), assistantMsg("a1"), userMsg("q2")],
       cachingOn1h,
     );
-    const first = messages[0];
-    expect(first.content[first.content.length - 1].cache_control).toEqual({
+    const first = messages[0]!;
+    expect((first.content[first.content.length - 1] as any).cache_control).toEqual({
       type: "ephemeral",
       ttl: "1h",
     });
   });
 
   test("断点落在倒数第二条真实 user 消息的末块,最后一条不打", () => {
-    const messages = claudeMessagesFromApiMessages(
+    const messages = claudeMessagesFromUiMessages(
       [userMsg("q1"), assistantMsg("a1"), userMsg("q2"), assistantMsg("a2"), userMsg("q3")],
       cachingOn,
     );
@@ -101,29 +120,125 @@ describe("promptCaching=true", () => {
       .map((m, i) => (m.role === "user" ? i : -1))
       .filter((i) => i >= 0);
     expect(userIndices.length).toBe(3);
-    const target = messages[userIndices[1]];
-    expect(target.content[target.content.length - 1].cache_control).toEqual({ type: "ephemeral" });
-    for (const idx of [userIndices[0], userIndices[2]]) {
-      expect(cacheMarks(messages[idx].content)).toEqual(messages[idx].content.map(() => null));
+    const target = messages[userIndices[1]!]!;
+    expect((target.content[target.content.length - 1] as any).cache_control).toEqual({ type: "ephemeral" });
+    for (const idx of [userIndices[0]!, userIndices[2]!]) {
+      expect(cacheMarks(messages[idx]!.content)).toEqual(messages[idx]!.content.map(() => null));
     }
   });
 
   test("只有一条真实 user 消息时 messages 里不打任何断点", () => {
-    const messages = claudeMessagesFromApiMessages([userMsg("q1")], cachingOn);
-    expect(cacheMarks(messages[0].content)).toEqual([null]);
+    const messages = claudeMessagesFromUiMessages([userMsg("q1")], cachingOn);
+    expect(cacheMarks(messages[0]!.content)).toEqual([null]);
   });
 
-  test("tool_result 消息不算真实 user 消息(不吃断点也不参与计数)", () => {
-    // q1 -> assistant(带工具轮) -> tool_result -> q2:真实 user 只有 q1/q2,断点应在 q1
-    const messages = claudeMessagesFromApiMessages(
-      [userMsg("q1"), assistantMsg("a1"), toolMsg("call_1"), userMsg("q2")],
+  test("tool_result 消息不算真实 user 消息(不吃断点也不参与计数,含混入补发文本形态)", () => {
+    // q1 -> assistant(带工具轮 + 回复) -> q2:真实 user 只有 q1/q2,断点应在 q1
+    const messages = claudeMessagesFromUiMessages(
+      [userMsg("q1"), assistantToolMsg("call_1", "a1"), userMsg("q2")],
       cachingOn,
     );
     const toolResultMsg = messages.find(
-      (m) => m.role === "user" && m.content.some((b: any) => b.type === "tool_result"),
+      (m) => m.role === "user" && m.content.some((b) => b.type === "tool_result"),
     )!;
     expect(cacheMarks(toolResultMsg.content)).toEqual(toolResultMsg.content.map(() => null));
-    const q1 = messages[0];
-    expect(q1.content[q1.content.length - 1].cache_control).toEqual({ type: "ephemeral" });
+    const q1 = messages[0]!;
+    expect((q1.content[q1.content.length - 1] as any).cache_control).toEqual({ type: "ephemeral" });
+
+    // 即使 tool_result user 消息末尾混入了 steer 补发文本,仍不得被当成真实 user 消息打断点
+    const steeredWire: ClaudeWireMessage[] = [
+      { role: "user", content: [{ type: "text", text: "q1" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "alpha", input: {} }] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "call_1", content: [{ type: "text", text: "ok" }] },
+          { type: "text", text: "顺便注意格式" },
+        ],
+      },
+      { role: "assistant", content: [{ type: "text", text: "a1" }] },
+      { role: "user", content: [{ type: "text", text: "q2" }] },
+    ];
+    const decorated = applyClaudeMessagesCacheControl(steeredWire, cachingOn);
+    expect((decorated[0]!.content[0] as any).cache_control).toEqual({ type: "ephemeral" });
+    expect(cacheMarks(decorated[2]!.content)).toEqual([null, null]);
+  });
+});
+
+describe("Issue #74 回归锁:开启提示缓存时带图历史消息绝不被序列化为 base64 文本", () => {
+  test("图片在首 + 文本在尾:首块保持 image 结构,末块 text 挂载 cache_control", () => {
+    const messages = claudeMessagesFromUiMessages(
+      [
+        userPartsMsg([
+          { type: "image", url: "data:image/jpeg;base64,QUJDRA==" },
+          { type: "text", text: "图里有什么？" },
+        ]),
+        assistantMsg("这是一张示例图。"),
+        userMsg("继续分析细节"),
+      ],
+      officialDefaultOn,
+      visionModel,
+    );
+    expect(messages[0]!.content).toEqual([
+      {
+        type: "image",
+        source: { type: "base64", media_type: "image/jpeg", data: "QUJDRA==" },
+      },
+      {
+        type: "text",
+        text: "图里有什么？",
+        cache_control: { type: "ephemeral" },
+      },
+    ]);
+    expect(JSON.stringify(messages)).not.toContain('\\"type\\":\\"image\\"');
+  });
+
+  test("文本在首 + 图片在尾:末块 image 原地挂载 cache_control(含 1h TTL)", () => {
+    const messages = claudeMessagesFromUiMessages(
+      [
+        userPartsMsg([
+          { type: "text", text: "请看这张截图" },
+          { type: "image", url: "data:image/png;base64,WFla" },
+        ]),
+        assistantMsg("收到截图。"),
+        userMsg("第二轮追问"),
+      ],
+      cachingOn1h,
+      visionModel,
+    );
+    expect(messages[0]!.content).toEqual([
+      { type: "text", text: "请看这张截图" },
+      {
+        type: "image",
+        source: { type: "base64", media_type: "image/png", data: "WFla" },
+        cache_control: { type: "ephemeral", ttl: "1h" },
+      },
+    ]);
+  });
+
+  test("纯多图无文字历史消息:全部保持 image 块,仅最后一张图挂载 cache_control", () => {
+    const messages = claudeMessagesFromUiMessages(
+      [
+        userPartsMsg([
+          { type: "image", url: "data:image/png;base64,SU1HMQ==" },
+          { type: "image", url: "data:image/webp;base64,SU1HMg==" },
+        ]),
+        assistantMsg("两张图已对比。"),
+        userMsg("哪张更清晰？"),
+      ],
+      cachingOn,
+      visionModel,
+    );
+    expect(messages[0]!.content).toEqual([
+      {
+        type: "image",
+        source: { type: "base64", media_type: "image/png", data: "SU1HMQ==" },
+      },
+      {
+        type: "image",
+        source: { type: "base64", media_type: "image/webp", data: "SU1HMg==" },
+        cache_control: { type: "ephemeral" },
+      },
+    ]);
   });
 });
