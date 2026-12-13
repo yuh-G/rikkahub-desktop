@@ -494,6 +494,7 @@ export function useSmoothContainerFollow({
           terminal,
           reducedMotion,
           columnWidthPx: clientWidth,
+          inNonProseBlock: Boolean(source?.inNonProseBlock),
         });
         let desired = out.scrollTopPx;
         if (runway && terminal && runwayPx > baseRestPx) {
