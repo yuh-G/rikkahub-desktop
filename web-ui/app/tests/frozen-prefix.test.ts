@@ -4,9 +4,13 @@ import { describe, expect, test } from "bun:test";
 
 import {
   advanceFrozenPrefix,
+  advanceLiveTailBlocks,
   createFenceScan,
   EMPTY_FROZEN_PREFIX,
+  EMPTY_LIVE_TAIL_BLOCKS,
+  isStreamingTableBlock,
   scanUnclosedFence,
+  splitLiveTailBlocks,
   STREAM_PROMOTE_RETRY_GROWTH,
   STREAM_TAIL_MIN_RETAIN_CHARS,
   STREAM_TAIL_PROMOTE_THRESHOLD,
@@ -138,10 +142,26 @@ describe("advanceFrozenPrefix", () => {
     const twice = advanceFrozenPrefix(once, hugePenultimate, identity);
     expect(twice).toBe(once);
   });
+
+  test("已闭合的代码块与表格不参与墨水淡入：新段刚起头即刻晋升，不再被 380 字回看拖回 liveTail", () => {
+    const heavyCode = `\`\`\`tsx\n${"const value = 12345;\n".repeat(100)}\`\`\``;
+    const contentAfterCode = `${heavyCode}\n\n简短总结`;
+    const promotedCode = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, contentAfterCode, identity);
+    expect(promotedCode.raw).toBe(heavyCode);
+    expect(contentAfterCode.slice(promotedCode.raw.length)).toBe("\n\n简短总结");
+
+    const heavyTable =
+      "| 列A | 列B | 列C |\n| --- | --- | --- |\n" +
+      Array.from({ length: 110 }, (_, i) => `| 行${i} | 数据${i} | 描述${i} |`).join("\n");
+    const contentAfterTable = `${heavyTable}\n\n简短总结`;
+    const promotedTable = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, contentAfterTable, identity);
+    expect(promotedTable.raw.trimEnd()).toBe(heavyTable);
+    expect(contentAfterTable.slice(promotedTable.raw.length).trimStart()).toBe("简短总结");
+  });
 });
 
 describe("streamTailRenderIntervalMs & scanUnclosedFence(巨型尾部自适应节奏档位)", () => {
-  test("普通散文 <4KB 保持 0ms 满帧，巨型单块表格/未闭合代码围栏 >=4KB 按档降频保 120Hz", () => {
+  test("普通散文 <4KB 保持 0ms 满帧，流式表格 >=1.2KB 与未闭合代码围栏 >=4KB 按档降频保 120Hz", () => {
     expect(streamTailRenderIntervalMs(0, false, false)).toBe(0);
     expect(streamTailRenderIntervalMs(4 * 1024 - 1, false, false)).toBe(0);
     expect(streamTailRenderIntervalMs(4 * 1024, false, false)).toBe(33);
@@ -152,6 +172,48 @@ describe("streamTailRenderIntervalMs & scanUnclosedFence(巨型尾部自适应�
     expect(streamTailRenderIntervalMs(4 * 1024, true, false)).toBe(33);
     expect(streamTailRenderIntervalMs(16 * 1024, true, false)).toBe(66);
     expect(streamTailRenderIntervalMs(3 * 1024, true, true)).toBe(66);
+
+    // 流式单块表格专属档位
+    expect(streamTailRenderIntervalMs(1199, false, false, true)).toBe(0);
+    expect(streamTailRenderIntervalMs(1200, false, false, true)).toBe(33);
+    expect(streamTailRenderIntervalMs(4 * 1024, false, false, true)).toBe(50);
+    expect(streamTailRenderIntervalMs(12 * 1024, false, false, true)).toBe(66);
+    expect(streamTailRenderIntervalMs(1024, false, true, true)).toBe(66);
+  });
+
+  test("isStreamingTableBlock 精准识别 GFM 表格并排除 setext 标题与普通散文", () => {
+    expect(isStreamingTableBlock("| 列A | 列B |\n| --- | --- |\n| 1 | 2 |")).toBe(true);
+    expect(isStreamingTableBlock("| 单列 |\n| :---: |\n| 值 |")).toBe(true);
+    expect(isStreamingTableBlock("A | B\n--- | ---\n1 | 2")).toBe(true);
+    expect(isStreamingTableBlock("普通标题 | 副标题\n---")).toBe(false);
+    expect(isStreamingTableBlock("普通散文无表格")).toBe(false);
+  });
+
+  test("advanceLiveTailBlocks 增量同步切块：已完成块引用稳定，行内/代码围栏/表格追加走 O(1) 快速路径", () => {
+    const code = "```ts\nconst x = 1;\n```";
+    const table = "| A | B |\n| --- | --- |\n| 1 | 2 |";
+    const s1 = advanceLiveTailBlocks(EMPTY_LIVE_TAIL_BLOCKS, `${code}\n\n${table}\n\n总结起`);
+    expect(s1.settledBlocks.map((b) => b.trimEnd())).toEqual([code, table]);
+    expect(s1.activeBlock).toBe("总结起");
+
+    // 行内继续吐字：settledBlocks 数组引用完全不变（零重解析、零 React.memo 穿透）
+    const s2 = advanceLiveTailBlocks(s1, `${code}\n\n${table}\n\n总结起笔继续`);
+    expect(s2.settledBlocks).toBe(s1.settledBlocks);
+    expect(s2.activeBlock).toBe("总结起笔继续");
+
+    // StrictMode 幂等：相同 rawTail 返回原状态引用
+    expect(advanceLiveTailBlocks(s2, s2.rawTail)).toBe(s2);
+
+    // 表格连续增行快速路径保持前序已完成代码块稳定
+    const t1 = advanceLiveTailBlocks(EMPTY_LIVE_TAIL_BLOCKS, `${code}\n\n${table}\n`);
+    expect(t1.settledBlocks).toEqual([code]);
+    const t2 = advanceLiveTailBlocks(t1, `${code}\n\n${table}\n| 3 | 4 |\n| 5 |`);
+    expect(t2.settledBlocks).toBe(t1.settledBlocks);
+    expect(t2.activeBlock).toContain("| 5 |");
+
+    // 围栏代码内字面量 `\[` 不会误合并后续段落
+    const regexCode = "```js\nconst re = /\\[/;\n```";
+    expect(splitLiveTailBlocks(`${regexCode}\n\n后续普通段落`)).toEqual([regexCode, "后续普通段落"]);
   });
 
   test("scanUnclosedFence 增量识别未闭合与已闭合代码围栏（支持 ``` 与 ~~~）", () => {

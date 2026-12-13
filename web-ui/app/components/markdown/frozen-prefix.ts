@@ -148,17 +148,62 @@ export function scanUnclosedFence(scan: FenceScan, text: string): boolean {
   return tailState.inFence;
 }
 
+const GFM_TABLE_SEPARATOR_RE =
+  /^\s*\|?[\s:-]*-{1,}[\s:-]*(?:\|[\s:-]*-{1,}[\s:-]*)+\|?\s*$|^\s*\|[\s:-]*-{1,}[\s:-]*\|\s*$/;
+
+/** 快速 O(前两行) 判定顶层块是否为 GFM 表格（无需跑完整 marked/remark 解析）。 */
+export function isStreamingTableBlock(block: string): boolean {
+  if (!block.includes("|")) return false;
+  let pos = 0;
+  const len = block.length;
+  let firstLine: string | null = null;
+  let secondLine: string | null = null;
+  while (pos < len && secondLine === null) {
+    const nl = block.indexOf("\n", pos);
+    const end = nl === -1 ? len : nl;
+    const rawLine = end > pos && block[end - 1] === "\r" ? block.slice(pos, end - 1) : block.slice(pos, end);
+    pos = nl === -1 ? len : nl + 1;
+    if (rawLine.trim() === "") continue;
+    if (firstLine === null) {
+      firstLine = rawLine;
+      if (!firstLine.includes("|")) return false;
+    } else {
+      secondLine = rawLine;
+    }
+  }
+  return secondLine !== null && GFM_TABLE_SEPARATOR_RE.test(secondLine);
+}
+
+/** 判定已完成顶层块是否为不参与墨水淡入的重组件块（围栏代码块或 GFM 表格）。 */
+function isNonFadeHeavyBlock(block: string): boolean {
+  const trimmed = block.trimStart();
+  if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+    return true;
+  }
+  return isStreamingTableBlock(trimmed);
+}
+
 /**
  * 流式活动尾部的细粒度重渲间隔：
  * - 普通散文每满 1.8KB 即自动分块晋升，活动尾部常驻 < 4KB，全程保持 0ms (60/120Hz) 满帧同步直通；
- * - 无法分块晋升的巨型单块（如高速流式大表格 >=4KB 或未闭合长代码围栏 >=4KB）切入 33ms/66ms 帧同步降频，
+ * - 生长中的单块 GFM 表格（>=1.2KB，约 20+ 行）无增量通道且触发整表 remark-gfm 与浏览器自动列宽重排，
+ *   按 33ms / 50ms / 66ms 温和帧同步提交，兼顾 30fps 流畅长行与主线程帧预算；
+ * - 无法分块晋升的巨型未闭合代码围栏（>=4KB）切入 33ms/66ms 帧同步降频，
  *   保护 >200 tokens/s 高速流在 120Hz 屏幕上的主线程满帧预算。
  */
 export function streamTailRenderIntervalMs(
   tailLength: number,
   inUnclosedFence: boolean,
   isLowFps = false,
+  inStreamingTable = false,
 ): number {
+  if (inStreamingTable) {
+    if (tailLength >= 12 * 1024) return 66;
+    if (isLowFps && tailLength >= 1024) return 66;
+    if (tailLength >= 4 * 1024) return 50;
+    if (tailLength >= 1200) return 33;
+    return 0;
+  }
   if (inUnclosedFence) {
     if (tailLength >= 16 * 1024) return 66;
     if (isLowFps && tailLength >= 3 * 1024) return 66;
@@ -169,6 +214,175 @@ export function streamTailRenderIntervalMs(
   if (isLowFps && tailLength >= 4 * 1024) return 66;
   if (tailLength >= 4 * 1024) return 33;
   return 0;
+}
+
+export interface LiveTailBlocksState {
+  readonly rawTail: string;
+  /** 除最后一块外的所有已封口顶层块（内容稳定，供 React.memo 0ms 跳过）。 */
+  readonly settledBlocks: readonly string[];
+  /** 最后一块在 rawTail 中的起始偏移量。 */
+  readonly lastBlockStart: number;
+  /** 正在生长的最后一个活动块。 */
+  readonly activeBlock: string;
+}
+
+export const EMPTY_LIVE_TAIL_BLOCKS: LiveTailBlocksState = {
+  rawTail: "",
+  settledBlocks: [],
+  lastBlockStart: 0,
+  activeBlock: "",
+};
+
+/** 判定单个块本身是否为起始于围栏且尚未闭合的代码块。 */
+function isUnclosedLeadingFence(block: string): boolean {
+  const trimmedStart = block.trimStart();
+  if (!trimmedStart.startsWith("```") && !trimmedStart.startsWith("~~~")) {
+    return false;
+  }
+  return scanUnclosedFence(createFenceScan(), block);
+}
+
+/** 判定增量文本是否完全由合法 GFM 表格行（或尚未换行的表尾）构成且不含空行/围栏。 */
+function isTableContinuationDelta(prevTail: string, delta: string): boolean {
+  if (prevTail.endsWith("\n\n") || prevTail.endsWith("\r\n\r\n")) return false;
+  if (delta.includes("\n\n") || delta.includes("\r\n\r\n")) return false;
+  if (delta.includes("```") || delta.includes("~~~")) return false;
+  const lineStart = prevTail.lastIndexOf("\n") + 1;
+  const affected = prevTail.slice(lineStart) + delta;
+  const lines = affected.split("\n");
+  // 最后一行可能尚在吐字中（未满一个 `|`），只检查已以 `\n` 结束的完整行必须包含 `|` 且非空
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const line = lines[i]!.trim();
+    if (line.length === 0 || !line.includes("|")) return false;
+  }
+  return true;
+}
+
+/**
+ * 将流式活动尾部同步切分为顶层非空渲染块（复用 Streamdown 同源 parseMarkdownIntoBlocks，
+ * 同时合并跨越空行的未闭合 `\[ ... \]` 块级公式），供 liveTail 做零延迟块级 Memo 隔离。
+ */
+export function splitLiveTailBlocks(rawTail: string): string[] {
+  const state = advanceLiveTailBlocks(EMPTY_LIVE_TAIL_BLOCKS, rawTail);
+  if (!state.activeBlock && state.settledBlocks.length === 0) return [];
+  return [...state.settledBlocks, state.activeBlock];
+}
+
+/**
+ * 增量推进活动尾部块切分（幂等，StrictMode 双调安全）：
+ * - 行内追加（无换行）、未闭合代码围栏内追加、GFM 表格连续增行：O(1) 切片跳过 marked Lexer；
+ * - 仅在换行可能产生新块时跑一次 parseMarkdownIntoBlocks，已完成块进入 settledBlocks 永久 memo 跳过。
+ */
+export function advanceLiveTailBlocks(
+  previous: LiveTailBlocksState,
+  rawTail: string,
+): LiveTailBlocksState {
+  if (rawTail === previous.rawTail) return previous;
+  if (!rawTail) return EMPTY_LIVE_TAIL_BLOCKS;
+
+  if (previous.rawTail.length > 0 && rawTail.startsWith(previous.rawTail)) {
+    const delta = rawTail.slice(previous.rawTail.length);
+    const hasFootnote = previous.rawTail.includes("[^") || delta.includes("[^");
+    if (!hasFootnote) {
+      const candidateActive = rawTail.slice(previous.lastBlockStart);
+      // 快速路径 1：行内单字/词追加（绝大多数 60/120Hz 帧），不可能分裂或新增顶层块
+      if (!previous.rawTail.endsWith("\n") && !delta.includes("\n")) {
+        return {
+          rawTail,
+          settledBlocks: previous.settledBlocks,
+          lastBlockStart: previous.lastBlockStart,
+          activeBlock: candidateActive,
+        };
+      }
+      // 快速路径 2：仍在未闭合代码围栏内部追加（跨行也绝不会裂出新块）
+      if (isUnclosedLeadingFence(candidateActive)) {
+        return {
+          rawTail,
+          settledBlocks: previous.settledBlocks,
+          lastBlockStart: previous.lastBlockStart,
+          activeBlock: candidateActive,
+        };
+      }
+      // 快速路径 3：仍在同一张 GFM 表格内连续增行（无空行/非表行）
+      if (
+        isStreamingTableBlock(previous.activeBlock) &&
+        isTableContinuationDelta(previous.rawTail, delta)
+      ) {
+        return {
+          rawTail,
+          settledBlocks: previous.settledBlocks,
+          lastBlockStart: previous.lastBlockStart,
+          activeBlock: candidateActive,
+        };
+      }
+    }
+  }
+
+  if (!rawTail.includes("\n")) {
+    return {
+      rawTail,
+      settledBlocks: [],
+      lastBlockStart: 0,
+      activeBlock: rawTail,
+    };
+  }
+
+  const rawBlocks = parseMarkdownIntoBlocks(rawTail);
+  if (rawBlocks.length <= 1) {
+    return {
+      rawTail,
+      settledBlocks: [],
+      lastBlockStart: 0,
+      activeBlock: rawBlocks[0] ?? rawTail,
+    };
+  }
+
+  // 合并跨越空行的 `\[ ... \]` 块级公式（跳过围栏代码块内部的字面量 `\[`），并追踪每块在 rawTail 中的真实起始偏移
+  const blocks: string[] = [];
+  const starts: number[] = [];
+  let cursor = 0;
+  let pendingBracketMath = false;
+  for (const rawBlock of rawBlocks) {
+    const blockStart = cursor;
+    cursor += rawBlock.length;
+    if (pendingBracketMath && blocks.length > 0) {
+      const merged = blocks[blocks.length - 1]! + rawBlock;
+      blocks[blocks.length - 1] = merged;
+      if (rawBlock.includes("\\]")) {
+        const lastOpen = merged.lastIndexOf("\\[");
+        const lastClose = merged.lastIndexOf("\\]");
+        pendingBracketMath = lastOpen > lastClose;
+      }
+      continue;
+    }
+    if (rawBlock.trim().length === 0) continue;
+    blocks.push(rawBlock);
+    starts.push(blockStart);
+    const trimmedStart = rawBlock.trimStart();
+    const isCodeFence = trimmedStart.startsWith("```") || trimmedStart.startsWith("~~~");
+    if (!isCodeFence && rawBlock.includes("\\[")) {
+      const lastOpen = rawBlock.lastIndexOf("\\[");
+      const lastClose = rawBlock.lastIndexOf("\\]");
+      pendingBracketMath = lastOpen > lastClose;
+    }
+  }
+
+  if (blocks.length === 0) {
+    return {
+      rawTail,
+      settledBlocks: [],
+      lastBlockStart: 0,
+      activeBlock: rawTail,
+    };
+  }
+
+  const lastIndex = blocks.length - 1;
+  return {
+    rawTail,
+    settledBlocks: blocks.slice(0, lastIndex),
+    lastBlockStart: starts[lastIndex]!,
+    activeBlock: blocks[lastIndex]!,
+  };
 }
 
 /**
@@ -191,16 +405,31 @@ export function advanceFrozenPrefix(
     return base;
   }
   const blocks = parseMarkdownIntoBlocks(tail);
-  if (blocks.length <= STREAM_PROMOTE_HOLDBACK_BLOCKS) {
+  // marked 的 table token 会把尾随空行直接吞进自身 raw，导致「已封口表格 + 新段落」仅产 2 块
+  // （普通段落之间空行是独立 space token，故产 3 块）。若倒数第二块已是带尾随空行封口的
+  // 非淡入重组件块（表格/围栏代码），只需保留末块即可安全晋升，不必等第 3 块才释放整张大表。
+  const penultimate = blocks.length >= 2 ? blocks[blocks.length - 2]! : "";
+  const holdback =
+    blocks.length >= 2 &&
+    isNonFadeHeavyBlock(penultimate) &&
+    /\r?\n[ \t]*\r?\n$/.test(penultimate)
+      ? 1
+      : STREAM_PROMOTE_HOLDBACK_BLOCKS;
+  if (blocks.length <= holdback) {
     return { ...base, attemptedTailLength: tail.length };
   }
-  let cutIndex = blocks.length - STREAM_PROMOTE_HOLDBACK_BLOCKS;
+  let cutIndex = blocks.length - holdback;
   let retainedChars = 0;
   for (let i = cutIndex; i < blocks.length; i += 1) {
     retainedChars += blocks[i]!.length;
   }
-  // 确保晋升后留在 liveTail 的末尾字数覆盖在途墨水淡入窗口，且切分点紧接空行分隔符（封口前一块）
-  while (cutIndex > 0 && retainedChars < STREAM_TAIL_MIN_RETAIN_CHARS) {
+  // 确保晋升后留在 liveTail 的末尾字数覆盖在途墨水淡入窗口，且切分点紧接空行分隔符（封口前一块）；
+  // 若前一块已是闭合代码块或表格（不参与墨水淡入），不将其拉回 liveTail，立刻晋升冻结降载。
+  while (
+    cutIndex > 0 &&
+    retainedChars < STREAM_TAIL_MIN_RETAIN_CHARS &&
+    !isNonFadeHeavyBlock(blocks[cutIndex - 1]!)
+  ) {
     cutIndex -= 1;
     retainedChars += blocks[cutIndex]!.length;
   }

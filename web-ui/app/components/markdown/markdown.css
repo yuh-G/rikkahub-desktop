@@ -15,8 +15,9 @@
   margin-top: 0;
 }
 
-/* 补偿冻结分块末尾元素被 Streamdown *:last:mb-0 清掉的默认段尾间距（0 特异度，自动让位于具体块规则） */
-:where(.rk-markdown-chunk > :last-child) {
+/* 补偿冻结分块及活动尾部分块末尾元素被 Streamdown *:last:mb-0 清掉的默认段尾间距（0 特异度，自动让位于具体块规则） */
+:where(.rk-markdown-chunk > :last-child),
+:where(.rk-markdown-tail-inner:not(:last-child) > :last-child) {
   margin-block-end: 1rem;
 }
 
@@ -31,7 +32,7 @@
 
 /* 仅整篇 Markdown 真正首块的首个一级/二级标题消去顶距，避免流式分块晋升或收尾合块时发生 ±20px 跳变 */
 .markdown > .rk-markdown-chunk:first-child > :is(h1, h2):first-child,
-.markdown > .rk-markdown-live-tail:first-child > .rk-markdown-tail-inner > :is(h1, h2):first-child,
+.markdown > .rk-markdown-live-tail:first-child > .rk-markdown-tail-inner:first-child > :is(h1, h2):first-child,
 .markdown > :is(h1, h2):first-child {
   margin-top: 0;
 }
@@ -59,7 +60,8 @@
 
 .markdown p + p,
 .markdown > .rk-markdown-chunk:has(> p:last-child) + .rk-markdown-chunk > p:first-child,
-.markdown > .rk-markdown-chunk:has(> p:last-child) + .rk-markdown-live-tail > .rk-markdown-tail-inner > p:first-child {
+.markdown > .rk-markdown-chunk:has(> p:last-child) + .rk-markdown-live-tail > .rk-markdown-tail-inner:first-child > p:first-child,
+.markdown > .rk-markdown-live-tail > .rk-markdown-tail-inner:has(> p:last-child) + .rk-markdown-tail-inner > p:first-child {
   @apply mt-3;
 }
 

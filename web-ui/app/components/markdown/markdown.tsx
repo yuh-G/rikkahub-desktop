@@ -10,12 +10,16 @@ import { CodeBlock } from "./code-block";
 import { MarkdownTable } from "./table";
 import {
   advanceFrozenPrefix,
+  advanceLiveTailBlocks,
   createFenceScan,
   EMPTY_FROZEN_PREFIX,
+  EMPTY_LIVE_TAIL_BLOCKS,
+  isStreamingTableBlock,
   scanUnclosedFence,
   streamTailRenderIntervalMs,
   type FenceScan,
   type FrozenPrefix,
+  type LiveTailBlocksState,
 } from "./frozen-prefix";
 import { getStreamFrameCoordinator, type FrameTask } from "~/lib/stream-frame-coordinator";
 import { registerStreamFollowSource, type StreamFollowSignal } from "~/lib/stream-follow-signal";
@@ -125,10 +129,11 @@ function useAdaptiveTail(tail: string, isAnimating: boolean): string {
   const fenceScanRef = React.useRef<FenceScan | null>(null);
   if (!fenceScanRef.current) fenceScanRef.current = createFenceScan();
   const inUnclosedFence = isAnimating && scanUnclosedFence(fenceScanRef.current, tail);
+  const inStreamingTable = isAnimating && !inUnclosedFence && isStreamingTableBlock(tail);
   const isLowFps =
     typeof document !== "undefined" ? getStreamFrameCoordinator().isLowFps : false;
   const intervalMs = isAnimating
-    ? streamTailRenderIntervalMs(tail.length, inUnclosedFence, isLowFps)
+    ? streamTailRenderIntervalMs(tail.length, inUnclosedFence, isLowFps, inStreamingTable)
     : 0;
 
   const [displayed, setDisplayed] = React.useState(tail);
@@ -223,6 +228,23 @@ function useFrozenPrefix(content: string, isAnimating: boolean): FrozenPrefix {
   return ref.current;
 }
 
+// 活动尾部同步块级切分（幂等 ref，StrictMode 双调安全）：
+// 把 liveTail 里已闭合的代码块、表格、公式等独立进 React.memo 块，每帧仅解析正在生长的最后一块，
+// 彻底消灭"代码块/表格留在 liveTail 里时每帧 60/120Hz 全量重解析"的主线程卡顿。
+function useLiveTailBlocks(rawTail: string, isAnimating: boolean): LiveTailBlocksState {
+  const ref = React.useRef<LiveTailBlocksState>(EMPTY_LIVE_TAIL_BLOCKS);
+  if (!isAnimating) {
+    ref.current = EMPTY_LIVE_TAIL_BLOCKS;
+    return EMPTY_LIVE_TAIL_BLOCKS;
+  }
+  ref.current = advanceLiveTailBlocks(ref.current, rawTail);
+  return ref.current;
+}
+
+// 经 Context 传递当前块是否仍在流式生长，让 components.code 函数身份完全独立于 isAnimating：
+// 当某个块从活动块封口为已完成块，或整条消息收官时，CodeBlock 原地保留实例、零重挂载闪烁。
+const MarkdownAnimatingContext = React.createContext(false);
+
 type MarkdownProps = {
   content: string;
   className?: string;
@@ -254,12 +276,10 @@ type StreamdownComponents = NonNullable<Parameters<typeof Streamdown>[0]["compon
 
 function createMarkdownComponents({
   displaySetting,
-  isAnimating,
   citationOrdinalMap,
   onClickCitation,
 }: {
   displaySetting: { showLineNumbers?: boolean; codeBlockAutoWrap?: boolean } | undefined;
-  isAnimating: boolean;
   citationOrdinalMap?: Map<string, number>;
   onClickCitation?: (id: string) => void;
 }): StreamdownComponents {
@@ -268,7 +288,8 @@ function createMarkdownComponents({
     // 表格覆盖(issue #58):替换 Streamdown 内置表格(其复制走 navigator.clipboard.write,
     // 非安全上下文不可用且无回退)。thead/tbody/tr/th/td 不覆盖,沿用 markdown.css 样式。
     table: ({ children, className }) => <MarkdownTable className={className}>{children}</MarkdownTable>,
-    code: ({ className, children, ...props }) => {
+    code: function MarkdownCode({ className, children, ...props }) {
+      const isAnimating = React.useContext(MarkdownAnimatingContext);
       const match = /language-([A-Za-z0-9_-]+)/.exec(className || "");
       const code = String(children).replace(/\n$/, "");
       const isBlock = code.includes("\n");
@@ -372,6 +393,44 @@ const FrozenMarkdownChunk = React.memo(function FrozenMarkdownChunk({
   );
 });
 
+/** 活动尾部内的同步块级 Memo 单元：已封口块 0ms 跳过，仅末尾生长块执行预处理与解析。 */
+const LiveTailBlock = React.memo(function LiveTailBlock({
+  rawBlock,
+  isLast,
+  components,
+}: {
+  rawBlock: string;
+  isLast: boolean;
+  components: StreamdownComponents;
+}) {
+  // 巨型单块（流式长表格 >=1.2KB 或未闭合长代码围栏 >=4KB）自适应帧同步降频；
+  // 普通段落及已封口块 0ms 同步直通。
+  const activeBlock = useAdaptiveTail(rawBlock, isLast);
+  const renderedBlock = React.useMemo(() => {
+    const base = preProcess(isLast ? stabilizeStreamingLatexTail(activeBlock) : activeBlock);
+    return isLast ? remend(base, STREAMING_REMEND_OPTIONS) : base;
+  }, [activeBlock, isLast]);
+
+  return (
+    <MarkdownAnimatingContext.Provider value={isLast}>
+      <Streamdown
+        className="rk-markdown-tail-inner"
+        plugins={STREAMDOWN_PLUGINS}
+        animated={false}
+        isAnimating={isLast}
+        // 统一走 mode="static" 同步渲染：单块已同步 remend 补全并受块级 Memo 隔离，
+        // 避免 Streamdown mode="streaming" 的 useEffect + startTransition 在高频 rAF 下饥饿掉帧。
+        mode="static"
+        controls={STREAMDOWN_CONTROLS}
+        linkSafety={STREAMDOWN_LINK_SAFETY}
+        components={components}
+      >
+        {renderedBlock}
+      </Streamdown>
+    </MarkdownAnimatingContext.Provider>
+  );
+});
+
 const Markdown = React.memo(function Markdown({
   content,
   className,
@@ -385,14 +444,11 @@ const Markdown = React.memo(function Markdown({
   const liveTailRef = React.useRef<HTMLDivElement | null>(null);
   const frozenPrefix = useFrozenPrefix(content, isAnimating);
   const rawTail = frozenPrefix.raw ? content.slice(frozenPrefix.raw.length) : content;
-  // 巨型尾部(无增量通道的生长大块)自适应降频;小尾部与完成态原样逐帧透传
-  const activeTail = useAdaptiveTail(rawTail, isAnimating);
-  // 流式中同步完成 LaTeX 稳定化 + preProcess + remend 截断补全，绕开 Streamdown mode="streaming"
-  // 内部 useEffect + startTransition 在 60/120Hz 高频 rAF 下的低优先级饥饿（避免 15~25fps 断续感）。
-  const renderedTail = React.useMemo(() => {
-    const base = preProcess(isAnimating ? stabilizeStreamingLatexTail(activeTail) : activeTail);
-    return isAnimating ? remend(base, STREAMING_REMEND_OPTIONS) : base;
-  }, [activeTail, isAnimating]);
+  const tailBlocksState = useLiveTailBlocks(rawTail, isAnimating);
+  const renderedStatic = React.useMemo(
+    () => (isAnimating ? "" : preProcess(rawTail)),
+    [isAnimating, rawTail],
+  );
   // 仅在活动尾部子树启用零 DOM 32 档反向对数跨行墨水晕开（O(尾部) 恒定开销）
   useStreamLogarithmicFade(liveTailRef, isAnimating, streamSpeedCpsRef);
 
@@ -401,54 +457,55 @@ const Markdown = React.memo(function Markdown({
     return registerStreamFollowSource(liveTailRef.current, followSignal);
   }, [followSignal, isAnimating]);
 
-  // 已冻结块的自定义组件表不依赖 isAnimating（所有冻结块均已闭合完成），
-  // 保证流式期间及收官切态时冻结块引用零抖动。
-  const frozenComponents = React.useMemo(
+  // 组件表完全独立于 isAnimating（流式态由 MarkdownAnimatingContext 下发），
+  // 保证块封口、流式期间及收官切态时所有组件函数引用零抖动、零重挂载。
+  const markdownComponents = React.useMemo(
     () =>
       createMarkdownComponents({
         displaySetting,
-        isAnimating: false,
         citationOrdinalMap,
         onClickCitation,
       }),
     [displaySetting, citationOrdinalMap, onClickCitation],
   );
 
-  // 活动尾部组件表携带实时 isAnimating（驱动未闭合代码块的行级增量 Shiki 分词）。
-  const liveComponents = React.useMemo(
-    () =>
-      isAnimating
-        ? createMarkdownComponents({
-            displaySetting,
-            isAnimating: true,
-            citationOrdinalMap,
-            onClickCitation,
-          })
-        : frozenComponents,
-    [displaySetting, isAnimating, citationOrdinalMap, onClickCitation, frozenComponents],
-  );
-
   return (
     <div className={cn("markdown", className)}>
       {frozenPrefix.chunks.map((chunk, index) => (
-        <FrozenMarkdownChunk key={index} content={chunk} components={frozenComponents} />
+        <FrozenMarkdownChunk key={index} content={chunk} components={markdownComponents} />
       ))}
       <div ref={liveTailRef} className="rk-markdown-live-tail">
-        <Streamdown
-          className="rk-markdown-tail-inner"
-          plugins={STREAMDOWN_PLUGINS}
-          animated={false}
-          isAnimating={isAnimating}
-          // 统一走 mode="static" 同步渲染：活动尾部已由上方 remend 补全并受 frozenPrefix
-          // 控制在 <=1.8KB，避免 Streamdown mode="streaming" 的 useEffect + startTransition
-          // 导致高频 rAF 饥饿掉帧与双倍渲染；完成态跳过 remend 与历史消息逐字节一致。
-          mode="static"
-          controls={STREAMDOWN_CONTROLS}
-          linkSafety={STREAMDOWN_LINK_SAFETY}
-          components={liveComponents}
-        >
-          {renderedTail}
-        </Streamdown>
+        {isAnimating ? (
+          [
+            ...tailBlocksState.settledBlocks.map((block, index) => (
+              <LiveTailBlock
+                key={index}
+                rawBlock={block}
+                isLast={false}
+                components={markdownComponents}
+              />
+            )),
+            <LiveTailBlock
+              key={tailBlocksState.settledBlocks.length}
+              rawBlock={tailBlocksState.activeBlock}
+              isLast={true}
+              components={markdownComponents}
+            />,
+          ]
+        ) : (
+          <Streamdown
+            className="rk-markdown-tail-inner"
+            plugins={STREAMDOWN_PLUGINS}
+            animated={false}
+            isAnimating={false}
+            mode="static"
+            controls={STREAMDOWN_CONTROLS}
+            linkSafety={STREAMDOWN_LINK_SAFETY}
+            components={markdownComponents}
+          >
+            {renderedStatic}
+          </Streamdown>
+        )}
       </div>
     </div>
   );

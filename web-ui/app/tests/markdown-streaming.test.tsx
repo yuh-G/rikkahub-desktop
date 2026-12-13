@@ -37,11 +37,24 @@ describe("流式前缀冻结(渲染级)", () => {
     expect(html).toContain("世界");
   });
 
-  test("长流式内容分裂为前缀+尾部双实例,可见文本与完成态整文渲染一致", () => {
+  test("长流式内容分裂为冻结前缀+块级尾部实例,可见文本与完成态整文渲染一致", () => {
     const content = `${paragraphs(10)}\n\n| 列A | 列B |\n| --- | --- |\n| 甲 | 乙 |`;
     const streaming = render(content, true);
     const done = render(content, false);
-    expect(countRoots(streaming)).toBe(2);
+    expect(countRoots(streaming)).toBeGreaterThanOrEqual(2);
+    expect(countRoots(done)).toBe(1);
+    expect(visibleText(streaming)).toBe(visibleText(done));
+  });
+
+  test("多组件混排（代码块+表格+段落）流式按块独立渲染且可见文本与完成态一致", () => {
+    const content = [
+      "```ts\nconst a = 1;\nconst b = 2;\n```",
+      "| 名称 | 数值 |\n| --- | --- |\n| 帧率 | 120fps |",
+      "正在继续生成的尾部段落内容。",
+    ].join("\n\n");
+    const streaming = render(content, true);
+    const done = render(content, false);
+    expect(countRoots(streaming)).toBe(3);
     expect(countRoots(done)).toBe(1);
     expect(visibleText(streaming)).toBe(visibleText(done));
   });
