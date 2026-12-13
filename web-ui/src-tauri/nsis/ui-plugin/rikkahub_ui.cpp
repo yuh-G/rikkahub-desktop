@@ -1,5 +1,8 @@
 #include "nsis_api.h"
+#include "payload_unpacker.h"
+#include "rkpk_format.h"
 #include "state.h"
+#include "third_party/zstddeclib.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <mmsystem.h>
@@ -218,6 +221,32 @@ int HitTestFooterWidgets(float dx, float dy) {
   return -1;
 }
 
+bool HasWidgetMotionPending(const std::vector<CanvasWidget>& widgets) {
+  for (const auto& w : widgets) {
+    float hTarget = w.hovered ? 1.0f : 0.0f;
+    float pTarget = w.pressed ? 1.0f : 0.0f;
+    if (std::fabs(w.hoverT - hTarget) > 0.001f || std::fabs(w.pressT - pTarget) > 0.001f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HasInteractiveMotionActive() {
+  if (g_ui.stageAnim.active || g_ui.chromeAnim.active) return true;
+  for (int i = 1; i <= 3; ++i) {
+    float hTarget = (g_ui.topHover == i) ? 1.0f : 0.0f;
+    float pTarget = (g_ui.topPressed == i) ? 1.0f : 0.0f;
+    if (std::fabs(g_ui.topHoverT[i] - hTarget) > 0.001f ||
+        std::fabs(g_ui.topPressT[i] - pTarget) > 0.001f) {
+      return true;
+    }
+  }
+  if (HasWidgetMotionPending(g_ui.footerWidgets)) return true;
+  if (HasWidgetMotionPending(g_ui.stageWidgets)) return true;
+  return false;
+}
+
 void TickMasterFrame(HWND hwndParent) {
   double now = NowMs();
   float dtSec = static_cast<float>((now - g_ui.lastFrameMs) / 1000.0);
@@ -225,6 +254,7 @@ void TickMasterFrame(HWND hwndParent) {
   if (dtSec > 0.05f) dtSec = 0.05f;
   g_ui.lastFrameMs = now;
 
+  const bool lockstepTransition = g_ui.stageAnim.active || g_ui.chromeAnim.active;
   bool parentDirty = false;
   bool stageDirty = false;
   bool keepRunning = false;
@@ -259,18 +289,41 @@ void TickMasterFrame(HWND hwndParent) {
     keepRunning = true;
   }
 
-  // Synchronous lockstep presentation of both chrome & stage on the exact same VSync frame
-  if (stageDirty && g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
-    RedrawWindow(g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-  }
-  if (parentDirty && hwndParent && IsWindow(hwndParent)) {
-    RedrawWindow(hwndParent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+  const bool interactiveSync = lockstepTransition || parentDirty || HasInteractiveMotionActive();
+  if (interactiveSync) {
+    // Synchronous lockstep presentation of chrome & stage during transitions / button interactions
+    if (stageDirty && g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+      RedrawWindow(g_ui.hwndInner, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    if (parentDirty && hwndParent && IsWindow(hwndParent)) {
+      RedrawWindow(hwndParent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+  } else {
+    // Steady-state InstFiles/UnInstFiles progress shimmer: coalesce asynchronously via WM_PAINT
+    // (lower priority than QS_SENDMESSAGE & QS_INPUT) so worker threads never block on UI frames.
+    if (stageDirty && g_ui.hwndInner && IsWindow(g_ui.hwndInner)) {
+      InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
+    }
   }
 
   if (!keepRunning) {
     KillTimer(hwndParent, kTimerMasterFrame);
     g_ui.masterTimerActive = false;
+    g_ui.masterTimerIntervalMs = 0;
     g_ui.ReleaseHighResTimer();
+  } else {
+    const bool nextHighRate = HasInteractiveMotionActive();
+    const UINT nextInterval = nextHighRate ? 8u : 16u;
+    if (nextHighRate && !g_ui.highResTimerActive) {
+      timeBeginPeriod(1);
+      g_ui.highResTimerActive = true;
+    } else if (!nextHighRate && g_ui.highResTimerActive) {
+      g_ui.ReleaseHighResTimer();
+    }
+    if (g_ui.masterTimerIntervalMs != nextInterval) {
+      g_ui.masterTimerIntervalMs = nextInterval;
+      SetTimer(hwndParent, kTimerMasterFrame, nextInterval, nullptr);
+    }
   }
 }
 
@@ -514,10 +567,27 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
+    case kMsgUnpackWake:
+      g_ui.unpackHalted = false;
+      g_ui.progAnimActive = true;
+      EnsureMasterTimer();
+      return 0;
+    case kMsgUnpackFlush:
+      if (wp != 0) {
+        g_ui.unpackCompleted = true;
+      } else {
+        g_ui.unpackHalted = true;
+      }
+      SyncUnpackProgressToUi(true, wp != 0);
+      g_ui.progAnimActive = true;
+      EnsureMasterTimer();
+      return 0;
     case WM_DESTROY:
+      g_ui.unpack.cancelRequested.store(true, std::memory_order_relaxed);
       KillTimer(hwnd, kTimerMasterFrame);
       KillTimer(hwnd, kTimerRedrawGuard);
       g_ui.masterTimerActive = false;
+      g_ui.masterTimerIntervalMs = 0;
       g_ui.ReleaseHighResTimer();
       DetachInnerSubclass();
       break;
@@ -531,6 +601,8 @@ UINT_PTR __cdecl PluginCallback(enum NSPIM msg) {
 }
 
 DWORD WaitProcessPumpingMessages(HANDLE hProcess) {
+  bool sawQuit = false;
+  int quitCode = 0;
   for (;;) {
     DWORD wait = MsgWaitForMultipleObjects(1, &hProcess, FALSE, INFINITE, QS_ALLINPUT);
     if (wait == WAIT_OBJECT_0) break;
@@ -538,11 +610,17 @@ DWORD WaitProcessPumpingMessages(HANDLE hProcess) {
       MSG msg{};
       while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
-          PostQuitMessage(static_cast<int>(msg.wParam));
+          sawQuit = true;
+          quitCode = static_cast<int>(msg.wParam);
           break;
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+      }
+      if (sawQuit) {
+        WaitForSingleObject(hProcess, INFINITE);
+        PostQuitMessage(quitCode);
+        break;
       }
     } else {
       break;
@@ -563,16 +641,26 @@ void InvalidateParentSafe() {
 
 void EnsureMasterTimer() {
   if (!g_ui.hwndParent || !IsWindow(g_ui.hwndParent)) return;
-  if (!g_ui.highResTimerActive) {
-    timeBeginPeriod(1);
-    g_ui.highResTimerActive = true;
+  const bool highRate = HasInteractiveMotionActive();
+  const UINT targetInterval = highRate ? 8u : 16u;
+
+  if (highRate) {
+    if (!g_ui.highResTimerActive) {
+      timeBeginPeriod(1);
+      g_ui.highResTimerActive = true;
+    }
+  } else if (g_ui.highResTimerActive) {
+    g_ui.ReleaseHighResTimer();
   }
+
   if (!g_ui.masterTimerActive) {
     g_ui.masterTimerActive = true;
+    g_ui.masterTimerIntervalMs = targetInterval;
     g_ui.lastFrameMs = NowMs();
-    // 8ms interval (125Hz capable) with timeBeginPeriod(1) delivers buttery 60-120fps motion
-    // and is released the exact millisecond animations finish (0% idle CPU).
-    SetTimer(g_ui.hwndParent, kTimerMasterFrame, 8, nullptr);
+    SetTimer(g_ui.hwndParent, kTimerMasterFrame, targetInterval, nullptr);
+  } else if (g_ui.masterTimerIntervalMs != targetInterval) {
+    g_ui.masterTimerIntervalMs = targetInterval;
+    SetTimer(g_ui.hwndParent, kTimerMasterFrame, targetInterval, nullptr);
   }
 }
 
@@ -1096,6 +1184,32 @@ NSIS_EXPORT RefreshChrome(HWND, int string_size, WCHAR* variables,
   nsis::InitCall(string_size, variables, stacktop, extra);
   if (!rk::g_ui.initialized) return;
   rk::LayoutOuterChrome();
+}
+
+// HaltProgress() — stops progress shimmer & 60Hz master timer cleanly when install/uninstall aborts.
+NSIS_EXPORT HaltProgress(HWND, int string_size, WCHAR* variables,
+                         stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  if (!rk::g_ui.initialized) return;
+  rk::g_ui.unpackHalted = true;
+  rk::g_ui.progAnimActive = true;
+  rk::EnsureMasterTimer();
+}
+
+// ExtractPayload(exePath, instDir) -> pushes "0" on success, "ABORTED" on cancel, or localized error text.
+NSIS_EXPORT ExtractPayload(HWND, int string_size, WCHAR* variables,
+                           stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  WCHAR exePath[2048] = {};
+  WCHAR instDir[2048] = {};
+  nsis::PopString(exePath, 2048);
+  nsis::PopString(instDir, 2048);
+
+  const bool preferZh = rk::g_ui.initialized
+                            ? (rk::g_ui.langId == 2052)
+                            : (nsis::GetLangId() == 2052);
+  std::wstring res = rk::ExecuteExtractPayload(exePath, instDir, preferZh, extra);
+  nsis::PushString(res.c_str());
 }
 
 BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID) {

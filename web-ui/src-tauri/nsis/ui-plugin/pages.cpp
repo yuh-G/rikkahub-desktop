@@ -29,6 +29,9 @@ void ClearStageState() {
   g_ui.hwndProgress = nullptr;
   g_ui.hwndLog = nullptr;
   g_ui.hwndDetailsBtn = nullptr;
+  g_ui.lastRawStatusInput.clear();
+  g_ui.lastLogItemIdx = -1;
+  g_ui.lastLogItemText.clear();
 }
 
 void PositionEditControl(HWND edit, D2D1_RECT_F boxDip, bool readOnly) {
@@ -230,29 +233,9 @@ void DrawInstFilesContent() {
     d2d.FillRoundRect(fillRc, barR, ToD2D(barCol));
 
     if (g_ui.progDoneT < 0.05f && g_ui.progDisplay > 0.04f && g_ui.progDisplay < 0.999f) {
-      ID2D1DCRenderTarget* rt = d2d.RT();
-      rt->PushAxisAlignedClip(fillRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
       float sheenW = 68.0f;
       float sheenX = kPadXDip - sheenW + (fillW + sheenW * 2.0f) * g_ui.progShimmer;
-      D2D1_GRADIENT_STOP stops[3] = {
-          {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
-          {0.5f, D2D1::ColorF(1.0f, 1.0f, 1.0f, p.dark ? 0.28f : 0.22f)},
-          {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
-      };
-      ID2D1GradientStopCollection* sc = nullptr;
-      if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 3, &sc))) {
-        ID2D1LinearGradientBrush* lgb = nullptr;
-        if (SUCCEEDED(rt->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(
-                    D2D1::Point2F(sheenX, barY),
-                    D2D1::Point2F(sheenX + sheenW, barY)),
-                sc, &lgb))) {
-          rt->FillRectangle(D2D1::RectF(sheenX, barY, sheenX + sheenW, barY + barH), lgb);
-          lgb->Release();
-        }
-        sc->Release();
-      }
-      rt->PopAxisAlignedClip();
+      d2d.FillHorizontalShimmer(fillRc, sheenX, sheenW, barY, barH, p.dark ? 0.28f : 0.22f);
     }
   }
 
@@ -610,8 +593,16 @@ bool TickStageAnimations(double nowMs, float dtSec, bool& stageDirty) {
     stageDirty = true;
   }
 
+  const bool unpackRunning = g_ui.unpack.active.load(std::memory_order_acquire);
+  if (unpackRunning) {
+    SyncUnpackProgressToUi(false, false);
+    g_ui.progAnimActive = true;
+  }
+
   if (g_ui.progAnimActive) {
-    SyncProgressFromNative();
+    if (!unpackRunning) {
+      SyncProgressFromNative();
+    }
     float diff = g_ui.progTarget - g_ui.progDisplay;
     if (std::fabs(diff) < 0.0015f) {
       g_ui.progDisplay = g_ui.progTarget;
@@ -623,14 +614,16 @@ bool TickStageAnimations(double nowMs, float dtSec, bool& stageDirty) {
       g_ui.progDoneT = Clamp01(g_ui.progDoneT + dtSec / 0.24f);
     } else {
       g_ui.progDoneT = 0.0f;
-      if (g_ui.progTarget > 0.0f) {
+      if (!g_ui.unpackHalted && g_ui.progTarget > 0.0f) {
         g_ui.progShimmer += dtSec * 0.62f;
         if (g_ui.progShimmer > 1.0f) g_ui.progShimmer -= 1.0f;
       }
     }
 
     stageDirty = true;
-    if (g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.999f && g_ui.progDoneT >= 0.999f) {
+    const bool settledAtTarget = std::fabs(g_ui.progTarget - g_ui.progDisplay) < 0.0015f;
+    if ((g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.999f && g_ui.progDoneT >= 0.999f) ||
+        (g_ui.unpackHalted && settledAtTarget)) {
       g_ui.progAnimActive = false;
     } else {
       keepRunning = true;
@@ -945,6 +938,8 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
   g_ui.progShimmer = 0.0f;
   g_ui.progDoneT = 0.0f;
   g_ui.progAnimActive = true;
+  g_ui.unpackCompleted = false;
+  g_ui.unpackHalted = false;
 
   AttachStatusObserver(status);
   AttachProgressObserver(prog);
@@ -965,6 +960,7 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
   }
 
   if (log && IsWindow(log)) {
+    AttachLogObserver(log);
     LONG_PTR ex = GetWindowLongPtrW(log, GWL_EXSTYLE);
     ex &= ~(WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
     SetWindowLongPtrW(log, GWL_EXSTYLE, ex);

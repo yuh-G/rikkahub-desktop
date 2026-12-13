@@ -1,6 +1,7 @@
 #pragma once
 
 #include "d2d_engine.h"
+#include "payload_unpacker.h"
 #include <string>
 #include <vector>
 
@@ -128,8 +129,10 @@ struct UiState {
   TransitionState stageAnim{};
   TransitionState chromeAnim{};
 
-  // Unified high-precision 8ms master frame loop (QPC + timeBeginPeriod(1) only while animating)
+  // Unified master frame loop (8ms + timeBeginPeriod(1) during transitions/hover,
+  // 16ms async InvalidateRect during steady-state InstFiles progress shimmer)
   bool masterTimerActive = false;
+  UINT masterTimerIntervalMs = 0;
   bool highResTimerActive = false;
   double lastFrameMs = 0.0;
 
@@ -190,11 +193,17 @@ struct UiState {
   HWND hwndLog = nullptr;
   HWND hwndDetailsBtn = nullptr;
   std::wstring statusText;
+  std::wstring lastRawStatusInput;
+  int lastLogItemIdx = -1;
+  std::wstring lastLogItemText;
   float progTarget = 0.0f;
   float progDisplay = 0.0f;
   float progShimmer = 0.0f;
   float progDoneT = 0.0f;
   bool progAnimActive = false;
+  bool unpackCompleted = false;
+  bool unpackHalted = false;
+  UnpackSharedProgress unpack{};
 
   void RebuildNativeResources() {
     if (hfontEdit) DeleteObject(hfontEdit);
@@ -250,11 +259,13 @@ extern UiState g_ui;
 // --- Shared Helpers (controls.cpp) --------------------------------------------------
 std::wstring ReadCleanButtonText(HWND hwnd, bool syncNavLang);
 void ParkNativeOffscreen(HWND hwnd);
+void HideNativeMirrorControl(HWND hwnd);
 void AttachStateObserver(HWND hwnd, bool isOuterFooter);
 void AttachEditObserver(HWND hwnd, bool readOnly);
 void AttachSpaceObserver(HWND hwnd, bool isRequired);
 void AttachStatusObserver(HWND hwnd);
 void AttachProgressObserver(HWND hwnd);
+void AttachLogObserver(HWND hwnd);
 void SyncProgressFromNative();
 void DrawCanvasWidget(const CanvasWidget& w, COLORREF parentBg);
 void TriggerCanvasWidgetClick(const CanvasWidget& w);

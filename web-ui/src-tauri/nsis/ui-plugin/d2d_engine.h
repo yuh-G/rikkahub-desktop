@@ -56,6 +56,8 @@ class D2DEngine {
                 bool roundCaps = false);
   void FillCircle(float cx, float cy, float r, D2D1_COLOR_F col);
   void StrokeCircle(float cx, float cy, float r, D2D1_COLOR_F col, float strokeDip);
+  void FillHorizontalShimmer(D2D1_RECT_F clipRc, float sheenX, float sheenW,
+                             float barY, float barH, float centerAlpha);
 
   // High-craft text helpers (grayscale AA, natural metrics, optical tracking, tnum, ellipsis)
   void DrawText(const std::wstring& text, IDWriteTextFormat* fmt, D2D1_RECT_F rc,
@@ -66,6 +68,7 @@ class D2DEngine {
                 float lineSpacingDip = 0.0f);
   float MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt,
                          float trackingDip = 0.0f, bool tabular = false);
+  void ClearTextLayoutCache();
 
   // Brand mark & icons (cached vector geometries)
   void DrawRikkaLogo(float x, float y, float heightDip, D2D1_COLOR_F col);
@@ -74,15 +77,42 @@ class D2DEngine {
   void DrawChevronDown(float cx, float cy, float sDip, D2D1_COLOR_F col);
 
  private:
+  struct TextLayoutCacheEntry {
+    std::wstring text;
+    IDWriteTextFormat* fmt = nullptr;
+    int maxWQuant = 0;
+    int maxHQuant = 0;
+    int trackingQuant = 0;
+    int lineSpacingQuant = 0;
+    DWRITE_TEXT_ALIGNMENT hAlign = DWRITE_TEXT_ALIGNMENT_LEADING;
+    DWRITE_PARAGRAPH_ALIGNMENT vAlign = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
+    bool tabular = false;
+    bool noWrap = false;
+    bool ellipsis = false;
+    float measuredWidth = -1.0f;
+    uint64_t lastUsed = 0;
+    IDWriteTextLayout* layout = nullptr;
+  };
+
   bool LoadEmbeddedFonts(HMODULE hModule);
   bool BuildTextFormats();
   void BuildLogoGeometry();
   IDWriteTextFormat* CreateFormat(float dipSize, DWRITE_FONT_WEIGHT weight);
+  TextLayoutCacheEntry* FindOrCreateTextLayout(const std::wstring& text, IDWriteTextFormat* fmt,
+                                               float maxW, float maxH,
+                                               DWRITE_TEXT_ALIGNMENT hAlign,
+                                               DWRITE_PARAGRAPH_ALIGNMENT vAlign,
+                                               float trackingDip, bool tabular,
+                                               bool noWrap, bool ellipsis,
+                                               float lineSpacingDip);
 
   ID2D1Factory1* d2dFactory_ = nullptr;
   ID2D1DCRenderTarget* rt_ = nullptr;
   ID2D1SolidColorBrush* brush_ = nullptr;
   ID2D1StrokeStyle* roundStroke_ = nullptr;
+  ID2D1GradientStopCollection* shimmerStops_ = nullptr;
+  ID2D1LinearGradientBrush* shimmerBrush_ = nullptr;
+  float shimmerAlpha_ = -1.0f;
 
   IDWriteFactory* dwFactory_ = nullptr;
   IDWriteFactory5* dwFactory5_ = nullptr;
@@ -92,6 +122,8 @@ class D2DEngine {
   IDWriteTypography* typoTabular_ = nullptr;
   bool useCustomFonts_ = false;
   std::wstring primaryFamily_ = L"Segoe UI";
+  std::vector<TextLayoutCacheEntry> layoutCache_;
+  uint64_t layoutCacheClock_ = 0;
 
   HANDLE gdiFontHandle_ = nullptr;
 

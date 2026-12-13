@@ -4,7 +4,15 @@ setlocal
 REM Build the 32-bit x86-unicode NSIS UI plugin (rikkahub_ui.dll) using MSVC 2022 BuildTools.
 REM NSIS 3.x installers are 32-bit x86 Unicode executables, so plugins must target x86.
 
-call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars32.bat" > nul
+set "VCVARS32=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars32.bat"
+if not exist "%VCVARS32%" (
+  if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+      if exist "%%I\VC\Auxiliary\Build\vcvars32.bat" set "VCVARS32=%%I\VC\Auxiliary\Build\vcvars32.bat"
+    )
+  )
+)
+call "%VCVARS32%" > nul
 if errorlevel 1 (
   echo Failed to activate MSVC x86 build tools.
   exit /b 1
@@ -33,15 +41,24 @@ if errorlevel 1 (
   exit /b 1
 )
 
+REM Compile vendored official Zstandard v1.5.7 single-file decoder at /O2 for full throughput (~720 MB/s).
+cl.exe /nologo /utf-8 /c /TC /O2 /Oi /Gy /GL /W3 /MT /Fo"%OBJ_DIR%\zstddeclib.obj" "%SRC_DIR%third_party\zstddeclib.c"
+if errorlevel 1 (
+  echo Zstd decoder compilation failed.
+  rmdir /s /q "%OBJ_DIR%" 2>nul
+  exit /b 1
+)
+
 cl.exe /nologo /utf-8 /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /Os /Gy /GL /MT /EHsc ^
   /Fo"%OBJ_DIR%\\" ^
   "%SRC_DIR%d2d_engine.cpp" ^
   "%SRC_DIR%rikkahub_ui.cpp" ^
   "%SRC_DIR%controls.cpp" ^
   "%SRC_DIR%pages.cpp" ^
+  "%SRC_DIR%payload_unpacker.cpp" ^
   /LD /Fe"%OUT_DIR%\rikkahub_ui.dll" ^
-  /link "%OBJ_DIR%\resources.res" /OPT:REF /OPT:ICF /LTCG /NOLOGO /IMPLIB:"%OBJ_DIR%\rikkahub_ui.lib" ^
-  user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib winmm.lib comctl32.lib uxtheme.lib advapi32.lib
+  /link "%OBJ_DIR%\resources.res" "%OBJ_DIR%\zstddeclib.obj" /OPT:REF /OPT:ICF /LTCG /NOLOGO /IMPLIB:"%OBJ_DIR%\rikkahub_ui.lib" ^
+  user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib winmm.lib comctl32.lib uxtheme.lib advapi32.lib bcrypt.lib
 
 set "RC=%errorlevel%"
 rmdir /s /q "%OBJ_DIR%" 2>nul

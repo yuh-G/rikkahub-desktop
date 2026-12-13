@@ -28,6 +28,7 @@
 !include "LogicLib.nsh"
 !addincludedir "${__FILEDIR__}"
 !addplugindir /x86-unicode "${__FILEDIR__}\plugins\x86-unicode"
+!define RK_NSIS_SRC_DIR "${__FILEDIR__}"
 
 Var RIKKAHUB_DATA_DIR
 Var RIKKAHUB_DATA_DLG
