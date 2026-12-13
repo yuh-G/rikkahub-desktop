@@ -17,6 +17,8 @@ import { ControlledChainOfThoughtStep } from "../chain-of-thought";
 import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
 
 const TITLE_DWELL_MS = 420;
+/** 多步工具循环中途穿插的短过渡思考驻留门控：不足该时长时仅在单行丝滑轮换标题与秒表，超过后才平滑展开预览框。 */
+export const TRANSITIONAL_REASONING_DWELL_MS = 900;
 const REASONING_PREVIEW_TRAJECTORY_CONFIG = {
   runwayPx: 26,
   runwayGuardPx: 2,
@@ -96,11 +98,13 @@ interface ReasoningStepPartProps {
   reasoning: UIReasoningPart;
   /** 消息级生成态(服务端实时真值)。思考卡的活动态由此驱动——此前用
    *  `reasoning.finishedAt == null` 推断,进程被杀遗留的孤儿思考卡会被当成
-   *  "正在思考"而永远转圈/永不折叠/秒数永增;finishedAt 为 null 只代表
+   *  "正在思考"而永远转圈/秒数永增;finishedAt 为 null 只代表
    *  "从未收到终局",不代表"此刻还在跑"。 */
   messageLoading?: boolean;
   /** 后继步骤或正文是否已到达：流式多步衔接空窗期间保持预览展开，直到后继到达或回合结束再优雅折叠。 */
   hasSuccessor?: boolean;
+  /** 是否处于多步工具调用循环中途的过渡思考（前序已有步骤/工具）：短促过渡思考先保持单行安静，满驻留阈值再展开预览。 */
+  isTransitional?: boolean;
   isFirst?: boolean;
   isLast?: boolean;
 }
@@ -115,6 +119,7 @@ export function ReasoningStepPart({
   reasoning,
   messageLoading,
   hasSuccessor = false,
+  isTransitional = false,
   isFirst,
   isLast,
 }: ReasoningStepPartProps) {
@@ -122,8 +127,9 @@ export function ReasoningStepPart({
   const smooth = useSmoothStreamText(reasoning.reasoning, { streaming: loading });
   const { t } = useTranslation("message");
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
-  const [expandState, setExpandState] = React.useState<ReasoningCardState>(
-    ReasoningCardState.Collapsed,
+  const userToggledRef = React.useRef(false);
+  const [expandState, setExpandState] = React.useState<ReasoningCardState>(() =>
+    loading && !isTransitional ? ReasoningCardState.Preview : ReasoningCardState.Collapsed,
   );
   // 标题只在流式中展示:完成态(历史消息批量挂载)跳过全文逐行扫描。
   const rawThinkingTitle = React.useMemo(
@@ -158,16 +164,27 @@ export function ReasoningStepPart({
 
   React.useEffect(() => {
     if (loading) {
-      // 流式中恒展开到预览(showThinkingContent 不再提供开关:字段随备份透传保留,这里不读)。
-      setExpandState((state) =>
-        state === ReasoningCardState.Collapsed ? ReasoningCardState.Preview : state,
-      );
-      return;
+      if (userToggledRef.current) return undefined;
+      if (!isTransitional) {
+        setExpandState((state) =>
+          state === ReasoningCardState.Collapsed ? ReasoningCardState.Preview : state,
+        );
+        return undefined;
+      }
+      // 多步工具循环中间的过渡思考：满 900ms 仍在持续深入推理时才平滑展开预览框，过滤掉几百毫秒的桥接思考伸缩
+      const timer = window.setTimeout(() => {
+        if (userToggledRef.current) return;
+        setExpandState((state) =>
+          state === ReasoningCardState.Collapsed ? ReasoningCardState.Preview : state,
+        );
+      }, TRANSITIONAL_REASONING_DWELL_MS);
+      return () => window.clearTimeout(timer);
     }
 
-    // 后继门控自动折叠：若整条消息仍在生成且尚未出现后继步骤/正文，先托住预览态防高度仰卧起坐；
-    // 一旦后继到达或回合结束再优雅收起。用户主动点开的 Expanded 始终保持原样。
-    if (messageLoading && !hasSuccessor) return;
+    // 后继门控自动折叠：若整条消息仍在生成且尚未出现后继步骤/正文，先托住已展开的预览态防高度仰卧起坐；
+    // 一旦后继到达或回合结束再优雅收起。用户主动点开/关上的状态始终保持原样。
+    if (messageLoading && !hasSuccessor) return undefined;
+    if (userToggledRef.current) return undefined;
 
     setExpandState((state) => {
       if (state !== ReasoningCardState.Preview) return state;
@@ -175,14 +192,11 @@ export function ReasoningStepPart({
         ? ReasoningCardState.Collapsed
         : ReasoningCardState.Expanded;
     });
-  }, [loading, messageLoading, hasSuccessor, reasoning.reasoning, displaySetting?.autoCloseThinking]);
+    return undefined;
+  }, [loading, isTransitional, messageLoading, hasSuccessor, displaySetting?.autoCloseThinking]);
 
   const onExpandedChange = (nextExpanded: boolean) => {
-    if (loading) {
-      setExpandState(nextExpanded ? ReasoningCardState.Expanded : ReasoningCardState.Preview);
-      return;
-    }
-
+    userToggledRef.current = true;
     setExpandState(nextExpanded ? ReasoningCardState.Expanded : ReasoningCardState.Collapsed);
   };
 
@@ -227,6 +241,7 @@ export function ReasoningStepPart({
       <ControlledChainOfThoughtStep
         expanded={expandState === ReasoningCardState.Expanded}
         onExpandedChange={onExpandedChange}
+        animateContentOnMount={loading}
         isFirst={isFirst}
         isLast={isLast}
         active={loading}

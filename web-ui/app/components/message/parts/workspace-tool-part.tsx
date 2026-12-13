@@ -128,6 +128,9 @@ interface WorkspaceActionView {
   TitleIcon: LucideIcon;
 }
 
+/** bash 持续运行超过该驻留阈值后才自动平滑展开实时终端，避免 ls/git status 等一两百毫秒短命令闪框跳高。 */
+export const BASH_AUTO_EXPAND_DELAY_MS = 450;
+
 function useWorkspaceActionView(
   tool: UIToolPart,
   loading: boolean | undefined,
@@ -141,19 +144,30 @@ function useWorkspaceActionView(
   const model = React.useMemo(() => buildWorkspaceActionModel(tool), [tool]);
   const veto = React.useMemo(() => readToolAttribution(tool)?.blockedBy ?? null, [tool]);
   const running = Boolean(loading) && !model.finished;
-  // 记录是否亲历过运行态：历史已完成步骤首帧保持折叠；实时跑完的步骤在后继未到达前暂保展开防高度跳动
-  const sawRunningRef = React.useRef(running);
-  if (running) sawRunningRef.current = true;
+  const isBash = model.kind === "bash";
   // 域3-1:运行耗时。起点=工具卡自己的建卡戳(终局戳=结果落地,issue #59:不再随
   // 整条消息的流式墙钟涨),无戳的历史数据回退消息级 createdAt→finishedAt 旧口径。
   // live=running(消息级 loading,不带 output 门——bash 流式中已有输出仍在跑)。
   const elapsedSeconds = useToolElapsedSeconds(tool, messageCreatedAt, messageFinishedAt, running);
-  // 自动折叠(2.0.0 内测 + 后继门控):执行中保持展开，终局后待后继到达或回合结束再优雅收起；
-  // 历史消息挂载时 sawRunning=false 直接收起。用户点过 chevron 后(userExpanded 非 null)以用户为准。
+
+  // 工作区卡片沉稳门控：
+  // - 例行成功的 edit / write 全程保持单行安静摘要（标题已含路径与 +N -M / 字节数），彻底杜绝「完工闪展 0.3s 又猛收」；
+  // - bash 仅在持续运行满 BASH_AUTO_EXPAND_DELAY_MS 仍未结束时才平滑展开实时终端，短促侦察命令保持零跳动单行；
+  // - 插件否决（veto）维持默认展开；用户手动点按后（userExpanded !== null）展开态主权永久归用户所有。
+  const [bashDwellElapsed, setBashDwellElapsed] = React.useState(false);
+  React.useEffect(() => {
+    if (!isBash || !running || bashDwellElapsed) return undefined;
+    const timer = window.setTimeout(() => {
+      setBashDwellElapsed(true);
+    }, BASH_AUTO_EXPAND_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [isBash, running, bashDwellElapsed]);
+
   const [userExpanded, setUserExpanded] = React.useState<boolean | null>(null);
-  const holdForSuccessor = sawRunningRef.current && Boolean(loading) && !hasSuccessor;
-  // 被插件否决的那一行很短,默认展开,不点开就能看到是谁拒的。
-  const expanded = userExpanded ?? (running || holdForSuccessor || veto !== null);
+  const holdBashForSuccessor = isBash && bashDwellElapsed && Boolean(loading) && !hasSuccessor;
+  const autoExpanded =
+    veto !== null || (isBash && ((running && bashDwellElapsed) || holdBashForSuccessor));
+  const expanded = userExpanded ?? autoExpanded;
 
   const path = str(model.args, "path") ?? "";
   const command = str(model.args, "command") ?? "";
@@ -491,6 +505,7 @@ export function WorkspaceActionStep({
       <ControlledChainOfThoughtStep
         expanded={expanded}
         onExpandedChange={setUserExpanded}
+        animateContentOnMount={running}
         isFirst={isFirst}
         isLast={isLast}
         active={running}

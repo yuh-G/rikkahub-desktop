@@ -207,13 +207,14 @@ export const MessageParts = React.memo(
                   const hasSuccessor =
                     stepIndex < block.steps.length - 1 || blockIndex < groupedParts.length - 1;
                   if (step.type === "reasoning") {
-                    const stepKey = step.reasoning.createdAt ?? `part-${step.partIndex}`;
+                    const stepKey = `reasoning-${step.partIndex}`;
                     return (
                       <ReasoningStepPart
                         key={stepKey}
                         reasoning={step.reasoning}
                         messageLoading={loading}
                         hasSuccessor={hasSuccessor}
+                        isTransitional={stepIndex > 0 || blockIndex > 0}
                         isFirst={isFirst}
                         isLast={isLast}
                       />
