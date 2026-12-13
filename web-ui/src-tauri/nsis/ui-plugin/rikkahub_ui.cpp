@@ -1,5 +1,7 @@
 #include "nsis_api.h"
+#include "rkpk_format.h"
 #include "state.h"
+#include "third_party/zstddeclib.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <mmsystem.h>

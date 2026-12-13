@@ -33,6 +33,14 @@ if errorlevel 1 (
   exit /b 1
 )
 
+REM Compile vendored official Zstandard v1.5.7 single-file decoder at /O2 for full throughput (~720 MB/s).
+cl.exe /nologo /utf-8 /c /TC /O2 /Oi /Gy /GL /W3 /MT /Fo"%OBJ_DIR%\zstddeclib.obj" "%SRC_DIR%third_party\zstddeclib.c"
+if errorlevel 1 (
+  echo Zstd decoder compilation failed.
+  rmdir /s /q "%OBJ_DIR%" 2>nul
+  exit /b 1
+)
+
 cl.exe /nologo /utf-8 /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /Os /Gy /GL /MT /EHsc ^
   /Fo"%OBJ_DIR%\\" ^
   "%SRC_DIR%d2d_engine.cpp" ^
@@ -40,8 +48,8 @@ cl.exe /nologo /utf-8 /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /Os /Gy /GL /MT /E
   "%SRC_DIR%controls.cpp" ^
   "%SRC_DIR%pages.cpp" ^
   /LD /Fe"%OUT_DIR%\rikkahub_ui.dll" ^
-  /link "%OBJ_DIR%\resources.res" /OPT:REF /OPT:ICF /LTCG /NOLOGO /IMPLIB:"%OBJ_DIR%\rikkahub_ui.lib" ^
-  user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib winmm.lib comctl32.lib uxtheme.lib advapi32.lib
+  /link "%OBJ_DIR%\resources.res" "%OBJ_DIR%\zstddeclib.obj" /OPT:REF /OPT:ICF /LTCG /NOLOGO /IMPLIB:"%OBJ_DIR%\rikkahub_ui.lib" ^
+  user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib winmm.lib comctl32.lib uxtheme.lib advapi32.lib bcrypt.lib
 
 set "RC=%errorlevel%"
 rmdir /s /q "%OBJ_DIR%" 2>nul
