@@ -349,4 +349,63 @@ describe("StreamRevealEngine", () => {
     expect(baseCursor).toBeGreaterThan(20);
     expect(throttledCursor).toBeLessThanOrEqual(Math.ceil(baseCursor * 0.65));
   });
+
+  test(">200~400 tokens/s 超高速持续流（1400 chars/s）：即使施加强背压（0.55x）也绝不积压死锁触发 2400 字硬跳", () => {
+    const engine = new StreamRevealEngine("", true, 0);
+    engine.setRevealScale(0.55);
+
+    // 模拟 33ms 一批、每批 46 字（≈1394 chars/s，约 350 tokens/s 英文极速流）持续 4 秒
+    const batch = "FastModelTokenStreamOutputSegment46CharsLong! ";
+    let source = "";
+    let now = 0;
+    let prevCursor = 0;
+    let maxFrameStep = 0;
+    let nextBatchAt = 33;
+
+    while (now < 4000) {
+      now += 16;
+      if (now >= nextBatchAt) {
+        source += batch;
+        engine.sync(source, true, now);
+        nextBatchAt += 33;
+      }
+      const snap = engine.step(16, now);
+      const step = snap.cursor - prevCursor;
+      if (step > maxFrameStep) maxFrameStep = step;
+      prevCursor = snap.cursor;
+      // 全程积压受控，绝不涨破 2400 硬顶
+      expect(source.length - snap.cursor).toBeLessThan(1500);
+    }
+
+    // 单帧推进严格受在线速率上限约束（<= 3200 * 0.016 + 1 ≈ 53），绝无 800 字瞬移硬跳
+    expect(maxFrameStep).toBeLessThanOrEqual(Math.ceil(MAX_LIVE_SPEED_CPS * 0.016) + 2);
+    expect(prevCursor).toBeGreaterThan(source.length - 1200);
+  });
+
+  test("settling 收尾期原子语法保护：高速流结束排空最后积压时绝不裸露半截 [citation] 或围栏语言头", () => {
+    const prefix = "高速回答正文前半部分内容，建立一定长度的水库。";
+    const tail =
+      "结论参见[citation,docs.anthropic.com](#42)，示例代码：\n```typescript\nconst ok = true;\n```";
+    const full = prefix + tail;
+
+    const engine = new StreamRevealEngine(full, true, 0);
+    let now = 0;
+    // 仅推进 3 帧使游标停留在前半段，随即结束流进入 settling 斜坡排空
+    for (let i = 0; i < 3; i += 1) {
+      now += 16;
+      engine.step(16, now);
+    }
+    engine.sync(full, false, now);
+    expect(engine.getSnapshot().phase).toBe("settling");
+
+    while (engine.hasWork()) {
+      now += 8;
+      const snap = engine.step(8, now);
+      // 任何一帧都不得切在 [citation,...](#42) 中间或 ```typescript 换行前
+      expect(/\[citation[^\])]*$/.test(snap.text)).toBe(false);
+      expect(/```[a-z]+$/.test(snap.text)).toBe(false);
+    }
+    expect(engine.getSnapshot().text).toBe(full);
+    expect(engine.getSnapshot().phase).toBe("done");
+  });
 });

@@ -23,7 +23,8 @@ export interface StreamRevealSnapshot {
 
 const MIN_LIVE_SPEED_CPS = 18;
 const DEFAULT_SEED_CPS = 68;
-export const MAX_LIVE_SPEED_CPS = 1600;
+export const MAX_LIVE_SPEED_CPS = 3200;
+const MAX_SEED_CPS = 360;
 const TARGET_HORIZON_SECONDS = 0.25;
 const CORRECTION_TAU_SECONDS = 0.45;
 const ADAPT_UP_TAU_MS = 260;
@@ -33,6 +34,8 @@ const IDLE_DECAY_MS = 260;
 const ARRIVAL_WINDOW_MIN_MS = 64;
 const ARRIVAL_MAX_DT_MS = 900;
 const ARRIVAL_EMA_ALPHA = 0.2;
+const ARRIVAL_FAST_UPSHIFT_ALPHA = 0.42;
+const ARRIVAL_FAST_UPSHIFT_MIN_CHARS = 32;
 
 const CATCHUP_ENTER_MIN_UNITS = 320;
 const CATCHUP_SEVERE_UNITS = 900;
@@ -669,7 +672,7 @@ export class StreamRevealEngine {
       this.phase = initialSource.length > 0 ? "streaming" : "idle";
       if (initialSource.length > 0) {
         this.primed = true;
-        const seeded = Math.min(140, Math.max(48, initialSource.length / TARGET_HORIZON_SECONDS));
+        const seeded = Math.min(MAX_SEED_CPS, Math.max(48, initialSource.length / TARGET_HORIZON_SECONDS));
         this.currentCps = seeded;
         this.arrivalCpsEma = seeded;
         this.lastEffectiveCps = seeded;
@@ -732,7 +735,7 @@ export class StreamRevealEngine {
     if (deltaLen > 0) {
       if (!this.primed) {
         this.primed = true;
-        const seeded = Math.min(140, Math.max(48, nextSource.length / TARGET_HORIZON_SECONDS));
+        const seeded = Math.min(MAX_SEED_CPS, Math.max(48, nextSource.length / TARGET_HORIZON_SECONDS));
         this.currentCps = seeded;
         this.arrivalCpsEma = seeded;
         this.lastEffectiveCps = seeded;
@@ -747,8 +750,14 @@ export class StreamRevealEngine {
               MAX_LIVE_SPEED_CPS * 1.2,
               Math.max(MIN_LIVE_SPEED_CPS, (this.arrivalWindowChars * 1000) / winDt),
             );
+            // 持续大流量涌入（>200 tokens/s）时采用更快上探系数锁定真实吞吐，普通小块抖动仍保持 0.2 强滤波
+            const emaAlpha =
+              this.arrivalWindowChars >= ARRIVAL_FAST_UPSHIFT_MIN_CHARS &&
+              instantCps > this.arrivalCpsEma * 1.8
+                ? ARRIVAL_FAST_UPSHIFT_ALPHA
+                : ARRIVAL_EMA_ALPHA;
             this.arrivalCpsEma =
-              this.arrivalCpsEma * (1 - ARRIVAL_EMA_ALPHA) + instantCps * ARRIVAL_EMA_ALPHA;
+              this.arrivalCpsEma * (1 - emaAlpha) + instantCps * emaAlpha;
           }
           this.arrivalWindowChars = 0;
           this.arrivalWindowStartAt = now;
@@ -853,8 +862,13 @@ export class StreamRevealEngine {
         this.phase = "done";
         this.settledAt = null;
       } else {
-        const safe = clampToGraphemeBoundary(this.source, desired, true);
-        if (safe > this.cursor) this.cursor = safe;
+        const graphemeSafe = clampToGraphemeBoundary(this.source, desired, true);
+        let clean = this.scanner.cleanUpTo(this.source, graphemeSafe);
+        // 收尾排空期同样保护未闭合引用/围栏语言头/短公式，超 56 字扣留上限则安全放行防卡滞
+        if (clean < graphemeSafe && graphemeSafe - clean > HOLD_MAX_UNITS) {
+          clean = graphemeSafe;
+        }
+        if (clean > this.cursor) this.cursor = clean;
         this.phase = this.cursor >= this.source.length ? "done" : "settling";
       }
       return this.snapshot(this.cursor !== prevCursor || this.phase !== prevPhase);
@@ -947,8 +961,29 @@ export class StreamRevealEngine {
         this.source.length > targetLag && targetLag > 2 && effectiveBacklog < targetLag * 0.45
           ? Math.max(0.38, effectiveBacklog / (targetLag * 0.45))
           : 1;
-      liveCps = Math.max(MIN_LIVE_SPEED_CPS, Math.min(MAX_LIVE_SPEED_CPS, this.currentCps * cushion));
-      liveCps = Math.max(MIN_LIVE_SPEED_CPS, liveCps * this.revealScale);
+      const unscaledLiveCps = Math.max(
+        MIN_LIVE_SPEED_CPS,
+        Math.min(MAX_LIVE_SPEED_CPS, this.currentCps * cushion),
+      );
+      if (this.catchUpActive) {
+        // 追赶档防死锁：当积压已跨过追赶水位时，禁止滚动背压把流速压到上游到达率之下导致涨破 2400 硬跳
+        const severity = Math.min(
+          1,
+          Math.max(
+            0,
+            (effectiveBacklog - catchUpEnterUnits) /
+              Math.max(1, CATCHUP_SEVERE_UNITS - catchUpEnterUnits),
+          ),
+        );
+        const catchUpScale =
+          Math.max(0.85, this.revealScale) + (1 - Math.max(0.85, this.revealScale)) * severity;
+        liveCps = Math.min(
+          MAX_LIVE_SPEED_CPS,
+          Math.max(MIN_LIVE_SPEED_CPS, this.arrivalCpsEma, unscaledLiveCps * catchUpScale),
+        );
+      } else {
+        liveCps = Math.max(MIN_LIVE_SPEED_CPS, unscaledLiveCps * this.revealScale);
+      }
     }
     this.lastEffectiveCps = liveCps;
 
