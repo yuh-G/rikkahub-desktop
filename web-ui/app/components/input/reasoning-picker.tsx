@@ -20,19 +20,12 @@ import { refreshSettingsStore } from "~/lib/settings-sync";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import type { ProviderModel } from "~/types";
-import {
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-} from "~/components/ui/dropdown-menu";
+import { DropdownMenuSeparator } from "~/components/ui/dropdown-menu";
+import { Slider } from "~/components/ui/slider";
 
-// 思考强度(前端重构R2,对齐参考项目):不再是弹层底部的滑杆折叠区,而是模型级联
-// 菜单里的一个子菜单项(ReasoningSubmenu)——父行显示"思考强度 · 当前档",子菜单
-// 是单选列表。Radix DropdownMenuSub 原生处理子菜单定位与碰撞翻转,彻底规避了
-// 旧方案滑杆撑高弹层导致超出窗口顶部的 bug。模型胶囊经 useCurrentReasoningLabel
-// 显示"模型名 · 强度"后缀。
+// 思考强度(对标 NewMax ModelSelector 底部内联滑杆):直接嵌在模型主菜单底部,
+// 一步拖拽或点刻度即可切换挡位,无需再钻入第三级子菜单;模型胶囊经
+// useCurrentReasoningLabel 显示"模型名 · 强度"后缀。
 
 type ReasoningLevel = "off" | "auto" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -105,24 +98,41 @@ export function useCurrentReasoningLabel(): string | null {
 
 export interface ReasoningSubmenuProps {
   disabled?: boolean;
-  /** 受控展开(/thinking 指令要直接停在这个子菜单上);缺省由菜单自己管。 */
+  /** /thinking 指令打开菜单时自动聚焦到底部思考滑杆。 */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }
 
-/** 模型级联菜单里的思考强度子菜单(参考项目 ModelSelector 的 thinkingMenuItem 形态)。 */
-export function ReasoningSubmenu({ disabled = false, open, onOpenChange }: ReasoningSubmenuProps) {
+/** 模型菜单底部的内联思考强度滑杆(含离散刻度点,一步直达,不弹三级菜单)。 */
+export function ReasoningSubmenu({ disabled = false, open }: ReasoningSubmenuProps) {
   const { t } = useTranslation("input");
   const { currentAssistant } = useCurrentAssistant();
   const { currentModel } = useCurrentModel();
   const reasoningPresets = useReasoningPresets();
+  const sliderWrapRef = React.useRef<HTMLDivElement | null>(null);
 
   const canUse = Boolean(currentAssistant && !disabled);
   const canReasoning = isReasoningModel(currentModel);
 
   const currentLevel = normalizeLevel(currentAssistant?.reasoningLevel) ?? "auto";
-  const currentPreset =
-    reasoningPresets.find((preset) => preset.key === currentLevel) ?? reasoningPresets[1];
+  const committedIndex = Math.max(
+    0,
+    reasoningPresets.findIndex((preset) => preset.key === currentLevel),
+  );
+  const [draftIndex, setDraftIndex] = React.useState(committedIndex);
+
+  React.useEffect(() => {
+    setDraftIndex(committedIndex);
+  }, [committedIndex]);
+
+  React.useEffect(() => {
+    if (!open || !canReasoning) return;
+    const raf = requestAnimationFrame(() => {
+      const thumb = sliderWrapRef.current?.querySelector<HTMLElement>('[role="slider"]');
+      thumb?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open, canReasoning]);
 
   const updateReasoningLevelMutation = useMutation({
     mutationFn: ({
@@ -137,6 +147,7 @@ export function ReasoningSubmenu({ disabled = false, open, onOpenChange }: Reaso
         reasoningLevel,
       }),
     onError: (updateError) => {
+      setDraftIndex(committedIndex);
       toast.error(extractErrorMessage(updateError, t("reasoning.update_failed")));
     },
     onSuccess: async () => {
@@ -147,42 +158,84 @@ export function ReasoningSubmenu({ disabled = false, open, onOpenChange }: Reaso
 
   if (!canReasoning) return null;
 
+  const activePreset = reasoningPresets[draftIndex] ?? reasoningPresets[committedIndex] ?? reasoningPresets[1]!;
+
+  const commitIndex = (index: number) => {
+    if (!canUse || !currentAssistant) return;
+    const target = reasoningPresets[index];
+    if (!target) return;
+    setDraftIndex(index);
+    if (target.key === currentLevel) return;
+    updateReasoningLevelMutation.mutate({
+      assistantId: currentAssistant.id,
+      reasoningLevel: target.key,
+    });
+  };
+
   return (
     <>
       <DropdownMenuSeparator />
-      <DropdownMenuSub {...(open === undefined ? {} : { open, onOpenChange })}>
-      <DropdownMenuSubTrigger disabled={!canUse || loading}>
-        <ReasoningIcon level={currentLevel} />
-        <span className="flex-1">{t("reasoning.title")}</span>
-        <span className="shrink-0 text-[var(--ds-text-tertiary)]">
-          {loading ? <LoaderCircle className="size-3.5 animate-spin" /> : currentPreset.label}
-        </span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="min-w-[200px]">
-        {reasoningPresets.map((preset) => {
-          const active = preset.key === currentLevel;
-          return (
-            <DropdownMenuItem
-              key={preset.key}
-              data-active={active || undefined}
-              disabled={!canUse || loading}
-              onSelect={() => {
-                if (!currentAssistant || preset.key === currentLevel) return;
-                updateReasoningLevelMutation.mutate({
-                  assistantId: currentAssistant.id,
-                  reasoningLevel: preset.key,
-                });
-              }}
-            >
-              <span className="flex w-[18px] shrink-0 items-center justify-center">
-                {active ? <Check className="size-4 !text-current" /> : null}
-              </span>
-              <span className="min-w-0 flex-1 truncate">{preset.label}</span>
-            </DropdownMenuItem>
-          );
-        })}
-        </DropdownMenuSubContent>
-      </DropdownMenuSub>
+      <div
+        ref={sliderWrapRef}
+        className="px-2.5 pt-1.5 pb-2 select-none"
+        onPointerDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "Home" || event.key === "End") {
+            event.stopPropagation();
+          }
+        }}
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ds-text-primary)]">
+            <ReasoningIcon level={activePreset.key} className="size-3.5 text-[var(--ds-icon)]" />
+            <span>{t("reasoning.title")}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 font-medium text-[var(--ds-brand-primary)]">
+            {loading ? <LoaderCircle className="size-3 animate-spin" /> : null}
+            <span>{activePreset.label}</span>
+          </span>
+        </div>
+
+        <div className="mt-2.5 px-0.5">
+          <Slider
+            value={[draftIndex]}
+            min={0}
+            max={reasoningPresets.length - 1}
+            step={1}
+            disabled={!canUse || loading}
+            aria-label={t("reasoning.title")}
+            onValueChange={(next) => {
+              if (typeof next[0] === "number") setDraftIndex(next[0]);
+            }}
+            onValueCommit={(next) => {
+              if (typeof next[0] === "number") commitIndex(next[0]);
+            }}
+          />
+          <div className="mt-1.5 flex items-center justify-between px-1">
+            {reasoningPresets.map((preset, idx) => {
+              const passed = idx <= draftIndex;
+              return (
+                <button
+                  key={preset.key}
+                  type="button"
+                  disabled={!canUse || loading}
+                  aria-label={`${t("reasoning.title")}: ${preset.label}`}
+                  onClick={() => commitIndex(idx)}
+                  className="group/tick flex size-3 items-center justify-center rounded-full focus:outline-none"
+                >
+                  <span
+                    data-ds-round-control="true"
+                    className={cn(
+                      "size-1 rounded-full transition-colors",
+                      passed ? "bg-[var(--ds-brand-primary)]" : "bg-[var(--ds-on-surface-active)] group-hover/tick:bg-[var(--ds-icon)]",
+                    )}
+                  />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
     </>
   );
 }
