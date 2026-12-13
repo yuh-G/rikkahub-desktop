@@ -306,7 +306,11 @@ function RemoteBackupList({
       {items.map((item) => (
         <SettingsRow
           key={item.displayName}
-          label={<span className="block truncate">{item.displayName}</span>}
+          label={
+            <span className="block truncate" title={item.displayName}>
+              {item.displayName}
+            </span>
+          }
           description={
             <span className="tabular-nums">
               {new Date(item.lastModified || 0).toLocaleString()} · {Math.round((item.size || 0) / 1024)} KB

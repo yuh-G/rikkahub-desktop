@@ -66,8 +66,10 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          // popover 底 + elevation-300 层叠投影,无边框;遮罩与面板同一节奏(进 base / 出 fast)
-          "bg-[var(--ds-popover)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.98] fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[var(--ds-radius-lg)] p-6 shadow-[var(--ds-elevation-300)] will-change-[transform,opacity] duration-(--ds-duration-base) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit) outline-none sm:max-w-lg",
+          // popover 底 + elevation-300 层叠投影,无边框;遮罩与面板同一节奏(进 base / 出 fast)。
+          // grid-cols-[minmax(0,1fr)] 锁死隐式列轨上限:默认 grid 隐式列是 auto(minmax(min-content,1fr)),
+          // 遇到 40+ 字符无空格备份文件名(Issue #53/#70)会被撑破面板宽度。
+          "bg-[var(--ds-popover)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.98] fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[var(--ds-radius-lg)] p-6 shadow-[var(--ds-elevation-300)] will-change-[transform,opacity] duration-(--ds-duration-base) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit) outline-none sm:max-w-lg",
           className
         )}
         {...props}
@@ -91,7 +93,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-2 text-center sm:text-left", className)}
+      className={cn("flex min-w-0 flex-col gap-2 text-center sm:text-left", className)}
       {...props}
     />
   )
@@ -131,9 +133,10 @@ function DialogTitle({
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
-      // issue#53:确认框 title 会内嵌无空格的长文件名(如 backup_20260916_224956_….zip)。
-      // break-words 让长 token 在任意字符处断行;leading-none 会让硬折的多行叠行,放宽到 snug。
-      className={cn("text-lg leading-snug font-semibold break-words", className)}
+      // Issue #53/#70:确认框 title/description 会内嵌无空格的超长文件名(如 backup_20260916_224956_1759552245123.zip)。
+      // CSS Intrinsic Sizing Level 3 下 break-words(overflow-wrap:break-word)不降低 min-content 固有宽度,
+      // 在 grid 容器中仍会横向撑爆;必须用 overflow-wrap:anywhere 配合外层 minmax(0,1fr) + min-w-0。
+      className={cn("text-lg leading-snug font-semibold [overflow-wrap:anywhere]", className)}
       {...props}
     />
   )
@@ -146,7 +149,7 @@ function DialogDescription({
   return (
     <DialogPrimitive.Description
       data-slot="dialog-description"
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("text-muted-foreground text-sm [overflow-wrap:anywhere]", className)}
       {...props}
     />
   )
