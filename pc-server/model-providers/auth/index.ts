@@ -11,6 +11,7 @@ export { activeLoginEvents, cancelLogin, currentLoginEvent, initProviderAuthBroa
 export { resolveProviderAuthForProvider } from "./resolve";
 export { applyShaping, shapingFor } from "./shaping";
 export { bundledModelsFor } from "./catalog";
+export { discoverOAuthProviderModels } from "./live-models";
 
 /** 该 provider 是否为订阅制登录(authMode=oauth)。 */
 export function isOAuthProvider(provider: Provider): boolean {

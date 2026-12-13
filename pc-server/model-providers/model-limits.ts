@@ -114,7 +114,9 @@ const FIRST_PARTY_CATALOG_KEYS: readonly string[] = [
  *  避免两处各写一份"什么算官方口"。 */
 function officialCatalogKeys(host: string): string[] {
   if (host === "api.anthropic.com") return ["anthropic"];
-  if (isOfficialOpenAiHost(host)) return host === "api.openai.com" ? ["openai"] : ["azure"];
+  if (isOfficialOpenAiHost(host) || host === "chatgpt.com") {
+    return host === "api.openai.com" || host === "chatgpt.com" ? ["openai"] : ["azure"];
+  }
   if (host === "generativelanguage.googleapis.com") return ["google"];
   return [];
 }

@@ -19,7 +19,7 @@ import {
   hasAuthorizationHeader,
   toClaudeBearerOnlyHeaders,
 } from "./claude-auth";
-import { applyShaping, bundledModelsFor, isOAuthProvider, oauthFlowFor, resolveProviderAuthForProvider } from "./auth";
+import { applyShaping, discoverOAuthProviderModels, isOAuthProvider, resolveProviderAuthForProvider } from "./auth";
 import { hostOfProvider } from "../inference-engine/message-builder";
 import { deltaReasoningContent, deltaTextContent, modelsDevCache, parseSseChunks, responseEventToDelta, upstreamHttpError } from "../inference-engine/providers";
 import { internalOutputCap } from "./model-limits";
@@ -76,16 +76,13 @@ function applyOfficialDisplayNames(providerItem: Provider, models: Model[]): Mod
 }
 
 export async function fetchProviderModels(providerItem: Provider) {
-  // 订阅供应商:模型目录随包(pi 内建目录),不打上游 /models——Codex 后端与 Kimi coding
-  // 端点都没有可用的模型列表接口,打了只会 401/404 让「获取模型列表」和「测试连接」
-  // 在第一步就失败。既有 id 按 modelId 保留,刷新目录不换 id。
+  // 订阅供应商:已登录且登记了官方模型发现端点的 flow(如 ChatGPT / ChatGPT Codex)优先探测上游账号实时模型
+  // 并与随包目录求并集(Issue #71),失败静默回退随包目录;无模型列表端点的 flow(Kimi Code 等)及未登录态零网络直返随包目录。
   if (isOAuthProvider(providerItem)) {
-    const flow = oauthFlowFor(providerItem);
-    const models = flow ? bundledModelsFor(flow.id, providerItem.models, providerItem.oauth?.credential) : [];
+    const discovered = await discoverOAuthProviderModels(providerItem);
     return {
-      endpoint: `bundled-catalog://${flow?.piProviderId ?? "unknown"}`,
-      models,
-      preview: `订阅供应商的模型目录随应用内置(${models.length} 个模型),不经上游模型列表接口获取。`,
+      ...discovered,
+      models: applyOfficialDisplayNames(providerItem, discovered.models),
     };
   }
   const candidates = resolveModelsEndpointCandidates(providerItem.type, providerItem.baseUrl);
