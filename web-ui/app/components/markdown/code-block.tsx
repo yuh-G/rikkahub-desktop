@@ -481,12 +481,14 @@ function CodeBlockContent({
   const tokenizerRef = React.useRef<{
     language: BundledLanguage;
     tokenizer: StreamingTokenizer;
+    fromStreaming: boolean;
+    lastCode: string;
   } | null>(null);
   const lastResultRef = React.useRef<{ cacheKey: string; result: TokenizedCode } | null>(null);
 
   // 同步高亮入口:同帧命中 → 全文缓存 → 增量分词器 → null(该语言高亮器尚未装载,走异步订阅)。
   const highlightSync = React.useCallback(
-    (codeText: string, lang: BundledLanguage): TokenizedCode | null => {
+    (codeText: string, lang: BundledLanguage, fromStreaming = false): TokenizedCode | null => {
       const key = getTokensCacheKey(codeText, lang);
       if (lastResultRef.current?.cacheKey === key) {
         return lastResultRef.current.result;
@@ -508,10 +510,15 @@ function CodeBlockContent({
             light: SHIKI_THEME_LIGHT,
             dark: SHIKI_THEME_DARK,
           }),
+          fromStreaming,
+          lastCode: "",
         };
         tokenizerRef.current = entry;
+      } else if (fromStreaming) {
+        entry.fromStreaming = true;
       }
       const { result, wasFullTokenize } = entry.tokenizer.tokenize(codeText);
+      entry.lastCode = codeText;
       // 只在"从零全量"时写全文缓存(静态块行为与旧实现一致)。增量帧不写——旧实现
       // 每帧写一条中间态条目,一次流式就把 200 条缓存全部挤掉(缓存污染)。
       if (wasFullTokenize) writeTokensToCache(key, result);
@@ -523,9 +530,14 @@ function CodeBlockContent({
 
   // 单次提交同步路径：
   // 1. 命中全文缓存或同帧 lastResultRef（StrictMode 双调 O(1)）；
-  // 2. 流式态（isAnimating=true）且语言高亮器已就绪时，渲染期直接执行 ~0.02ms 尾行增量分词，
-  //    彻底消灭旧版 useEffect→setTokenized 导致的每帧双重渲染、双重 DOM 提交与 1 帧滞后；
-  // 3. 历史静态块未命中缓存时保持 null，继续走下方空闲分片调度，绝不阻塞会话首帧挂载。
+  // 2. 流式态（isAnimating=true）或流式收尾交接（同语言前缀追加）且语言高亮器已就绪时，
+  //    渲染期直接执行 ~0.02ms 尾行增量分词，彻底消灭每帧双渲染与收官 1 帧退灰闪烁；
+  // 3. 历史静态块未命中缓存（含抽屉切换无关大文件）保持 null，走空闲分片调度，不阻塞主线程。
+  const isStreamingContinuation =
+    tokenizerRef.current !== null &&
+    tokenizerRef.current.fromStreaming &&
+    tokenizerRef.current.language === language &&
+    code.startsWith(tokenizerRef.current.lastCode);
   let syncTokenized: TokenizedCode | null = null;
   if (cacheKey && language) {
     if (lastResultRef.current?.cacheKey === cacheKey) {
@@ -536,8 +548,8 @@ function CodeBlockContent({
         tokenizerRef.current = null;
         lastResultRef.current = null;
         syncTokenized = cached;
-      } else if (isAnimating && resolvedHighlighters.has(language)) {
-        syncTokenized = highlightSync(code, language);
+      } else if ((isAnimating || isStreamingContinuation) && resolvedHighlighters.has(language)) {
+        syncTokenized = highlightSync(code, language, isAnimating || isStreamingContinuation);
       }
     }
   }
@@ -577,13 +589,15 @@ function CodeBlockContent({
       return;
     }
 
-    // 非流式历史块已持有同语言增量器时继续同步补齐（避免切态帧丢高亮）
-    if (tokenizerRef.current?.language === language) {
-      const sync = highlightSync(code, language);
-      if (sync) {
-        setAsyncTokenized({ cacheKey, result: sync });
-        return;
-      }
+    // 若非流式前缀延续（如静态抽屉切到另一份无关大文件），重置旧分词器让新文件走下方空闲分片调度
+    if (
+      tokenizerRef.current &&
+      (!tokenizerRef.current.fromStreaming ||
+        tokenizerRef.current.language !== language ||
+        !code.startsWith(tokenizerRef.current.lastCode))
+    ) {
+      tokenizerRef.current = null;
+      lastResultRef.current = null;
     }
 
     // cache miss:分词推迟到空闲期,且大代码分片渐进——每个空闲片只喂一段前缀

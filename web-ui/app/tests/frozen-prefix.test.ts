@@ -211,9 +211,56 @@ describe("streamTailRenderIntervalMs & scanUnclosedFence(巨型尾部自适应�
     expect(t2.settledBlocks).toBe(t1.settledBlocks);
     expect(t2.activeBlock).toContain("| 5 |");
 
-    // 围栏代码内字面量 `\[` 不会误合并后续段落
+    // 围栏代码内字面量 `\[` 与行内代码 `` `\[` `` 均不会误合并后续段落
     const regexCode = "```js\nconst re = /\\[/;\n```";
     expect(splitLiveTailBlocks(`${regexCode}\n\n后续普通段落`)).toEqual([regexCode, "后续普通段落"]);
+    expect(splitLiveTailBlocks("行内提及 `\\[` 符号。\n\n后续独立段落")).toEqual([
+      "行内提及 `\\[` 符号。",
+      "后续独立段落",
+    ]);
+
+    // 闭合围栏后突发紧跟散文与第二个未闭合围栏：绝不粘连成同一活动块
+    const closedFirst = advanceLiveTailBlocks(EMPTY_LIVE_TAIL_BLOCKS, "```ts\nconst a = 1;\n```");
+    const burstSecond = advanceLiveTailBlocks(
+      closedFirst,
+      "```ts\nconst a = 1;\n```\n\n中间说明\n\n```py\nprint(1)",
+    );
+    expect(burstSecond.settledBlocks).toEqual(["```ts\nconst a = 1;\n```", "中间说明"]);
+    expect(burstSecond.activeBlock).toBe("```py\nprint(1)");
+
+    // 表格结束后首行非表格文本/含 `|` 标题/含空格空行立刻脱出表格块；尾随空格空行后新段不粘连
+    const tblEnd = advanceLiveTailBlocks(EMPTY_LIVE_TAIL_BLOCKS, `${table}\n`);
+    const postHeading = advanceLiveTailBlocks(tblEnd, `${table}\n# 总结`);
+    expect(postHeading.settledBlocks.length).toBe(1);
+    expect(postHeading.activeBlock).toBe("# 总结");
+
+    const postPipeHeading = advanceLiveTailBlocks(tblEnd, `${table}\n## 方案 A | B\n`);
+    expect(postPipeHeading.settledBlocks.length).toBe(1);
+    expect(postPipeHeading.activeBlock).toContain("## 方案 A | B");
+
+    const spacedBlank = advanceLiveTailBlocks(EMPTY_LIVE_TAIL_BLOCKS, "第一段\n\n ");
+    const afterSpacedBlank = advanceLiveTailBlocks(spacedBlank, "第一段\n\n 第二段");
+    expect(afterSpacedBlank.settledBlocks).toEqual(["第一段"]);
+    expect(afterSpacedBlank.activeBlock).toBe(" 第二段");
+
+    // frozenPrefix 晋升前后，保留块的绝对文档偏移键（prefix.raw.length + blockStart）严格不变
+    const prePromoteContent = `${paragraphs(4)}\n\n${code}`;
+    const prePrefix = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, prePromoteContent, identity);
+    const preTail = prePromoteContent.slice(prePrefix.raw.length);
+    const preLive = advanceLiveTailBlocks(EMPTY_LIVE_TAIL_BLOCKS, preTail);
+    const codeAbsOffsetBefore = prePrefix.raw.length + preLive.lastBlockStart;
+
+    const postPromoteContent = `${prePromoteContent}\n\n${"补充说明".repeat(250)}`;
+    const postPrefix = advanceFrozenPrefix(prePrefix, postPromoteContent, identity);
+    const postTail = postPromoteContent.slice(postPrefix.raw.length);
+    const postLive = advanceLiveTailBlocks(EMPTY_LIVE_TAIL_BLOCKS, postTail);
+    expect(postPrefix.raw.length).toBeGreaterThan(prePrefix.raw.length);
+    const codeIndexAfter = postLive.settledBlocks.findIndex((b) => b.trimEnd() === code);
+    if (codeIndexAfter >= 0) {
+      expect(postPrefix.raw.length + postLive.settledBlockStarts[codeIndexAfter]!).toBe(
+        codeAbsOffsetBefore,
+      );
+    }
   });
 
   test("scanUnclosedFence 增量识别未闭合与已闭合代码围栏（支持 ``` 与 ~~~）", () => {

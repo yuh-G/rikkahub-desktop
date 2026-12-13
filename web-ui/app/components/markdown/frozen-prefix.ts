@@ -20,6 +20,7 @@
 //   非新增回归。生成结束(isAnimating=false)回归单实例整文渲染,最终呈现与旧实现
 //   逐字节一致。
 import { parseMarkdownIntoBlocks } from "streamdown";
+import { findIncompleteFormula } from "./latex-guard";
 
 export interface FrozenPrefix {
   /** 已冻结的原文前缀(content 的字面前缀,块边界对齐)。 */
@@ -220,40 +221,108 @@ export interface LiveTailBlocksState {
   readonly rawTail: string;
   /** 除最后一块外的所有已封口顶层块（内容稳定，供 React.memo 0ms 跳过）。 */
   readonly settledBlocks: readonly string[];
+  /** 每个已封口块在 rawTail 中的起始偏移量，配合 frozenPrefix.raw.length 构成绝对文档 key，晋升零重挂。 */
+  readonly settledBlockStarts: readonly number[];
   /** 最后一块在 rawTail 中的起始偏移量。 */
   readonly lastBlockStart: number;
   /** 正在生长的最后一个活动块。 */
   readonly activeBlock: string;
+  /** 当且仅当 activeBlock 起始于代码围栏且全程尚未闭合时记录行末围栏状态（O(Δ) 增量推进）。 */
+  readonly activeFenceState: FenceState | null;
 }
 
 export const EMPTY_LIVE_TAIL_BLOCKS: LiveTailBlocksState = {
   rawTail: "",
   settledBlocks: [],
+  settledBlockStarts: [],
   lastBlockStart: 0,
   activeBlock: "",
+  activeFenceState: null,
 };
 
-/** 判定单个块本身是否为起始于围栏且尚未闭合的代码块。 */
-function isUnclosedLeadingFence(block: string): boolean {
+/** 对刚切出的顶层块计算初始围栏态：仅当块起始于围栏且扫完全块全程未闭合时返回非空状态。 */
+function computeLeadingUnclosedFenceState(block: string): FenceState | null {
   const trimmedStart = block.trimStart();
   if (!trimmedStart.startsWith("```") && !trimmedStart.startsWith("~~~")) {
-    return false;
+    return null;
   }
-  return scanUnclosedFence(createFenceScan(), block);
+  const state: FenceState = { inFence: false, fenceChar: "", fenceLen: 0 };
+  let start = 0;
+  let sawOpener = false;
+  const len = block.length;
+  while (start < len) {
+    const nl = block.indexOf("\n", start);
+    const end = nl === -1 ? len : nl;
+    const line = block.slice(start, end);
+    if (!sawOpener && line.trim().length === 0) {
+      if (nl === -1) break;
+      start = nl + 1;
+      continue;
+    }
+    applyFenceLine(state, line);
+    if (!sawOpener) {
+      if (!state.inFence) return null;
+      sawOpener = true;
+    } else if (!state.inFence) {
+      // 围栏已闭合，不再视为未闭合单块
+      return null;
+    }
+    if (nl === -1) break;
+    start = nl + 1;
+  }
+  return sawOpener && state.inFence ? state : null;
 }
 
-/** 判定增量文本是否完全由合法 GFM 表格行（或尚未换行的表尾）构成且不含空行/围栏。 */
+/** O(Δ) 增量检测新增增量是否全程保持在同一未闭合代码围栏内（绝不跨闭合边界粘连下一块）。 */
+function advanceUnclosedFenceDelta(
+  prevState: FenceState,
+  prevTail: string,
+  delta: string,
+): FenceState | null {
+  // prevState 仅反映已以 \n 结束的完整行；若 prevTail 末行尚未换行，需把该残行与 delta 拼回一起重扫
+  const state: FenceState = { ...prevState };
+  const incompleteLineStart = prevTail.lastIndexOf("\n") + 1;
+  const affected = prevTail.slice(incompleteLineStart) + delta;
+  let start = 0;
+  const len = affected.length;
+  while (start < len) {
+    const nl = affected.indexOf("\n", start);
+    if (nl === -1) {
+      // 尚未换行的末行：检查试探态（防止末行刚写完闭合 ``` 且后续可能紧跟其他内容）
+      const probe: FenceState = { ...state };
+      applyFenceLine(probe, affected.slice(start));
+      return probe.inFence ? state : null;
+    }
+    applyFenceLine(state, affected.slice(start, nl));
+    if (!state.inFence) return null;
+    start = nl + 1;
+  }
+  return state.inFence ? state : null;
+}
+
+const TABLE_INTERRUPT_PREFIX_RE = /^\s*(?:#{1,6}(?:\s|$)|>|[-+*]\s|\d+[.)]\s|```|~~~)/;
+
+/** 判定增量文本是否完全由合法 GFM 表格行构成且不含空白行、块级打断前缀或表外新段起手。 */
 function isTableContinuationDelta(prevTail: string, delta: string): boolean {
-  if (prevTail.endsWith("\n\n") || prevTail.endsWith("\r\n\r\n")) return false;
-  if (delta.includes("\n\n") || delta.includes("\r\n\r\n")) return false;
+  const seam = prevTail.slice(-8) + delta;
+  if (/\r?\n[ \t]*\r?\n/.test(seam)) return false;
   if (delta.includes("```") || delta.includes("~~~")) return false;
   const lineStart = prevTail.lastIndexOf("\n") + 1;
   const affected = prevTail.slice(lineStart) + delta;
   const lines = affected.split("\n");
-  // 最后一行可能尚在吐字中（未满一个 `|`），只检查已以 `\n` 结束的完整行必须包含 `|` 且非空
+  // 所有已以 \n 结束的完整行必须非空、包含 `|` 且不能是标题/引用/列表/围栏起手
   for (let i = 0; i < lines.length - 1; i += 1) {
     const line = lines[i]!.trim();
-    if (line.length === 0 || !line.includes("|")) return false;
+    if (line.length === 0 || !line.includes("|") || TABLE_INTERRUPT_PREFIX_RE.test(line)) {
+      return false;
+    }
+  }
+  const lastLine = lines[lines.length - 1] ?? "";
+  if (lastLine.length > 0) {
+    if (TABLE_INTERRUPT_PREFIX_RE.test(lastLine)) return false;
+    // 若刚刚换行进入新行（prevTail 以 \n 结尾）且新行尚未出现 `|`，立刻交回 Lexer 判定，
+    // 防止紧跟表格之后的普通段落/标题首行被误困在表格块内反复重解析与节流。
+    if (prevTail.endsWith("\n") && !lastLine.includes("|")) return false;
   }
   return true;
 }
@@ -270,7 +339,7 @@ export function splitLiveTailBlocks(rawTail: string): string[] {
 
 /**
  * 增量推进活动尾部块切分（幂等，StrictMode 双调安全）：
- * - 行内追加（无换行）、未闭合代码围栏内追加、GFM 表格连续增行：O(1) 切片跳过 marked Lexer；
+ * - 行内追加（无换行且尾部无被跳过空白）、未闭合代码围栏内增量追加、GFM 表格连续增行：O(Δ) 跳过 marked Lexer；
  * - 仅在换行可能产生新块时跑一次 parseMarkdownIntoBlocks，已完成块进入 settledBlocks 永久 memo 跳过。
  */
 export function advanceLiveTailBlocks(
@@ -283,27 +352,45 @@ export function advanceLiveTailBlocks(
   if (previous.rawTail.length > 0 && rawTail.startsWith(previous.rawTail)) {
     const delta = rawTail.slice(previous.rawTail.length);
     const hasFootnote = previous.rawTail.includes("[^") || delta.includes("[^");
-    if (!hasFootnote) {
+    const tailContiguous =
+      previous.lastBlockStart + previous.activeBlock.length === previous.rawTail.length;
+    if (!hasFootnote && tailContiguous) {
       const candidateActive = rawTail.slice(previous.lastBlockStart);
       // 快速路径 1：行内单字/词追加（绝大多数 60/120Hz 帧），不可能分裂或新增顶层块
       if (!previous.rawTail.endsWith("\n") && !delta.includes("\n")) {
-        return {
-          rawTail,
-          settledBlocks: previous.settledBlocks,
-          lastBlockStart: previous.lastBlockStart,
-          activeBlock: candidateActive,
-        };
+        const nextFenceState = previous.activeFenceState
+          ? advanceUnclosedFenceDelta(previous.activeFenceState, previous.rawTail, delta)
+          : null;
+        if (!previous.activeFenceState || nextFenceState !== null) {
+          return {
+            rawTail,
+            settledBlocks: previous.settledBlocks,
+            settledBlockStarts: previous.settledBlockStarts,
+            lastBlockStart: previous.lastBlockStart,
+            activeBlock: candidateActive,
+            activeFenceState: nextFenceState,
+          };
+        }
       }
-      // 快速路径 2：仍在未闭合代码围栏内部追加（跨行也绝不会裂出新块）
-      if (isUnclosedLeadingFence(candidateActive)) {
-        return {
-          rawTail,
-          settledBlocks: previous.settledBlocks,
-          lastBlockStart: previous.lastBlockStart,
-          activeBlock: candidateActive,
-        };
+      // 快速路径 2：仍在同一未闭合代码围栏内部 O(Δ) 追加（全程未闭合绝不会裂出新块）
+      if (previous.activeFenceState !== null) {
+        const nextFenceState = advanceUnclosedFenceDelta(
+          previous.activeFenceState,
+          previous.rawTail,
+          delta,
+        );
+        if (nextFenceState !== null) {
+          return {
+            rawTail,
+            settledBlocks: previous.settledBlocks,
+            settledBlockStarts: previous.settledBlockStarts,
+            lastBlockStart: previous.lastBlockStart,
+            activeBlock: candidateActive,
+            activeFenceState: nextFenceState,
+          };
+        }
       }
-      // 快速路径 3：仍在同一张 GFM 表格内连续增行（无空行/非表行）
+      // 快速路径 3：仍在同一张 GFM 表格内连续增行（无空行/块级打断/表外新段）
       if (
         isStreamingTableBlock(previous.activeBlock) &&
         isTableContinuationDelta(previous.rawTail, delta)
@@ -311,8 +398,10 @@ export function advanceLiveTailBlocks(
         return {
           rawTail,
           settledBlocks: previous.settledBlocks,
+          settledBlockStarts: previous.settledBlockStarts,
           lastBlockStart: previous.lastBlockStart,
           activeBlock: candidateActive,
+          activeFenceState: null,
         };
       }
     }
@@ -322,22 +411,28 @@ export function advanceLiveTailBlocks(
     return {
       rawTail,
       settledBlocks: [],
+      settledBlockStarts: [],
       lastBlockStart: 0,
       activeBlock: rawTail,
+      activeFenceState: computeLeadingUnclosedFenceState(rawTail),
     };
   }
 
   const rawBlocks = parseMarkdownIntoBlocks(rawTail);
   if (rawBlocks.length <= 1) {
+    const single = rawBlocks[0] ?? rawTail;
     return {
       rawTail,
       settledBlocks: [],
+      settledBlockStarts: [],
       lastBlockStart: 0,
-      activeBlock: rawBlocks[0] ?? rawTail,
+      activeBlock: single,
+      activeFenceState: computeLeadingUnclosedFenceState(single),
     };
   }
 
-  // 合并跨越空行的 `\[ ... \]` 块级公式（跳过围栏代码块内部的字面量 `\[`），并追踪每块在 rawTail 中的真实起始偏移
+  // 合并跨越空行的未闭合 `\[ ... \]` 块级公式（复用 latex-guard 词法扫描，自动跳过围栏与行内反引号），
+  // 并追踪每块在 rawTail 中的真实起始偏移供绝对 key 稳定挂载。
   const blocks: string[] = [];
   const starts: number[] = [];
   let cursor = 0;
@@ -348,40 +443,36 @@ export function advanceLiveTailBlocks(
     if (pendingBracketMath && blocks.length > 0) {
       const merged = blocks[blocks.length - 1]! + rawBlock;
       blocks[blocks.length - 1] = merged;
-      if (rawBlock.includes("\\]")) {
-        const lastOpen = merged.lastIndexOf("\\[");
-        const lastClose = merged.lastIndexOf("\\]");
-        pendingBracketMath = lastOpen > lastClose;
-      }
+      pendingBracketMath = findIncompleteFormula(merged)?.opener === "\\[";
       continue;
     }
     if (rawBlock.trim().length === 0) continue;
     blocks.push(rawBlock);
     starts.push(blockStart);
-    const trimmedStart = rawBlock.trimStart();
-    const isCodeFence = trimmedStart.startsWith("```") || trimmedStart.startsWith("~~~");
-    if (!isCodeFence && rawBlock.includes("\\[")) {
-      const lastOpen = rawBlock.lastIndexOf("\\[");
-      const lastClose = rawBlock.lastIndexOf("\\]");
-      pendingBracketMath = lastOpen > lastClose;
-    }
+    pendingBracketMath =
+      rawBlock.includes("\\[") && findIncompleteFormula(rawBlock)?.opener === "\\[";
   }
 
   if (blocks.length === 0) {
     return {
       rawTail,
       settledBlocks: [],
+      settledBlockStarts: [],
       lastBlockStart: 0,
       activeBlock: rawTail,
+      activeFenceState: null,
     };
   }
 
   const lastIndex = blocks.length - 1;
+  const activeBlock = blocks[lastIndex]!;
   return {
     rawTail,
     settledBlocks: blocks.slice(0, lastIndex),
+    settledBlockStarts: starts.slice(0, lastIndex),
     lastBlockStart: starts[lastIndex]!,
-    activeBlock: blocks[lastIndex]!,
+    activeBlock,
+    activeFenceState: computeLeadingUnclosedFenceState(activeBlock),
   };
 }
 

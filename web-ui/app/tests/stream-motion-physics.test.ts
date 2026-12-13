@@ -509,4 +509,37 @@ describe("stream-motion-physics (32 档反向对数跨行舒缓墨水显影)", (
 
     controller.dispose();
   });
+
+  test("StreamFadeController 在重组件（\\uFFFC 哨兵）晋升且残留散文不足 48 字时精准保持在途淡入不断墨", () => {
+    const dom = createFakeFadeDom("");
+    const controller = StreamFadeController.create(dom.root)!;
+    controller.update(true, true, 300);
+
+    // 模拟前序 60 字散文 + 排除重组件哨兵 \uFFFC + 仅 4 字新散文
+    const longHead = "前序长段落文本用于触发超四十八字符头部截断场景验证校验。".repeat(3);
+    dom.setText(`${longHead}\uFFFC`);
+    controller.update(true, true, 300);
+    controller.paint(dom.advanceTime(500));
+    expect(dom.bucketEntries().length).toBe(0);
+
+    // 紧接重组件后吐出 4 字新散文
+    dom.setText(`${longHead}\uFFFC简短总结`);
+    controller.update(true, true, 300);
+    expect(dom.bucketEntries().length).toBe(4);
+
+    // 80ms 后 frozenPrefix 将 longHead + 重组件晋升出 liveTail，仅剩不足 48 字的 "简短总结" 并新追加 "更多"
+    dom.advanceTime(80);
+    dom.setText("简短总结更多");
+    controller.update(true, true, 300);
+
+    const entries = dom.bucketEntries();
+    // 原 "简短总结" 4 字必须继续淡入（绝不瞬时跳黑），新 "更多" 2 字以更浅墨阶入场
+    expect(entries.length).toBe(6);
+    const oldChar = entries.find((e) => e.char === "简");
+    const newChar = entries.find((e) => e.char === "多");
+    expect(oldChar).toBeDefined();
+    expect(newChar).toBeDefined();
+    expect(oldChar!.bucket).toBeGreaterThan(newChar!.bucket);
+    controller.dispose();
+  });
 });

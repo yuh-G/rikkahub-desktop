@@ -479,14 +479,14 @@ const Markdown = React.memo(function Markdown({
           [
             ...tailBlocksState.settledBlocks.map((block, index) => (
               <LiveTailBlock
-                key={index}
+                key={frozenPrefix.raw.length + tailBlocksState.settledBlockStarts[index]!}
                 rawBlock={block}
                 isLast={false}
                 components={markdownComponents}
               />
             )),
             <LiveTailBlock
-              key={tailBlocksState.settledBlocks.length}
+              key={frozenPrefix.raw.length + tailBlocksState.lastBlockStart}
               rawBlock={tailBlocksState.activeBlock}
               isLast={true}
               components={markdownComponents}

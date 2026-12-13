@@ -628,20 +628,48 @@ export class StreamFadeController {
     if (!appended && previous.length > 0 && text.length > 0) {
       // 处理 frozenPrefix 块晋升导致的头部截断：从右往左优先匹配最小正位移（最大重叠后缀），
       // 防止包含 >=48 字重复行/段落时误选偏左锚点把已落墨旧文重新淡入
-      const anchorLen = Math.min(48, previous.length);
-      const anchor = previous.slice(previous.length - anchorLen);
-      let searchFrom = Math.min(text.length - anchorLen, previous.length - anchorLen - 1);
-      while (searchFrom >= 0) {
-        const anchorPos = text.lastIndexOf(anchor, searchFrom);
-        if (anchorPos < 0) break;
-        const candidateShift = previous.length - anchorLen - anchorPos;
-        if (candidateShift > 0 && text.startsWith(previous.slice(candidateShift))) {
-          headShift = candidateShift;
-          prefix = previous.length - headShift;
-          appended = true;
-          break;
+      const anchorLen = Math.min(48, previous.length - 1, text.length);
+      if (anchorLen > 0) {
+        const anchor = previous.slice(previous.length - anchorLen);
+        let searchFrom = Math.min(text.length - anchorLen, previous.length - anchorLen - 1);
+        while (searchFrom >= 0) {
+          const anchorPos = text.lastIndexOf(anchor, searchFrom);
+          if (anchorPos < 0) break;
+          const candidateShift = previous.length - anchorLen - anchorPos;
+          if (candidateShift > 0 && text.startsWith(previous.slice(candidateShift))) {
+            headShift = candidateShift;
+            prefix = previous.length - headShift;
+            appended = true;
+            break;
+          }
+          searchFrom = anchorPos - 1;
         }
-        searchFrom = anchorPos - 1;
+      }
+      // 重组件（代码块/表格，折叠为单字符 \uFFFC 哨兵）紧接不足 48 字新散文晋升时，
+      // 上方 anchorLen 可能跨越 \uFFFC 哨兵而失配；按末哨兵后的散文后缀与短重叠后缀补匹配，
+      // 确保新散文既有在途淡入不瞬时跳黑、新追加字符照常淡入。
+      if (!appended) {
+        const lastSentinel = previous.lastIndexOf(EXCLUDED_SUBTREE_SENTINEL);
+        if (lastSentinel >= 0 && lastSentinel + 1 < previous.length) {
+          const afterSentinel = previous.slice(lastSentinel + 1);
+          if (text.startsWith(afterSentinel)) {
+            headShift = lastSentinel + 1;
+            prefix = afterSentinel.length;
+            appended = true;
+          }
+        }
+      }
+      if (!appended) {
+        const maxShortOverlap = Math.min(47, previous.length - 1, text.length);
+        for (let overlap = maxShortOverlap; overlap >= 1; overlap -= 1) {
+          const candidateShift = previous.length - overlap;
+          if (text.startsWith(previous.slice(candidateShift))) {
+            headShift = candidateShift;
+            prefix = overlap;
+            appended = true;
+            break;
+          }
+        }
       }
       if (!appended) {
         while (prefix < previous.length && prefix < text.length && previous[prefix] === text[prefix]) {
