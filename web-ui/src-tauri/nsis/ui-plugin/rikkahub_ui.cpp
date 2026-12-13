@@ -1,4 +1,5 @@
 #include "nsis_api.h"
+#include "payload_unpacker.h"
 #include "rkpk_format.h"
 #include "state.h"
 #include "third_party/zstddeclib.h"
@@ -566,7 +567,17 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
+    case kMsgUnpackWake:
+      g_ui.progAnimActive = true;
+      EnsureMasterTimer();
+      return 0;
+    case kMsgUnpackFlush:
+      SyncUnpackProgressToUi(true, wp != 0);
+      g_ui.progAnimActive = true;
+      EnsureMasterTimer();
+      return 0;
     case WM_DESTROY:
+      g_ui.unpack.cancelRequested.store(true, std::memory_order_relaxed);
       KillTimer(hwnd, kTimerMasterFrame);
       KillTimer(hwnd, kTimerRedrawGuard);
       g_ui.masterTimerActive = false;
@@ -1159,6 +1170,22 @@ NSIS_EXPORT RefreshChrome(HWND, int string_size, WCHAR* variables,
   nsis::InitCall(string_size, variables, stacktop, extra);
   if (!rk::g_ui.initialized) return;
   rk::LayoutOuterChrome();
+}
+
+// ExtractPayload(exePath, instDir) -> pushes "0" on success, "ABORTED" on cancel, or localized error text.
+NSIS_EXPORT ExtractPayload(HWND, int string_size, WCHAR* variables,
+                           stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  WCHAR exePath[2048] = {};
+  WCHAR instDir[2048] = {};
+  nsis::PopString(exePath, 2048);
+  nsis::PopString(instDir, 2048);
+
+  const bool preferZh = rk::g_ui.initialized
+                            ? (rk::g_ui.langId == 2052)
+                            : (nsis::GetLangId() == 2052);
+  std::wstring res = rk::ExecuteExtractPayload(exePath, instDir, preferZh, extra);
+  nsis::PushString(res.c_str());
 }
 
 BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID) {

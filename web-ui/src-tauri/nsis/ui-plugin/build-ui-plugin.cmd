@@ -47,6 +47,7 @@ cl.exe /nologo /utf-8 /std:c++17 /W4 /WX /DUNICODE /D_UNICODE /Os /Gy /GL /MT /E
   "%SRC_DIR%rikkahub_ui.cpp" ^
   "%SRC_DIR%controls.cpp" ^
   "%SRC_DIR%pages.cpp" ^
+  "%SRC_DIR%payload_unpacker.cpp" ^
   /LD /Fe"%OUT_DIR%\rikkahub_ui.dll" ^
   /link "%OBJ_DIR%\resources.res" "%OBJ_DIR%\zstddeclib.obj" /OPT:REF /OPT:ICF /LTCG /NOLOGO /IMPLIB:"%OBJ_DIR%\rikkahub_ui.lib" ^
   user32.lib gdi32.lib d2d1.lib dwrite.lib dwmapi.lib winmm.lib comctl32.lib uxtheme.lib advapi32.lib bcrypt.lib

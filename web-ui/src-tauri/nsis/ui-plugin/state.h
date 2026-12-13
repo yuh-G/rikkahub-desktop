@@ -1,6 +1,7 @@
 #pragma once
 
 #include "d2d_engine.h"
+#include "payload_unpacker.h"
 #include <string>
 #include <vector>
 
@@ -200,6 +201,7 @@ struct UiState {
   float progShimmer = 0.0f;
   float progDoneT = 0.0f;
   bool progAnimActive = false;
+  UnpackSharedProgress unpack{};
 
   void RebuildNativeResources() {
     if (hfontEdit) DeleteObject(hfontEdit);

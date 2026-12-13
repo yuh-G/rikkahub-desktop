@@ -41,6 +41,7 @@ def collect_needed_chars() -> tuple[set[int], set[int]]:
         SCRIPT_DIR / "theme.h",
         SCRIPT_DIR / "controls.cpp",
         SCRIPT_DIR / "pages.cpp",
+        SCRIPT_DIR / "payload_unpacker.cpp",
         SCRIPT_DIR / "rikkahub_ui.cpp",
     ]
     for path in scan_files:

@@ -593,8 +593,16 @@ bool TickStageAnimations(double nowMs, float dtSec, bool& stageDirty) {
     stageDirty = true;
   }
 
+  const bool unpackRunning = g_ui.unpack.active.load(std::memory_order_acquire);
+  if (unpackRunning) {
+    SyncUnpackProgressToUi(false, false);
+    g_ui.progAnimActive = true;
+  }
+
   if (g_ui.progAnimActive) {
-    SyncProgressFromNative();
+    if (!unpackRunning) {
+      SyncProgressFromNative();
+    }
     float diff = g_ui.progTarget - g_ui.progDisplay;
     if (std::fabs(diff) < 0.0015f) {
       g_ui.progDisplay = g_ui.progTarget;
