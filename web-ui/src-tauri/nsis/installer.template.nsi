@@ -64,6 +64,41 @@ ${StrLoc}
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
 
+; Build-time RKPK v1 Zstandard payload manifest & PE overlay packer.
+; NOTE: Never use compile-time !delfile on RK_PAYLOAD_MANIFEST (!delfile runs at script parse time
+; before !finalize runs on the output exe); pack-payload.ts unlinks the temp file in its finally block.
+!tempfile RK_PAYLOAD_MANIFEST
+!appendfile /CHARSET=UTF8 "${RK_PAYLOAD_MANIFEST}" "${MAINBINARYNAME}.exe$\t${MAINBINARYSRCPATH}$\n"
+{{#each resources}}
+!appendfile /CHARSET=UTF8 "${RK_PAYLOAD_MANIFEST}" "{{this.[1]}}$\t{{no-escape @key}}$\n"
+{{/each}}
+{{#each binaries}}
+!appendfile /CHARSET=UTF8 "${RK_PAYLOAD_MANIFEST}" "{{this}}$\t{{no-escape @key}}$\n"
+{{/each}}
+!finalize 'bun "${RK_NSIS_SRC_DIR}\pack-payload.ts" "%1" "${RK_PAYLOAD_MANIFEST}"' = 0
+
+; Ensures any lingering rikkahub-server.exe (main server or supervised engine-host child) is terminated
+; and its Windows PE image lock released before overwriting or deleting app binaries.
+!macro RikkahubEnsureSidecarStopped
+  Push $R0
+  !if "${INSTALLMODE}" == "currentUser"
+    nsis_tauri_utils::FindProcessCurrentUser "rikkahub-server.exe"
+  !else
+    nsis_tauri_utils::FindProcess "rikkahub-server.exe"
+  !endif
+  Pop $R0
+  ${If} $R0 = 0
+    !if "${INSTALLMODE}" == "currentUser"
+      nsis_tauri_utils::KillProcessCurrentUser "rikkahub-server.exe"
+    !else
+      nsis_tauri_utils::KillProcess "rikkahub-server.exe"
+    !endif
+    Pop $R0
+    Sleep 250
+  ${EndIf}
+  Pop $R0
+!macroend
+
 Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
@@ -426,6 +461,7 @@ Function PageLeaveReinstall
     Push $R2
     Push $R3
     !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    !insertmacro RikkahubEnsureSidecarStopped
     Pop $R3
     Pop $R2
     Pop $R1
@@ -775,8 +811,12 @@ Section WebView2
 SectionEnd
 
 Section Install
+  ; Declare full uncompressed install footprint so Directory Page "Required Space" & disk-full guard stay accurate.
+  AddSize ${ESTIMATEDSIZE}
+
   ${If} $RikkahubUninstallMode = 1
     !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    !insertmacro RikkahubEnsureSidecarStopped
     Call RikkahubRunInAppUninstall
     Goto section_install_done
   ${EndIf}
@@ -788,22 +828,26 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro RikkahubEnsureSidecarStopped
 
-  ; Copy main executable
-  File "${MAINBINARYSRCPATH}"
-
-  ; Copy resources
-  {{#each resources_dirs}}
-    CreateDirectory "$INSTDIR\\{{this}}"
-  {{/each}}
-  {{#each resources}}
-    File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
-  {{/each}}
-
-  ; Copy external binaries
-  {{#each binaries}}
-    File /a "/oname={{this}}" "{{no-escape @key}}"
-  {{/each}}
+  ; Stream-extract Zstandard RKPK v1 PE overlay in-process (SHA-256 preflight + stale web-ui cleanup + Zstd unpack)
+  rikkahub_ui::ExtractPayload /NOUNLOAD "$EXEPATH" "$INSTDIR"
+  Pop $0
+  ${If} $0 != "0"
+    ${If} $0 == "ABORTED"
+      Abort
+    ${EndIf}
+    DetailPrint "$0"
+    ${If} ${Silent}
+      SetErrorLevel 2
+      Abort
+    ${Else}
+      ${If} $PassiveMode != 1
+        MessageBox MB_ICONSTOP "$0"
+      ${EndIf}
+      Abort "$0"
+    ${EndIf}
+  ${EndIf}
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -947,6 +991,7 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !insertmacro RikkahubEnsureSidecarStopped
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
@@ -980,6 +1025,10 @@ Section Uninstall
 
   ; Delete uninstaller
   Delete "$INSTDIR\uninstall.exe"
+
+  ; Remove any orphan hashed Vite frontend chunks left over from historical cover-installs
+  ; (strictly scoped to web-ui\build\client — never touches $INSTDIR\pc-data).
+  RMDir /r "$INSTDIR\web-ui\build\client"
 
   {{#each resources_ancestors}}
   RMDir /REBOOTOK "$INSTDIR\\{{this}}"
