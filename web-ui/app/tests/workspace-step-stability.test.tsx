@@ -20,6 +20,7 @@ import {
   BASH_AUTO_EXPAND_DELAY_MS,
   WorkspaceActionStep,
 } from "~/components/message/parts/workspace-tool-part";
+import { Collapse, scheduleDoubleRafExpand } from "~/components/ui/collapse";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import type { ReasoningPart, ToolPart } from "~/types";
 
@@ -183,5 +184,119 @@ describe("工作区过程大卡与动作步骤防跳动契约", () => {
     // 标题行照常展示提取出的当前思考小标题，但下方 96px Markdown 预览窗在 <900ms 期间不挂载撑高
     expect(transitionalHtml).toContain("分析下一步文件");
     expect(transitionalHtml).not.toContain("reasoning-markdown");
+  });
+
+  test("Collapse 双帧展开调度在 StrictMode 挂载→清理→重挂下自愈推进到 1fr，且已展开后零冗余帧", () => {
+    let nextRafId = 1;
+    const queue = new Map<number, FrameRequestCallback>();
+    const fakeRaf = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      queue.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    const fakeCaf = ((id: number) => {
+      queue.delete(id);
+    }) as typeof cancelAnimationFrame;
+    const flushNextFrame = () => {
+      const entries = [...queue.entries()];
+      queue.clear();
+      for (const [, cb] of entries) cb(16);
+    };
+
+    let expanded = false;
+    let settled = false;
+
+    // 模拟 StrictMode 第 1 次 useLayoutEffect 挂载 + 立即清理（未等到第 1 帧 rAF 触发）
+    const cleanup1 = scheduleDoubleRafExpand(
+      true,
+      expanded,
+      false,
+      (settleNow) => {
+        expanded = true;
+        if (settleNow) settled = true;
+      },
+      fakeRaf,
+      fakeCaf,
+    );
+    expect(queue.size).toBe(1);
+    cleanup1?.();
+    expect(queue.size).toBe(0);
+    expect(expanded).toBe(false);
+
+    // 模拟 StrictMode 第 2 次 useLayoutEffect 重挂：因 expanded 仍为 false，必须自愈续排双帧而不是永久卡在 0fr
+    scheduleDoubleRafExpand(
+      true,
+      expanded,
+      false,
+      (settleNow) => {
+        expanded = true;
+        if (settleNow) settled = true;
+      },
+      fakeRaf,
+      fakeCaf,
+    );
+    expect(queue.size).toBe(1);
+    flushNextFrame(); // 外层 rAF → 排入内层 rAF
+    expect(expanded).toBe(false);
+    expect(queue.size).toBe(1);
+    flushNextFrame(); // 内层 rAF → 切至 1fr
+    expect(expanded).toBe(true);
+    expect(settled).toBe(false);
+
+    // 一旦已切至 1fr，后续重跑不再排任何 rAF
+    const noopCleanup = scheduleDoubleRafExpand(
+      true,
+      expanded,
+      false,
+      () => {},
+      fakeRaf,
+      fakeCaf,
+    );
+    expect(noopCleanup).toBeUndefined();
+    expect(queue.size).toBe(0);
+
+    // 客户端环境下 animateOnMount=true 首帧以 0fr 起步，而默认历史静态挂载首帧直接 1fr
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      matchMedia: () => ({ matches: false }),
+    };
+    try {
+      const animatedMountHtml = render(
+        React.createElement(Collapse, { open: true, animateOnMount: true }, "动态新增步骤"),
+      );
+      expect(animatedMountHtml).toContain("grid-template-rows:0fr");
+
+      const staticMountHtml = render(
+        React.createElement(Collapse, { open: true, animateOnMount: false }, "历史静态步骤"),
+      );
+      expect(staticMountHtml).toContain("grid-template-rows:1fr");
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  test("被插件否决（veto）但尚无 diff 的 edit 步骤仍挂载并展开否决说明正文", () => {
+    const vetoedEdit: ToolPart = {
+      ...makeTool("edit", { path: ".env.production" }, []),
+      metadata: {
+        attribution: {
+          blockedBy: { pluginId: "pi:guard", reason: "禁止修改生产密钥文件" },
+        },
+      },
+    };
+
+    const html = render(
+      React.createElement(WorkspaceActionStep, {
+        tool: vetoedEdit,
+        loading: false,
+        hasSuccessor: true,
+      }),
+    );
+    expect(html).toContain(".env.production");
+    expect(html).toContain("禁止修改生产密钥文件");
   });
 });

@@ -187,10 +187,10 @@ export function ReasoningStepPart({
     if (userToggledRef.current) return undefined;
 
     setExpandState((state) => {
-      if (state !== ReasoningCardState.Preview) return state;
-      return (displaySetting?.autoCloseThinking ?? true)
-        ? ReasoningCardState.Collapsed
-        : ReasoningCardState.Expanded;
+      if (displaySetting?.autoCloseThinking === false) {
+        return ReasoningCardState.Expanded;
+      }
+      return state === ReasoningCardState.Preview ? ReasoningCardState.Collapsed : state;
     });
     return undefined;
   }, [loading, isTransitional, messageLoading, hasSuccessor, displaySetting?.autoCloseThinking]);

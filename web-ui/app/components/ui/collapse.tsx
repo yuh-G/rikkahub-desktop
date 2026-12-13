@@ -12,6 +12,35 @@ import { MOTION_DURATION_MS, prefersReducedMotion } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 
 const COLLAPSE_FALLBACK_MS = MOTION_DURATION_MS.collapse + 120;
+const EXPAND_SETTLE_FALLBACK_MS = MOTION_DURATION_MS.expand + 80;
+
+/**
+ * 幂等双帧展开调度（供挂载动画与 0fr→1fr 展开共用，可单测）：
+ * 只要目标仍为 open 且尚未切到 1fr，即使 StrictMode 双挂载取消了上一轮 rAF，重跑也能自愈续排；
+ * 一旦已切到 1fr（alreadyExpanded=true），重跑零开销返回 undefined。
+ */
+export function scheduleDoubleRafExpand(
+  open: boolean,
+  alreadyExpanded: boolean,
+  reducedMotion: boolean,
+  onExpand: (settleImmediately: boolean) => void,
+  raf: typeof requestAnimationFrame = requestAnimationFrame,
+  caf: typeof cancelAnimationFrame = cancelAnimationFrame,
+): (() => void) | undefined {
+  if (!open || alreadyExpanded) return undefined;
+  if (reducedMotion) {
+    onExpand(true);
+    return undefined;
+  }
+  let inner = 0;
+  const outer = raf(() => {
+    inner = raf(() => onExpand(false));
+  });
+  return () => {
+    caf(outer);
+    caf(inner);
+  };
+}
 
 export function Collapse({
   open,
@@ -42,27 +71,13 @@ export function Collapse({
   mountedRef.current = mounted;
   const expandedRef = React.useRef(expanded);
   expandedRef.current = expanded;
-  const didScheduleMountAnimRef = React.useRef(false);
 
   React.useLayoutEffect(() => {
     if (prevOpenRef.current === open) {
-      if (!didScheduleMountAnimRef.current && open && !expandedRef.current) {
-        didScheduleMountAnimRef.current = true;
-        if (prefersReducedMotion()) {
-          setExpanded(true);
-          setSettled(true);
-          return undefined;
-        }
-        let inner = 0;
-        const outer = requestAnimationFrame(() => {
-          inner = requestAnimationFrame(() => setExpanded(true));
-        });
-        return () => {
-          cancelAnimationFrame(outer);
-          cancelAnimationFrame(inner);
-        };
-      }
-      return undefined;
+      return scheduleDoubleRafExpand(open, expandedRef.current, prefersReducedMotion(), (settleNow) => {
+        setExpanded(true);
+        if (settleNow) setSettled(true);
+      });
     }
     prevOpenRef.current = open;
     window.clearTimeout(fallbackRef.current);
@@ -81,14 +96,7 @@ export function Collapse({
       }
       setMounted(true);
       // 等 0fr 那一帧真的画出来再切 1fr,否则浏览器会把两次样式合并,直接跳到展开态。
-      let inner = 0;
-      const outer = requestAnimationFrame(() => {
-        inner = requestAnimationFrame(() => setExpanded(true));
-      });
-      return () => {
-        cancelAnimationFrame(outer);
-        cancelAnimationFrame(inner);
-      };
+      return scheduleDoubleRafExpand(true, false, false, () => setExpanded(true));
     }
     if (prefersReducedMotion() || !expandedRef.current) {
       setExpanded(false);
@@ -102,6 +110,14 @@ export function Collapse({
     }
     return undefined;
   }, [open, keepMounted]);
+
+  // 展开过渡结束兜底：多标签隐藏窗格 (display:none) 下 transitionend 不触发，定时器保证 settled 收口放开 overflow。
+  // 静态历史挂载时初始 settled 已为 true，零定时器开销。
+  React.useEffect(() => {
+    if (!open || !expanded || settled) return undefined;
+    const timer = window.setTimeout(() => setSettled(true), EXPAND_SETTLE_FALLBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, expanded, settled]);
 
   React.useEffect(() => () => window.clearTimeout(fallbackRef.current), []);
 

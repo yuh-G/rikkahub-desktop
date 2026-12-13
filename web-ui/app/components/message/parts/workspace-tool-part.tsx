@@ -113,6 +113,8 @@ interface WorkspaceActionView {
   /** 插件的工具调用钩子否决了这次调用(D14):正文写「被插件 X 拒绝」,不显示引擎的原始报错。 */
   veto: ToolCardAttribution["blockedBy"] | null;
   running: boolean;
+  bashDwellElapsed: boolean;
+  userExpanded: boolean | null;
   elapsedSeconds: number | null;
   expanded: boolean;
   setUserExpanded: (next: boolean) => void;
@@ -204,6 +206,8 @@ function useWorkspaceActionView(
     model,
     veto,
     running,
+    bashDwellElapsed,
+    userExpanded,
     elapsedSeconds,
     expanded,
     setUserExpanded,
@@ -494,11 +498,12 @@ export function WorkspaceActionStep({
   const { t, model, running, expanded, setUserExpanded, title, TitleIcon } = view;
 
   const hasBody =
-    model.kind === "bash"
-      ? Boolean(model.text) || running
+    view.veto !== null ||
+    (model.kind === "bash"
+      ? Boolean(model.text) || running || view.bashDwellElapsed || view.userExpanded !== null
       : model.kind === "edit"
         ? Boolean(view.diff)
-        : Boolean(str(model.args, "content"));
+        : Boolean(str(model.args, "content")));
 
   return (
     <>
