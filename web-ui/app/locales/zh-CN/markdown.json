@@ -16,5 +16,12 @@
   },
   "table": {
     "copy": "复制表格"
+  },
+  "mermaid": {
+    "zoom_in": "放大",
+    "zoom_out": "缩小",
+    "reset_view": "重置视图",
+    "copy_svg": "复制 SVG",
+    "render_failed": "图表语法解析失败"
   }
 }

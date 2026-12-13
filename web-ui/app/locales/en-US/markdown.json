@@ -16,5 +16,12 @@
   },
   "table": {
     "copy": "Copy table"
+  },
+  "mermaid": {
+    "zoom_in": "Zoom in",
+    "zoom_out": "Zoom out",
+    "reset_view": "Reset view",
+    "copy_svg": "Copy SVG",
+    "render_failed": "Failed to render diagram"
   }
 }

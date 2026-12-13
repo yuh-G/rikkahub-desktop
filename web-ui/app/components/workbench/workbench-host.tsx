@@ -5,6 +5,7 @@ import { Check, Code2, Copy, X } from "lucide-react";
 
 import { HighlightedCode } from "~/components/markdown/code-block";
 import Markdown from "~/components/markdown/markdown";
+import { MermaidDiagram } from "~/components/markdown/mermaid-diagram";
 import { Button } from "~/components/ui/button";
 import { SegmentedTabs, type SegmentedItem } from "~/components/ui/segmented-tabs";
 import { cn } from "~/lib/utils";
@@ -157,6 +158,8 @@ function CodePreviewPanel({ panel, onClose }: { panel: WorkbenchPanel; onClose: 
             <div className="h-full overflow-auto p-5">
               <Markdown content={code} />
             </div>
+          ) : normalizedLanguage === "mermaid" ? (
+            <MermaidDiagram code={code} fullHeight />
           ) : (
             <iframe
               title={panel.title}
