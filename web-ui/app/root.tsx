@@ -128,14 +128,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <style
           dangerouslySetInnerHTML={{
             __html: [
-              "#rikkahub-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:44px;background:#f2eee6;color:#181b19}",
-              ".dark #rikkahub-splash{background:#191a1a;color:rgba(255,255,255,.9)}",
+              "#rikkahub-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:44px;background:#f0ece3;color:#181b19}",
+              ".dark #rikkahub-splash{background:#141615;color:#ebedea}",
               "#rikkahub-splash .sp-brand{display:flex;align-items:center;gap:16px;transform:translateY(-6%)}",
               "#rikkahub-splash .sp-brand svg{width:38px;height:54px}",
               '#rikkahub-splash .sp-brand span{font:650 48px/1 system-ui,"Segoe UI",-apple-system,sans-serif;letter-spacing:-.02em}',
               "#rikkahub-splash .sp-dots{display:flex;gap:7px}",
               "#rikkahub-splash .sp-dots i{width:7px;height:7px;border-radius:9999px;background:rgba(24,27,25,.42);animation:rikkahub-splash-pulse 1.6s ease-in-out infinite backwards}",
-              ".dark #rikkahub-splash .sp-dots i{background:rgba(255,255,255,.48)}",
+              ".dark #rikkahub-splash .sp-dots i{background:rgba(235,237,234,.46)}",
               "@keyframes rikkahub-splash-pulse{0%,100%{opacity:.3}40%{opacity:1}}",
               "@media (prefers-reduced-motion:reduce){#rikkahub-splash .sp-dots i{animation-duration:2.4s}}",
             ].join("\n"),
@@ -199,6 +199,32 @@ function AppContent() {
   // 只统计用户实际在用的时间段。详见 services/usage-activity.ts。
   React.useEffect(() => {
     startUsageActivityBeacon();
+  }, []);
+  // 指针/键盘焦点模态跟踪:鼠标点按时给 <html> 挂 data-pointer-focus 隐去残留焦点环，
+  // 用户按下 Tab 或方向键进入键盘导航时立即恢复标准 :focus-visible 焦点轮廓。
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const root = document.documentElement;
+    const onPointerDown = () => {
+      root.dataset.pointerFocus = "true";
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "Tab" ||
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        event.key === "ArrowLeft" ||
+        event.key === "ArrowRight"
+      ) {
+        delete root.dataset.pointerFocus;
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, { capture: true });
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+    };
   }, []);
   // KaTeX 字体预热:字体本来在首条数学公式渲染时才按需加载,加载完成又触发
   // 全列表重排,恰好压在打开会话的关键路径上(探针实测:点击后 ~570ms 才开始

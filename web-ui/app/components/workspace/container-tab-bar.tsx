@@ -543,6 +543,7 @@ function ContainerTab({
     <button
       ref={tabRef}
       type="button"
+      data-container-tab=""
       draggable
       onClick={onActivate}
       onAuxClick={(event) => {
