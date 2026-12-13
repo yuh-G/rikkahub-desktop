@@ -96,9 +96,16 @@ LRESULT CALLBACK SpaceObserverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 
 LRESULT CALLBACK StatusObserverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                                     UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
-  LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-  if (msg == WM_SETTEXT && lp) {
-    std::wstring next = NormalizeStatusText(reinterpret_cast<const WCHAR*>(lp));
+  if (msg == WM_SETTEXT) {
+    const WCHAR* raw = lp ? reinterpret_cast<const WCHAR*>(lp) : L"";
+    // Short-circuit duplicate cross-thread status updates from NSIS _dodecomp (~99.7% repeats)
+    // before entering DefSubclassProc.
+    if (g_ui.lastRawStatusInput == raw) {
+      return TRUE;
+    }
+    g_ui.lastRawStatusInput = raw;
+    LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    std::wstring next = NormalizeStatusText(raw);
     if (next != g_ui.statusText) {
       g_ui.statusText = std::move(next);
       // Avoid flooding repaints during rapid extraction: if progress anim is running,
@@ -107,10 +114,12 @@ LRESULT CALLBACK StatusObserverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
         InvalidateRect(g_ui.hwndInner, nullptr, FALSE);
       }
     }
-  } else if (msg == WM_NCDESTROY) {
+    return r;
+  }
+  if (msg == WM_NCDESTROY) {
     RemoveWindowSubclass(hwnd, StatusObserverProc, 24);
   }
-  return r;
+  return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 LRESULT CALLBACK ProgressObserverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
@@ -125,6 +134,38 @@ LRESULT CALLBACK ProgressObserverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     RemoveWindowSubclass(hwnd, ProgressObserverProc, 25);
   }
   return r;
+}
+
+LRESULT CALLBACK LogObserverProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                 UINT_PTR /*id*/, DWORD_PTR /*refData*/) {
+  if (msg == LVM_INSERTITEMW || msg == LVM_INSERTITEMA ||
+      msg == LVM_DELETEITEM || msg == LVM_DELETEALLITEMS) {
+    g_ui.lastLogItemIdx = -1;
+    g_ui.lastLogItemText.clear();
+  } else if (msg == LVM_SETITEMTEXTW && lp != 0) {
+    const auto* item = reinterpret_cast<const LVITEMW*>(lp);
+    if (item->iSubItem == 0 && item->pszText && item->pszText != LPSTR_TEXTCALLBACKW) {
+      const int idx = static_cast<int>(wp);
+      if (idx == g_ui.lastLogItemIdx && g_ui.lastLogItemText == item->pszText) {
+        return TRUE;
+      }
+      g_ui.lastLogItemIdx = idx;
+      g_ui.lastLogItemText = item->pszText;
+    }
+  } else if (msg == LVM_SETITEMW && lp != 0) {
+    const auto* item = reinterpret_cast<const LVITEMW*>(lp);
+    if ((item->mask & LVIF_TEXT) != 0 && item->iSubItem == 0 &&
+        item->pszText && item->pszText != LPSTR_TEXTCALLBACKW) {
+      if (item->iItem == g_ui.lastLogItemIdx && g_ui.lastLogItemText == item->pszText) {
+        return TRUE;
+      }
+      g_ui.lastLogItemIdx = item->iItem;
+      g_ui.lastLogItemText = item->pszText;
+    }
+  } else if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, LogObserverProc, 26);
+  }
+  return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 }  // namespace
@@ -182,6 +223,15 @@ void ParkNativeOffscreen(HWND hwnd) {
                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
 }
 
+void HideNativeMirrorControl(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) return;
+  // Display-only value mirrors (Static status/space labels & native ProgressBar) never accept
+  // focus or keyboard shortcuts; clearing WS_VISIBLE prevents synchronous GDI GetDC/theme painting
+  // inside user32 & comctl32 whenever NSIS sends cross-thread WM_SETTEXT or PBM_SETPOS.
+  SetWindowPos(hwnd, nullptr, -4000, -4000, 16, 16,
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_HIDEWINDOW);
+}
+
 void AttachStateObserver(HWND hwnd, bool isOuterFooter) {
   if (!hwnd || !IsWindow(hwnd)) return;
   DWORD_PTR existing = 0;
@@ -223,23 +273,34 @@ void AttachSpaceObserver(HWND hwnd, bool isRequired) {
   if (isRequired) g_ui.spaceReqVal = val;
   else g_ui.spaceAvailVal = val;
   SetWindowSubclass(hwnd, SpaceObserverProc, 23, isRequired ? 1 : 0);
-  ParkNativeOffscreen(hwnd);
+  HideNativeMirrorControl(hwnd);
 }
 
 void AttachStatusObserver(HWND hwnd) {
   if (!hwnd || !IsWindow(hwnd)) return;
   WCHAR buf[512] = {};
   GetWindowTextW(hwnd, buf, 512);
+  g_ui.lastRawStatusInput = buf;
   g_ui.statusText = NormalizeStatusText(buf);
   SetWindowSubclass(hwnd, StatusObserverProc, 24, 0);
-  ParkNativeOffscreen(hwnd);
+  HideNativeMirrorControl(hwnd);
 }
 
 void AttachProgressObserver(HWND hwnd) {
   if (!hwnd || !IsWindow(hwnd)) return;
   SetWindowSubclass(hwnd, ProgressObserverProc, 25, 0);
-  ParkNativeOffscreen(hwnd);
+  HideNativeMirrorControl(hwnd);
   SyncProgressFromNative();
+}
+
+void AttachLogObserver(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd)) return;
+  g_ui.lastLogItemIdx = -1;
+  g_ui.lastLogItemText.clear();
+  DWORD_PTR existing = 0;
+  if (!GetWindowSubclass(hwnd, LogObserverProc, 26, &existing)) {
+    SetWindowSubclass(hwnd, LogObserverProc, 26, 0);
+  }
 }
 
 void SyncProgressFromNative() {

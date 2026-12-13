@@ -420,7 +420,19 @@ void D2DEngine::BuildLogoGeometry() {
   }
 }
 
+void D2DEngine::ClearTextLayoutCache() {
+  for (auto& entry : layoutCache_) {
+    SafeRelease(entry.layout);
+  }
+  layoutCache_.clear();
+  layoutCacheClock_ = 0;
+}
+
 void D2DEngine::Shutdown() {
+  ClearTextLayoutCache();
+  SafeRelease(shimmerBrush_);
+  SafeRelease(shimmerStops_);
+  shimmerAlpha_ = -1.0f;
   SafeRelease(logoOutline_);
   SafeRelease(logoEyes_);
   SafeRelease(fmtHero);
@@ -524,34 +536,82 @@ void D2DEngine::StrokeCircle(float cx, float cy, float r, D2D1_COLOR_F col, floa
   rt_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush_, strokeDip);
 }
 
-void D2DEngine::DrawText(const std::wstring& text, IDWriteTextFormat* fmt, D2D1_RECT_F rc,
-                         D2D1_COLOR_F col,
-                         DWRITE_TEXT_ALIGNMENT hAlign,
-                         DWRITE_PARAGRAPH_ALIGNMENT vAlign,
-                         float trackingDip, bool tabular, bool singleLineEllipsis,
-                         float lineSpacingDip) {
-  if (text.empty() || !fmt || !dwFactory_) return;
-  float maxW = rc.right - rc.left;
-  float maxH = rc.bottom - rc.top;
-  if (maxW <= 0.5f || maxH <= 0.5f) return;
+void D2DEngine::FillHorizontalShimmer(D2D1_RECT_F clipRc, float sheenX, float sheenW,
+                                      float barY, float barH, float centerAlpha) {
+  if (!rt_) return;
+  if (!shimmerBrush_ || std::fabs(shimmerAlpha_ - centerAlpha) > 0.001f) {
+    SafeRelease(shimmerBrush_);
+    SafeRelease(shimmerStops_);
+    D2D1_GRADIENT_STOP stops[3] = {
+        {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+        {0.5f, D2D1::ColorF(1.0f, 1.0f, 1.0f, centerAlpha)},
+        {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+    };
+    if (SUCCEEDED(rt_->CreateGradientStopCollection(stops, 3, &shimmerStops_))) {
+      rt_->CreateLinearGradientBrush(
+          D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                              D2D1::Point2F(sheenW, 0.0f)),
+          shimmerStops_, &shimmerBrush_);
+    }
+    shimmerAlpha_ = centerAlpha;
+  }
+  if (!shimmerBrush_) return;
+
+  rt_->PushAxisAlignedClip(clipRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  shimmerBrush_->SetStartPoint(D2D1::Point2F(sheenX, barY));
+  shimmerBrush_->SetEndPoint(D2D1::Point2F(sheenX + sheenW, barY));
+  rt_->FillRectangle(D2D1::RectF(sheenX, barY, sheenX + sheenW, barY + barH), shimmerBrush_);
+  rt_->PopAxisAlignedClip();
+}
+
+D2DEngine::TextLayoutCacheEntry* D2DEngine::FindOrCreateTextLayout(
+    const std::wstring& text, IDWriteTextFormat* fmt,
+    float maxW, float maxH,
+    DWRITE_TEXT_ALIGNMENT hAlign,
+    DWRITE_PARAGRAPH_ALIGNMENT vAlign,
+    float trackingDip, bool tabular,
+    bool noWrap, bool ellipsis,
+    float lineSpacingDip) {
+  if (text.empty() || !fmt || !dwFactory_ || maxW <= 0.5f || maxH <= 0.5f) return nullptr;
+
+  const int wQ = static_cast<int>(std::lround(maxW * 4.0f));
+  const int hQ = static_cast<int>(std::lround(maxH * 4.0f));
+  const int trkQ = static_cast<int>(std::lround(trackingDip * 100.0f));
+  const int lsQ = static_cast<int>(std::lround(lineSpacingDip * 100.0f));
+
+  for (auto& entry : layoutCache_) {
+    if (entry.layout &&
+        entry.fmt == fmt &&
+        entry.maxWQuant == wQ &&
+        entry.maxHQuant == hQ &&
+        entry.trackingQuant == trkQ &&
+        entry.lineSpacingQuant == lsQ &&
+        entry.hAlign == hAlign &&
+        entry.vAlign == vAlign &&
+        entry.tabular == tabular &&
+        entry.noWrap == noWrap &&
+        entry.ellipsis == ellipsis &&
+        entry.text == text) {
+      entry.lastUsed = ++layoutCacheClock_;
+      return &entry;
+    }
+  }
 
   IDWriteTextLayout* layout = nullptr;
   if (FAILED(dwFactory_->CreateTextLayout(
           text.c_str(), static_cast<UINT32>(text.size()), fmt, maxW, maxH, &layout))) {
-    return;
+    return nullptr;
   }
 
   layout->SetTextAlignment(hAlign);
   layout->SetParagraphAlignment(vAlign);
-  if (singleLineEllipsis) {
-    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+  layout->SetWordWrapping(noWrap ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP);
+  if (ellipsis) {
     DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     IDWriteInlineObject* sign = nullptr;
     dwFactory_->CreateEllipsisTrimmingSign(fmt, &sign);
     layout->SetTrimming(&trim, sign);
     SafeRelease(sign);
-  } else {
-    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
   }
 
   if (lineSpacingDip > 0.0f) {
@@ -572,35 +632,73 @@ void D2DEngine::DrawText(const std::wstring& text, IDWriteTextFormat* fmt, D2D1_
     }
   }
 
+  constexpr size_t kMaxCachedLayouts = 24;
+  size_t slotIdx = 0;
+  if (layoutCache_.size() < kMaxCachedLayouts) {
+    layoutCache_.emplace_back();
+    slotIdx = layoutCache_.size() - 1;
+  } else {
+    uint64_t oldest = layoutCache_[0].lastUsed;
+    for (size_t i = 1; i < layoutCache_.size(); ++i) {
+      if (layoutCache_[i].lastUsed < oldest) {
+        oldest = layoutCache_[i].lastUsed;
+        slotIdx = i;
+      }
+    }
+    SafeRelease(layoutCache_[slotIdx].layout);
+  }
+
+  TextLayoutCacheEntry& slot = layoutCache_[slotIdx];
+  slot.text = text;
+  slot.fmt = fmt;
+  slot.maxWQuant = wQ;
+  slot.maxHQuant = hQ;
+  slot.trackingQuant = trkQ;
+  slot.lineSpacingQuant = lsQ;
+  slot.hAlign = hAlign;
+  slot.vAlign = vAlign;
+  slot.tabular = tabular;
+  slot.noWrap = noWrap;
+  slot.ellipsis = ellipsis;
+  slot.measuredWidth = -1.0f;
+  slot.lastUsed = ++layoutCacheClock_;
+  slot.layout = layout;
+  return &slot;
+}
+
+void D2DEngine::DrawText(const std::wstring& text, IDWriteTextFormat* fmt, D2D1_RECT_F rc,
+                         D2D1_COLOR_F col,
+                         DWRITE_TEXT_ALIGNMENT hAlign,
+                         DWRITE_PARAGRAPH_ALIGNMENT vAlign,
+                         float trackingDip, bool tabular, bool singleLineEllipsis,
+                         float lineSpacingDip) {
+  TextLayoutCacheEntry* entry = FindOrCreateTextLayout(
+      text, fmt, rc.right - rc.left, rc.bottom - rc.top,
+      hAlign, vAlign, trackingDip, tabular,
+      /*noWrap=*/singleLineEllipsis, /*ellipsis=*/singleLineEllipsis, lineSpacingDip);
+  if (!entry || !entry->layout) return;
+
   brush_->SetColor(col);
-  rt_->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout, brush_,
+  rt_->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), entry->layout, brush_,
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
-  layout->Release();
 }
 
 float D2DEngine::MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt,
                                   float trackingDip, bool tabular) {
-  if (text.empty() || !fmt || !dwFactory_) return 0.0f;
-  IDWriteTextLayout* layout = nullptr;
-  if (FAILED(dwFactory_->CreateTextLayout(
-          text.c_str(), static_cast<UINT32>(text.size()), fmt, 2000.0f, 100.0f, &layout))) {
-    return 0.0f;
-  }
-  layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-  DWRITE_TEXT_RANGE full{0, static_cast<UINT32>(text.size())};
-  if (tabular && typoTabular_) layout->SetTypography(typoTabular_, full);
-  if (std::fabs(trackingDip) > 0.001f) {
-    IDWriteTextLayout1* layout1 = nullptr;
-    if (SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1),
-                                         reinterpret_cast<void**>(&layout1)))) {
-      layout1->SetCharacterSpacing(0.0f, trackingDip, 0.0f, full);
-      layout1->Release();
+  TextLayoutCacheEntry* entry = FindOrCreateTextLayout(
+      text, fmt, 2000.0f, 100.0f,
+      DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+      trackingDip, tabular, /*noWrap=*/true, /*ellipsis=*/false, 0.0f);
+  if (!entry || !entry->layout) return 0.0f;
+  if (entry->measuredWidth < 0.0f) {
+    DWRITE_TEXT_METRICS m{};
+    if (SUCCEEDED(entry->layout->GetMetrics(&m))) {
+      entry->measuredWidth = m.widthIncludingTrailingWhitespace;
+    } else {
+      return 0.0f;
     }
   }
-  DWRITE_TEXT_METRICS m{};
-  layout->GetMetrics(&m);
-  layout->Release();
-  return m.widthIncludingTrailingWhitespace;
+  return entry->measuredWidth;
 }
 
 void D2DEngine::DrawRikkaLogo(float x, float y, float heightDip, D2D1_COLOR_F col) {
