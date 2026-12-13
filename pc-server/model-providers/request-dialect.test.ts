@@ -18,6 +18,9 @@ import {
   isZhipuEffortModel,
   isZhipuForcedThinkingModel,
   isZhipuGlm53Model,
+  isZhipuOfficialHost,
+  modelIntrinsicEffortProfile,
+  resolveIntrinsicEffort,
   EFFORT_LOW_HIGH_MAX_BY_LEVEL,
   effortLowHighMaxFor,
   OPENAI_DEVELOPER_ROLE_ALLOWED,
@@ -277,7 +280,14 @@ describe("request-dialect 2026-09 新格式谓词与收拢表", () => {
     expect(isZhipuEffortModel("glm-4.7")).toBe(false);
     expect(isZhipuGlm53Model("glm-5.3")).toBe(true);
     expect(isZhipuGlm53Model("glm-5.3-flash")).toBe(true);
+    expect(isZhipuGlm53Model("GLM-5.3-Flash")).toBe(true);
+    expect(isZhipuGlm53Model("zai-org/GLM-5.3_Flash")).toBe(true);
+    expect(isZhipuGlm53Model("glm5.3-flash")).toBe(true);
+    expect(isZhipuGlm53Model("glm-5.30")).toBe(false);
     expect(isZhipuGlm53Model("glm-5.2")).toBe(false);
+    expect(isZhipuOfficialHost("open.bigmodel.cn")).toBe(true);
+    expect(isZhipuOfficialHost("api.z.ai")).toBe(true);
+    expect(isZhipuOfficialHost("relay.example.com")).toBe(false);
     expect(isZhipuForcedThinkingModel("glm-5.3")).toBe(true);
     expect(isZhipuForcedThinkingModel("glm-4.7")).toBe(true);
     expect(isZhipuForcedThinkingModel("glm-4.5v")).toBe(true);
@@ -335,5 +345,21 @@ describe("request-dialect 2026-09 新格式谓词与收拢表", () => {
     ]) {
       expect(SILICONFLOW_THINKING_MODELS.has(id)).toBe(true);
     }
+  });
+
+  it("模型固有窄 effort 配置(Issue #69):Kimi K3 与 GLM-5.3 跨中转收拢至 low/high/max,off 映 low,常规模型返回 null", () => {
+    for (const id of ["GLM-5.3-Flash", "glm-5.3", "zai-org/glm-5.3-flash", "kimi-k3", "k3"]) {
+      const profile = modelIntrinsicEffortProfile(id);
+      expect(profile).not.toBeNull();
+      expect(resolveIntrinsicEffort(profile!, "off")).toBe("low");
+      expect(resolveIntrinsicEffort(profile!, "minimal")).toBe("low");
+      expect(resolveIntrinsicEffort(profile!, "low")).toBe("low");
+      expect(resolveIntrinsicEffort(profile!, "medium")).toBe("high");
+      expect(resolveIntrinsicEffort(profile!, "high")).toBe("high");
+      expect(resolveIntrinsicEffort(profile!, "xhigh")).toBe("max");
+      expect(resolveIntrinsicEffort(profile!, "max")).toBe("max");
+    }
+    expect(modelIntrinsicEffortProfile("glm-5.2")).toBeNull();
+    expect(modelIntrinsicEffortProfile("gpt-5.1")).toBeNull();
   });
 });

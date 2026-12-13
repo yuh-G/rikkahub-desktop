@@ -314,25 +314,54 @@ export const ARK_SEED2_EFFORT_BY_LEVEL = {
 
 // ===== 思考强度的模型级谓词（方言单源：聊天引擎与各引擎桥接层共同消费）=====
 
+/** 智谱官方主机族（国内 open.bigmodel.cn 与国际 api.z.ai 同属 PaaS v4 架构，思考开关与 effort 口径一致）。 */
+export function isZhipuOfficialHost(host: string): boolean {
+  return host === "open.bigmodel.cn" || host === "api.z.ai";
+}
+
 /** 智谱 GLM-5.2 及以上支持 reasoning_effort（与 thinking.type 并发；5.1 及以下只认
  *  thinking 开关）。按版本号判定而非枚举：未来 GLM-5.4/6 默认放行。 */
 export function isZhipuEffortModel(modelId: string): boolean {
-  const m = /glm-(\d+)(?:\.(\d+))?/i.exec(modelId);
+  const m = /glm[-._]?(\d+)(?:\.(\d+))?/i.exec(modelId);
   if (!m) return false;
   const major = Number(m[1]);
   const minor = Number(m[2] ?? 0);
   return major > 5 || (major === 5 && minor >= 2);
 }
 
-/** GLM-5.3 系（含 -flash）：effort 值域窄（仅 max/high/low），需查窄表收拢。 */
+/** GLM-5.3 系（含 GLM-5.3-Flash / 命名空间前缀）：effort 值域窄（仅 max/high/low），需查窄表收拢。 */
 export function isZhipuGlm53Model(modelId: string): boolean {
-  return /glm-5\.3/i.test(modelId);
+  return /glm[-._]?5\.3(?![0-9])/i.test(modelId);
 }
 
 /** 智谱强制思考型号（官方：GLM-5.3 系、GLM-4.7、GLM-4.5V 思考不可关，传
- *  thinking:{type:"disabled"} 直接 400）——off 档不得发 disabled。 */
+ *  thinking:{type:"disabled"} 或 reasoning_effort:"none" 直接 400）——off 档不得发关思考字段。 */
 export function isZhipuForcedThinkingModel(modelId: string): boolean {
-  return /glm-5\.3/i.test(modelId) || /glm-4\.7/i.test(modelId) || /glm-4\.5v/i.test(modelId);
+  return isZhipuGlm53Model(modelId) || /glm[-._]?4\.7(?![0-9])/i.test(modelId) || /glm[-._]?4\.5v(?![0-9a-z])/i.test(modelId);
+}
+
+export interface ModelIntrinsicEffortProfile {
+  /** 六档 → 该模型唯一合法的 effort 值域。 */
+  readonly effortByLevel: Readonly<Record<"minimal" | "low" | "medium" | "high" | "xhigh" | "max", string>>;
+  /** 思考不可关闭（传 "none" 会 400）：聊天引擎 off 映最低合法档，pi 标 off:null 钳至最低档。 */
+  readonly offEffort: string;
+}
+
+/** 模型固有的窄 reasoning_effort 值域（跨一切透传型中转与官方直连成立；OpenRouter/百炼等重写协议的聚合网关除外）。
+ *  收录门槛：上游模型自身只认窄枚举、对标准 medium/minimal/none 直接 400（Kimi K3、GLM-5.3 实证，Issue #69）。 */
+export function modelIntrinsicEffortProfile(modelId: string): ModelIntrinsicEffortProfile | null {
+  if (isKimiK3Model(modelId)) {
+    return { effortByLevel: EFFORT_LOW_HIGH_MAX_BY_LEVEL, offEffort: "low" };
+  }
+  if (isZhipuGlm53Model(modelId)) {
+    return { effortByLevel: ZHIPU_GLM53_EFFORT_BY_LEVEL, offEffort: "low" };
+  }
+  return null;
+}
+
+export function resolveIntrinsicEffort(profile: ModelIntrinsicEffortProfile, normalizedLevel: string): string {
+  if (normalizedLevel === "off") return profile.offEffort;
+  return profile.effortByLevel[normalizedLevel as keyof typeof profile.effortByLevel] ?? "high";
 }
 
 /** 火山方舟 Doubao Seed 2.x 及以上（doubao-seed-2-0-pro-260215 等）：支持
@@ -501,7 +530,7 @@ export function openAiThinkingSwitchProtocol(host: string, modelId: string): Ope
   if (host === "api.siliconflow.cn") {
     return SILICONFLOW_THINKING_MODELS.has(modelId) ? "enable-thinking-flag" : "suppress";
   }
-  if (host === "ark.cn-beijing.volces.com" || host === "open.bigmodel.cn" || host === "api.deepseek.com") {
+  if (host === "ark.cn-beijing.volces.com" || isZhipuOfficialHost(host) || host === "api.deepseek.com") {
     return "thinking-type-object";
   }
   // 小米 MiMo 官方:thinking:{type} 开关(对象内无 effort/keep 差异,落各引擎翻译层的

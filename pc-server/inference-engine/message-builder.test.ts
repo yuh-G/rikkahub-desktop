@@ -21,6 +21,7 @@ import {
   responseApiContentFromUiParts,
   responseApiFunctionTool,
   responseApiMessagesFromUiMessages,
+  responseApiReasoningForProvider,
   shouldUseExternalWebSearch,
   supportsInputModality,
 } from "./message-builder";
@@ -387,6 +388,28 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
     });
     expect(reasoningPayloadForProvider(zhipu, model("glm-5.3"), "off")).toEqual({});
     expect(reasoningPayloadForProvider(zhipu, model("glm-4.7"), "off")).toEqual({});
+    const zai = mk("https://api.z.ai/api/paas/v4");
+    expect(reasoningPayloadForProvider(zai, model("glm-5.3-flash"), "medium")).toEqual({
+      thinking: { type: "enabled" },
+      reasoning_effort: "high",
+    });
+  });
+
+  test("Issue #69: GLM-5.3-Flash 经第三方透传中转(Chat Completions 与 Responses API)均收拢至 low/high/max", () => {
+    const relay = mk("https://api.opendesign.example.com/v1");
+    expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "auto")).toEqual({});
+    expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "off")).toEqual({ reasoning_effort: "low" });
+    expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "minimal")).toEqual({ reasoning_effort: "low" });
+    expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "low")).toEqual({ reasoning_effort: "low" });
+    expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "medium")).toEqual({ reasoning_effort: "high" });
+    expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "high")).toEqual({ reasoning_effort: "high" });
+    expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "xhigh")).toEqual({ reasoning_effort: "max" });
+    expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "max")).toEqual({ reasoning_effort: "max" });
+
+    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "auto")).toEqual({ summary: "auto" });
+    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "medium")).toEqual({ summary: "auto", effort: "high" });
+    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "off")).toEqual({ summary: "auto", effort: "low" });
+    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "xhigh")).toEqual({ summary: "auto", effort: "max" });
   });
 
   test("智谱 GLM-5.2:effort 原样透传(服务端收全七档);可关思考", () => {

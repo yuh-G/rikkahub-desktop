@@ -31,6 +31,8 @@ import {
   isZhipuEffortModel,
   isZhipuForcedThinkingModel,
   isZhipuGlm53Model,
+  isZhipuOfficialHost,
+  modelIntrinsicEffortProfile,
   OPENAI_DEVELOPER_ROLE_ALLOWED,
   openAiMaxTokensField,
   openAiThinkingSwitchProtocol,
@@ -253,16 +255,6 @@ function piThinkingOverridesFor(
   modelId: string,
 ): { compat?: Record<string, unknown>; thinkingLevelMap?: Record<string, string | null> } | undefined {
   if (host === "integrate.api.nvidia.com") return undefined;
-  if (isKimiK3Model(modelId) && host !== "dashscope.aliyuncs.com") {
-    // K3(模型级,跨渠道;百炼直供例外——那里包装成自家 enable_thinking 口径,与聊天
-    // 引擎 host 优先的分支顺序同语义,走下方 qwen format 分支):pi 对官方 moonshot
-    // 探测 supportsReasoningEffort=false,须显式开回才能发档位;收拢与 off 不可关
-    // (null 隐藏 off 项)由映射表表达,与聊天引擎同表。
-    return {
-      compat: { supportsReasoningEffort: true },
-      thinkingLevelMap: { off: null, ...EFFORT_LOW_HIGH_MAX_BY_LEVEL },
-    };
-  }
   const protocol = openAiThinkingSwitchProtocol(host, modelId);
   if (host === "dashscope.aliyuncs.com") {
     // qwen3.8 系(2026-10 官方:reasoning_effort 推荐控制面,与旧参数互斥):pi 原生
@@ -307,7 +299,7 @@ function piThinkingOverridesFor(
       // off 不标 null:可关思考,off 时 pi 发 thinking:{type:"disabled"},与聊天引擎一致)。
       return { compat: { thinkingFormat: "deepseek" }, thinkingLevelMap: { ...DEEPSEEK_EFFORT_BY_LEVEL } };
     }
-    if (host === "open.bigmodel.cn") {
+    if (isZhipuOfficialHost(host)) {
       if (isZhipuEffortModel(modelId)) {
         // GLM-5.2+:zai format 发 thinking:{type,clear_thinking}+reasoning_effort 并发
         // (pi zai 分支原生支持,开回 effort 探测)。5.3 系查窄表(服务端仅收 max/high/low)
@@ -360,6 +352,18 @@ function piThinkingOverridesFor(
   // "none":pi 默认 off 不发字段(吃服务端默认=思考照跑),而官方 completions 自
   // GPT-5.1+ 起接受显式 none(安卓 40426e93 放开钳位),登记后 off 发 reasoning_effort:
   // "none" 与聊天引擎逐字一致。
+  // 模型固有窄 effort 值域(Kimi K3 / GLM-5.3 等,Issue #69):无论走官方 reasoning-effort
+  // 端点还是第三方透传型中转,上游模型均只认窄枚举(如 low/high/max)且思考不可关。
+  // pi 的 auto 默认落 medium,不经窄表收拢会直发 medium 触发 400;对 moonshot/together 等被
+  // pi 探测关闭 supportsReasoningEffort 的 host 亦须显式开回。OpenRouter 走自身统一
+  // reasoning 对象归一化,不套模型裸枚举。
+  const intrinsic = host !== "openrouter.ai" ? modelIntrinsicEffortProfile(modelId) : null;
+  if (intrinsic) {
+    return {
+      compat: { supportsReasoningEffort: true },
+      thinkingLevelMap: { off: null, ...intrinsic.effortByLevel },
+    };
+  }
   return { thinkingLevelMap: { off: "none", xhigh: "xhigh", max: "max" } };
 }
 
@@ -419,6 +423,10 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
   // 省略键拦不住 off(实测仍走禁用路径发 thinkingBudget:0,而 Gemini 3 只认
   // thinking_level,budget 字段即 400),必须显式 null 才能让 clamp 把 off 前收
   // minimal 发 thinkingLevel——恰与聊天引擎"off 查 minimal 行取最少思考"同义。
+  const intrinsicResponses =
+    api === "openai-responses" && host !== "openrouter.ai"
+      ? modelIntrinsicEffortProfile(grant.modelId)
+      : null;
   const thinkingOverrides =
     api === "openai-completions"
       ? piThinkingOverridesFor(host, grant.modelId)
@@ -426,7 +434,9 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
         ? piAnthropicThinkingOverrides()
         : api === "google-generative-ai" && isThinkingLevelGeminiModel(grant.modelId)
           ? { thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" } }
-          : { thinkingLevelMap: { off: "none", xhigh: "xhigh", max: "max" } };
+          : intrinsicResponses
+            ? { thinkingLevelMap: { off: null, ...intrinsicResponses.effortByLevel } }
+            : { thinkingLevelMap: { off: "none", xhigh: "xhigh", max: "max" } };
 
   const cacheFacts = grant.promptCache.warming && api === "anthropic-messages" ? anthropicCatalogCacheFacts(grant.modelId) : undefined;
 

@@ -125,12 +125,16 @@ describe("mapProviderModelToPi", () => {
     expect(result.mapping.config.apiKey).toBe("unused");
   });
 
-  it("Kimi K3:thinkingLevelMap 喂入方言收拢表(off:null 无法关思考)+effort 显式开回(pi 对 moonshot 探测 false)", () => {
-    // 跨渠道成立:官方 host 或第三方中转,判定只看模型 id(K3 事实是模型级)。
-    for (const baseUrl of ["https://relay.example.com/v1", "https://api.moonshot.cn/v1"]) {
-      const k3 = mapProviderModelToPi(makeProvider({ id: "pk", name: "P", baseUrl }), model("kimi-k3"));
-      if (!k3.ok) throw new Error(k3.reason);
-      expect(chatModelOf(k3.mapping)?.thinkingLevelMap).toEqual({
+  it("Kimi K3 与 GLM-5.3(Issue #69):模型固有窄 effort 表跨透传型中转生效(auto=medium→high,off:null 钳至 low);OpenRouter 除外", () => {
+    for (const [baseUrl, modelId] of [
+      ["https://relay.example.com/v1", "kimi-k3"],
+      ["https://api.moonshot.cn/v1", "kimi-k3"],
+      ["https://api.opendesign.example.com/v1", "GLM-5.3-Flash"],
+      ["https://api.z.ai/api/paas/v4", "glm-5.3-flash"],
+    ] as const) {
+      const mapped = mapProviderModelToPi(makeProvider({ id: "pk", name: "P", baseUrl }), model(modelId));
+      if (!mapped.ok) throw new Error(mapped.reason);
+      expect(chatModelOf(mapped.mapping)?.thinkingLevelMap).toEqual({
         off: null,
         minimal: "low",
         low: "low",
@@ -139,8 +143,36 @@ describe("mapProviderModelToPi", () => {
         xhigh: "max",
         max: "max",
       });
-      expect((chatModelOf(k3.mapping)?.compat as any)?.supportsReasoningEffort).toBe(true);
+      expect((chatModelOf(mapped.mapping)?.compat as any)?.supportsReasoningEffort).toBe(true);
     }
+
+    // Responses 协议中转同样套用模型固有窄 effort 表(auto=medium→high,off:null→low)。
+    const relayResponses = mapProviderModelToPi(
+      makeProvider({ id: "pr", name: "Relay-R", baseUrl: "https://api.opendesign.example.com/v1", useResponseApi: true }),
+      model("GLM-5.3-Flash"),
+    );
+    if (!relayResponses.ok) throw new Error(relayResponses.reason);
+    expect(chatModelOf(relayResponses.mapping)?.thinkingLevelMap).toEqual({
+      off: null,
+      minimal: "low",
+      low: "low",
+      medium: "high",
+      high: "high",
+      xhigh: "max",
+      max: "max",
+    });
+
+    // OpenRouter 聚合网关走自身统一 reasoning 对象归一化,不套模型裸枚举。
+    const openrouterGlm = mapProviderModelToPi(
+      makeProvider({ id: "por", name: "OR", baseUrl: "https://openrouter.ai/api/v1" }),
+      model("z-ai/glm-5.3-flash"),
+    );
+    if (!openrouterGlm.ok) throw new Error(openrouterGlm.reason);
+    expect(chatModelOf(openrouterGlm.mapping)?.thinkingLevelMap).toEqual({
+      off: "none",
+      xhigh: "xhigh",
+      max: "max",
+    });
   });
 
   it("厂商思考开关翻译(全面审查 7):方言协议 → pi thinkingFormat/supportsReasoningEffort", () => {

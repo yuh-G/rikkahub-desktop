@@ -24,7 +24,10 @@ import {
   isZhipuEffortModel,
   isZhipuForcedThinkingModel,
   isZhipuGlm53Model,
+  isZhipuOfficialHost,
+  modelIntrinsicEffortProfile,
   reasoningLevelNormalized,
+  resolveIntrinsicEffort,
   SILICONFLOW_THINKING_MODELS,
   ZHIPU_GLM53_EFFORT_BY_LEVEL,
 } from "../model-providers/request-dialect";
@@ -913,7 +916,13 @@ export function responseApiReasoningForProvider(providerItem: Provider, modelIte
   const payload: Record<string, JsonValue> = {};
   if (capabilities.supportsReasoningSummary) payload.summary = "auto";
   if (normalized !== "auto") {
-    payload.effort = normalized === "off" ? "none" : normalized;
+    const host = hostOfProvider(providerItem);
+    const intrinsic = host !== "openrouter.ai" ? modelIntrinsicEffortProfile(modelItem.modelId) : null;
+    payload.effort = intrinsic
+      ? resolveIntrinsicEffort(intrinsic, normalized)
+      : normalized === "off"
+        ? "none"
+        : normalized;
   }
   return payload;
 }
@@ -1181,7 +1190,7 @@ export function reasoningPayloadForProvider(providerItem: Provider, modelItem: M
     if (enabled && isKimiK26Model(modelItem.modelId)) thinking.keep = "all";
     return { thinking };
   }
-  if (["ark.cn-beijing.volces.com", "open.bigmodel.cn", "api.deepseek.com"].includes(host)) {
+  if (host === "ark.cn-beijing.volces.com" || isZhipuOfficialHost(host) || host === "api.deepseek.com") {
     // thinking:{type} 生态的 effort 增强(模型级方言,2026-09 各厂官方口径,pi 引擎经
     // thinkingLevelMap 消费同源表,两引擎口径恒同):
     // - DeepSeek 官方:v4 收拢表(xhigh→high,与 K3 表口径不同,勿混用);
@@ -1192,7 +1201,7 @@ export function reasoningPayloadForProvider(providerItem: Provider, modelItem: M
     if (enabled && normalized !== "auto") {
       if (host === "api.deepseek.com") {
         effort = deepseekEffortFor(normalized);
-      } else if (host === "open.bigmodel.cn" && isZhipuEffortModel(modelItem.modelId)) {
+      } else if (isZhipuOfficialHost(host) && isZhipuEffortModel(modelItem.modelId)) {
         effort = isZhipuGlm53Model(modelItem.modelId)
           ? (ZHIPU_GLM53_EFFORT_BY_LEVEL as Record<string, string>)[normalized]
           : normalized;
@@ -1202,7 +1211,7 @@ export function reasoningPayloadForProvider(providerItem: Provider, modelItem: M
     }
     // 智谱强制思考型号(GLM-5.3 系/4.7/4.5V):思考不可关,off 档发 disabled 直接 400——
     // 省略 thinking 字段走模型默认(恒思考),与 K3"off 不可达"同语义。
-    if (host === "open.bigmodel.cn" && isZhipuForcedThinkingModel(modelItem.modelId) && !enabled) return {};
+    if (isZhipuOfficialHost(host) && isZhipuForcedThinkingModel(modelItem.modelId) && !enabled) return {};
     return { thinking: { type: enabled ? "enabled" : "disabled" }, ...(effort ? { reasoning_effort: effort } : {}) };
   }
   if (host === "integrate.api.nvidia.com") {
@@ -1251,12 +1260,12 @@ export function reasoningPayloadForProvider(providerItem: Provider, modelItem: M
   // OFF maps to "none" (official completions accepts none since GPT-5.1+; Android 40426e93
   // dropped the old off→low clamp), AUTO sends no field.
   if (normalized === "auto") return {};
-  // K3 经透传型中转(未知 host)同样只认 low/high/max——档位收拢与 moonshot 官方
-  // 分支、pi 引擎共用 request-dialect 同一张表;网关型 host(OpenRouter/DashScope
-  // 等)有自己的方言翻译,已在上方各自分支返回,不经此兜底。off 例外:K3 官方不收
-  // none,off 语义是"思考关不掉映 low"(表注),不享受下方 none 放行。
-  if (isKimiK3Model(modelItem.modelId)) {
-    return { reasoning_effort: normalized === "off" ? "low" : effortLowHighMaxFor(normalized) ?? "high" };
+  // 模型固有窄 effort 值域(Kimi K3 / GLM-5.3 等,Issue #69)经透传型中转(未知 host)同样只认
+  // low/high/max 且不收 none——档位收拢与各官方分支、pi 引擎共用 request-dialect 单源配置;
+  // 网关型 host(OpenRouter/DashScope 等)有自己的方言翻译,已在上方各自分支返回,不经此兜底。
+  const intrinsic = modelIntrinsicEffortProfile(modelItem.modelId);
+  if (intrinsic) {
+    return { reasoning_effort: resolveIntrinsicEffort(intrinsic, normalized) };
   }
   if (normalized === "off") return { reasoning_effort: "none" };
   return { reasoning_effort: normalized };
