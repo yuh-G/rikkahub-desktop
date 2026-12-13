@@ -1080,7 +1080,6 @@ function ChatInputInner({
                     size="icon"
                     disabled={!canUpload}
                     aria-label={t("chat.add_menu")}
-                    title={t("chat.add_menu")}
                     className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-foreground"
                   >
                     <Plus
@@ -1088,7 +1087,7 @@ function ChatInputInner({
                     />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent className="min-w-36" side="top" align="start">
+                <DropdownMenuContent className="min-w-40" side="top" align="start" sideOffset={8}>
                   <DropdownMenuItem
                     onClick={() => {
                       imageInputRef.current?.click();
@@ -1368,20 +1367,22 @@ function QuickMessageButton({
           <Zap className="size-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-72" side="top" align="start">
+      <DropdownMenuContent className="w-64" side="top" align="start" sideOffset={8}>
         {quickMessages.map((quickMessage, index) => {
           const key = `${quickMessage.title}-${index}`;
           return (
             <DropdownMenuItem
               key={key}
-              className="items-start"
+              className="items-start py-2 whitespace-normal"
               onClick={() => {
                 onSelect(quickMessage.content);
               }}
             >
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">{quickMessage.title}</div>
-                <div className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
+                  {quickMessage.title}
+                </div>
+                <div className="mt-0.5 line-clamp-2 text-xs leading-snug text-[var(--ds-text-secondary)]">
                   {quickMessage.content}
                 </div>
               </div>
