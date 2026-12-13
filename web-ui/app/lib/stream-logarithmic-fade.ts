@@ -1,12 +1,13 @@
 /**
- * Layer 3A: 零 DOM 24 档空间错峰墨水晕开（基于 W3C CSS Custom Highlight API）。
+ * Layer 3A: 零 DOM 32 档跨行舒缓墨水晕开（基于 W3C CSS Custom Highlight API）。
  *
  * 核心特征：
  * 1. 0 新增 DOM <span>，仅在活动尾部 liveTailRef（.rk-markdown-live-tail 容器）上维护原生 Range，
  *    绝不撕裂拖拽划选，也不触发 Windows WebView2 ClearType 字体粗细跳变（零 filter: blur()）；
- * 2. 24 档非线性墨水阶梯（14% 起墨 → 97.5%，220ms 凹型对数 log1p(4.5p)/log1p(4.5) 曲线）；
- * 3. 同帧新入多字素采用空间微错峰诞生时间戳 Δτ = min(14ms, 56ms / k)，呈现笔尖墨水波前；
- * 4. 速度自适应尾部窗 clamp(speedCps * 220ms, 24..160) + oldestLiveStart 在途保活；
+ * 2. 32 档反向对数凸型墨水阶梯（3.5% 轻雾起笔 → 50% 时间约 32.5% 通透浅影 → 97% 沉稳落墨，基础 420ms），
+ *    中高速流下自然形成跨 2~3 行的舒缓显影波前，消除光标尾部的局促追赶感；
+ * 3. 同帧新入多字素采用帧间隔内严格单调亚帧插值（≤16ms），零跨帧明暗斑马纹、不透支显影寿命；
+ * 4. 速度自适应时长（<=900 cps 保持 420ms，超高速平滑收束至 >=180ms）+ 512 字素窗口 + 640 在途保活不断尾；
  * 5. 增量 TextNodeEntry[] + ineligiblePrefix 前缀和 + 二分定位 + MutationObserver 脏检查；
  * 6. 主题色自动同步与用完即撤（characters 归零立即清除内联 --rk-stream-ink）；
  * 7. 双轨 prefersReducedMotion / 低帧率 isLowFps / 不支持 CSS.highlights 时零开销降级。
@@ -20,13 +21,15 @@ import {
   type StreamFrameCoordinator,
 } from "~/lib/stream-frame-coordinator";
 
-export const FADE_DURATION_MS = 220;
-export const FADE_STEPS = 24;
-const FADE_LOG_K = 4.5;
-const FADE_MIN_TAIL_SIZE = 24;
-const FADE_MAX_TAIL_SIZE = 160;
-const STAGGER_PER_CHAR_MS = 14;
-const STAGGER_BATCH_CAP_MS = 56;
+export const FADE_DURATION_MS = 420;
+export const FADE_MIN_DURATION_MS = 180;
+export const FADE_MAX_SPAN_CHARS = 380;
+export const FADE_STEPS = 32;
+const FADE_LOG_K = 5;
+const FADE_MIN_TAIL_SIZE = 32;
+export const FADE_MAX_TAIL_SIZE = 512;
+const FADE_HARD_RETENTION_LIMIT = 640;
+const INTERFRAME_SPREAD_CAP_MS = 16;
 const HIGHLIGHT_PREFIX = "rk-stream-fade-";
 const SCOPE_CLASS = "rk-stream-fade-scope";
 const INK_PROPERTY = "--rk-stream-ink";
@@ -73,18 +76,38 @@ function getSegmenter(): SegmenterLike | null {
   return null;
 }
 
-/** 凹型对数 ease-out 归一化显影曲线：前段柔和迅速浮现，尾段渐近轻柔落墨（零末帧突跳）。 */
+/**
+ * 反向对数凸型归一化显影曲线（对齐 dsh-smooth-stream 视觉物理学）：
+ * 1 - log1p(k * (1 - p)) / log1p(k)
+ * 前半程长时间保持通透浅灰阴影（p=0.5 时仅 ~30.1%），后半程从容沉稳落墨至 1，
+ * 贴合人眼对深色对比度的韦伯-费希纳对数感知，拉出跨行的舒缓阅读过渡带。
+ */
 export function reverseLogFadeProgress(progress: number): number {
   const p = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 1;
-  return Math.log1p(FADE_LOG_K * p) / Math.log1p(FADE_LOG_K);
+  return 1 - Math.log1p(FADE_LOG_K * (1 - p)) / Math.log1p(FADE_LOG_K);
 }
 
-/** 速度自适应尾部窗：高速流不断尾，低速流保底 24 字素。 */
+/**
+ * 速度自适应显影时长：
+ * - <=900 chars/s（约 <=225 tokens/s 英文、<=500 tokens/s 中文）保持完整 420ms 舒缓跨行显影；
+ * - 超极速流（>900 chars/s）平滑收束时长至 >=180ms，将阴影跨度自然约束在 ~380 字素内而不硬截断跳黑。
+ */
+export function computeFadeDurationMs(speedCps: number): number {
+  const speed = Number.isFinite(speedCps) ? Math.max(0, speedCps) : 0;
+  if (speed <= 0) return FADE_DURATION_MS;
+  const spanBoundedMs = (FADE_MAX_SPAN_CHARS * 1000) / speed;
+  return Math.round(
+    Math.min(FADE_DURATION_MS, Math.max(FADE_MIN_DURATION_MS, spanBoundedMs)),
+  );
+}
+
+/** 速度自适应尾部窗：按自适应显影时长完整覆盖在途字素，低速保底 32 字素，高速上限 512 字素。 */
 export function computeFadeTailSize(speedCps: number): number {
   const speed = Number.isFinite(speedCps) ? Math.max(0, speedCps) : 0;
+  const durationMs = computeFadeDurationMs(speed);
   return Math.min(
     FADE_MAX_TAIL_SIZE,
-    Math.max(FADE_MIN_TAIL_SIZE, Math.ceil((speed * FADE_DURATION_MS) / 1000)),
+    Math.max(FADE_MIN_TAIL_SIZE, Math.ceil((speed * durationMs) / 1000)),
   );
 }
 
@@ -92,6 +115,7 @@ interface FadeCharacter {
   start: number;
   end: number;
   born: number;
+  duration: number;
   range: Range;
   bucket: number;
 }
@@ -226,12 +250,13 @@ function armScheduler(scheduler: DocumentHighlightScheduler): void {
   scheduler.unsubscribeTask = scheduler.coordinator.subscribe(task);
 }
 
-class StreamFadeController {
+export class StreamFadeController {
   private previous = "";
   private characters: FadeCharacter[] = [];
   private enabled = false;
   private active = false;
   private speedCps = 100;
+  private lastAppendAt: number | null = null;
   private disposed = false;
   private readonly observer: MutationObserver;
   private nodes: TextNodeEntry[] = [];
@@ -342,7 +367,8 @@ class StreamFadeController {
   private scanNodes(): void {
     this.excludedElements = new WeakMap();
     const nodes: TextNodeEntry[] = [];
-    const walker = this.root.ownerDocument.createTreeWalker(this.root, NodeFilter.SHOW_TEXT);
+    // NodeFilter.SHOW_TEXT === 4（标准常量值，避免跨 realm 或非全局 DOM 环境引用异常）
+    const walker = this.root.ownerDocument.createTreeWalker(this.root, 4);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       const text = node as Text;
       const parent = text.parentElement;
@@ -473,22 +499,27 @@ class StreamFadeController {
     this.root.classList.add(SCOPE_CLASS);
 
     const now = this.scheduler.window.performance.now();
+    const charDuration = computeFadeDurationMs(this.speedCps);
     let appended = text.startsWith(previous);
     let prefix = appended ? previous.length : 0;
     let headShift = 0;
 
     if (!appended && previous.length > 0 && text.length > 0) {
-      // 处理 frozenPrefix 块晋升导致的头部截断：寻找 previous 尾段锚点在 text 中的位置
+      // 处理 frozenPrefix 块晋升导致的头部截断：遍历 previous 尾段锚点在 text 中的匹配位置，兼容重复语法模式
       const anchorLen = Math.min(48, previous.length);
       const anchor = previous.slice(previous.length - anchorLen);
-      const anchorPos = text.indexOf(anchor);
-      if (anchorPos >= 0) {
+      let searchFrom = 0;
+      while (searchFrom <= text.length - anchorLen) {
+        const anchorPos = text.indexOf(anchor, searchFrom);
+        if (anchorPos < 0) break;
         const candidateShift = previous.length - anchorLen - anchorPos;
         if (candidateShift > 0 && text.startsWith(previous.slice(candidateShift))) {
           headShift = candidateShift;
           prefix = previous.length - headShift;
           appended = true;
+          break;
         }
+        searchFrom = anchorPos + 1;
       }
       if (!appended) {
         while (prefix < previous.length && prefix < text.length && previous[prefix] === text[prefix]) {
@@ -510,7 +541,7 @@ class StreamFadeController {
         ch.start = remappedStart;
         ch.end = remappedEnd;
       }
-      if (now - ch.born < FADE_DURATION_MS && ch.end <= prefix) {
+      if (now - ch.born < ch.duration && ch.end <= prefix) {
         oldestLiveStart = Math.min(oldestLiveStart, ch.start);
       }
       retainedBySpan.set(`${ch.start}:${ch.end}`, ch);
@@ -519,14 +550,14 @@ class StreamFadeController {
     const windowStart = Math.max(
       0,
       Math.min(
-        text.length - FADE_MAX_TAIL_SIZE * 2,
+        text.length - FADE_HARD_RETENTION_LIMIT * 2,
         oldestLiveStart < Infinity ? oldestLiveStart : text.length,
       ),
     );
     const tailText = windowStart > 0 ? text.slice(windowStart) : text;
     const segmenter = getSegmenter();
 
-    // 收集本帧窗口内的尾部字素段（从后往前取，再对本帧新增字素施加从左到右的空间微错峰）
+    // 收集本帧窗口内的尾部字素段：新增字素上限 FADE_MAX_TAIL_SIZE，已在途字素保活至 FADE_HARD_RETENTION_LIMIT 不断尾
     const spans: Array<{ start: number; end: number; segment: string }> = [];
     let end = text.length;
     if (segmenter) {
@@ -534,7 +565,9 @@ class StreamFadeController {
       if (typeof segments.containing === "function") {
         for (
           let count = 0;
-          count < FADE_MAX_TAIL_SIZE && end > 0 && (count < tailSize || end > oldestLiveStart);
+          end > 0 &&
+          ((count < tailSize && count < FADE_MAX_TAIL_SIZE) ||
+            (end > oldestLiveStart && count < FADE_HARD_RETENTION_LIMIT));
           count += 1
         ) {
           const localEnd = end - windowStart;
@@ -547,18 +580,21 @@ class StreamFadeController {
         }
       } else {
         const all = [...segments];
-        for (let idx = all.length - 1; idx >= 0 && spans.length < FADE_MAX_TAIL_SIZE; idx -= 1) {
+        for (let idx = all.length - 1; idx >= 0 && spans.length < FADE_HARD_RETENTION_LIMIT; idx -= 1) {
           const seg = all[idx]!;
           const start = seg.index + windowStart;
           const segEnd = start + seg.segment.length;
-          if (spans.length >= tailSize && segEnd <= oldestLiveStart) break;
+          const withinNewWindow = spans.length < tailSize && spans.length < FADE_MAX_TAIL_SIZE;
+          if (!withinNewWindow && segEnd <= oldestLiveStart) break;
           spans.push({ start, end: segEnd, segment: seg.segment });
         }
       }
     } else {
       for (
         let count = 0;
-        count < FADE_MAX_TAIL_SIZE && end > 0 && (count < tailSize || end > oldestLiveStart);
+        end > 0 &&
+        ((count < tailSize && count < FADE_MAX_TAIL_SIZE) ||
+          (end > oldestLiveStart && count < FADE_HARD_RETENTION_LIMIT));
         count += 1
       ) {
         const start = end - 1;
@@ -567,7 +603,8 @@ class StreamFadeController {
       }
     }
 
-    // 统计本帧新增的非空白字素总数，计算空间微错峰步长 Δτ = min(14ms, 56ms / k)
+    // 统计本帧新增的非空白字素总数，在上一帧与本帧间隔内（≤16ms）做严格单调亚帧均匀插值：
+    // 既让同帧多字呈现出细腻笔尖梯度，又保证跨帧诞生时间严格递增（绝不早于上一帧末尾字素产生斑马纹，也不透支显影时长）
     const newStartBoundary = prefix;
     let newVisibleCount = 0;
     if (this.active && appended) {
@@ -577,12 +614,19 @@ class StreamFadeController {
         }
       }
     }
-    const staggerStepMs =
+    const sinceLastAppendMs =
+      this.lastAppendAt !== null
+        ? Math.max(0, now - this.lastAppendAt)
+        : Math.min(INTERFRAME_SPREAD_CAP_MS, newVisibleCount * 2.5);
+    const frameWindowMs =
       newVisibleCount > 1
-        ? Math.min(STAGGER_PER_CHAR_MS, STAGGER_BATCH_CAP_MS / newVisibleCount)
+        ? Math.min(INTERFRAME_SPREAD_CAP_MS, sinceLastAppendMs * 0.92)
         : 0;
+    if (newVisibleCount > 0) {
+      this.lastAppendAt = now;
+    }
 
-    // 按从左到右顺序处理：越靠前的新字越早诞生（领先晕开），最末笔尖字素最柔（14% 起墨）
+    // 按从左到右顺序处理：跨帧与帧内 born 严格单调递增，最末笔尖字素最通透（3.5% 起墨）
     let newOrdinal = 0;
     const nodes = this.nodes;
     const ineligible = this.ineligiblePrefix;
@@ -594,15 +638,20 @@ class StreamFadeController {
       const retained = segEnd <= prefix ? retainedBySpan.get(spanKey) : undefined;
 
       let born: number | null = null;
+      let duration = charDuration;
       if (retained) {
         born = retained.born;
+        duration = retained.duration;
       } else if (this.active && appended && start >= newStartBoundary) {
         const offsetFromTip = newVisibleCount - 1 - newOrdinal;
-        born = now - offsetFromTip * staggerStepMs;
+        born =
+          newVisibleCount > 1
+            ? now - (frameWindowMs * offsetFromTip) / newVisibleCount
+            : now;
         newOrdinal += 1;
       }
 
-      if (born === null || now - born >= FADE_DURATION_MS) continue;
+      if (born === null || now - born >= duration) continue;
 
       const first = this.firstNodeEndingAfter(start);
       const last = this.lastNodeStartingBefore(segEnd);
@@ -627,7 +676,7 @@ class StreamFadeController {
           retainedBySpan.delete(spanKey);
           this.characters.push(retained);
         } else {
-          this.characters.push({ start, end: segEnd, born, range, bucket: -1 });
+          this.characters.push({ start, end: segEnd, born, duration, range, bucket: -1 });
         }
       }
     }
@@ -655,7 +704,7 @@ class StreamFadeController {
 
   paint(now: number): boolean {
     this.characters = this.characters.filter((ch) => {
-      const progress = (now - ch.born) / FADE_DURATION_MS;
+      const progress = (now - ch.born) / ch.duration;
       if (
         progress >= 1 ||
         !this.root.isConnected ||
@@ -675,9 +724,12 @@ class StreamFadeController {
       return true;
     });
 
-    if (this.characters.length === 0 && !this.active) {
-      this.dispose();
-      this.onIdleDispose?.();
+    if (this.characters.length === 0) {
+      this.restoreInkColor();
+      if (!this.active) {
+        this.dispose();
+        this.onIdleDispose?.();
+      }
     }
     return this.characters.length > 0;
   }

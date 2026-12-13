@@ -1,10 +1,141 @@
 import { describe, expect, test } from "bun:test";
-import { reverseLogFadeProgress } from "../lib/stream-logarithmic-fade";
+import {
+  computeFadeDurationMs,
+  computeFadeTailSize,
+  FADE_DURATION_MS,
+  FADE_MAX_TAIL_SIZE,
+  FADE_MIN_DURATION_MS,
+  FADE_STEPS,
+  reverseLogFadeProgress,
+  StreamFadeController,
+} from "../lib/stream-logarithmic-fade";
 
-describe("stream-motion-physics (凹型墨水显影)", () => {
-  test("reverseLogFadeProgress 为严格递增的凹型 ease-out 曲线（前半快起笔、后半柔和无末帧突跳）", () => {
+function createFakeFadeDom(initialText = "") {
+  let now = 100;
+  const registry = new Map<string, Set<unknown>>();
+  class FakeHighlight extends Set<unknown> {}
+  class FakeRange {
+    startContainer: unknown = null;
+    startOffset = 0;
+    endContainer: unknown = null;
+    endOffset = 0;
+    setStart(node: unknown, offset: number) {
+      this.startContainer = node;
+      this.startOffset = offset;
+    }
+    setEnd(node: unknown, offset: number) {
+      this.endContainer = node;
+      this.endOffset = offset;
+    }
+    toString() {
+      const node = this.startContainer as { data?: string } | null;
+      return node?.data?.slice(this.startOffset, this.endOffset) ?? "";
+    }
+  }
+
+  const textNode = {
+    nodeType: 3,
+    data: initialText,
+    parentElement: null as unknown,
+  };
+  const classSet = new Set<string>();
+  const styleMap = new Map<string, string>();
+  const root: Record<string, unknown> = {
+    isConnected: true,
+    parentElement: null,
+    ownerDocument: null,
+    matches: () => false,
+    contains: (target: unknown) => target === root || target === textNode,
+    classList: {
+      add: (cls: string) => classSet.add(cls),
+      remove: (cls: string) => classSet.delete(cls),
+      contains: (cls: string) => classSet.has(cls),
+    },
+    style: {
+      getPropertyValue: (k: string) => styleMap.get(k) ?? "",
+      getPropertyPriority: () => "",
+      setProperty: (k: string, v: string) => styleMap.set(k, v),
+      removeProperty: (k: string) => styleMap.delete(k),
+    },
+  };
+  textNode.parentElement = root;
+
+  let observerCb: ((records: Array<{ type: string; target: unknown; attributeName: null }>) => void) | null =
+    null;
+  class FakeMutationObserver {
+    constructor(cb: typeof observerCb) {
+      observerCb = cb;
+    }
+    observe() {}
+    disconnect() {}
+  }
+
+  const doc: Record<string, unknown> = {
+    visibilityState: "visible",
+    documentElement: {},
+    body: {},
+    defaultView: null,
+    addEventListener() {},
+    removeEventListener() {},
+    createRange: () => new FakeRange(),
+    createTreeWalker: () => {
+      let yielded = false;
+      return {
+        nextNode: () => {
+          if (yielded) return null;
+          yielded = true;
+          return textNode;
+        },
+      };
+    },
+  };
+  const win = {
+    document: doc,
+    Highlight: FakeHighlight,
+    CSS: { highlights: registry, supports: () => true },
+    MutationObserver: FakeMutationObserver,
+    performance: { now: () => now },
+    getComputedStyle: () => ({ color: "rgb(20, 20, 19)" }),
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  };
+  doc.defaultView = win;
+  root.ownerDocument = doc;
+
+  return {
+    root: root as unknown as HTMLElement,
+    registry,
+    advanceTime(dtMs: number) {
+      now += dtMs;
+      return now;
+    },
+    setText(next: string) {
+      textNode.data = next;
+      observerCb?.([{ type: "characterData", target: textNode, attributeName: null }]);
+    },
+    bucketEntries() {
+      const items: Array<{ start: number; bucket: number; char: string }> = [];
+      for (const [name, set] of registry.entries()) {
+        const bucket = Number(name.replace("rk-stream-fade-", ""));
+        for (const r of set) {
+          const range = r as FakeRange;
+          items.push({ start: range.startOffset, bucket, char: range.toString() });
+        }
+      }
+      return items.sort((a, b) => a.start - b.start);
+    },
+  };
+}
+
+describe("stream-motion-physics (32 档反向对数跨行舒缓墨水显影)", () => {
+  test("reverseLogFadeProgress 为严格递增的反向对数凸曲线（前半程通透留白、后半程沉稳落墨）", () => {
+    expect(reverseLogFadeProgress(-1)).toBe(0);
     expect(reverseLogFadeProgress(0)).toBe(0);
     expect(reverseLogFadeProgress(1)).toBe(1);
+    expect(reverseLogFadeProgress(2)).toBe(1);
+    expect(reverseLogFadeProgress(Number.NaN)).toBe(1);
+    expect(FADE_STEPS).toBe(32);
 
     let prev = -1;
     for (let i = 0; i <= 20; i += 1) {
@@ -13,9 +144,93 @@ describe("stream-motion-physics (凹型墨水显影)", () => {
       prev = v;
     }
 
+    // 对齐 dsh-smooth-stream 视觉物理学：前 25% 时间仍 <16%，前 50% 时间仍 <35%（保持柔和浅灰阴影），
+    // 后半程增幅大于前半程增幅的 2 倍，形成跨 2~3 行的舒缓阅读拖尾。
+    const q1 = reverseLogFadeProgress(0.25);
     const mid = reverseLogFadeProgress(0.5);
-    // 凹型 ease-out: 50% 时间已完成 >65% 显影，前半增幅大于后半增幅的 2 倍
-    expect(mid).toBeGreaterThan(0.65);
-    expect(mid).toBeGreaterThan((1 - mid) * 2);
+    const q3 = reverseLogFadeProgress(0.75);
+    expect(q1).toBeLessThan(0.16);
+    expect(mid).toBeLessThan(0.35);
+    expect(q3).toBeLessThan(0.58);
+    expect(1 - mid).toBeGreaterThan(mid * 2);
+  });
+
+  test("computeFadeDurationMs 与 computeFadeTailSize：中高速保持 420ms 跨行窗口，超极速流平滑收束不断尾", () => {
+    // 常规与快速流（<=900 chars/s，约 <=225 tokens/s 英文 / <=500 tokens/s 中文）保持完整 420ms
+    expect(computeFadeDurationMs(60)).toBe(FADE_DURATION_MS);
+    expect(computeFadeDurationMs(300)).toBe(FADE_DURATION_MS);
+    expect(computeFadeDurationMs(850)).toBe(FADE_DURATION_MS);
+
+    // 300 chars/s（约 160~180 tokens/s）时在途窗口达 126 字素（约 2.5 行，满足跨三行舒缓阴影）
+    expect(computeFadeTailSize(35)).toBe(32);
+    expect(computeFadeTailSize(300)).toBe(126);
+    expect(computeFadeTailSize(800)).toBe(336);
+
+    // >200~600 tokens/s 英文超极速（1600~2400 chars/s）：时长平滑收束至 [180ms, 420ms)，窗口不爆表
+    const ultraDur = computeFadeDurationMs(1600);
+    expect(ultraDur).toBeGreaterThanOrEqual(FADE_MIN_DURATION_MS);
+    expect(ultraDur).toBeLessThan(FADE_DURATION_MS);
+    expect(computeFadeTailSize(1600)).toBeLessThanOrEqual(FADE_MAX_TAIL_SIZE);
+    expect(computeFadeTailSize(10000)).toBe(FADE_MAX_TAIL_SIZE);
+    expect(computeFadeTailSize(Number.NaN)).toBe(32);
+  });
+
+  test("StreamFadeController 高速多帧连续吐字（>200 tokens/s）：保留 >220 个在途字素不断尾，且从左到右墨色单调无斑马纹", () => {
+    const dom = createFakeFadeDom("");
+    const controller = StreamFadeController.create(dom.root)!;
+    expect(controller).not.toBeNull();
+    controller.update(true, true, 800);
+
+    // 模拟 800 chars/s（~200+ tokens/s）在 60Hz 下连续推进 20 帧（每帧 13 字，共 260 字，历时 320ms < 420ms）
+    let text = "";
+    for (let frame = 0; frame < 20; frame += 1) {
+      if (frame > 0) dom.advanceTime(16);
+      text += "天地玄黄宇宙洪荒日月盈昃辰";
+      dom.setText(text);
+      controller.update(true, true, 800);
+    }
+
+    const entries = dom.bucketEntries();
+    // 260 字均在 420ms 寿命内，绝不被旧版 160 上限腰斩断尾
+    expect(entries.length).toBe(260);
+
+    // 从左到右（旧字 → 笔尖新字）bucket 严格单调非增，绝无跨帧深浅交替的斑马纹
+    for (let i = 1; i < entries.length; i += 1) {
+      expect(entries[i]!.bucket).toBeLessThanOrEqual(entries[i - 1]!.bucket);
+    }
+    // 首段仍在柔和过渡中，最末笔尖处于最浅墨阶（<=2）
+    expect(entries[entries.length - 1]!.bucket).toBeLessThanOrEqual(2);
+    expect(entries[0]!.bucket).toBeGreaterThan(entries[entries.length - 1]!.bucket);
+
+    // 即使流结束后速率归零，已在途的 260 字也完整走完余下显影而不瞬间跳黑
+    controller.update(true, false, 0);
+    expect(dom.bucketEntries().length).toBe(260);
+    controller.paint(dom.advanceTime(450));
+    expect(dom.bucketEntries().length).toBe(0);
+  });
+
+  test("StreamFadeController 在 frozenPrefix 头部截断且含重复语法锚点时精准重映射在途淡入区间", () => {
+    const dom = createFakeFadeDom("");
+    const controller = StreamFadeController.create(dom.root)!;
+    controller.update(true, true, 300);
+    const prefixChunk = "前文段落内容。".repeat(12) + "\n\n";
+    const repeatedPattern = "| 列甲 | 列乙 |\n| --- | --- |\n| 数据一 | 数据二 |\n| 数据三 | 数据四 |";
+    dom.setText(prefixChunk + repeatedPattern);
+    controller.update(true, true, 300);
+
+    dom.advanceTime(80);
+    // 同一帧内头部晋升截去 prefixChunk，同时尾部又追加新行（且包含重复表格分隔符模式）
+    const nextTail = repeatedPattern + "\n| 数据五 | 数据六 |";
+    dom.setText(nextTail);
+    controller.update(true, true, 300);
+
+    const entries = dom.bucketEntries();
+    // 原 repeatedPattern 中的非空白字素与新追加字素均继续平滑淡入，且旧字墨色深于新追加字素
+    const oldSample = entries.find((e) => e.char === "甲");
+    const newSample = entries.find((e) => e.char === "六");
+    expect(oldSample).toBeDefined();
+    expect(newSample).toBeDefined();
+    expect(oldSample!.bucket).toBeGreaterThan(newSample!.bucket);
+    controller.dispose();
   });
 });
