@@ -272,6 +272,7 @@ export class StreamFadeController {
   private reconciledTailSize = 0;
   private rootInkSet = false;
   private originalRootInk: PreservedStyle | null = null;
+  private idleNotified = false;
 
   private constructor(
     private readonly root: HTMLElement,
@@ -311,12 +312,18 @@ export class StreamFadeController {
     this.reconcile();
   }
 
+  private notifyIdleDispose(): void {
+    if (this.idleNotified) return;
+    this.idleNotified = true;
+    this.onIdleDispose?.();
+  }
+
   clearActiveFade(): void {
     this.clearRanges();
     this.restoreInkColor();
     if (!this.active) {
       this.dispose();
-      this.onIdleDispose?.();
+      this.notifyIdleDispose();
     }
   }
 
@@ -505,12 +512,13 @@ export class StreamFadeController {
     let headShift = 0;
 
     if (!appended && previous.length > 0 && text.length > 0) {
-      // 处理 frozenPrefix 块晋升导致的头部截断：遍历 previous 尾段锚点在 text 中的匹配位置，兼容重复语法模式
+      // 处理 frozenPrefix 块晋升导致的头部截断：从右往左优先匹配最小正位移（最大重叠后缀），
+      // 防止包含 >=48 字重复行/段落时误选偏左锚点把已落墨旧文重新淡入
       const anchorLen = Math.min(48, previous.length);
       const anchor = previous.slice(previous.length - anchorLen);
-      let searchFrom = 0;
-      while (searchFrom <= text.length - anchorLen) {
-        const anchorPos = text.indexOf(anchor, searchFrom);
+      let searchFrom = Math.min(text.length - anchorLen, previous.length - anchorLen - 1);
+      while (searchFrom >= 0) {
+        const anchorPos = text.lastIndexOf(anchor, searchFrom);
         if (anchorPos < 0) break;
         const candidateShift = previous.length - anchorLen - anchorPos;
         if (candidateShift > 0 && text.startsWith(previous.slice(candidateShift))) {
@@ -519,7 +527,7 @@ export class StreamFadeController {
           appended = true;
           break;
         }
-        searchFrom = anchorPos + 1;
+        searchFrom = anchorPos - 1;
       }
       if (!appended) {
         while (prefix < previous.length && prefix < text.length && previous[prefix] === text[prefix]) {
@@ -697,7 +705,7 @@ export class StreamFadeController {
       this.stopIfIdle();
       if (!this.active) {
         this.dispose();
-        this.onIdleDispose?.();
+        this.notifyIdleDispose();
       }
     }
   }
@@ -728,7 +736,7 @@ export class StreamFadeController {
       this.restoreInkColor();
       if (!this.active) {
         this.dispose();
-        this.onIdleDispose?.();
+        this.notifyIdleDispose();
       }
     }
     return this.characters.length > 0;
@@ -768,9 +776,9 @@ export class StreamFadeController {
 }
 
 /**
- * 在活动尾部容器上启用零 DOM 24 档空间错峰墨水晕开。
+ * 在活动尾部容器上启用零 DOM 32 档反向对数跨行舒缓墨水晕开。
  * 历史消息（active=false）零分配、零 Observer、零 rAF 占用；
- * 流结束（active: true → false）后允许最后一批尾部字素用 220ms 自然落墨再彻底回收。
+ * 流结束（active: true → false）后允许最后一批尾部字素自然落墨再彻底回收。
  */
 export function useStreamLogarithmicFade(
   rootRef: React.RefObject<HTMLElement | null>,

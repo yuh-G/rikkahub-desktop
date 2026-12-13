@@ -21,7 +21,7 @@ export const FOLLOW_MIN_LAG_FLOOR_PX = 18;
 export const FOLLOW_MAX_FRAME_MS = 32;
 export const FOLLOW_TRAJECTORY_ACCELERATION = 0.00022;
 export const FOLLOW_HIGH_SPEED_SPINUP_MS = 180;
-export const FOLLOW_HIGH_SPEED_VEL_THRESHOLD_PX_PER_MS = 0.05;
+export const FOLLOW_HIGH_SPEED_VEL_THRESHOLD_PX_PER_MS = 0.09;
 export const FOLLOW_TRAJECTORY_CENTERING_MS = 120;
 export const FOLLOW_TRAJECTORY_RELAX_MS = 320;
 export const FOLLOW_GROWTH_BLEND_MS = 240;
@@ -193,19 +193,30 @@ export function computeFollowTrajectoryAcceleration(targetVelocityPxPerMs: numbe
 }
 
 /**
- * 速度自适应临时跑道高度：
- * - <=180 chars/s 维持默认 56px；
- * - >180..1200 chars/s（>200 tokens/s 高速流）按需平滑扩容至最高 96px，容纳高速单帧多行折行余量，流结束同样收回至 0 额外留白。
+ * 速度与视口双重自适应临时跑道高度：
+ * - <=180 chars/s 维持基准 baseRunwayPx；
+ * - >180..1200 chars/s 按 baseRunwayPx 等比例平滑扩容（主时间线 56→96px，思维链紧凑小窗按比例并受 35% 视口高度封顶），
+ *   既容纳高速折行余量，又绝不在 96px 紧凑预览窗中撑出大块留白或超出短静默窗收尾预算。
  */
 export function computeAdaptiveFollowRunwayPx(
   speedCps: number,
   baseRunwayPx = FOLLOW_RUNWAY_PX,
+  viewportHeightPx?: number,
 ): number {
   const safeBase = Math.max(12, baseRunwayPx);
   if (!Number.isFinite(speedCps) || speedCps <= FOLLOW_ADAPTIVE_RUNWAY_START_CPS) {
     return safeBase;
   }
-  const maxRunway = Math.max(safeBase, FOLLOW_MAX_ADAPTIVE_RUNWAY_PX);
+  const scaledCap = Math.round(
+    safeBase * (FOLLOW_MAX_ADAPTIVE_RUNWAY_PX / FOLLOW_RUNWAY_PX),
+  );
+  const viewportCap =
+    viewportHeightPx !== undefined &&
+    Number.isFinite(viewportHeightPx) &&
+    viewportHeightPx > 0
+      ? Math.max(safeBase, Math.floor(viewportHeightPx * 0.35))
+      : scaledCap;
+  const maxRunway = Math.max(safeBase, Math.min(scaledCap, viewportCap));
   const ratio = clamp(
     (speedCps - FOLLOW_ADAPTIVE_RUNWAY_START_CPS) /
       (FOLLOW_ADAPTIVE_RUNWAY_FULL_CPS - FOLLOW_ADAPTIVE_RUNWAY_START_CPS),
@@ -379,6 +390,7 @@ export class FollowTrajectoryController {
   private initialized = false;
   private positionPx = 0;
   private velocityPxPerMs = 0;
+  private lastActualVelocityPxPerMs = 0;
   private targetVelocityPxPerMs = 0;
   private wrapVelocityEma = 0;
   private lastFloorPx = 0;
@@ -436,6 +448,7 @@ export class FollowTrajectoryController {
     this.initialized = true;
     this.positionPx = safeTop;
     this.velocityPxPerMs = 0;
+    this.lastActualVelocityPxPerMs = 0;
     this.targetVelocityPxPerMs = 0;
     this.wrapVelocityEma = 0;
     this.lastFloorPx = safeFloor;
@@ -588,9 +601,15 @@ export class FollowTrajectoryController {
         : 0;
     const centerLagPx = (minLagPx + maxLagPx) / 2;
 
+    const prevPositionPx = this.positionPx;
     if (input.terminal || !hasRevealSource) {
       // 流结束收尾，或无字符相位信源的离散行增长（如终端 <pre>）：统一由 4 子步过阻尼二阶弹簧平滑吸收，
       // 既消除离散 +20px 行突增被轨迹下界硬夹紧成 1 帧跳变，又保证零过冲自然贴底。
+      // 从轨迹模式刚切入弹簧时以上一帧真实位移速度封顶，防止轨迹已贴停 minLagPx 后仍把虚高残余速度带入弹簧产生前冲。
+      const handoffVelocityPxPerMs =
+        this.mode === "trajectory"
+          ? Math.min(this.velocityPxPerMs, this.lastActualVelocityPxPerMs)
+          : this.velocityPxPerMs;
       if (lagBefore <= FOLLOW_SETTLE_EPSILON_PX) {
         this.positionPx = floorPx;
         this.velocityPxPerMs = 0;
@@ -598,7 +617,7 @@ export class FollowTrajectoryController {
       } else {
         const springStep = computeFollowStep(dtMs, {
           lagPx: lagBefore,
-          velocityPxPerSec: this.velocityPxPerMs * 1000,
+          velocityPxPerSec: handoffVelocityPxPerMs * 1000,
         });
         this.positionPx = Math.min(floorPx, this.positionPx + springStep.advancePx);
         this.velocityPxPerMs = springStep.velocityPxPerSec / 1000;
@@ -651,6 +670,11 @@ export class FollowTrajectoryController {
       this.updateRevealScale(targetScale, dtMs);
     }
 
+    const elapsedForActual = Math.min(FOLLOW_MAX_FRAME_MS, dtMs);
+    this.lastActualVelocityPxPerMs =
+      elapsedForActual > 0
+        ? Math.max(0, (this.positionPx - prevPositionPx) / elapsedForActual)
+        : 0;
     const outScrollTop = Math.min(floorPx, Math.max(0, this.positionPx));
     this.lastWrittenPx = outScrollTop;
     const outLag = Math.max(0, floorPx - outScrollTop);

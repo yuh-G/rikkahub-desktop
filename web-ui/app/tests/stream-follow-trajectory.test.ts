@@ -738,4 +738,55 @@ describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)"
     expect(stopFrames).toBe(0);
     expect(meanScale).toBeGreaterThan(0.8);
   });
+
+  test("紧凑视口跑道封顶与上界撞墙消速：96px 思维链预览窗高速跑道不撑满视口，高速骤停接收尾不产生虚高速度前冲", () => {
+    // 96px 思维链预览框（baseRunway=26, viewport=96）：即使 1400 cps 高速思考，跑道也严格封顶 <=33px（<=35% 视口）
+    const compactRunway = computeAdaptiveFollowRunwayPx(1400, 26, 96);
+    expect(compactRunway).toBeGreaterThanOrEqual(26);
+    expect(compactRunway).toBeLessThanOrEqual(33);
+    // 主时间线大视口（baseRunway=56, viewport=800）：正常扩容至 96px
+    expect(computeAdaptiveFollowRunwayPx(1400, 56, 800)).toBe(FOLLOW_MAX_ADAPTIVE_RUNWAY_PX);
+
+    // 模拟控制器高速巡航后突然停顿撞上 minLagPx 上界静止 2 帧，随后立即转入 terminal：首帧弹簧推进不得因虚高残速猛冲
+    const ctrl = new FollowTrajectoryController({ runwayPx: 96 });
+    ctrl.reset(1000, 1000);
+    let top = 1000;
+    let flr = 1000;
+    for (let f = 1; f <= 30; f += 1) {
+      flr += 10;
+      top = ctrl.step({
+        dtMs: 16,
+        floorPx: flr,
+        scrollTopPx: top,
+        revealedUnits: f * 25,
+        speedCps: 1500,
+        terminal: false,
+        reducedMotion: false,
+      }).scrollTopPx;
+    }
+    // 上游停顿使位置贴停在 minLagPx 上界静止
+    for (let f = 0; f < 8; f += 1) {
+      top = ctrl.step({
+        dtMs: 16,
+        floorPx: flr,
+        scrollTopPx: top,
+        revealedUnits: 750,
+        speedCps: 0,
+        terminal: false,
+        reducedMotion: false,
+      }).scrollTopPx;
+    }
+    const beforeTerminalTop = top;
+    const terminalStep1 = ctrl.step({
+      dtMs: 16,
+      floorPx: flr,
+      scrollTopPx: top,
+      revealedUnits: null,
+      speedCps: 0,
+      terminal: true,
+      reducedMotion: false,
+    });
+    // 从静止贴界态转入弹簧落底的首帧起步应当从 0 初速轻柔加速（<2px），而非带着 ~600px/s 残速单帧猛冲 >8px
+    expect(terminalStep1.scrollTopPx - beforeTerminalTop).toBeLessThan(2);
+  });
 });

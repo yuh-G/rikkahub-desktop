@@ -371,15 +371,14 @@ export function useSmoothContainerFollow({
     // 跑道开合全部由本任务自己写入，并同步平移控制器参考底线：虚拟位置不动 → 屏幕上的内容不动。
     // 以实测静息高度为基准（自适应 --rikkahub-ui-scale 缩放倍率），仅在真实溢出后才按需打开临时跑道。
     const runway = runwayEl;
+    const configuredRunwayPx = trajectoryConfig?.runwayPx ?? FOLLOW_RUNWAY_PX;
     const baseRestPx = runway ? Math.max(0, runway.offsetHeight) : restRunwayPx;
     const baseLiveRunwayPx = Math.max(baseRestPx, liveRunwayPx);
     let runwayPx = baseRestPx;
     let pendingRunwayPx: number | null = null;
     let scrollHeight = 0;
     let clientHeight = 0;
-    if (runway) {
-      controllerRef.current?.setRunwayPx(baseLiveRunwayPx);
-    }
+    controllerRef.current?.setRunwayPx(runway ? baseLiveRunwayPx : configuredRunwayPx);
     const floorWithRunway = (nextRunwayPx: number): number => {
       const nextHeight = scrollHeight + (nextRunwayPx - runwayPx);
       if (scrollHeight <= clientHeight + 0.5 && nextRunwayPx > runwayPx) return floorRef.current;
@@ -391,8 +390,8 @@ export function useSmoothContainerFollow({
       scrollHeight += nextRunwayPx - runwayPx;
       runwayPx = nextRunwayPx;
       pendingRunwayPx = nextRunwayPx;
-      if (runway && nextRunwayPx >= baseLiveRunwayPx) {
-        controllerRef.current!.setRunwayPx(nextRunwayPx);
+      if (runway) {
+        controllerRef.current!.setRunwayPx(Math.max(baseLiveRunwayPx, nextRunwayPx));
       }
       if (floorDelta !== 0) {
         controllerRef.current!.rebaseFloor(floorDelta);
@@ -443,6 +442,7 @@ export function useSmoothContainerFollow({
         const desiredLiveRunwayPx = computeAdaptiveFollowRunwayPx(
           source ? source.speedCps : 60,
           baseLiveRunwayPx,
+          clientHeight,
         );
         if (
           runway &&
@@ -451,10 +451,25 @@ export function useSmoothContainerFollow({
           floorRef.current > 0 &&
           runwayPx < desiredLiveRunwayPx
         ) {
-          // 流式期间跑道只按峰值流速单调按需张开（绝不在流中收缩引起底线回抖），收尾时统一丝滑收回
+          // 流式期间跑道按峰值流速单调按需张开（并受紧凑视口比例封顶），收尾时统一丝滑收回
           applyRunway(desiredLiveRunwayPx);
         } else if (runway && reducedMotion && runwayPx > baseRestPx) {
           applyRunway(baseRestPx);
+        }
+        // 若上一轮高速流在 settleQuiet 回收途中紧接开启新一轮低速流，允许过剩跑道在不低于当前滞后的前提下平滑回落至基准跑道
+        if (
+          runway &&
+          !terminal &&
+          !reducedMotion &&
+          runwayPx > desiredLiveRunwayPx &&
+          source !== null &&
+          source.units <= 24
+        ) {
+          const currentLag = Math.max(0, floorRef.current - readScrollTopRef.current);
+          const safeShrinkTarget = Math.max(desiredLiveRunwayPx, baseRestPx + currentLag + 4);
+          if (safeShrinkTarget < runwayPx) {
+            applyRunway(safeShrinkTarget);
+          }
         }
         const out = controllerRef.current!.step({
           dtMs: growthDtMs,
@@ -528,6 +543,9 @@ export function useSmoothContainerFollow({
           runway.style.height = "";
           runwayPx = baseRestPx;
           pendingRunwayPx = null;
+          controllerRef.current?.setRunwayPx(baseLiveRunwayPx);
+        } else {
+          controllerRef.current?.setRunwayPx(configuredRunwayPx);
         }
         const floor = Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight);
         scrollerEl.scrollTop = floor;
@@ -604,6 +622,7 @@ export function useSmoothContainerFollow({
     restRunwayPx,
     runwayEl,
     scrollerEl,
+    trajectoryConfig?.runwayPx,
   ]);
 
   return {

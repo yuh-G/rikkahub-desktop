@@ -131,6 +131,12 @@ describe("advanceFrozenPrefix", () => {
     expect(tail).toContain("刚起头六个字");
     expect(tail.length).toBeGreaterThanOrEqual(STREAM_TAIL_MIN_RETAIN_CHARS);
     expect(tail.startsWith("\n\n")).toBe(true);
+
+    // 即使被保留的倒数第二段本身超过 1800 字，StrictMode 同一 content 二次调用也严格幂等（引用相等，零重复 lex）
+    const hugePenultimate = `${"首段".repeat(250)}\n\n${"大段".repeat(1000)}\n\n刚起头`;
+    const once = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, hugePenultimate, identity);
+    const twice = advanceFrozenPrefix(once, hugePenultimate, identity);
+    expect(twice).toBe(once);
   });
 });
 

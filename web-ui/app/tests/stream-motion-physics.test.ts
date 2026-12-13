@@ -233,4 +233,38 @@ describe("stream-motion-physics (32 档反向对数跨行舒缓墨水显影)", (
     expect(oldSample!.bucket).toBeGreaterThan(newSample!.bucket);
     controller.dispose();
   });
+
+  test("StreamFadeController 右向最大重叠锚点匹配：>=48 字重复长行头部截断时绝不误将已落墨旧行重新淡入，且 onIdleDispose 仅触发一次", () => {
+    const dom = createFakeFadeDom("");
+    let idleCount = 0;
+    const controller = StreamFadeController.create(dom.root, () => {
+      idleCount += 1;
+    })!;
+    controller.update(true, true, 300);
+
+    const header = "短首段内容。\n\n";
+    const repeatedLongRow =
+      "| 这一行文本总长度严格超过四十八个字符用于验证重复长行头部截断时的锚点最长后缀匹配行为一致性校验 |\n";
+    expect(repeatedLongRow.length).toBeGreaterThanOrEqual(48);
+
+    dom.setText(header + repeatedLongRow.repeat(4));
+    controller.update(true, true, 300);
+    // 推进 500ms 让前 4 行重复长行全部完成 420ms 落墨（100% 实墨退出高亮）
+    controller.paint(dom.advanceTime(500));
+    expect(dom.bucketEntries().length).toBe(0);
+
+    // 触发头部晋升截去 header，同时末尾仅追加 1 个新字 "末"
+    dom.setText(repeatedLongRow.repeat(4) + "末");
+    controller.update(true, true, 300);
+
+    // 右向最大重叠匹配必须识别出前 4 行全部为已落墨旧文，仅有最后 1 个新字 "末" 进入淡入
+    const entries = dom.bucketEntries();
+    expect(entries.length).toBe(1);
+    expect(entries[0]!.char).toBe("末");
+
+    // 结束流并等待最后 1 字落墨，onIdleDispose 仅触发 1 次（不双调）
+    controller.update(true, false, 0);
+    controller.paint(dom.advanceTime(500));
+    expect(idleCount).toBe(1);
+  });
 });

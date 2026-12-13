@@ -908,6 +908,10 @@ export class StreamRevealEngine {
       // PLL 恒速巡航 + Codex 式双档滞回追赶（取代 420 字硬跳，高速爆发平滑追平且防档位抖动）
       const targetLag = this.arrivalCpsEma * TARGET_HORIZON_SECONDS;
       const catchUpEnterUnits = Math.max(CATCHUP_ENTER_MIN_UNITS, this.arrivalCpsEma * 1.2);
+      const catchUpSevereUnits = Math.max(
+        CATCHUP_SEVERE_UNITS,
+        Math.round(catchUpEnterUnits * 1.45),
+      );
 
       if (this.catchUpActive) {
         if (effectiveBacklog <= targetLag * 1.5) {
@@ -925,7 +929,7 @@ export class StreamRevealEngine {
           this.catchUpReenterHoldMs = Math.max(0, this.catchUpReenterHoldMs - dtMs);
         }
         if (
-          effectiveBacklog > CATCHUP_SEVERE_UNITS ||
+          effectiveBacklog > catchUpSevereUnits ||
           (effectiveBacklog > catchUpEnterUnits && this.catchUpReenterHoldMs <= 0)
         ) {
           this.catchUpActive = true;
@@ -972,7 +976,7 @@ export class StreamRevealEngine {
           Math.max(
             0,
             (effectiveBacklog - catchUpEnterUnits) /
-              Math.max(1, CATCHUP_SEVERE_UNITS - catchUpEnterUnits),
+              Math.max(1, catchUpSevereUnits - catchUpEnterUnits),
           ),
         );
         const catchUpScale =

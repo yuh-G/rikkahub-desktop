@@ -218,9 +218,12 @@ export function advanceFrozenPrefix(
     return { ...base, attemptedTailLength: tail.length };
   }
   const promotedProcessed = preProcess(promoted);
+  const remainingTailLength = tail.length - promoted.length;
   return {
     raw: base.raw + promoted,
     chunks: [...base.chunks, promotedProcessed],
-    attemptedTailLength: 0,
+    // 若为保护在途淡入而保留了超阈值大段，记录当前剩余水位，保证 StrictMode 双调严格幂等且不重复白 lex
+    attemptedTailLength:
+      remainingTailLength > STREAM_TAIL_PROMOTE_THRESHOLD ? remainingTailLength : 0,
   };
 }

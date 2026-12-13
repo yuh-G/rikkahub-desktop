@@ -408,4 +408,34 @@ describe("StreamRevealEngine", () => {
     expect(engine.getSnapshot().text).toBe(full);
     expect(engine.getSnapshot().phase).toBe("done");
   });
+
+  test("750 tokens/s 超极速流（3000 chars/s）追赶阈值单调性：强背压下无进出档位高频震荡且可顺畅消纳积压", () => {
+    const engine = new StreamRevealEngine("", true, 0);
+    engine.setRevealScale(0.55);
+
+    // 每 32ms 注入 96 字（= 3000 chars/s，约 750 tokens/s）持续 2.4 秒
+    const batch = "UltraFastCerebrasGroqTokenChunkOf48Characters!! ".repeat(2);
+    let source = "";
+    let now = 0;
+    let gearFlips = 0;
+    let prevGear = engine.isCatchingUp();
+
+    for (let f = 1; f <= 150; f += 1) {
+      now += 16;
+      if (f % 2 === 0) {
+        source += batch;
+        engine.sync(source, true, now);
+      }
+      const snap = engine.step(16, now);
+      const gear = engine.isCatchingUp();
+      if (gear !== prevGear) {
+        gearFlips += 1;
+        prevGear = gear;
+      }
+      expect(source.length - snap.cursor).toBeLessThan(LIVE_LAG_UNIT_HARD_CEILING);
+    }
+
+    // 严禁在 targetLag*1.5 > 900 时发生每 250ms 进出震荡（gearFlips <= 2）
+    expect(gearFlips).toBeLessThanOrEqual(2);
+  });
 });

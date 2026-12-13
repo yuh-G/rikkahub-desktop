@@ -118,8 +118,8 @@ function preProcess(content: string): string {
 }
 
 // 巨型活动尾部的自适应帧同步节奏：
-// - 普通散文/列表(<=12KB) 0ms 同步直通返回 tail，零 setState 与 1 帧延迟；
-// - 巨型未闭合代码块或超大表格(>8KB/12KB) 经 FrameCoordinator 按 33ms/66ms 帧边界批量提交，
+// - 普通散文/列表(<4KB) 0ms 同步直通返回 tail，零 setState 与 1 帧延迟；
+// - 巨型未闭合代码块或超长单块表格(>=4KB/16KB) 经 FrameCoordinator 按 33ms/66ms 帧边界批量提交，
 //   闭合或结束同一帧立刻同步直通。
 function useAdaptiveTail(tail: string, isAnimating: boolean): string {
   const fenceScanRef = React.useRef<FenceScan | null>(null);
@@ -393,7 +393,7 @@ const Markdown = React.memo(function Markdown({
     const base = preProcess(isAnimating ? stabilizeStreamingLatexTail(activeTail) : activeTail);
     return isAnimating ? remend(base, STREAMING_REMEND_OPTIONS) : base;
   }, [activeTail, isAnimating]);
-  // 仅在活动尾部子树启用零 DOM 24 档空间错峰墨水晕开（O(尾部) 恒定开销）
+  // 仅在活动尾部子树启用零 DOM 32 档反向对数跨行墨水晕开（O(尾部) 恒定开销）
   useStreamLogarithmicFade(liveTailRef, isAnimating, streamSpeedCpsRef);
 
   React.useEffect(() => {
