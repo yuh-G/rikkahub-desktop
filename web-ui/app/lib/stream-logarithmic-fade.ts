@@ -365,6 +365,7 @@ export class StreamFadeController {
 
   clearActiveFade(): void {
     this.clearRanges();
+    this.root.classList.remove(SCOPE_CLASS);
     this.restoreInkColor();
     if (!this.active) {
       this.dispose();
@@ -629,7 +630,6 @@ export class StreamFadeController {
     }
 
     this.characters = [];
-    this.root.classList.add(SCOPE_CLASS);
 
     const now = this.scheduler.window.performance.now();
     const charDuration = computeFadeDurationMs(this.speedCps, maxSpanChars);
@@ -850,7 +850,10 @@ export class StreamFadeController {
     }
 
     if (this.characters.length > 0) {
+      this.root.classList.add(SCOPE_CLASS);
       this.ensureInkColor();
+    } else {
+      this.root.classList.remove(SCOPE_CLASS);
     }
 
     if (this.paint(now)) {
@@ -889,6 +892,7 @@ export class StreamFadeController {
     });
 
     if (this.characters.length === 0) {
+      this.root.classList.remove(SCOPE_CLASS);
       this.restoreInkColor();
       if (!this.active) {
         this.dispose();

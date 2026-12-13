@@ -6,7 +6,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { cn } from "~/lib/utils";
 import { useSettingsStore } from "~/stores";
-import { CodeBlock } from "./code-block";
+import { CodeBlock, warmShikiBaseHighlighterOnIdle } from "./code-block";
 import { MarkdownTable } from "./table";
 import {
   advanceFrozenPrefix,
@@ -491,6 +491,12 @@ const Markdown = React.memo(function Markdown({
   );
   // 仅在活动尾部子树启用零 DOM 32 档反向对数跨行墨水晕开（O(尾部) 恒定开销）
   useStreamLogarithmicFade(liveTailRef, isAnimating, streamSpeedCpsRef);
+
+  React.useEffect(() => {
+    if (isAnimating) {
+      warmShikiBaseHighlighterOnIdle();
+    }
+  }, [isAnimating]);
 
   React.useEffect(() => {
     if (!followSignal || !isAnimating || !liveTailRef.current) return;
