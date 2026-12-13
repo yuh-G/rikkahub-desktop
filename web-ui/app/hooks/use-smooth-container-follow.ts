@@ -378,6 +378,7 @@ export function useSmoothContainerFollow({
     let pendingRunwayPx: number | null = null;
     let scrollHeight = 0;
     let clientHeight = 0;
+    let clientWidth = 0;
     controllerRef.current?.setRunwayPx(runway ? baseLiveRunwayPx : configuredRunwayPx);
     const floorWithRunway = (nextRunwayPx: number): number => {
       const nextHeight = scrollHeight + (nextRunwayPx - runwayPx);
@@ -405,6 +406,7 @@ export function useSmoothContainerFollow({
         const currentTop = scrollerEl.scrollTop;
         scrollHeight = scrollerEl.scrollHeight;
         clientHeight = scrollerEl.clientHeight;
+        clientWidth = scrollerEl.clientWidth;
         floorRef.current = Math.max(0, scrollHeight - clientHeight);
         readScrollTopRef.current = currentTop;
         selectingRef.current = isUserSelectingInside(scrollerEl);
@@ -479,6 +481,7 @@ export function useSmoothContainerFollow({
           speedCps: source ? source.speedCps : 60,
           terminal,
           reducedMotion,
+          columnWidthPx: clientWidth,
         });
         let desired = out.scrollTopPx;
         if (runway && terminal && runwayPx > baseRestPx) {

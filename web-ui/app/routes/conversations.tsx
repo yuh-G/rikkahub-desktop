@@ -989,16 +989,21 @@ const ConversationTimeline = React.memo(
 
     // 会话内分享: 点消息"分享"进入选择模式, 默认选中该消息及之前所有(对齐 APP).
     // 确认后弹出导出格式选择 (Markdown / 图片). 切换会话时清理, 避免残留选中态.
+    // 以 ref 持有最新列表快照，使 handleShare / handleSelectAllToggle 引用在 30Hz 流式增量期间保持绝对稳定，
+    // 杜绝因 onShare 引用每帧变化击穿视口内所有历史消息的 React.memo(ChatMessage)。
     const [shareSelecting, setShareSelecting] = React.useState(false);
     const [shareSelectedIds, setShareSelectedIds] = React.useState<Set<string>>(() => new Set());
     const [shareDialogOpen, setShareDialogOpen] = React.useState(false);
+    const timelineSnapshotRef = React.useRef({ nodesOffset, selectedNodeMessages });
+    timelineSnapshotRef.current = { nodesOffset, selectedNodeMessages };
 
     const handleShare = React.useCallback(
       async (messageId: string) => {
         // I-2:默认选中"该消息及之前所有"需要完整历史;窗口化时先拉全量。拿不到完整
         // 历史(网络失败)则放弃进入选择模式——绝不拿截断的数据当作全部内容分享。
-        let source = selectedNodeMessages;
-        if (activeId && nodesOffset > 0) {
+        const snapshot = timelineSnapshotRef.current;
+        let source = snapshot.selectedNodeMessages;
+        if (activeId && snapshot.nodesOffset > 0) {
           const full = await ensureFullConversationDetail(activeId);
           if (!full) return;
           source = full.messages.map((node) => ({
@@ -1010,12 +1015,12 @@ const ConversationTimeline = React.memo(
         if (idx < 0) return;
         const ids = new Set<string>();
         for (let i = 0; i <= idx; i++) {
-          ids.add(source[i].message.id);
+          ids.add(source[i]!.message.id);
         }
         setShareSelectedIds(ids);
         setShareSelecting(true);
       },
-      [activeId, nodesOffset, selectedNodeMessages],
+      [activeId],
     );
 
     const handleToggleSelect = React.useCallback((messageId: string) => {
@@ -1036,11 +1041,12 @@ const ConversationTimeline = React.memo(
     }, []);
 
     const handleSelectAllToggle = React.useCallback(() => {
+      const currentMessages = timelineSnapshotRef.current.selectedNodeMessages;
       setShareSelectedIds((prev) => {
-        if (prev.size >= selectedNodeMessages.length) return new Set();
-        return new Set(selectedNodeMessages.map((item) => item.message.id));
+        if (prev.size >= currentMessages.length) return new Set();
+        return new Set(currentMessages.map((item) => item.message.id));
       });
-    }, [selectedNodeMessages]);
+    }, []);
 
     const handleConfirmShare = React.useCallback(() => {
       if (shareSelectedIds.size === 0) {

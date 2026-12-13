@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { X } from "lucide-react";
 
+import { HighlightedCode } from "~/components/markdown/code-block";
 import Markdown from "~/components/markdown/markdown";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
@@ -168,9 +169,16 @@ function CodePreviewPanel({ panel }: { panel: WorkbenchPanel }) {
               className="h-full w-full border-0"
             />
           )
+        ) : code ? (
+          <HighlightedCode
+            code={code}
+            language={language}
+            className="styled-scrollbar h-full bg-muted/20"
+            preClassName="!p-4 !text-xs !leading-5"
+          />
         ) : (
-          <pre className="h-full overflow-auto bg-muted/30 p-4 text-xs">
-            {code || t("workbench.empty_content")}
+          <pre className="h-full overflow-auto bg-muted/30 p-4 font-mono text-xs text-muted-foreground">
+            {t("workbench.empty_content")}
           </pre>
         )}
       </div>

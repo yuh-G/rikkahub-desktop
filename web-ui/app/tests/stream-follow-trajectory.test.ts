@@ -789,4 +789,63 @@ describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)"
     // 从静止贴界态转入弹簧落底的首帧起步应当从 0 初速轻柔加速（<2px），而非带着 ~600px/s 残速单帧猛冲 >8px
     expect(terminalStep1.scrollTopPx - beforeTerminalTop).toBeLessThan(2);
   });
+
+  test("工作区分栏 / 右侧工作台流式中途开合（列宽 720px → 360px）：1 帧即时缩放列宽模型且隔离重排高度跳变", () => {
+    const tracker = new FollowRevealPhaseTracker({ seedCharsPerLine: 48, seedLineHeightPx: 24 });
+    tracker.advance(200, 100);
+    tracker.scaleColumnWidth(360 / 720, 420);
+    expect(tracker.currentCharsPerLine).toBe(24);
+
+    const ctrl = new FollowTrajectoryController();
+    ctrl.reset(300, 300);
+    // 先在 720px 宽列下稳定流式推进
+    let top = 300;
+    let flr = 300;
+    for (let f = 1; f <= 10; f += 1) {
+      if (f % 5 === 0) flr += 24;
+      top = ctrl.step({
+        dtMs: 16,
+        floorPx: flr,
+        scrollTopPx: top,
+        revealedUnits: f * 10,
+        speedCps: 120,
+        terminal: false,
+        reducedMotion: false,
+        columnWidthPx: 720,
+      }).scrollTopPx;
+    }
+
+    // 工作台突然打开导致列宽缩半（720 → 360），既有段落横向重排使 floor 单帧暴增 +84px（<4 行阈值，若不隔离会污染 wrapVelocityEma）
+    flr += 84;
+    const afterOpen = ctrl.step({
+      dtMs: 16,
+      floorPx: flr,
+      scrollTopPx: top,
+      revealedUnits: 110,
+      speedCps: 120,
+      terminal: false,
+      reducedMotion: false,
+      columnWidthPx: 360,
+    });
+    expect(afterOpen.mode).toBe("spring");
+    expect(afterOpen.scrollTopPx).toBeGreaterThan(top);
+    expect(afterOpen.scrollTopPx - top).toBeLessThan(12);
+    // 重排帧之后继续正常 120 cps 流式推进，不被虚假的 84px/16ms=5250px/s 重排速度污染，~1s 内平滑收敛回滞后走廊
+    top = afterOpen.scrollTopPx;
+    for (let f = 1; f <= 60; f += 1) {
+      if (f % 12 === 0) flr += 24;
+      const out = ctrl.step({
+        dtMs: 16,
+        floorPx: flr,
+        scrollTopPx: top,
+        revealedUnits: 110 + f * 2,
+        speedCps: 120,
+        terminal: false,
+        reducedMotion: false,
+        columnWidthPx: 360,
+      });
+      top = out.scrollTopPx;
+    }
+    expect(flr - top).toBeLessThanOrEqual(52 + 1e-6);
+  });
 });

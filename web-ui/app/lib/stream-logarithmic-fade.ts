@@ -24,6 +24,9 @@ import {
 export const FADE_DURATION_MS = 420;
 export const FADE_MIN_DURATION_MS = 180;
 export const FADE_MAX_SPAN_CHARS = 380;
+export const FADE_COMPACT_MAX_SPAN_CHARS = 150;
+export const FADE_MIN_NARROW_SPAN_CHARS = 110;
+export const FADE_REFERENCE_COLUMN_WIDTH_PX = 720;
 export const FADE_STEPS = 32;
 const FADE_LOG_K = 5;
 const FADE_MIN_TAIL_SIZE = 32;
@@ -88,23 +91,50 @@ export function reverseLogFadeProgress(progress: number): number {
 }
 
 /**
- * 速度自适应显影时长：
- * - <=900 chars/s（约 <=225 tokens/s 英文、<=500 tokens/s 中文）保持完整 420ms 舒缓跨行显影；
- * - 超极速流（>900 chars/s）平滑收束时长至 >=180ms，将阴影跨度自然约束在 ~380 字素内而不硬截断跳黑。
+ * 按容器实测列宽与紧凑预览态解析最大在途显影字素跨度：
+ * - 标准宽列（>=720px 或无实测宽度）维持 380 字素（~3.5~4 行舒缓阅读波前）；
+ * - 工作区分栏 / 右侧工作台开启后的窄列按列宽等比收束（保底 110 字素），防止窄列中阴影拖尾淹没半屏；
+ * - 思维链 96px 紧凑预览小窗（compact=true）收束至 <=150 字素（~2.2 行），确保小窗上半部始终实墨清晰可读。
  */
-export function computeFadeDurationMs(speedCps: number): number {
+export function resolveFadeMaxSpanChars(columnWidthPx?: number, compact = false): number {
+  const baseCap = compact ? FADE_COMPACT_MAX_SPAN_CHARS : FADE_MAX_SPAN_CHARS;
+  const floorCap = compact ? 72 : FADE_MIN_NARROW_SPAN_CHARS;
+  if (
+    columnWidthPx === undefined ||
+    !Number.isFinite(columnWidthPx) ||
+    columnWidthPx <= 0
+  ) {
+    return baseCap;
+  }
+  const ratio = Math.min(1, Math.max(0.25, columnWidthPx / FADE_REFERENCE_COLUMN_WIDTH_PX));
+  return Math.max(floorCap, Math.round(baseCap * ratio));
+}
+
+/**
+ * 速度与列宽双重自适应显影时长：
+ * - 常规与中高速流保持完整 420ms 舒缓跨行显影；
+ * - 超极速流或窄分栏/紧凑预览窗按 maxSpanChars 平滑收束时长至 >=180ms，自然约束视觉行数而不硬截断跳黑。
+ */
+export function computeFadeDurationMs(
+  speedCps: number,
+  maxSpanChars = FADE_MAX_SPAN_CHARS,
+): number {
   const speed = Number.isFinite(speedCps) ? Math.max(0, speedCps) : 0;
   if (speed <= 0) return FADE_DURATION_MS;
-  const spanBoundedMs = (FADE_MAX_SPAN_CHARS * 1000) / speed;
+  const safeSpan = Number.isFinite(maxSpanChars) && maxSpanChars > 0 ? maxSpanChars : FADE_MAX_SPAN_CHARS;
+  const spanBoundedMs = (safeSpan * 1000) / speed;
   return Math.round(
     Math.min(FADE_DURATION_MS, Math.max(FADE_MIN_DURATION_MS, spanBoundedMs)),
   );
 }
 
 /** 速度自适应尾部窗：按自适应显影时长完整覆盖在途字素，低速保底 32 字素，高速上限 512 字素。 */
-export function computeFadeTailSize(speedCps: number): number {
+export function computeFadeTailSize(
+  speedCps: number,
+  maxSpanChars = FADE_MAX_SPAN_CHARS,
+): number {
   const speed = Number.isFinite(speedCps) ? Math.max(0, speedCps) : 0;
-  const durationMs = computeFadeDurationMs(speed);
+  const durationMs = computeFadeDurationMs(speed, maxSpanChars);
   return Math.min(
     FADE_MAX_TAIL_SIZE,
     Math.max(FADE_MIN_TAIL_SIZE, Math.ceil((speed * durationMs) / 1000)),
@@ -473,9 +503,19 @@ export class StreamFadeController {
     this.rootInkSet = false;
   }
 
+  private resolveRootMaxSpanChars(): number {
+    const rawWidth = (this.root as { clientWidth?: unknown }).clientWidth;
+    const columnWidthPx = typeof rawWidth === "number" && rawWidth > 0 ? rawWidth : undefined;
+    const parentClassList = (this.root.parentElement as { classList?: { contains?: (cls: string) => boolean } } | null)
+      ?.classList;
+    const compact = Boolean(parentClassList?.contains?.("reasoning-markdown"));
+    return resolveFadeMaxSpanChars(columnWidthPx, compact);
+  }
+
   private reconcile(): void {
     if (this.disposed) return;
-    const tailSize = computeFadeTailSize(this.speedCps);
+    const maxSpanChars = this.resolveRootMaxSpanChars();
+    const tailSize = computeFadeTailSize(this.speedCps, maxSpanChars);
     const domChanged = this.domRevision !== this.reconciledRevision;
     const paramsChanged =
       this.enabled !== this.reconciledEnabled ||
@@ -506,7 +546,7 @@ export class StreamFadeController {
     this.root.classList.add(SCOPE_CLASS);
 
     const now = this.scheduler.window.performance.now();
-    const charDuration = computeFadeDurationMs(this.speedCps);
+    const charDuration = computeFadeDurationMs(this.speedCps, maxSpanChars);
     let appended = text.startsWith(previous);
     let prefix = appended ? previous.length : 0;
     let headShift = 0;

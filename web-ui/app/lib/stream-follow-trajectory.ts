@@ -95,6 +95,20 @@ export class FollowRevealPhaseTracker {
     }
   }
 
+  /** 横向分栏/工作台开合引发列宽跳变时，按新旧列宽比即时缩放列宽字数模型并重锚折行基点，免去多行滞后收敛。 */
+  scaleColumnWidth(widthRatio: number, nextFloorPx?: number): void {
+    if (!Number.isFinite(widthRatio) || widthRatio <= 0) return;
+    this.charsPerLine = clamp(
+      this.charsPerLine * widthRatio,
+      MIN_SAMPLED_CHARS_PER_LINE,
+      MAX_SAMPLED_CHARS_PER_LINE,
+    );
+    if (nextFloorPx !== undefined && this.floorPx !== null) {
+      this.floorPx = Math.max(0, nextFloorPx);
+      this.wrapRevealCount = this.lastRevealCount;
+    }
+  }
+
   advance(floorPx: number, revealedUnits: number): FollowRevealPhase {
     const nextFloor = Math.max(0, floorPx);
     const nextRevealCount = Math.max(0, revealedUnits);
@@ -367,6 +381,8 @@ export interface FollowFrameInput {
   readonly speedCps: number;
   readonly terminal: boolean;
   readonly reducedMotion: boolean;
+  /** 可选容器列宽（px）：工作区分栏/工作台开合导致横向重排时即时缩放列宽模型并隔离虚假折行速度尖峰。 */
+  readonly columnWidthPx?: number;
 }
 
 export interface FollowFrameOutput {
@@ -395,6 +411,7 @@ export class FollowTrajectoryController {
   private wrapVelocityEma = 0;
   private lastFloorPx = 0;
   private lastWrittenPx = 0;
+  private lastColumnWidthPx = 0;
   private msSinceLastGrowth = 0;
   private growthSamples = 0;
   private validWrapCount = 0;
@@ -453,6 +470,7 @@ export class FollowTrajectoryController {
     this.wrapVelocityEma = 0;
     this.lastFloorPx = safeFloor;
     this.lastWrittenPx = safeTop;
+    this.lastColumnWidthPx = 0;
     this.msSinceLastGrowth = 0;
     this.growthSamples = 0;
     this.validWrapCount = 0;
@@ -522,10 +540,37 @@ export class FollowTrajectoryController {
       };
     }
 
+    const nextWidthPx =
+      input.columnWidthPx !== undefined &&
+      Number.isFinite(input.columnWidthPx) &&
+      input.columnWidthPx > 0
+        ? input.columnWidthPx
+        : 0;
+    const columnWidthChanged =
+      nextWidthPx > 0 &&
+      this.lastColumnWidthPx > 0 &&
+      Math.abs(nextWidthPx - this.lastColumnWidthPx) > 4;
+    if (columnWidthChanged) {
+      this.tracker.scaleColumnWidth(nextWidthPx / this.lastColumnWidthPx, floorPx);
+    }
+    if (nextWidthPx > 0) {
+      this.lastColumnWidthPx = nextWidthPx;
+    }
+
     const feedForwardVel = this.computeFeedForwardVelocity(input.speedCps, hasRevealSource);
 
-    // 高度收缩（如思维链自动收起）：仅在触底夹紧时清零速度，未触底时保留巡航速度与字符前馈
-    if (floorPx < this.lastFloorPx - 0.5) {
+    if (columnWidthChanged) {
+      // 横向开合工作台/分栏造成的高度重排不是流式吐字折行：清空折行间隔样本，防止重排高度差污染 wrapVelocityEma
+      if (floorPx < this.positionPx) {
+        this.positionPx = floorPx;
+      }
+      this.msSinceLastGrowth = 0;
+      this.growthSamples = 0;
+      this.validWrapCount = 0;
+      this.wrapVelocityEma = feedForwardVel;
+      this.targetVelocityPxPerMs = feedForwardVel;
+    } else if (floorPx < this.lastFloorPx - 0.5) {
+      // 高度收缩（如思维链自动收起）：仅在触底夹紧时清零速度，未触底时保留巡航速度与字符前馈
       if (floorPx <= this.positionPx) {
         this.positionPx = floorPx;
         this.velocityPxPerMs = 0;
@@ -635,14 +680,23 @@ export class FollowTrajectoryController {
       lagBefore > this.springHandoffLagPx ||
       (this.mode === "spring" && lagBefore > maxLagPx)
     ) {
-      // 突发大块插入或高速连续折行：由过阻尼二阶弹簧平滑追回滞后带中线，交接时保持速度与背压连续不锯齿
+      // 突发大块插入、工作台开合重排或高速连续折行：在流式目标移动参考系下叠加过阻尼二阶弹簧追回滞后带中线，
+      // 消除阻尼器对抗稳态巡航速度造成的 (c/k)*v 稳态滞后误差，交接回轨迹模式时速度无缝衔接
+      const carrierVelPxPerMs = Math.max(0, this.targetVelocityPxPerMs);
+      const elapsedMs = Math.min(FOLLOW_MAX_FRAME_MS, dtMs);
       const springLag = Math.max(0, lagBefore - centerLagPx);
+      const relVelocityPxPerSec = Math.max(0, (this.velocityPxPerMs - carrierVelPxPerMs) * 1000);
       const springStep = computeFollowStep(dtMs, {
         lagPx: springLag,
-        velocityPxPerSec: this.velocityPxPerMs * 1000,
+        velocityPxPerSec: relVelocityPxPerSec,
       });
-      this.positionPx = Math.min(floorPx, this.positionPx + springStep.advancePx);
-      this.velocityPxPerMs = springStep.velocityPxPerSec / 1000;
+      const maxAllowedAdvance = Math.max(0, lagBefore - minLagPx);
+      const totalAdvancePx = Math.min(
+        maxAllowedAdvance,
+        carrierVelPxPerMs * elapsedMs + springStep.advancePx,
+      );
+      this.positionPx = Math.min(floorPx, this.positionPx + totalAdvancePx);
+      this.velocityPxPerMs = carrierVelPxPerMs + springStep.velocityPxPerSec / 1000;
       const lagAfter = Math.max(0, floorPx - this.positionPx);
       this.mode = lagAfter <= maxLagPx ? "trajectory" : "spring";
       const phaseTarget = phaseInfo ? phaseInfo.targetPx : floorPx;

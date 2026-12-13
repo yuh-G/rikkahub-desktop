@@ -33,12 +33,18 @@ export function serverNow(): number {
   return Date.now() + useAppStore.getState().clockOffset;
 }
 
+/**
+ * 逆向按行扫描最后一条独立加粗标题（`**标题**`），避免超长推理块流式期间每帧 `split(/\r?\n/)` 全文拆行分配。
+ */
 export function extractThinkingTitle(text: string): string | null {
-  const lines = text.split(/\r?\n/);
-
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index]?.trim();
-    if (!line) continue;
+  let end = text.length;
+  while (end > 0) {
+    const nl = text.lastIndexOf("\n", end - 1);
+    const start = nl + 1;
+    const line = text.slice(start, end).trim();
+    end = nl;
+    if (!line || line.length < 5) continue;
+    if (!line.startsWith("**") || !line.endsWith("**")) continue;
 
     const match = line.match(/^\*\*(.+?)\*\*$/);
     const title = match?.[1]?.trim();

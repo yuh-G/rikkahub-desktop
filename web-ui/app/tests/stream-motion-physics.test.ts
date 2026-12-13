@@ -2,13 +2,18 @@ import { describe, expect, test } from "bun:test";
 import {
   computeFadeDurationMs,
   computeFadeTailSize,
+  FADE_COMPACT_MAX_SPAN_CHARS,
   FADE_DURATION_MS,
+  FADE_MAX_SPAN_CHARS,
   FADE_MAX_TAIL_SIZE,
   FADE_MIN_DURATION_MS,
+  FADE_MIN_NARROW_SPAN_CHARS,
   FADE_STEPS,
+  resolveFadeMaxSpanChars,
   reverseLogFadeProgress,
   StreamFadeController,
 } from "../lib/stream-logarithmic-fade";
+import { extractThinkingTitle } from "../lib/utils";
 
 function createFakeFadeDom(initialText = "") {
   let now = 100;
@@ -266,5 +271,26 @@ describe("stream-motion-physics (32 档反向对数跨行舒缓墨水显影)", (
     controller.update(true, false, 0);
     controller.paint(dom.advanceTime(500));
     expect(idleCount).toBe(1);
+  });
+
+  test("工作区窄分栏与紧凑思维链预览自适应收束显影字素跨度，且逆向扫描 extractThinkingTitle O(1) 零拆行语义一致", () => {
+    // 宽列（>=720px 或未测得）保持 380 字素，窄工作区分栏（360px）等比收束至 190 字素，极窄列保底 110 字素
+    expect(resolveFadeMaxSpanChars(undefined, false)).toBe(FADE_MAX_SPAN_CHARS);
+    expect(resolveFadeMaxSpanChars(760, false)).toBe(FADE_MAX_SPAN_CHARS);
+    expect(resolveFadeMaxSpanChars(360, false)).toBe(190);
+    expect(resolveFadeMaxSpanChars(120, false)).toBe(FADE_MIN_NARROW_SPAN_CHARS);
+
+    // 紧凑思维链预览小窗（compact=true）收束至 <=150 字素，窄分栏下进一步等比收束
+    expect(resolveFadeMaxSpanChars(undefined, true)).toBe(FADE_COMPACT_MAX_SPAN_CHARS);
+    expect(resolveFadeMaxSpanChars(360, true)).toBe(75);
+    expect(computeFadeDurationMs(800, 190)).toBe(238);
+
+    // O(1) 逆向扫描最后一条独立加粗标题：支持 CRLF、末尾正文段落与超长 50KB 推理文本
+    const longPrefix = "推理细节行内容。\n".repeat(4000);
+    expect(extractThinkingTitle(`${longPrefix}**第一阶段**\r\n中间说明\r\n**终局架构校核**\r\n收尾散文\r\n\r\n`)).toBe(
+      "终局架构校核",
+    );
+    expect(extractThinkingTitle("只有普通文本与行内 **非独占加粗** 内容")).toBeNull();
+    expect(extractThinkingTitle("****\n**   **")).toBeNull();
   });
 });
