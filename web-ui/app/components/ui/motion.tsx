@@ -108,7 +108,7 @@ export function ErrorShake({
   );
 }
 
-export type PresencePreset = "floating-pill" | "overlay" | "fade" | "scale";
+export type PresencePreset = "floating-pill" | "overlay" | "scale";
 
 const PRESENCE_VARIANTS: Record<
   PresencePreset,
@@ -128,13 +128,6 @@ const PRESENCE_VARIANTS: Record<
     exitTransition: MOTION_TRANSITION.exitFast,
   },
   overlay: {
-    initial: { opacity: 0 },
-    animate: { opacity: 1 },
-    exit: { opacity: 0 },
-    enterTransition: MOTION_TRANSITION.enterFast,
-    exitTransition: MOTION_TRANSITION.exitFast,
-  },
-  fade: {
     initial: { opacity: 0 },
     animate: { opacity: 1 },
     exit: { opacity: 0 },

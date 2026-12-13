@@ -45,7 +45,7 @@ export const EMPTY_FROZEN_PREFIX: FrozenPrefix = {
 /** 活动尾部超过该长度才尝试晋升:保持 liveTail 轻盈(1~2 段, <0.6ms 同步解析),同时避免晋升过频。 */
 export const STREAM_TAIL_PROMOTE_THRESHOLD = 1800;
 /** 永不晋升的尾部块数(见文件头"保守锚点")。 */
-export const STREAM_PROMOTE_HOLDBACK_BLOCKS = 2;
+const STREAM_PROMOTE_HOLDBACK_BLOCKS = 2;
 /**
  * 晋升后活动尾部至少保留的字符数(对齐 420ms 跨行墨水显影最大在途跨度 380 字素):
  * 防止新段落刚吐出寥寥数字符触发晋升时,将上一段末尾仍在淡入阴影中的文字切出 liveTail 导致瞬时跳黑。

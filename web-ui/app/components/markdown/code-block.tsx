@@ -1014,6 +1014,7 @@ export const CodeBlock = React.memo(function CodeBlock({
   const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
   useSmoothContainerFollow({
     scrollerEl: hadStreamingRef.current && !showPreview ? bodyEl : null,
+    active: !collapsed,
     streaming: isAnimating && !showPreview,
     enabled: hadStreamingRef.current && !showPreview,
     seedAtBottomOnMount: true,

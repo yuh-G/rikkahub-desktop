@@ -28,7 +28,7 @@ describe("StreamRevealEngine", () => {
     expect(frame1.isAnimating).toBe(true);
   });
 
-  test("Codex 式双档追赶：注入 1200 字平滑加速追平无瞬跳，注入 3000 字触发 2400 硬顶兜底", () => {
+  test("双档滞回追赶：注入 1200 字平滑加速追平无瞬跳，注入 3000 字触发 2400 硬顶兜底", () => {
     // (a) 1200 字爆发：不瞬移硬跳，每帧步进不超过 MAX_LIVE_SPEED_CPS*0.032+1，1.5s 内回落至 <320
     const burst = "你好世界".repeat(300); // 1200 字
     const engine = new StreamRevealEngine("", true, 0);
@@ -60,7 +60,7 @@ describe("StreamRevealEngine", () => {
     expect(hardSnap.cursor).toBeGreaterThan(0);
   });
 
-  test("Codex 滞回防抖：积压在 320 附近反复震荡时，250ms 内不会反复切换追赶档位", () => {
+  test("双档滞回防抖：积压在 320 附近反复震荡时，250ms 内不会反复切换追赶档位", () => {
     const engine = new StreamRevealEngine("初始文本内容", true, 0);
     let source = "初始文本内容";
     let now = 0;

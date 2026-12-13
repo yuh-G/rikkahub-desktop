@@ -156,19 +156,10 @@ const records = new Map<string, StreamRecord>();
 // 块每 250ms 只重渲一次。正确性锚点:node_update(节点级权威帧)与轮询快照落地前
 // 先 flush 攒批保序;snapshot(连接首帧全量权威)直接作废攒批;重启/关闭清空。
 const UNFOCUSED_DELTA_FLUSH_MS = 250;
-let legacyAttentionConversationId: string | null = null;
 const retainedAttentionCounts = new Map<string, number>();
 
 function hasConversationStreamAttention(id: string): boolean {
-  return legacyAttentionConversationId === id || (retainedAttentionCounts.get(id) ?? 0) > 0;
-}
-
-/** 兼容入口：上报单一「贴底观看中」的会话（null = 清空单槽）。回到贴底立即补齐攒批。 */
-export function setConversationStreamAttention(id: string | null): void {
-  legacyAttentionConversationId = id;
-  if (!id) return;
-  const record = records.get(id);
-  if (record) flushPendingDeltas(id, record);
+  return (retainedAttentionCounts.get(id) ?? 0) > 0;
 }
 
 /** 多栏安全的引用计数注意力登记：每列独立持有/释放，副栏离底绝不误清主栏逐帧流。 */
@@ -686,7 +677,6 @@ export function resetConversationStreamForTest(): void {
   }
   summaryListeners.clear();
   negotiationTokens.clear();
-  legacyAttentionConversationId = null;
   retainedAttentionCounts.clear();
   transport = sse;
   fetchConversationSnapshot = defaultFetchSnapshot;

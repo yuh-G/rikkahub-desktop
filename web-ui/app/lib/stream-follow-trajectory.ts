@@ -1,7 +1,7 @@
 /**
  * Stream Follow Trajectory — 滚动域提词器恒速跟随控制器。
  *
- * 核心算法（融合 dsh-smooth-stream 提词器与零冷启动字符前馈）：
+ * 核心算法（滚动域提词器轨迹与零冷启动字符前馈）：
  * 1. FollowRevealPhaseTracker：字符域相位前馈，带首屏未溢出守卫与块级突增隔离，
  *    自学习列宽字数（钳位 [10, 140]）与行高（钳位 [12, 56]），将阶梯式折行转为连续斜坡目标；
  * 2. computeFollowTrajectoryStep：加速度受限的恒速巡航轨迹积分器，采用非对称居中调节
@@ -13,27 +13,26 @@
 
 export const FOLLOW_RUNWAY_PX = 56;
 export const FOLLOW_MAX_ADAPTIVE_RUNWAY_PX = 96;
-export const FOLLOW_ADAPTIVE_RUNWAY_START_CPS = 180;
-export const FOLLOW_ADAPTIVE_RUNWAY_FULL_CPS = 1200;
-export const FOLLOW_RUNWAY_GUARD_PX = 4;
+const FOLLOW_ADAPTIVE_RUNWAY_START_CPS = 180;
+const FOLLOW_ADAPTIVE_RUNWAY_FULL_CPS = 1200;
+const FOLLOW_RUNWAY_GUARD_PX = 4;
 export const FOLLOW_MAX_LAG_PX = FOLLOW_RUNWAY_PX - FOLLOW_RUNWAY_GUARD_PX;
-export const FOLLOW_MIN_LAG_FLOOR_PX = 18;
-export const FOLLOW_MAX_FRAME_MS = 32;
+const FOLLOW_MIN_LAG_FLOOR_PX = 18;
+const FOLLOW_MAX_FRAME_MS = 32;
 export const FOLLOW_TRAJECTORY_ACCELERATION = 0.00022;
-export const FOLLOW_HIGH_SPEED_SPINUP_MS = 180;
-export const FOLLOW_HIGH_SPEED_VEL_THRESHOLD_PX_PER_MS = 0.09;
-export const FOLLOW_TRAJECTORY_CENTERING_MS = 120;
-export const FOLLOW_TRAJECTORY_RELAX_MS = 320;
-export const FOLLOW_GROWTH_BLEND_MS = 240;
-export const FOLLOW_SPRING_STIFFNESS = 130;
-export const FOLLOW_SPRING_DAMPING = 24;
-export const FOLLOW_SPRING_MASS = 1;
-export const FOLLOW_SPRING_SUBSTEPS = 4;
-export const FOLLOW_SPRING_HANDOFF_OFFSET_PX = 0;
+const FOLLOW_HIGH_SPEED_SPINUP_MS = 180;
+const FOLLOW_HIGH_SPEED_VEL_THRESHOLD_PX_PER_MS = 0.09;
+const FOLLOW_TRAJECTORY_CENTERING_MS = 120;
+const FOLLOW_TRAJECTORY_RELAX_MS = 320;
+const FOLLOW_GROWTH_BLEND_MS = 240;
+const FOLLOW_SPRING_STIFFNESS = 130;
+const FOLLOW_SPRING_DAMPING = 24;
+const FOLLOW_SPRING_MASS = 1;
+const FOLLOW_SPRING_SUBSTEPS = 4;
 export const FOLLOW_BACKPRESSURE_MIN_SCALE = 0.55;
-export const FOLLOW_BACKPRESSURE_START_RATIO = 0.1;
+const FOLLOW_BACKPRESSURE_START_RATIO = 0.1;
 export const FOLLOW_BACKPRESSURE_FULL_RATIO = 0.75;
-export const FOLLOW_BACKPRESSURE_RELEASE_MS = 240;
+const FOLLOW_BACKPRESSURE_RELEASE_MS = 240;
 export const FOLLOW_SETTLE_EPSILON_PX = 0.25;
 
 const MIN_SAMPLED_CHARS_PER_LINE = 10;
@@ -356,7 +355,7 @@ export function computeFollowRevealScale(pressureLagPx: number, capacityPx: numb
  * 计算轨迹模式最小滞后下界：因 phase ∈ [0, 1]，phaseTarget - lineHeight <= floorPx 恒成立，
  * 既避免被浏览器原生 scrollTop 夹紧，又保证第 1 次折行当帧立即解锁滑行。
  */
-export function computeFollowMinLag(
+function computeFollowMinLag(
   lineHeightPx: number,
   minLagFloorPx = FOLLOW_MIN_LAG_FLOOR_PX,
 ): number {
@@ -423,7 +422,7 @@ export class FollowTrajectoryController {
     const runwayPx = Math.max(12, config.runwayPx ?? FOLLOW_RUNWAY_PX);
     this.guardPx = Math.max(0, config.runwayGuardPx ?? FOLLOW_RUNWAY_GUARD_PX);
     this.maxLagPx = Math.max(10, runwayPx - this.guardPx);
-    this.springHandoffLagPx = this.maxLagPx + FOLLOW_SPRING_HANDOFF_OFFSET_PX;
+    this.springHandoffLagPx = this.maxLagPx;
     this.minLagFloorPx = Math.min(
       this.maxLagPx,
       Math.max(8, config.minLagFloorPx ?? FOLLOW_MIN_LAG_FLOOR_PX),
@@ -437,7 +436,7 @@ export class FollowTrajectoryController {
   setRunwayPx(runwayPx: number): void {
     const safeRunway = Math.max(12, runwayPx);
     this.maxLagPx = Math.max(10, safeRunway - this.guardPx);
-    this.springHandoffLagPx = this.maxLagPx + FOLLOW_SPRING_HANDOFF_OFFSET_PX;
+    this.springHandoffLagPx = this.maxLagPx;
   }
 
   private createTracker(): FollowRevealPhaseTracker {

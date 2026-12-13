@@ -28,7 +28,7 @@ const REASONING_PREVIEW_TRAJECTORY_CONFIG = {
 } as const;
 
 /**
- * Open-Claude-UI 同格双层交叠升降状态行（grid-area: 1 / 1）：
+ * 同格双层交叠升降状态行（grid-area: 1 / 1）：
  * 旧状态 180ms 上滑退场 (--ds-ease-fall)，新状态 240ms 上浮入场 (--ds-ease-rise)，
  * 右侧耗时秒表横坐标零抖动。
  */

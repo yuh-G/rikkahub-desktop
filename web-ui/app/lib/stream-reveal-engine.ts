@@ -4,7 +4,7 @@
  * 融合要点：
  * 1. PLL 恒速巡航控制器：250ms 抖动吸收水库 + 0.45s 温和比例校正 + 非对称飞轮惯性（加速 260ms / 减速 340ms）
  *    + 低水位柔性垫层 + 静默宽限平滑排空（270ms 宽限 / 260ms 排空），消除上游突发造成的“骤快→死停”抖动
- * 2. Codex 式双档滞回追赶（>max(320, 1.2s) 入档、0.45s 平滑排空、250ms 进出防抖）+ 2400 字后台洪峰快进兜底
+ * 2. 双档滞回追赶（>max(320, 1.2s) 入档、0.45s 平滑排空、250ms 进出防抖）+ 2400 字后台洪峰快进兜底
  * 3. 收尾精确斜坡积分排空 (90~260ms) + 单帧 360 字硬顶防主线程 Long Task
  * 4. UAX #29 窗口化字素簇安全切分 (绝不切裂代理对/Emoji ZWJ/组合变音符)
  * 5. remend 感知增量 O(1) 原子边界扫描器：加粗/行内代码/表格逐字直出不憋段，仅原子保护围栏语言头、引用徽章、短公式与定界符
@@ -12,7 +12,7 @@
 
 export type StreamRevealPhase = "idle" | "streaming" | "settling" | "done";
 
-export interface StreamRevealSnapshot {
+interface StreamRevealSnapshot {
   readonly text: string;
   readonly cursor: number;
   readonly phase: StreamRevealPhase;
@@ -63,7 +63,7 @@ const RECENT_CLEAN_CAP = 256;
 const RUN_CHARS = new Set(["*", "_", "~", "`"]);
 const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
-type GraphemeSegmenterLike = {
+export type GraphemeSegmenterLike = {
   segment(input: string): Iterable<{ index: number; segment: string }> & {
     containing?(index: number): { index: number; segment: string } | undefined;
   };
@@ -71,7 +71,7 @@ type GraphemeSegmenterLike = {
 
 let cachedSegmenter: GraphemeSegmenterLike | null | undefined;
 
-function getGraphemeSegmenter(): GraphemeSegmenterLike | null {
+export function getGraphemeSegmenter(): GraphemeSegmenterLike | null {
   if (cachedSegmenter !== undefined) return cachedSegmenter;
   if (typeof Intl !== "undefined" && typeof (Intl as { Segmenter?: unknown }).Segmenter === "function") {
     try {
@@ -622,7 +622,7 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
 /**
  * 计算收尾阶段精确稳态目标速度（计入指数爬坡起步面积，确保在 deadlineMs 内既平滑加速又准点落地）。
  */
-export function computeCompletionDrainRate(
+function computeCompletionDrainRate(
   backlog: number,
   initialCps: number,
   deadlineMs: number,
@@ -686,7 +686,7 @@ export class StreamRevealEngine {
     }
   }
 
-  /** 当前是否处于 Codex 式滞回追赶档。 */
+  /** 当前是否处于双档滞回追赶档。 */
   isCatchingUp(): boolean {
     return this.catchUpActive;
   }
@@ -905,7 +905,7 @@ export class StreamRevealEngine {
       );
       liveCps = this.currentCps;
     } else {
-      // PLL 恒速巡航 + Codex 式双档滞回追赶（取代 420 字硬跳，高速爆发平滑追平且防档位抖动）
+      // PLL 恒速巡航 + 双档滞回追赶（取代 420 字硬跳，高速爆发平滑追平且防档位抖动）
       const targetLag = this.arrivalCpsEma * TARGET_HORIZON_SECONDS;
       const catchUpEnterUnits = Math.max(CATCHUP_ENTER_MIN_UNITS, this.arrivalCpsEma * 1.2);
       const catchUpSevereUnits = Math.max(

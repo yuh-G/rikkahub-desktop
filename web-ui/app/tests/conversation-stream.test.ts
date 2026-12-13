@@ -16,7 +16,6 @@ import {
   onConversationSummaryChange,
   resetConversationStreamForTest,
   retainConversationStreamAttention,
-  setConversationStreamAttention,
   shouldBroadcastConversationSummary,
   warmConversationStream,
   type ConversationStreamEvent,
@@ -156,7 +155,7 @@ describe("快照协商(专题2 I-1)", () => {
 
   test("增量帧推进 updateAt 后令牌作废(不再回传陈旧令牌)", async () => {
     const release = acquireConversationStream("a");
-    setConversationStreamAttention("a"); // 贴底观看:增量逐帧落地
+    const releaseAttention = retainConversationStreamAttention("a"); // 贴底观看:增量逐帧落地
     streams[0]!.emit("snapshot", snapshotFrame(100, "100:abc"));
     streams[0]!.emit("text_delta", {
       type: "text_delta",
@@ -169,6 +168,7 @@ describe("快照协商(专题2 I-1)", () => {
       isGenerating: true,
       serverTime: Date.now(),
     });
+    releaseAttention();
     release();
     await wait(80);
 
@@ -178,7 +178,7 @@ describe("快照协商(专题2 I-1)", () => {
 
   test("resync 重启不带令牌(分叉后必须拿全量)", async () => {
     acquireConversationStream("a");
-    setConversationStreamAttention("a");
+    retainConversationStreamAttention("a");
     streams[0]!.emit("snapshot", snapshotFrame(100, "100:abc"));
     streams[0]!.emit("text_delta", {
       type: "text_delta",
@@ -328,7 +328,7 @@ describe("流事件语义", () => {
     const updates: ConversationSummaryUpdate[] = [];
     const off = onConversationSummaryChange((update) => updates.push(update));
     acquireConversationStream("a");
-    setConversationStreamAttention("a");
+    retainConversationStreamAttention("a");
     streams[0]!.emit("snapshot", {
       type: "snapshot",
       seq: 1,
@@ -357,7 +357,7 @@ describe("流事件语义", () => {
 
   test("text_delta 分叉(baseLen 失配)→ 重启流拿全量快照", async () => {
     acquireConversationStream("a");
-    setConversationStreamAttention("a");
+    retainConversationStreamAttention("a");
     streams[0]!.emit("snapshot", {
       type: "snapshot",
       seq: 1,
@@ -385,7 +385,7 @@ describe("流事件语义", () => {
 
   test("快照前收到 text_delta(no_detail)→ 重启流", async () => {
     acquireConversationStream("a");
-    setConversationStreamAttention("a");
+    retainConversationStreamAttention("a");
     streams[0]!.emit("text_delta", {
       type: "text_delta",
       seq: 1,
@@ -478,7 +478,7 @@ describe("流式增量的注意力节奏(滚离底部/后台会话攒批)", () =
     openWithSnapshot();
     streams[0]!.emit("text_delta", delta(2, 2, "AA"));
     expect(text()).toBe("内容");
-    setConversationStreamAttention("a");
+    retainConversationStreamAttention("a");
     expect(text()).toBe("内容AA"); // 上报注意力即补齐
     streams[0]!.emit("text_delta", delta(3, 4, "BB"));
     expect(text()).toBe("内容AABB"); // 逐帧

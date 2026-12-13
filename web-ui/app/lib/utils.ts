@@ -1,6 +1,7 @@
 import { clsx, type ClassValue } from "clsx";
 import { extendTailwindMerge } from "tailwind-merge";
 
+import { prefersReducedMotion } from "~/lib/motion";
 import { useAppStore } from "~/stores/app-store";
 
 // tailwind-merge 不读我们的 CSS,只认它内置的 Tailwind 默认刻度表。app.css 的 @theme 里
@@ -22,11 +23,9 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-/** JS 驱动的平滑滚动用:系统开了"减少动态效果"就直接跳到位。 */
+/** JS 驱动的平滑滚动用：系统或应用内开启「减少动态效果」时直接跳到位。 */
 export function scrollBehavior(): "auto" | "smooth" {
-  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ? "auto"
-    : "smooth";
+  return prefersReducedMotion() ? "auto" : "smooth";
 }
 
 export function serverNow(): number {

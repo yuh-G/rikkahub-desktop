@@ -1068,7 +1068,7 @@ const ConversationTimeline = React.memo(
     // ?msg= 指向当前显示的会话;隐藏着的保活实例不认它(否则会去它自己的消息里找、找不到还拉全量)。
     const focusMessageId = active ? searchParams.get("msg") : null;
 
-    // Layer 4: 帧同步无过冲阻尼追底 + Open-Claude-UI 150ms 防抢夺图钉 + 划选冻结锁
+    // Layer 4: 帧同步无过冲阻尼追底 + 150ms 防抢夺图钉 + 划选冻结锁
     const autoScrollEnabled = !focusMessageId && settings?.displaySetting.enableAutoScroll !== false;
     const {
       isSmoothFollowing,

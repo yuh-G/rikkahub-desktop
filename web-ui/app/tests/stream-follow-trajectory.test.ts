@@ -22,7 +22,7 @@ import {
   FollowTrajectoryController,
 } from "../lib/stream-follow-trajectory";
 
-describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)", () => {
+describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
   test("FollowRevealPhaseTracker 折行前馈连续性：自学习后折行帧 targetPx 突变 < 3px", () => {
     const tracker = new FollowRevealPhaseTracker();
     const charsPerLine = 42;

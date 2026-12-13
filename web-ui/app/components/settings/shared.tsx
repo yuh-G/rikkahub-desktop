@@ -963,14 +963,14 @@ export function SettingsSubViewBackButton({ label, onClick }: { label: string; o
  * 的 flash/onFlashEnd 自动把目标行滚入视野并播一次 data-settings-flash 底色闪动。
  */
 export function useListReveal() {
-  const [state, setState] = React.useState<{ id: string | null; seq: number }>({ id: null, seq: 0 });
+  const [flashId, setFlashId] = React.useState<string | null>(null);
   const reveal = React.useCallback((id: string) => {
-    setState((prev) => ({ id, seq: prev.seq + 1 }));
+    setFlashId(id);
   }, []);
   const clear = React.useCallback((id?: string) => {
-    setState((prev) => (!id || prev.id === id ? { id: null, seq: prev.seq } : prev));
+    setFlashId((prev) => (!id || prev === id ? null : prev));
   }, []);
-  return { flashId: state.id, flashSeq: state.seq, reveal, clearFlash: clear };
+  return { flashId, reveal, clearFlash: clear };
 }
 
 export function SettingsListRow({

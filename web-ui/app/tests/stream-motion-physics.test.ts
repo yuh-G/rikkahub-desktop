@@ -149,7 +149,7 @@ describe("stream-motion-physics (32 档反向对数跨行舒缓墨水显影)", (
       prev = v;
     }
 
-    // 对齐 dsh-smooth-stream 视觉物理学：前 25% 时间仍 <16%，前 50% 时间仍 <35%（保持柔和浅灰阴影），
+    // 反向对数凸型显影：前 25% 时间仍 <16%，前 50% 时间仍 <35%（保持柔和浅灰阴影），
     // 后半程增幅大于前半程增幅的 2 倍，形成跨 2~3 行的舒缓阅读拖尾。
     const q1 = reverseLogFadeProgress(0.25);
     const mid = reverseLogFadeProgress(0.5);

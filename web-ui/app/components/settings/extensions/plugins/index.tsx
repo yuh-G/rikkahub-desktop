@@ -96,8 +96,9 @@ function usePluginViewTitle(view: PluginView | null, settings: Settings): string
 }
 
 /**
- * 滚动容器是设置的内容面板(插件页登记为停靠页,面板是普通的定高滚动块)。滚动时记下当前位置并标出「滚离了顶部」;
- * 换视图时把离开那一页的位置存进仓库,前进归零,返回恢复。用布局副作用:新视图首帧就在对的位置上。
+ * 滚动容器为设置页外层共享的 ScrollArea 视口([data-slot="scroll-area-viewport"],兜底回落内容面板)。
+ * 滚动时记下当前位置并标出「滚离了顶部」;换视图时把离开那一页的位置存进仓库,前进归零,返回恢复。
+ * 用布局副作用:新视图首帧就在对的位置上。
  */
 function usePluginViewScroll(
   rootRef: React.RefObject<HTMLDivElement | null>,

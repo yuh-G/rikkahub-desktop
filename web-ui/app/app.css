@@ -1715,7 +1715,7 @@
   animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) both;
 }
 
-/* 打字指示器:Open-Claude-UI 1.8s 三相位驻留波形 (0.2857 基底 → 1.0 峰值平台 → 35% 静息留白) */
+/* 打字指示器:1.8s 三相位驻留波形 (0.2857 基底 → 1.0 峰值平台 → 35% 静息留白) */
 @keyframes rk-typing-dot {
   0%, 5% {
     opacity: 0.2857;
@@ -1740,7 +1740,7 @@
   }
 }
 
-/* Layer 5: Open-Claude-UI 思考状态行同格双层交叠升降 (.timeline-status-layer) */
+/* Layer 5: 思考状态行同格双层交叠升降 (.rk-status-layer) */
 @keyframes rk-status-enter-quiet {
   from {
     opacity: 0;
@@ -1876,7 +1876,7 @@
   pointer-events: none;
 }
 
-/* Layer 4: Open-Claude-UI 精确 28px + 7 档幂律 (y ≈ x^1.5) 视口边缘羽化遮罩
+/* Layer 4: 28px + 7 档幂律 (y ≈ x^1.5) 视口边缘羽化遮罩
    纯 GPU mask-image 合成，跨浅/深/花色主题零色差；贴底流式时底边 0px 保持最后一行 100% 锐利 */
 @property --rk-scroll-fade-top {
   syntax: "<length>";

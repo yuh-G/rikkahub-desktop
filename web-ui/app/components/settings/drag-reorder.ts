@@ -46,8 +46,7 @@ type DragSession = {
   current: number;
   /** 起拖 Y,被拖行位移 = clientY - startY。 */
   startY: number;
-  /** 槽位几何:首行槽位相对列表容器的偏移(恒定),与行步长(行高+间距)。 */
-  slotOffset: number;
+  /** 行步长(行高+间距)。 */
   slotStep: number;
   /** 松手时的提交回调(由起拖入口注入)。 */
   onCommit: (from: number, to: number) => void;
@@ -231,7 +230,6 @@ export function startRowDrag(event: React.PointerEvent, onCommit: (from: number,
     // 行步长 = 相邻行 top 差(含 space-y 间距);只有一行时无换位可言,step 取 0
     // 让判定恒为 0/len,行为退化为无操作。
     const step = nextRect ? nextRect.top - firstRect.top : 0;
-    const slotOffset = firstRect.top - list.getBoundingClientRect().top;
     const s: DragSession = {
       dragEl: row,
       list,
@@ -239,7 +237,6 @@ export function startRowDrag(event: React.PointerEvent, onCommit: (from: number,
       from,
       current: from,
       startY: clientY,
-      slotOffset,
       slotStep: step,
       onCommit,
       scroller,
@@ -248,7 +245,6 @@ export function startRowDrag(event: React.PointerEvent, onCommit: (from: number,
     };
     session = s;
     row.classList.add(DRAGGING_CLASS);
-    if (reduced) row.classList.add("rk-drag-instant");
     for (const other of rows) {
       if (other !== row) other.classList.add(SHIFTING_CLASS);
     }
@@ -259,7 +255,7 @@ export function startRowDrag(event: React.PointerEvent, onCommit: (from: number,
     document.body.style.userSelect = "none";
     s.cleanup = () => {
       cancelAnimationFrame(s.scrollRaf);
-      row.classList.remove(DRAGGING_CLASS, "rk-drag-instant");
+      row.classList.remove(DRAGGING_CLASS);
       row.style.translate = "";
       for (const other of rows) {
         other.classList.remove(SHIFTING_CLASS);

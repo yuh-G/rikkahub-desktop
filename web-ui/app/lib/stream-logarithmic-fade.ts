@@ -20,13 +20,14 @@ import {
   type FrameTask,
   type StreamFrameCoordinator,
 } from "~/lib/stream-frame-coordinator";
+import { getGraphemeSegmenter } from "~/lib/stream-reveal-engine";
 
 export const FADE_DURATION_MS = 420;
 export const FADE_MIN_DURATION_MS = 180;
 export const FADE_MAX_SPAN_CHARS = 380;
 export const FADE_COMPACT_MAX_SPAN_CHARS = 150;
 export const FADE_MIN_NARROW_SPAN_CHARS = 110;
-export const FADE_REFERENCE_COLUMN_WIDTH_PX = 720;
+const FADE_REFERENCE_COLUMN_WIDTH_PX = 720;
 export const FADE_STEPS = 32;
 const FADE_LOG_K = 5;
 const FADE_MIN_TAIL_SIZE = 32;
@@ -57,30 +58,8 @@ const APPEARANCE_ATTRIBUTES = [
   "data-appearance",
 ];
 
-type SegmenterLike = {
-  segment(input: string): Iterable<{ index: number; segment: string }> & {
-    containing?(index: number): { index: number; segment: string } | undefined;
-  };
-};
-
-let cachedSegmenter: SegmenterLike | null | undefined;
-function getSegmenter(): SegmenterLike | null {
-  if (cachedSegmenter !== undefined) return cachedSegmenter;
-  if (typeof Intl !== "undefined" && typeof (Intl as { Segmenter?: unknown }).Segmenter === "function") {
-    try {
-      cachedSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-      return cachedSegmenter;
-    } catch {
-      cachedSegmenter = null;
-      return null;
-    }
-  }
-  cachedSegmenter = null;
-  return null;
-}
-
 /**
- * 反向对数凸型归一化显影曲线（对齐 dsh-smooth-stream 视觉物理学）：
+ * 反向对数凸型归一化显影曲线：
  * 1 - log1p(k * (1 - p)) / log1p(k)
  * 前半程长时间保持通透浅灰阴影（p=0.5 时仅 ~30.1%），后半程从容沉稳落墨至 1，
  * 贴合人眼对深色对比度的韦伯-费希纳对数感知，拉出跨行的舒缓阅读过渡带。
@@ -308,6 +287,8 @@ export class StreamFadeController {
   private rootInkSet = false;
   private originalRootInk: PreservedStyle | null = null;
   private idleNotified = false;
+  private needsReseedAfterHide = false;
+  private readonly onVisibilityChange: (() => void) | null = null;
 
   private constructor(
     private readonly root: HTMLElement,
@@ -346,6 +327,15 @@ export class StreamFadeController {
       attributeFilter: EXCLUDED_ATTRIBUTES,
       attributeOldValue: true,
     });
+    const doc = root.ownerDocument;
+    if (doc && typeof doc.addEventListener === "function") {
+      this.onVisibilityChange = () => {
+        if (this.disposed) return;
+        this.domRevision += 1;
+        this.reconcile();
+      };
+      doc.addEventListener("visibilitychange", this.onVisibilityChange);
+    }
   }
 
   static create(root: HTMLElement, onIdleDispose?: () => void): StreamFadeController | null {
@@ -602,6 +592,28 @@ export class StreamFadeController {
     this.reconciledActive = this.active;
     this.reconciledTailSize = tailSize;
 
+    const isHidden = this.root.ownerDocument?.visibilityState === "hidden";
+    if (isHidden) {
+      this.needsReseedAfterHide = true;
+      this.clearRanges();
+      this.root.classList.remove(SCOPE_CLASS);
+      this.restoreInkColor();
+      this.scheduler.pending.delete(this);
+      this.stopIfIdle();
+      return;
+    }
+
+    if (this.needsReseedAfterHide) {
+      this.needsReseedAfterHide = false;
+      this.previous = this.readText();
+      this.clearRanges();
+      this.root.classList.remove(SCOPE_CLASS);
+      this.restoreInkColor();
+      this.scheduler.pending.delete(this);
+      this.stopIfIdle();
+      return;
+    }
+
     const text = this.readText();
     const previous = this.previous;
     this.previous = text;
@@ -705,7 +717,7 @@ export class StreamFadeController {
       ),
     );
     const tailText = windowStart > 0 ? text.slice(windowStart) : text;
-    const segmenter = getSegmenter();
+    const segmenter = getGraphemeSegmenter();
 
     // 收集本帧窗口内的尾部字素段：新增字素上限 FADE_MAX_TAIL_SIZE，已在途字素保活至 FADE_HARD_RETENTION_LIMIT 不断尾
     const spans: Array<{ start: number; end: number; segment: string }> = [];
@@ -897,6 +909,9 @@ export class StreamFadeController {
     if (this.disposed) return;
     this.disposed = true;
     this.observer.disconnect();
+    if (this.onVisibilityChange && typeof this.root.ownerDocument?.removeEventListener === "function") {
+      this.root.ownerDocument.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.clearRanges();
