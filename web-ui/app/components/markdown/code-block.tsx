@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { ComponentProps, CSSProperties, HTMLAttributes } from "react";
 
-import { Check, ChevronDown, Copy, Download, ExternalLink } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, ExternalLink, PanelRightOpen } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -14,6 +14,7 @@ import {
 } from "shiki";
 
 import { getCodePreviewLanguage } from "~/components/workbench/code-preview-language";
+import { useOptionalWorkbench } from "~/components/workbench/workbench-context";
 import {
   createStreamingTokenizer,
   type StreamingTokenizer,
@@ -818,6 +819,41 @@ const CodeBlockOpenButton = React.memo(function CodeBlockOpenButton({
   );
 });
 
+const CodeBlockWorkbenchButton = React.memo(function CodeBlockWorkbenchButton({
+  className,
+  ...props
+}: CodeBlockActionButtonProps) {
+  const { t } = useTranslation("markdown");
+  const workbench = useOptionalWorkbench();
+  const { getCode, language } = React.useContext(CodeBlockContext);
+
+  if (!workbench) return null;
+
+  return (
+    <Button
+      aria-label={t("code_block.open_in_workbench")}
+      title={t("code_block.open_in_workbench")}
+      className={cn("code-block-icon-button", className)}
+      onClick={() => {
+        workbench.openPanel({
+          type: "code-preview",
+          title: language || "code",
+          payload: {
+            code: getCode(),
+            language,
+          },
+        });
+      }}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+      {...props}
+    >
+      <PanelRightOpen className="size-3.5" />
+    </Button>
+  );
+});
+
 const CodeBlockDownloadButton = React.memo(function CodeBlockDownloadButton({
   className,
   ...props
@@ -1093,6 +1129,7 @@ export const CodeBlock = React.memo(function CodeBlock({
           {/* code-block-actions:导出截图过滤器(share-export-dialog)按此类名排除交互按钮 */}
           <div className="code-block-actions flex shrink-0 items-center gap-0.5">
             <CodeBlockCopyButton />
+            <CodeBlockWorkbenchButton />
             <CodeBlockOpenButton />
             <CodeBlockDownloadButton />
             {canPreview ? (

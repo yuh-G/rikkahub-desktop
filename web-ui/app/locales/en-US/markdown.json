@@ -8,6 +8,7 @@
     "source": "Source",
     "preview_loading": "Loading preview…",
     "open_in_browser": "Open in browser",
+    "open_in_workbench": "Open in side panel",
     "open_failed": "Failed to open",
     "download_code": "Download code",
     "downloaded_toast": "Downloaded to Downloads folder: {{name}}",

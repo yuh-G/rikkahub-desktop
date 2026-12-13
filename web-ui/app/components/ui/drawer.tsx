@@ -56,16 +56,17 @@ function DrawerContent({
       <DrawerPrimitive.Content
         data-slot="drawer-content"
         className={cn(
-          "group/drawer-content bg-background fixed z-50 flex h-auto flex-col",
-          "data-[vaul-drawer-direction=top]:inset-x-0 data-[vaul-drawer-direction=top]:top-0 data-[vaul-drawer-direction=top]:mb-24 data-[vaul-drawer-direction=top]:max-h-[80vh] data-[vaul-drawer-direction=top]:rounded-b-lg data-[vaul-drawer-direction=top]:border-b",
-          "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:mt-24 data-[vaul-drawer-direction=bottom]:max-h-[80vh] data-[vaul-drawer-direction=bottom]:rounded-t-lg data-[vaul-drawer-direction=bottom]:border-t",
-          "data-[vaul-drawer-direction=right]:inset-y-0 data-[vaul-drawer-direction=right]:right-0 data-[vaul-drawer-direction=right]:w-3/4 data-[vaul-drawer-direction=right]:border-l data-[vaul-drawer-direction=right]:sm:max-w-sm",
-          "data-[vaul-drawer-direction=left]:inset-y-0 data-[vaul-drawer-direction=left]:left-0 data-[vaul-drawer-direction=left]:w-3/4 data-[vaul-drawer-direction=left]:border-r data-[vaul-drawer-direction=left]:sm:max-w-sm",
+          "group/drawer-content ds-inset-overlay fixed z-50 flex h-auto flex-col bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-300)] outline-none",
+          "data-[vaul-drawer-direction=top]:inset-x-0 data-[vaul-drawer-direction=top]:top-0 data-[vaul-drawer-direction=top]:mb-24 data-[vaul-drawer-direction=top]:max-h-[80vh] data-[vaul-drawer-direction=top]:rounded-b-[var(--ds-radius-lg)]",
+          "data-[vaul-drawer-direction=bottom]:inset-x-0 data-[vaul-drawer-direction=bottom]:bottom-0 data-[vaul-drawer-direction=bottom]:mt-24 data-[vaul-drawer-direction=bottom]:max-h-[85vh] data-[vaul-drawer-direction=bottom]:rounded-t-[var(--ds-radius-lg)]",
+          // 桌面端右侧抽屉避让 32px 顶带([– □ ✕] 窗口控制钮始终可见可点),以 18px 无框超椭圆悬浮卡呈现
+          "data-[vaul-drawer-direction=right]:top-[var(--app-band-h,0px)] data-[vaul-drawer-direction=right]:right-2 data-[vaul-drawer-direction=right]:bottom-2 data-[vaul-drawer-direction=right]:w-[min(92vw,460px)] data-[vaul-drawer-direction=right]:overflow-hidden data-[vaul-drawer-direction=right]:rounded-[var(--ds-radius-lg)] data-[vaul-drawer-direction=right]:sm:max-w-[460px]",
+          "data-[vaul-drawer-direction=left]:top-[var(--app-band-h,0px)] data-[vaul-drawer-direction=left]:bottom-2 data-[vaul-drawer-direction=left]:left-2 data-[vaul-drawer-direction=left]:w-[min(92vw,420px)] data-[vaul-drawer-direction=left]:overflow-hidden data-[vaul-drawer-direction=left]:rounded-[var(--ds-radius-lg)] data-[vaul-drawer-direction=left]:sm:max-w-[420px]",
           className
         )}
         {...props}
       >
-        <div className="bg-muted mx-auto mt-4 hidden h-2 w-[100px] shrink-0 rounded-full group-data-[vaul-drawer-direction=bottom]/drawer-content:block" />
+        <div className="mx-auto mt-3 hidden h-1.5 w-12 shrink-0 rounded-full bg-[var(--ds-on-surface-active)] group-data-[vaul-drawer-direction=bottom]/drawer-content:block" />
         {children}
       </DrawerPrimitive.Content>
     </DrawerPortal>
@@ -102,7 +103,7 @@ function DrawerTitle({
   return (
     <DrawerPrimitive.Title
       data-slot="drawer-title"
-      className={cn("text-foreground font-semibold", className)}
+      className={cn("text-[0.9375rem] leading-snug font-medium text-[var(--ds-text-primary)]", className)}
       {...props}
     />
   )
@@ -115,7 +116,7 @@ function DrawerDescription({
   return (
     <DrawerPrimitive.Description
       data-slot="drawer-description"
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("text-xs text-[var(--ds-text-secondary)]", className)}
       {...props}
     />
   )
