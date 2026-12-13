@@ -21,6 +21,7 @@ import {
   type StreamFollowSignal,
 } from "~/lib/stream-follow-signal";
 import {
+  computeAdaptiveFollowRunwayPx,
   FOLLOW_RUNWAY_PX,
   FollowTrajectoryController,
   type FollowTrajectoryConfig,
@@ -29,7 +30,7 @@ import { getStreamFrameCoordinator, type FrameTask } from "~/lib/stream-frame-co
 
 export const USER_ESCAPE_COOLDOWN_MS = 150;
 const DEFAULT_REPIN_BOTTOM_TOLERANCE_PX = 40;
-const DEFAULT_FOLLOW_SETTLE_QUIET_MS = 1100;
+const DEFAULT_FOLLOW_SETTLE_QUIET_MS = 1600;
 const SCROLLBAR_GUTTER_PX = 18;
 const IDLE_SLEEP_FRAMES = 6;
 /**
@@ -371,11 +372,14 @@ export function useSmoothContainerFollow({
     // 以实测静息高度为基准（自适应 --rikkahub-ui-scale 缩放倍率），仅在真实溢出后才按需打开临时跑道。
     const runway = runwayEl;
     const baseRestPx = runway ? Math.max(0, runway.offsetHeight) : restRunwayPx;
-    const targetLiveRunwayPx = Math.max(baseRestPx, liveRunwayPx);
+    const baseLiveRunwayPx = Math.max(baseRestPx, liveRunwayPx);
     let runwayPx = baseRestPx;
     let pendingRunwayPx: number | null = null;
     let scrollHeight = 0;
     let clientHeight = 0;
+    if (runway) {
+      controllerRef.current?.setRunwayPx(baseLiveRunwayPx);
+    }
     const floorWithRunway = (nextRunwayPx: number): number => {
       const nextHeight = scrollHeight + (nextRunwayPx - runwayPx);
       if (scrollHeight <= clientHeight + 0.5 && nextRunwayPx > runwayPx) return floorRef.current;
@@ -387,6 +391,9 @@ export function useSmoothContainerFollow({
       scrollHeight += nextRunwayPx - runwayPx;
       runwayPx = nextRunwayPx;
       pendingRunwayPx = nextRunwayPx;
+      if (runway && nextRunwayPx >= baseLiveRunwayPx) {
+        controllerRef.current!.setRunwayPx(nextRunwayPx);
+      }
       if (floorDelta !== 0) {
         controllerRef.current!.rebaseFloor(floorDelta);
         floorRef.current = nextFloor;
@@ -433,14 +440,19 @@ export function useSmoothContainerFollow({
         // 仅当上游结束且文字缓释队列已彻底排空后才切入弹簧落底，防止末句排空被提前打断
         const terminal = !streamingRef.current && !sourceRevealing;
         const reducedMotion = prefersReducedMotion();
+        const desiredLiveRunwayPx = computeAdaptiveFollowRunwayPx(
+          source ? source.speedCps : 60,
+          baseLiveRunwayPx,
+        );
         if (
           runway &&
           !terminal &&
           !reducedMotion &&
           floorRef.current > 0 &&
-          runwayPx < targetLiveRunwayPx
+          runwayPx < desiredLiveRunwayPx
         ) {
-          applyRunway(targetLiveRunwayPx);
+          // 流式期间跑道只按峰值流速单调按需张开（绝不在流中收缩引起底线回抖），收尾时统一丝滑收回
+          applyRunway(desiredLiveRunwayPx);
         } else if (runway && reducedMotion && runwayPx > baseRestPx) {
           applyRunway(baseRestPx);
         }

@@ -12,11 +12,16 @@
  */
 
 export const FOLLOW_RUNWAY_PX = 56;
+export const FOLLOW_MAX_ADAPTIVE_RUNWAY_PX = 96;
+export const FOLLOW_ADAPTIVE_RUNWAY_START_CPS = 180;
+export const FOLLOW_ADAPTIVE_RUNWAY_FULL_CPS = 1200;
 export const FOLLOW_RUNWAY_GUARD_PX = 4;
 export const FOLLOW_MAX_LAG_PX = FOLLOW_RUNWAY_PX - FOLLOW_RUNWAY_GUARD_PX;
 export const FOLLOW_MIN_LAG_FLOOR_PX = 18;
 export const FOLLOW_MAX_FRAME_MS = 32;
 export const FOLLOW_TRAJECTORY_ACCELERATION = 0.00022;
+export const FOLLOW_HIGH_SPEED_SPINUP_MS = 180;
+export const FOLLOW_HIGH_SPEED_VEL_THRESHOLD_PX_PER_MS = 0.05;
 export const FOLLOW_TRAJECTORY_CENTERING_MS = 120;
 export const FOLLOW_TRAJECTORY_RELAX_MS = 320;
 export const FOLLOW_GROWTH_BLEND_MS = 240;
@@ -172,6 +177,45 @@ export interface FollowTrajectoryStep {
 }
 
 /**
+ * 速度自适应轨迹加速度预算：
+ * - 常规流（<= ~90 px/s，约 <=160 chars/s）严格保持基准 0.00022 px/ms² 轻柔起步；
+ * - 超高速流（>200~600+ tokens/s）按目标巡航速度线性放大加速度，确保 ~180ms 内跟上高速折行而不撑爆滞后走廊。
+ */
+export function computeFollowTrajectoryAcceleration(targetVelocityPxPerMs: number): number {
+  const safeTarget = Number.isFinite(targetVelocityPxPerMs)
+    ? Math.max(0, targetVelocityPxPerMs)
+    : 0;
+  const excessVel = Math.max(0, safeTarget - FOLLOW_HIGH_SPEED_VEL_THRESHOLD_PX_PER_MS);
+  return Math.max(
+    FOLLOW_TRAJECTORY_ACCELERATION,
+    excessVel / FOLLOW_HIGH_SPEED_SPINUP_MS,
+  );
+}
+
+/**
+ * 速度自适应临时跑道高度：
+ * - <=180 chars/s 维持默认 56px；
+ * - >180..1200 chars/s（>200 tokens/s 高速流）按需平滑扩容至最高 96px，容纳高速单帧多行折行余量，流结束同样收回至 0 额外留白。
+ */
+export function computeAdaptiveFollowRunwayPx(
+  speedCps: number,
+  baseRunwayPx = FOLLOW_RUNWAY_PX,
+): number {
+  const safeBase = Math.max(12, baseRunwayPx);
+  if (!Number.isFinite(speedCps) || speedCps <= FOLLOW_ADAPTIVE_RUNWAY_START_CPS) {
+    return safeBase;
+  }
+  const maxRunway = Math.max(safeBase, FOLLOW_MAX_ADAPTIVE_RUNWAY_PX);
+  const ratio = clamp(
+    (speedCps - FOLLOW_ADAPTIVE_RUNWAY_START_CPS) /
+      (FOLLOW_ADAPTIVE_RUNWAY_FULL_CPS - FOLLOW_ADAPTIVE_RUNWAY_START_CPS),
+    0,
+    1,
+  );
+  return Math.round(safeBase + (maxRunway - safeBase) * ratio);
+}
+
+/**
  * 加速度受限的连续恒速轨迹推进器。
  * 非对称居中调节：落后中线时 120ms 积极追赶，领先中线且已过 minLagPx 时 320ms 温和回中并保底
  * 0.65x 巡航速度，确保首次折行当帧即可丝滑起步而不陷入两行死区。
@@ -206,7 +250,8 @@ export function computeFollowTrajectoryStep(
     desiredVelocity = Math.max(cruiseFloor, relaxed);
   }
 
-  const maxVelocityChange = FOLLOW_TRAJECTORY_ACCELERATION * elapsedMs;
+  const accel = computeFollowTrajectoryAcceleration(input.targetVelocityPxPerMs);
+  const maxVelocityChange = accel * elapsedMs;
   const velocityPxPerMs =
     desiredVelocity >= input.velocityPxPerMs
       ? Math.min(desiredVelocity, input.velocityPxPerMs + maxVelocityChange)
@@ -324,8 +369,9 @@ export interface FollowFrameOutput {
  * 纯逻辑滚动域提词器控制器（零 DOM 依赖，支持主时间线与紧凑内层卡片复用）。
  */
 export class FollowTrajectoryController {
-  private readonly maxLagPx: number;
-  private readonly springHandoffLagPx: number;
+  private readonly guardPx: number;
+  private maxLagPx: number;
+  private springHandoffLagPx: number;
   private readonly minLagFloorPx: number;
   private readonly seedCharsPerLine: number;
   private readonly seedLineHeightPx: number;
@@ -346,8 +392,8 @@ export class FollowTrajectoryController {
 
   constructor(config: FollowTrajectoryConfig = {}) {
     const runwayPx = Math.max(12, config.runwayPx ?? FOLLOW_RUNWAY_PX);
-    const guardPx = Math.max(0, config.runwayGuardPx ?? FOLLOW_RUNWAY_GUARD_PX);
-    this.maxLagPx = Math.max(10, runwayPx - guardPx);
+    this.guardPx = Math.max(0, config.runwayGuardPx ?? FOLLOW_RUNWAY_GUARD_PX);
+    this.maxLagPx = Math.max(10, runwayPx - this.guardPx);
     this.springHandoffLagPx = this.maxLagPx + FOLLOW_SPRING_HANDOFF_OFFSET_PX;
     this.minLagFloorPx = Math.min(
       this.maxLagPx,
@@ -356,6 +402,13 @@ export class FollowTrajectoryController {
     this.seedCharsPerLine = config.seedCharsPerLine ?? 48;
     this.seedLineHeightPx = config.seedLineHeightPx ?? 24;
     this.tracker = this.createTracker();
+  }
+
+  /** 同步动态临时跑道容量（高速流按需扩容、收尾平滑收回），保持控制器滞后走廊与实际跑道一致。 */
+  setRunwayPx(runwayPx: number): void {
+    const safeRunway = Math.max(12, runwayPx);
+    this.maxLagPx = Math.max(10, safeRunway - this.guardPx);
+    this.springHandoffLagPx = this.maxLagPx + FOLLOW_SPRING_HANDOFF_OFFSET_PX;
   }
 
   private createTracker(): FollowRevealPhaseTracker {
@@ -518,12 +571,21 @@ export class FollowTrajectoryController {
 
     const lagBefore = Math.max(0, floorPx - this.positionPx);
     const maxLagPx = this.maxLagPx;
-    const minLagPx = hasRevealSource
+    const phaseInfo =
+      !input.terminal && input.revealedUnits !== null
+        ? this.tracker.advance(floorPx, input.revealedUnits)
+        : null;
+    const minLagPx = phaseInfo
       ? Math.min(
           maxLagPx * 0.72,
-          computeFollowMinLag(this.tracker.currentLineHeightPx, this.minLagFloorPx),
+          computeFollowMinLag(phaseInfo.lineHeightPx, this.minLagFloorPx),
         )
-      : 0;
+      : hasRevealSource
+        ? Math.min(
+            maxLagPx * 0.72,
+            computeFollowMinLag(this.tracker.currentLineHeightPx, this.minLagFloorPx),
+          )
+        : 0;
     const centerLagPx = (minLagPx + maxLagPx) / 2;
 
     if (input.terminal || !hasRevealSource) {
@@ -554,7 +616,7 @@ export class FollowTrajectoryController {
       lagBefore > this.springHandoffLagPx ||
       (this.mode === "spring" && lagBefore > maxLagPx)
     ) {
-      // 突发大块插入（代码块/表格/工具卡）：由过阻尼二阶弹簧平滑追回滞后带中线，交接时保留速度连续性
+      // 突发大块插入或高速连续折行：由过阻尼二阶弹簧平滑追回滞后带中线，交接时保持速度与背压连续不锯齿
       const springLag = Math.max(0, lagBefore - centerLagPx);
       const springStep = computeFollowStep(dtMs, {
         lagPx: springLag,
@@ -564,29 +626,18 @@ export class FollowTrajectoryController {
       this.velocityPxPerMs = springStep.velocityPxPerSec / 1000;
       const lagAfter = Math.max(0, floorPx - this.positionPx);
       this.mode = lagAfter <= maxLagPx ? "trajectory" : "spring";
-      this.updateRevealScale(1, dtMs);
-    } else {
-      const phaseInfo =
-        input.revealedUnits === null
-          ? null
-          : this.tracker.advance(floorPx, input.revealedUnits);
       const phaseTarget = phaseInfo ? phaseInfo.targetPx : floorPx;
-      // 无字符相位信源（如终端 <pre>）不存在相位超前，trajMinLag=0 以保留完整 [0, maxLagPx] 平滑滑行走廊；
-      // 有相位信源时将 trajMinLag 封顶在 maxLagPx * 0.72，避免高缩放倍字号下把巡航走廊压缩至 0px。
-      const trajMinLag = phaseInfo
-        ? Math.min(
-            maxLagPx * 0.72,
-            computeFollowMinLag(phaseInfo.lineHeightPx, this.minLagFloorPx),
-          )
-        : 0;
-      const trajCenter = (trajMinLag + maxLagPx) / 2;
-
+      const pressureLag = Math.max(0, phaseTarget - this.positionPx - centerLagPx);
+      const capacity = Math.max(1, maxLagPx - centerLagPx);
+      this.updateRevealScale(computeFollowRevealScale(pressureLag, capacity), dtMs);
+    } else {
+      const phaseTarget = phaseInfo ? phaseInfo.targetPx : floorPx;
       const step = computeFollowTrajectoryStep(dtMs, {
         positionPx: this.positionPx,
         velocityPxPerMs: this.velocityPxPerMs,
         targetPx: phaseTarget,
         targetVelocityPxPerMs: this.targetVelocityPxPerMs,
-        minLagPx: trajMinLag,
+        minLagPx,
         maxLagPx,
         floorPx,
       });
@@ -594,8 +645,8 @@ export class FollowTrajectoryController {
       this.velocityPxPerMs = step.velocityPxPerMs;
       this.mode = "trajectory";
 
-      const pressureLag = Math.max(0, phaseTarget - this.positionPx - trajCenter);
-      const capacity = Math.max(1, maxLagPx - trajCenter);
+      const pressureLag = Math.max(0, phaseTarget - this.positionPx - centerLagPx);
+      const capacity = Math.max(1, maxLagPx - centerLagPx);
       const targetScale = computeFollowRevealScale(pressureLag, capacity);
       this.updateRevealScale(targetScale, dtMs);
     }

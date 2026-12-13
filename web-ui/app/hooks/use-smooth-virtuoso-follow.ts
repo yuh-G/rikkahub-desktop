@@ -76,7 +76,7 @@ export function useSmoothVirtuosoFollow({
     streaming: isGenerating,
     enabled,
     repinTolerancePx: 40,
-    settleQuietMs: 1100,
+    settleQuietMs: 1600,
     initialPinned: isAtBottomRef.current,
     onPinChange: handlePinChange,
   });

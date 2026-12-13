@@ -6,12 +6,16 @@ import {
   registerStreamFollowSource,
 } from "../lib/stream-follow-signal";
 import {
+  computeAdaptiveFollowRunwayPx,
   computeFollowRevealScale,
   computeFollowStep,
+  computeFollowTrajectoryAcceleration,
   computeFollowTrajectoryStep,
   FOLLOW_BACKPRESSURE_FULL_RATIO,
   FOLLOW_BACKPRESSURE_MIN_SCALE,
+  FOLLOW_MAX_ADAPTIVE_RUNWAY_PX,
   FOLLOW_MAX_LAG_PX,
+  FOLLOW_RUNWAY_PX,
   FOLLOW_SETTLE_EPSILON_PX,
   FOLLOW_TRAJECTORY_ACCELERATION,
   FollowRevealPhaseTracker,
@@ -673,5 +677,65 @@ describe("stream-follow-trajectory (dsh-smooth-stream 滚动域提词器轨迹)"
       reducedMotion: false,
     });
     expect(next.scrollTopPx - externallyAdjustedTop).toBeGreaterThan(0.5);
+  });
+
+  test(">200~450 tokens/s 超高速连续折行（1400 chars/s + 自适应 96px 跑道）：~200ms 快速建立恒速滑行，无 52px 边界锯齿与停顿", () => {
+    expect(computeAdaptiveFollowRunwayPx(80)).toBe(FOLLOW_RUNWAY_PX);
+    expect(computeAdaptiveFollowRunwayPx(1400)).toBe(FOLLOW_MAX_ADAPTIVE_RUNWAY_PX);
+    expect(computeFollowTrajectoryAcceleration(0.08)).toBe(FOLLOW_TRAJECTORY_ACCELERATION);
+    expect(computeFollowTrajectoryAcceleration(0.45)).toBeGreaterThan(
+      FOLLOW_TRAJECTORY_ACCELERATION * 5,
+    );
+
+    const speedCps = 1400; // ~350 tokens/s 英文极速流
+    const adaptiveRunway = computeAdaptiveFollowRunwayPx(speedCps);
+    const controller = new FollowTrajectoryController({ runwayPx: FOLLOW_RUNWAY_PX });
+    controller.setRunwayPx(adaptiveRunway);
+
+    const dtMs = 16.67;
+    const charsPerLine = 64;
+    const lineHeight = 24;
+    let floor = 1000;
+    let scrollTop = 1000;
+    let revealedFloat = 0;
+    let wrappedLines = 0;
+    controller.reset(scrollTop, floor);
+
+    const deltasAfterSpinup: number[] = [];
+    const scalesAfterSpinup: number[] = [];
+    for (let f = 1; f <= 180; f += 1) {
+      revealedFloat += (speedCps * dtMs) / 1000;
+      const revealedUnits = Math.floor(revealedFloat);
+      const nextLines = Math.floor(revealedUnits / charsPerLine);
+      if (nextLines > wrappedLines) {
+        floor += (nextLines - wrappedLines) * lineHeight;
+        wrappedLines = nextLines;
+      }
+
+      const prevTop = scrollTop;
+      const out = controller.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: scrollTop,
+        revealedUnits,
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      });
+      scrollTop = out.scrollTopPx;
+
+      // 300ms 起步完成后进入稳态高速滑行：无停顿帧、滞后严格位于自适应跑道内、背压不锁死在 0.55
+      if (f >= 20) {
+        deltasAfterSpinup.push(scrollTop - prevTop);
+        scalesAfterSpinup.push(out.revealScale);
+        expect(floor - scrollTop).toBeLessThanOrEqual(adaptiveRunway - 4 + 1e-6);
+      }
+    }
+
+    const stopFrames = deltasAfterSpinup.filter((d) => d < 1).length;
+    const meanScale =
+      scalesAfterSpinup.reduce((a, b) => a + b, 0) / scalesAfterSpinup.length;
+    expect(stopFrames).toBe(0);
+    expect(meanScale).toBeGreaterThan(0.8);
   });
 });
