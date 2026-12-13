@@ -15,6 +15,7 @@ import {
   EMPTY_FROZEN_PREFIX,
   EMPTY_LIVE_TAIL_BLOCKS,
   isStreamingTableBlock,
+  parseSingleFencedCodeBlock,
   scanUnclosedFence,
   streamTailRenderIntervalMs,
   type FenceScan,
@@ -51,6 +52,11 @@ const STREAMDOWN_PLUGINS: PluginConfig = {
 // 新建对象,一样击穿 context memo(已核实 dist 实现)。
 const STREAMDOWN_CONTROLS = { code: false, mermaid: false } as const;
 const STREAMDOWN_LINK_SAFETY = { enabled: true } as const;
+// Streamdown 在 mode="static" 下虽不消费分块数组 D，但默认仍会每帧调 Lexer.lex 产出新数组引用，
+// 触发其内部 useEffect(() => setBlocks(D)) 造成每次渲染后整棵 unified AST 被静默二次重解析重绘。
+// 显式注入恒定空数组引用的分块函数可彻底消除该无效二次渲染与 Lexer 开销。
+const STATIC_STREAMDOWN_BLOCKS: string[] = [];
+const parseStaticStreamdownBlocks = (): string[] => STATIC_STREAMDOWN_BLOCKS;
 // linkMode:"text-only" 避免未闭合链接产出 streamdown:incomplete-link 触发 rehype-harden 变成 [blocked];
 // katex:false 让未闭合公式完全由 stabilizeStreamingLatexTail 接管,防止 remend 提前补闭合 $$ 引发 KaTeX 报错。
 const STREAMING_REMEND_OPTIONS: RemendOptions = {
@@ -291,7 +297,7 @@ function createMarkdownComponents({
     code: function MarkdownCode({ className, children, ...props }) {
       const isAnimating = React.useContext(MarkdownAnimatingContext);
       const match = /language-([A-Za-z0-9_-]+)/.exec(className || "");
-      const code = String(children).replace(/\n$/, "");
+      const code = String(children ?? "").replace(/\n$/, "");
       const isBlock = code.includes("\n");
 
       if (match || isBlock) {
@@ -384,6 +390,7 @@ const FrozenMarkdownChunk = React.memo(function FrozenMarkdownChunk({
       animated={false}
       isAnimating={false}
       mode="static"
+      parseMarkdownIntoBlocksFn={parseStaticStreamdownBlocks}
       controls={STREAMDOWN_CONTROLS}
       linkSafety={STREAMDOWN_LINK_SAFETY}
       components={components}
@@ -393,23 +400,46 @@ const FrozenMarkdownChunk = React.memo(function FrozenMarkdownChunk({
   );
 });
 
-/** 活动尾部内的同步块级 Memo 单元：已封口块 0ms 跳过，仅末尾生长块执行预处理与解析。 */
+/** 活动尾部内的同步块级 Memo 单元：已封口块 0ms 跳过，纯代码围栏零 AST 直通，仅末尾复杂块执行预处理与解析。 */
 const LiveTailBlock = React.memo(function LiveTailBlock({
   rawBlock,
   isLast,
   components,
+  showLineNumbers,
+  wrapLines,
 }: {
   rawBlock: string;
   isLast: boolean;
   components: StreamdownComponents;
+  showLineNumbers: boolean;
+  wrapLines: boolean;
 }) {
   // 巨型单块（流式长表格 >=1.2KB 或未闭合长代码围栏 >=4KB）自适应帧同步降频；
   // 普通段落及已封口块 0ms 同步直通。
   const activeBlock = useAdaptiveTail(rawBlock, isLast);
+  const directCodeBlock = React.useMemo(
+    () => parseSingleFencedCodeBlock(activeBlock, isLast),
+    [activeBlock, isLast],
+  );
   const renderedBlock = React.useMemo(() => {
+    if (directCodeBlock !== null) return "";
     const base = preProcess(isLast ? stabilizeStreamingLatexTail(activeBlock) : activeBlock);
     return isLast ? remend(base, STREAMING_REMEND_OPTIONS) : base;
-  }, [activeBlock, isLast]);
+  }, [activeBlock, directCodeBlock, isLast]);
+
+  if (directCodeBlock !== null) {
+    return (
+      <div className="space-y-4 whitespace-normal *:first:mt-0 *:last:mb-0 rk-markdown-tail-inner">
+        <CodeBlock
+          language={directCodeBlock.language}
+          code={directCodeBlock.code}
+          isAnimating={isLast}
+          showLineNumbers={showLineNumbers}
+          wrapLines={wrapLines}
+        />
+      </div>
+    );
+  }
 
   return (
     <MarkdownAnimatingContext.Provider value={isLast}>
@@ -418,9 +448,10 @@ const LiveTailBlock = React.memo(function LiveTailBlock({
         plugins={STREAMDOWN_PLUGINS}
         animated={false}
         isAnimating={isLast}
-        // 统一走 mode="static" 同步渲染：单块已同步 remend 补全并受块级 Memo 隔离，
-        // 避免 Streamdown mode="streaming" 的 useEffect + startTransition 在高频 rAF 下饥饿掉帧。
+        // 统一走 mode="static" 同步渲染并禁用内部冗余分块：单块已同步 remend 补全并受块级 Memo 隔离，
+        // 避免 Streamdown mode="streaming" 的 startTransition 饥饿掉帧及默认分块触发的二次重绘。
         mode="static"
+        parseMarkdownIntoBlocksFn={parseStaticStreamdownBlocks}
         controls={STREAMDOWN_CONTROLS}
         linkSafety={STREAMDOWN_LINK_SAFETY}
         components={components}
@@ -441,10 +472,19 @@ const Markdown = React.memo(function Markdown({
   followSignal,
 }: MarkdownProps) {
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
+  const showLineNumbers = displaySetting?.showLineNumbers ?? false;
+  const wrapLines = displaySetting?.codeBlockAutoWrap ?? false;
   const liveTailRef = React.useRef<HTMLDivElement | null>(null);
   const frozenPrefix = useFrozenPrefix(content, isAnimating);
   const rawTail = frozenPrefix.raw ? content.slice(frozenPrefix.raw.length) : content;
   const tailBlocksState = useLiveTailBlocks(rawTail, isAnimating);
+  const inNonProseTail =
+    isAnimating &&
+    (tailBlocksState.activeFenceState !== null ||
+      isStreamingTableBlock(tailBlocksState.activeBlock));
+  if (followSignal) {
+    followSignal.inNonProseBlock = inNonProseTail;
+  }
   const renderedStatic = React.useMemo(
     () => (isAnimating ? "" : preProcess(rawTail)),
     [isAnimating, rawTail],
@@ -454,7 +494,11 @@ const Markdown = React.memo(function Markdown({
 
   React.useEffect(() => {
     if (!followSignal || !isAnimating || !liveTailRef.current) return;
-    return registerStreamFollowSource(liveTailRef.current, followSignal);
+    const unregister = registerStreamFollowSource(liveTailRef.current, followSignal);
+    return () => {
+      followSignal.inNonProseBlock = false;
+      unregister();
+    };
   }, [followSignal, isAnimating]);
 
   // 组件表完全独立于 isAnimating（流式态由 MarkdownAnimatingContext 下发），
@@ -483,6 +527,8 @@ const Markdown = React.memo(function Markdown({
                 rawBlock={block}
                 isLast={false}
                 components={markdownComponents}
+                showLineNumbers={showLineNumbers}
+                wrapLines={wrapLines}
               />
             )),
             <LiveTailBlock
@@ -490,6 +536,8 @@ const Markdown = React.memo(function Markdown({
               rawBlock={tailBlocksState.activeBlock}
               isLast={true}
               components={markdownComponents}
+              showLineNumbers={showLineNumbers}
+              wrapLines={wrapLines}
             />,
           ]
         ) : (
@@ -499,6 +547,7 @@ const Markdown = React.memo(function Markdown({
             animated={false}
             isAnimating={false}
             mode="static"
+            parseMarkdownIntoBlocksFn={parseStaticStreamdownBlocks}
             controls={STREAMDOWN_CONTROLS}
             linkSafety={STREAMDOWN_LINK_SAFETY}
             components={markdownComponents}

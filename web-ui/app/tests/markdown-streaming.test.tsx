@@ -80,6 +80,16 @@ describe("流式前缀冻结(渲染级)", () => {
     expect(html).toContain("加粗进行中");
     expect(html).toContain("未闭合链接");
   });
+
+  test("流式纯代码围栏零 AST 直通：空围栏首帧不闪现 undefined，~~~ 围栏不被 remend 误补 ~~", () => {
+    const emptyFence = render("```ts\n", true);
+    expect(emptyFence).toContain('data-language="ts"');
+    expect(emptyFence).not.toContain("undefined");
+
+    const tildeFence = render("~~~python\ndef greet():\n    return 1", true);
+    expect(tildeFence).toContain('data-language="python"');
+    expect(visibleText(tildeFence)).not.toContain("return1~~");
+  });
 });
 
 describe("表格覆盖(issue #58 治本)", () => {

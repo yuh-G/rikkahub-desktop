@@ -9,6 +9,7 @@ import {
   EMPTY_FROZEN_PREFIX,
   EMPTY_LIVE_TAIL_BLOCKS,
   isStreamingTableBlock,
+  parseSingleFencedCodeBlock,
   scanUnclosedFence,
   splitLiveTailBlocks,
   STREAM_PROMOTE_RETRY_GROWTH,
@@ -271,5 +272,45 @@ describe("streamTailRenderIntervalMs & scanUnclosedFence(巨型尾部自适应�
     // 非前缀重置时同样正确识别波浪号围栏
     expect(scanUnclosedFence(scan, "~~~python\nprint(1)")).toBe(true);
     expect(scanUnclosedFence(scan, "~~~python\nprint(1)\n~~~")).toBe(false);
+  });
+
+  test("parseSingleFencedCodeBlock 精准提取未闭合与已闭合纯代码围栏，并对 math/单行无语言/多块保守回退", () => {
+    expect(parseSingleFencedCodeBlock("```ts\n", true)).toEqual({ language: "ts", code: "" });
+    expect(parseSingleFencedCodeBlock("```ts\nconst x = 1;", true)).toEqual({
+      language: "ts",
+      code: "const x = 1;",
+    });
+    expect(parseSingleFencedCodeBlock("```ts\nconst x = 1;\n", true)).toEqual({
+      language: "ts",
+      code: "const x = 1;",
+    });
+    expect(parseSingleFencedCodeBlock("```ts\nconst x = 1;\n\n", true)).toEqual({
+      language: "ts",
+      code: "const x = 1;\n",
+    });
+    expect(parseSingleFencedCodeBlock("~~~python\ndef f():\n  pass", true)).toEqual({
+      language: "python",
+      code: "def f():\n  pass",
+    });
+    expect(parseSingleFencedCodeBlock("```ts\nconst x = 1;\n```\n\n", false)).toEqual({
+      language: "ts",
+      code: "const x = 1;",
+    });
+    expect(parseSingleFencedCodeBlock("````markdown\n```js\na\n```\n````", false)).toEqual({
+      language: "markdown",
+      code: "```js\na\n```",
+    });
+    // 未闭合围栏在 isLast=false (allowUnclosed=false) 时不得命中
+    expect(parseSingleFencedCodeBlock("```ts\nconst x = 1;", false)).toBeNull();
+    // math 围栏必须回退交给 KaTeX 管线
+    expect(parseSingleFencedCodeBlock("```math\nx^2 + y^2\n```", false)).toBeNull();
+    // 无语言且单行无换行的围栏回退以保持既有 inline-code 行为
+    expect(parseSingleFencedCodeBlock("```\nsingle\n```", false)).toBeNull();
+    expect(parseSingleFencedCodeBlock("```\nline1\nline2\n```", false)).toEqual({
+      language: "",
+      code: "line1\nline2",
+    });
+    // 闭合围栏后紧跟另一段落时必须回退
+    expect(parseSingleFencedCodeBlock("```ts\na\n```\n\n后续段落", true)).toBeNull();
   });
 });

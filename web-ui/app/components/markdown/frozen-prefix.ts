@@ -184,6 +184,109 @@ function isNonFadeHeavyBlock(block: string): boolean {
   return isStreamingTableBlock(trimmed);
 }
 
+export interface SingleFencedCodeBlock {
+  readonly language: string;
+  readonly code: string;
+}
+
+const SIMPLE_FENCE_LANG_RE = /^[A-Za-z0-9_-]*$/;
+
+/**
+ * O(行数) 判定并提取纯顶层围栏代码块（支持流式未闭合与已封口围栏）：
+ * - 仅匹配 0 缩进标准围栏（免除 CommonMark 1~3 空格缩进剥离分支，正文零拷贝直出）且不含 `\r`；
+ * - info-string 首词仅含 `[A-Za-z0-9_-]*` 且排除 `math`（交由 Streamdown KaTeX 插件渲染）；
+ * - 无语言且单行无换行的围栏返回 `null`，保持与 `MarkdownCode` 退化为 inline-code 的既有行为一致；
+ * - 命中时 `LiveTailBlock` 直接渲染 `<CodeBlock>`，彻底绕过每帧 `remend`（避免 `~~~python` 误补 `~~`）与 `Streamdown` 全套 `unified` AST 管线。
+ */
+export function parseSingleFencedCodeBlock(
+  rawBlock: string,
+  allowUnclosed: boolean,
+): SingleFencedCodeBlock | null {
+  if (!rawBlock || rawBlock.includes("\r")) return null;
+
+  let pos = 0;
+  const len = rawBlock.length;
+  // 跳过前导纯空白行
+  while (pos < len) {
+    const nl = rawBlock.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? len : nl;
+    let onlyWs = true;
+    for (let i = pos; i < lineEnd; i += 1) {
+      const ch = rawBlock[i];
+      if (ch !== " " && ch !== "\t") {
+        onlyWs = false;
+        break;
+      }
+    }
+    if (!onlyWs) break;
+    if (nl === -1) return null;
+    pos = nl + 1;
+  }
+
+  const fenceChar = rawBlock[pos];
+  if (fenceChar !== "`" && fenceChar !== "~") return null;
+
+  let fenceLen = 0;
+  while (pos + fenceLen < len && rawBlock[pos + fenceLen] === fenceChar) {
+    fenceLen += 1;
+  }
+  if (fenceLen < 3) return null;
+
+  const openLineNl = rawBlock.indexOf("\n", pos + fenceLen);
+  const infoRaw =
+    openLineNl === -1
+      ? rawBlock.slice(pos + fenceLen)
+      : rawBlock.slice(pos + fenceLen, openLineNl);
+  // CommonMark §4.5: 反引号围栏 info-string 不得再含反引号
+  if (fenceChar === "`" && infoRaw.includes("`")) return null;
+
+  const trimmedInfo = infoRaw.trim();
+  const firstTokenEnd = trimmedInfo.search(/[ \t]/);
+  const language = firstTokenEnd === -1 ? trimmedInfo : trimmedInfo.slice(0, firstTokenEnd);
+  if (!SIMPLE_FENCE_LANG_RE.test(language)) return null;
+  if (language.toLowerCase() === "math") return null;
+
+  if (openLineNl === -1) {
+    if (!allowUnclosed || !language) return null;
+    return { language, code: "" };
+  }
+
+  const bodyStart = openLineNl + 1;
+  let lineStart = bodyStart;
+  while (lineStart <= len) {
+    const nl = rawBlock.indexOf("\n", lineStart);
+    const lineEnd = nl === -1 ? len : nl;
+    const line = rawBlock.slice(lineStart, lineEnd);
+
+    let indent = 0;
+    while (indent < line.length && line[indent] === " " && indent < 4) {
+      indent += 1;
+    }
+    if (indent < 4 && line[indent] === fenceChar) {
+      let count = 0;
+      while (indent + count < line.length && line[indent + count] === fenceChar) {
+        count += 1;
+      }
+      if (count >= fenceLen && line.slice(indent + count).trim() === "") {
+        // 闭合围栏之后仅允许尾随空白行；若紧跟其它块内容则交回 Streamdown 完整解析
+        const afterCloser = nl === -1 ? "" : rawBlock.slice(nl + 1);
+        if (afterCloser.trim().length !== 0) return null;
+        const code = rawBlock.slice(bodyStart, lineStart).replace(/\n$/, "");
+        if (!language && !code.includes("\n")) return null;
+        return { language, code };
+      }
+    }
+
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+
+  if (!allowUnclosed) return null;
+  const code = rawBlock.slice(bodyStart).replace(/\n$/, "");
+  if (!language && !code.includes("\n")) return null;
+  return { language, code };
+}
+
 /**
  * 流式活动尾部的细粒度重渲间隔：
  * - 普通散文每满 1.8KB 即自动分块晋升，活动尾部常驻 < 4KB，全程保持 0ms (60/120Hz) 满帧同步直通；

@@ -17,6 +17,8 @@ export interface StreamFollowSignal {
   active: boolean;
   revealScale: number;
   lastAdvanceAt: number;
+  /** 当前活动末尾块是否为代码块/表格等离散行高重组件（保护散文折行相位模型不被污染）。 */
+  inNonProseBlock?: boolean;
 }
 
 interface FollowSourceEntry {
@@ -34,6 +36,7 @@ export function createStreamFollowSignal(): StreamFollowSignal {
     active: false,
     revealScale: 1,
     lastAdvanceAt: 0,
+    inNonProseBlock: false,
   };
 }
 
