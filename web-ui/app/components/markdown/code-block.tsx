@@ -45,7 +45,8 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
 };
 
 interface CodeBlockContextType {
-  code: string;
+  /** 通过 getter 读取最新源码，避免流式期间 context 引用每帧变化牵连头部 3 个按钮与 Tooltip 反复重渲。 */
+  getCode: () => string;
   language: string;
 }
 
@@ -54,7 +55,7 @@ const BOLD_STYLES = new Set([2, 3, 6, 7]);
 const UNDERLINE_STYLES = new Set([4, 5, 6, 7]);
 
 const CodeBlockContext = React.createContext<CodeBlockContextType>({
-  code: "",
+  getCode: () => "",
   language: "text",
 });
 
@@ -457,6 +458,7 @@ function CodeBlockContainer({
 function CodeBlockContent({
   code,
   language,
+  isAnimating = false,
   showLineNumbers = false,
   wrapLines = false,
   className,
@@ -464,33 +466,14 @@ function CodeBlockContent({
 }: {
   code: string;
   language: BundledLanguage | null;
+  isAnimating?: boolean;
   showLineNumbers?: boolean;
   wrapLines?: boolean;
   className?: string;
   preClassName?: string;
 }) {
-  // bug3 根修之二:原文渲染路径(超长代码保险丝、高亮器装载期、渐进高亮的未上色尾部)
-  // 的行数组按内容复用上一帧引用。旧实现每帧对全文重建所有行 → CodeLine 的引用 memo
-  // 全部失效,超长代码块流式时仍是逐帧全量协调。复用后未变化的行引用稳定,与高亮
-  // 路径享受同一条"每帧只协调尾行"的通道。(ref 在 useMemo 内更新:幂等,双调无害。)
-  const rawLinesRef = React.useRef<{ source: string[]; lines: ThemedToken[][] }>({
-    source: [],
-    lines: [],
-  });
-  const rawTokens = React.useMemo<TokenizedCode>(() => {
-    const source = code.split("\n");
-    const previous = rawLinesRef.current;
-    const lines = source.map((text, index) =>
-      previous.source[index] === text
-        ? previous.lines[index]!
-        : text === ""
-          ? []
-          : [{ color: "inherit", content: text } as ThemedToken],
-    );
-    rawLinesRef.current = { source, lines };
-    return { bg: "transparent", fg: "inherit", tokens: lines };
-  }, [code]);
   const shouldHighlight = Boolean(language) && code.length <= MAX_SHIKI_CODE_LENGTH;
+  const cacheKey = shouldHighlight && language ? getTokensCacheKey(code, language) : null;
 
   // H-a(专题2):行级增量分词器,组件实例级。流式中的代码块每帧增长,全文缓存键
   // (lang+全文)永不命中,旧路径等于每帧全量重分词(12KB tsx 实测 ~40ms,单高亮一项
@@ -501,11 +484,14 @@ function CodeBlockContent({
   } | null>(null);
   const lastResultRef = React.useRef<{ cacheKey: string; result: TokenizedCode } | null>(null);
 
-  // 同步高亮入口:全文缓存 → 增量分词器 → null(该语言高亮器尚未装载,走异步订阅)。
+  // 同步高亮入口:同帧命中 → 全文缓存 → 增量分词器 → null(该语言高亮器尚未装载,走异步订阅)。
   const highlightSync = React.useCallback(
     (codeText: string, lang: BundledLanguage): TokenizedCode | null => {
-      const cacheKey = getTokensCacheKey(codeText, lang);
-      const cached = readTokensFromCache(cacheKey);
+      const key = getTokensCacheKey(codeText, lang);
+      if (lastResultRef.current?.cacheKey === key) {
+        return lastResultRef.current.result;
+      }
+      const cached = readTokensFromCache(key);
       if (cached) {
         // 命中全文缓存(静态块/Virtuoso 重挂载):无需增量器,也无需卸载时回写。
         tokenizerRef.current = null;
@@ -528,43 +514,74 @@ function CodeBlockContent({
       const { result, wasFullTokenize } = entry.tokenizer.tokenize(codeText);
       // 只在"从零全量"时写全文缓存(静态块行为与旧实现一致)。增量帧不写——旧实现
       // 每帧写一条中间态条目,一次流式就把 200 条缓存全部挤掉(缓存污染)。
-      if (wasFullTokenize) writeTokensToCache(cacheKey, result);
-      lastResultRef.current = { cacheKey, result };
+      if (wasFullTokenize) writeTokensToCache(key, result);
+      lastResultRef.current = { cacheKey: key, result };
       return result;
     },
     [],
   );
 
-  const [tokenized, setTokenized] = React.useState<TokenizedCode>(() => {
-    if (!shouldHighlight || !language) {
-      return rawTokens;
-    }
-
-    // 挂载首帧只读全文缓存(切回会话零闪烁);cache miss 不同步分词——由下方
-    // effect 的空闲期调度完成,避免打开会话时多个代码块同帧串成长任务。
-    return readTokensFromCache(getTokensCacheKey(code, language)) ?? rawTokens;
-  });
-
-  React.useEffect(() => {
-    if (!shouldHighlight || !language) {
-      setTokenized(rawTokens);
-      return;
-    }
-
-    // 流式增量路径:实例级分词器已存在(该块正在逐帧增长),同步只重算尾行,
-    // 逐帧高亮语义不变。
-    if (tokenizerRef.current?.language === language) {
-      const sync = highlightSync(code, language);
-      if (sync) {
-        setTokenized(sync);
-        return;
-      }
+  // 单次提交同步路径：
+  // 1. 命中全文缓存或同帧 lastResultRef（StrictMode 双调 O(1)）；
+  // 2. 流式态（isAnimating=true）且语言高亮器已就绪时，渲染期直接执行 ~0.02ms 尾行增量分词，
+  //    彻底消灭旧版 useEffect→setTokenized 导致的每帧双重渲染、双重 DOM 提交与 1 帧滞后；
+  // 3. 历史静态块未命中缓存时保持 null，继续走下方空闲分片调度，绝不阻塞会话首帧挂载。
+  let syncTokenized: TokenizedCode | null = null;
+  if (cacheKey && language) {
+    if (lastResultRef.current?.cacheKey === cacheKey) {
+      syncTokenized = lastResultRef.current.result;
     } else {
-      const cached = readTokensFromCache(getTokensCacheKey(code, language));
+      const cached = readTokensFromCache(cacheKey);
       if (cached) {
         tokenizerRef.current = null;
         lastResultRef.current = null;
-        setTokenized(cached);
+        syncTokenized = cached;
+      } else if (isAnimating && resolvedHighlighters.has(language)) {
+        syncTokenized = highlightSync(code, language);
+      }
+    }
+  }
+
+  // bug3 根修之二:原文渲染路径(超长代码保险丝、高亮器装载期、渐进高亮的未上色尾部)
+  // 的行数组按内容复用上一帧引用。当上方已同步拿到高亮结果时完全跳过 code.split("\n") 分配。
+  const rawLinesRef = React.useRef<{ source: string[]; lines: ThemedToken[][] }>({
+    source: [],
+    lines: [],
+  });
+  const rawTokens = React.useMemo<TokenizedCode | null>(() => {
+    if (syncTokenized !== null) return null;
+    const source = code.split("\n");
+    const previous = rawLinesRef.current;
+    const lines = source.map((text, index) =>
+      previous.source[index] === text
+        ? previous.lines[index]!
+        : text === ""
+          ? []
+          : [{ color: "inherit", content: text } as ThemedToken],
+    );
+    rawLinesRef.current = { source, lines };
+    return { bg: "transparent", fg: "inherit", tokens: lines };
+  }, [code, syncTokenized]);
+
+  const [asyncTokenized, setAsyncTokenized] = React.useState<{
+    cacheKey: string | null;
+    result: TokenizedCode;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!shouldHighlight || !language || !cacheKey) {
+      setAsyncTokenized(null);
+      return;
+    }
+    if (syncTokenized !== null) {
+      return;
+    }
+
+    // 非流式历史块已持有同语言增量器时继续同步补齐（避免切态帧丢高亮）
+    if (tokenizerRef.current?.language === language) {
+      const sync = highlightSync(code, language);
+      if (sync) {
+        setAsyncTokenized({ cacheKey, result: sync });
         return;
       }
     }
@@ -574,10 +591,9 @@ function CodeBlockContent({
     // 主线程不再出现整块分词长任务,任意长度代码都能最终全彩(取代旧的 12K 一刀
     // 切放弃高亮,也消灭了流式中途"彩色突然消失"的降级闪烁)。
     let cancelled = false;
-    const tokensCacheKey = getTokensCacheKey(code, language);
     const onHighlighted = (result: TokenizedCode) => {
       if (!cancelled) {
-        setTokenized(result);
+        setAsyncTokenized({ cacheKey, result });
       }
     };
 
@@ -588,7 +604,7 @@ function CodeBlockContent({
           // 高亮器未装载:走装载+订阅路径(装载完成后的分词依旧在空闲片里执行)。
           const nextTokenized = highlightCode(code, language, onHighlighted);
           if (nextTokenized) {
-            setTokenized(nextTokenized);
+            setAsyncTokenized({ cacheKey, result: nextTokenized });
           }
           return;
         }
@@ -600,16 +616,20 @@ function CodeBlockContent({
         const sync = highlightSync(code.slice(0, end), language);
         if (!sync) return;
         if (end >= code.length) {
-          setTokenized(sync);
+          setAsyncTokenized({ cacheKey, result: sync });
           return;
         }
         // 前缀以 \n 结尾:sync.tokens 的最后一项是空的"未完成行",丢弃它,
         // 用原文行补齐尾部,得到"上半彩色、下半原文"的渐进帧。
         const doneLines = sync.tokens.length - 1;
-        setTokenized({
-          bg: sync.bg,
-          fg: sync.fg,
-          tokens: [...sync.tokens.slice(0, doneLines), ...rawTokens.tokens.slice(doneLines)],
+        const fallbackLines = rawTokens?.tokens ?? createRawTokens(code).tokens;
+        setAsyncTokenized({
+          cacheKey,
+          result: {
+            bg: sync.bg,
+            fg: sync.fg,
+            tokens: [...sync.tokens.slice(0, doneLines), ...fallbackLines.slice(doneLines)],
+          },
         });
         feedChunk(end);
       });
@@ -618,13 +638,13 @@ function CodeBlockContent({
 
     return () => {
       cancelled = true;
-      const subs = subscribers.get(tokensCacheKey);
+      const subs = subscribers.get(cacheKey);
       subs?.delete(onHighlighted);
       if (subs && subs.size === 0) {
-        subscribers.delete(tokensCacheKey);
+        subscribers.delete(cacheKey);
       }
     };
-  }, [code, language, rawTokens, shouldHighlight, highlightSync]);
+  }, [cacheKey, code, highlightSync, language, rawTokens, shouldHighlight, syncTokenized]);
 
   // 卸载时把最终 token 写回全文缓存:Virtuoso 滚动导致的卸载/重挂载零成本恢复高亮。
   React.useEffect(
@@ -637,6 +657,12 @@ function CodeBlockContent({
     [],
   );
 
+  const displayedTokenized =
+    syncTokenized ??
+    (asyncTokenized && asyncTokenized.cacheKey === cacheKey ? asyncTokenized.result : null) ??
+    rawTokens ??
+    createRawTokens(code);
+
   return (
     <div
       className={cn(
@@ -648,7 +674,7 @@ function CodeBlockContent({
       <CodeBlockBody
         className={cn("dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)]", preClassName)}
         showLineNumbers={showLineNumbers}
-        tokenized={tokenized}
+        tokenized={displayedTokenized}
         wrapLines={wrapLines}
       />
     </div>
@@ -659,11 +685,14 @@ function CodeBlockContent({
 
 type CodeBlockActionButtonProps = ComponentProps<typeof Button>;
 
-function CodeBlockCopyButton({ className, ...props }: CodeBlockActionButtonProps) {
+const CodeBlockCopyButton = React.memo(function CodeBlockCopyButton({
+  className,
+  ...props
+}: CodeBlockActionButtonProps) {
   const { t } = useTranslation("markdown");
   const [isCopied, setIsCopied] = React.useState(false);
   const timeoutRef = React.useRef<number>(0);
-  const { code } = React.useContext(CodeBlockContext);
+  const { getCode } = React.useContext(CodeBlockContext);
 
   const copyToClipboard = React.useCallback(async () => {
     if (isCopied) {
@@ -671,7 +700,7 @@ function CodeBlockCopyButton({ className, ...props }: CodeBlockActionButtonProps
     }
 
     try {
-      await copyTextToClipboard(code);
+      await copyTextToClipboard(getCode());
       setIsCopied(true);
       timeoutRef.current = window.setTimeout(() => {
         setIsCopied(false);
@@ -679,7 +708,7 @@ function CodeBlockCopyButton({ className, ...props }: CodeBlockActionButtonProps
     } catch {
       toast.error(t("code_block.clipboard_not_available"));
     }
-  }, [code, isCopied, t]);
+  }, [getCode, isCopied, t]);
 
   React.useEffect(
     () => () => {
@@ -706,11 +735,14 @@ function CodeBlockCopyButton({ className, ...props }: CodeBlockActionButtonProps
       )}
     </Button>
   );
-}
+});
 
-function CodeBlockOpenButton({ className, ...props }: CodeBlockActionButtonProps) {
+const CodeBlockOpenButton = React.memo(function CodeBlockOpenButton({
+  className,
+  ...props
+}: CodeBlockActionButtonProps) {
   const { t } = useTranslation("markdown");
-  const { code, language } = React.useContext(CodeBlockContext);
+  const { getCode, language } = React.useContext(CodeBlockContext);
   const [isOpened, setIsOpened] = React.useState(false);
   const timeoutRef = React.useRef<number>(0);
 
@@ -718,6 +750,7 @@ function CodeBlockOpenButton({ className, ...props }: CodeBlockActionButtonProps
     if (isOpened) return;
 
     try {
+      const code = getCode();
       if (isDesktopShell()) {
         // 桌面壳:WebView2 吞掉 window.open(blob:),blob URL 也只在页面内有效。
         // 由后端把代码落盘为临时文件并用系统默认程序打开(.html → 默认浏览器)。
@@ -742,7 +775,7 @@ function CodeBlockOpenButton({ className, ...props }: CodeBlockActionButtonProps
     } catch {
       toast.error(t("code_block.open_failed"));
     }
-  }, [code, isOpened, language, t]);
+  }, [getCode, isOpened, language, t]);
 
   React.useEffect(
     () => () => {
@@ -769,11 +802,14 @@ function CodeBlockOpenButton({ className, ...props }: CodeBlockActionButtonProps
       )}
     </Button>
   );
-}
+});
 
-function CodeBlockDownloadButton({ className, ...props }: CodeBlockActionButtonProps) {
+const CodeBlockDownloadButton = React.memo(function CodeBlockDownloadButton({
+  className,
+  ...props
+}: CodeBlockActionButtonProps) {
   const { t } = useTranslation("markdown");
-  const { code, language } = React.useContext(CodeBlockContext);
+  const { getCode, language } = React.useContext(CodeBlockContext);
   const [isDownloaded, setIsDownloaded] = React.useState(false);
   const timeoutRef = React.useRef<number>(0);
 
@@ -781,7 +817,7 @@ function CodeBlockDownloadButton({ className, ...props }: CodeBlockActionButtonP
     if (isDownloaded) return;
 
     const fileName = toDownloadFileName(language);
-    const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob([getCode()], { type: "text/plain;charset=utf-8" });
     const url = window.URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -797,7 +833,7 @@ function CodeBlockDownloadButton({ className, ...props }: CodeBlockActionButtonP
     toast.success(t("code_block.downloaded_toast", { name: fileName }), {
       duration: 5000,
     });
-  }, [code, isDownloaded, language, t]);
+  }, [getCode, isDownloaded, language, t]);
 
   React.useEffect(
     () => () => {
@@ -824,11 +860,11 @@ function CodeBlockDownloadButton({ className, ...props }: CodeBlockActionButtonP
       )}
     </Button>
   );
-}
+});
 
 // 预览/源码分段开关(产品稿右上角的胶囊切换)。生成中禁用:流式内容逐字增长,
 // iframe 预览会疯狂重载。
-function CodeBlockModeSwitch({
+const CodeBlockModeSwitch = React.memo(function CodeBlockModeSwitch({
   mode,
   disabled,
   onModeChange,
@@ -868,7 +904,7 @@ function CodeBlockModeSwitch({
       ))}
     </div>
   );
-}
+});
 
 // Markdown 预览懒加载。必须是模块级单例:若在组件内 React.lazy,每个实例/每次
 // 重挂载都是新的组件类型,Suspense 会重复走 fallback(预览闪加载态)。
@@ -915,7 +951,7 @@ export function HighlightedCode({
 }
 
 /** 正文代码块:卡片外壳+头部语言条+动作钮+高亮体(产品稿形态),消息正文专用。 */
-export function CodeBlock({
+export const CodeBlock = React.memo(function CodeBlock({
   className,
   code,
   language,
@@ -929,9 +965,12 @@ export function CodeBlock({
   const previewLanguage = React.useMemo(() => getCodePreviewLanguage(language), [language]);
   const canPreview = Boolean(previewLanguage);
   const shikiLanguage = React.useMemo(() => resolveShikiLanguage(language), [language]);
+  const codeRef = React.useRef(code);
+  codeRef.current = code;
+  const getCode = React.useCallback(() => codeRef.current, []);
   const contextValue = React.useMemo(
-    () => ({ code, language: displayLanguage }),
-    [code, displayLanguage],
+    () => ({ getCode, language: displayLanguage }),
+    [getCode, displayLanguage],
   );
 
   // 生成中必须看源码(流式输出逐字增长,iframe/Markdown 预览会疯狂抖动/重载);
@@ -970,7 +1009,7 @@ export function CodeBlock({
   });
 
   const iframeDoc = React.useMemo(() => {
-    if (!previewLanguage) return "";
+    if (!showPreview || !previewLanguage) return "";
     if (previewLanguage === "html" || previewLanguage === "svg") {
       return buildInlinePreviewDocument(code, previewLanguage);
     }
@@ -1016,7 +1055,7 @@ export function CodeBlock({
 </html>`;
     }
     return "";
-  }, [code, previewLanguage]);
+  }, [code, previewLanguage, showPreview]);
 
   return (
     <CodeBlockContext.Provider value={contextValue}>
@@ -1083,6 +1122,7 @@ export function CodeBlock({
             <CodeBlockContent
               code={code}
               language={shikiLanguage}
+              isAnimating={isAnimating}
               showLineNumbers={showLineNumbers}
               wrapLines={wrapLines}
             />
@@ -1092,4 +1132,4 @@ export function CodeBlock({
       </CodeBlockContainer>
     </CodeBlockContext.Provider>
   );
-}
+});

@@ -197,11 +197,12 @@ export function useSmoothContainerFollow({
     [releaseBackpressure],
   );
 
-  // 登记当前滚动容器，使嵌套信源归属能够精准识别内层溢出容器
+  // 仅在活跃流式或收尾窗口内登记滚动容器，完成后立即注销，避免已完成的多张代码块留在全局集合里拖慢每帧信源挑选
+  const isTrackingStream = active && enabled && (streaming || effectiveSettleQuiet);
   React.useEffect(() => {
-    if (!scrollerEl || !active || !enabled) return;
+    if (!scrollerEl || !isTrackingStream) return;
     return registerStreamFollowScroller(scrollerEl);
-  }, [active, enabled, scrollerEl]);
+  }, [isTrackingStream, scrollerEl]);
 
   // 切换容器或在首帧绘制前对内层预览窗做同步底端播种（零顶行闪现）
   React.useLayoutEffect(() => {

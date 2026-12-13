@@ -36,9 +36,12 @@ function tableToTsv(table: HTMLTableElement): string {
 
 type MarkdownTableProps = React.ComponentProps<"table">;
 
-export function MarkdownTable({ children, className, ...props }: MarkdownTableProps) {
+const MarkdownTableCopyButton = React.memo(function MarkdownTableCopyButton({
+  tableRef,
+}: {
+  tableRef: React.RefObject<HTMLTableElement | null>;
+}) {
   const { t } = useTranslation("markdown");
-  const tableRef = React.useRef<HTMLTableElement | null>(null);
   const [isCopied, setIsCopied] = React.useState(false);
   const timeoutRef = React.useRef<number>(0);
 
@@ -52,26 +55,38 @@ export function MarkdownTable({ children, className, ...props }: MarkdownTablePr
     } catch {
       toast.error(t("code_block.clipboard_not_available"));
     }
-  }, [isCopied, t]);
+  }, [isCopied, t, tableRef]);
 
   React.useEffect(() => () => window.clearTimeout(timeoutRef.current), []);
 
   return (
-    <div className="my-4 flex flex-col gap-1.5">
+    <Button
+      aria-label={t("table.copy")}
+      title={t("table.copy")}
+      className="code-block-icon-button"
+      onClick={handleCopy}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+    >
+      <IconSwap activeKey={isCopied ? "done" : "idle"}>
+        {isCopied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+      </IconSwap>
+    </Button>
+  );
+});
+
+export const MarkdownTable = React.memo(function MarkdownTable({
+  children,
+  className,
+  ...props
+}: MarkdownTableProps) {
+  const tableRef = React.useRef<HTMLTableElement | null>(null);
+
+  return (
+    <div className="rk-markdown-table-wrap my-4 flex flex-col gap-1.5">
       <div className="flex items-center justify-end">
-        <Button
-          aria-label={t("table.copy")}
-          title={t("table.copy")}
-          className="code-block-icon-button"
-          onClick={handleCopy}
-          size="icon-xs"
-          type="button"
-          variant="ghost"
-        >
-          <IconSwap activeKey={isCopied ? "done" : "idle"}>
-            {isCopied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-          </IconSwap>
-        </Button>
+        <MarkdownTableCopyButton tableRef={tableRef} />
       </div>
       <div className="overflow-x-auto">
         {/* markdown.css 的 `.markdown table` 元素选择器已带 my-4/边框/圆角;覆盖层去掉自身
@@ -82,4 +97,4 @@ export function MarkdownTable({ children, className, ...props }: MarkdownTablePr
       </div>
     </div>
   );
-}
+});
