@@ -115,7 +115,7 @@ export function TtsSection({
   );
   const { flashId, reveal, clearFlash } = useListReveal();
   const selected = providers.find((provider) => provider.id === selectedId) ?? providers[0];
-  const [draft, setDraft] = React.useState<TtsProviderProfile | null>(
+  const [draft, setDraft] = React.useState<TtsProviderProfile | null>(() =>
     selected ? clone(selected) : null,
   );
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
@@ -135,7 +135,10 @@ export function TtsSection({
   // 同 McpServerEditor 的 serversRef 说明)。
   const providersRef = React.useRef(providers);
   providersRef.current = providers;
+  const lastSelectedRef = React.useRef(selectedId);
   React.useEffect(() => {
+    if (lastSelectedRef.current === selectedId) return;
+    lastSelectedRef.current = selectedId;
     const next = providersRef.current.find((provider) => provider.id === selectedId) ?? providersRef.current[0];
     setDraft(next ? clone(next) : null);
     autosave.reset();
@@ -445,7 +448,7 @@ export function AsrSection({
   );
   const { flashId, reveal, clearFlash } = useListReveal();
   const selected = providers.find((provider) => provider.id === selectedId) ?? providers[0];
-  const [draft, setDraft] = React.useState<AsrProviderProfile | null>(
+  const [draft, setDraft] = React.useState<AsrProviderProfile | null>(() =>
     selected ? clone(selected) : null,
   );
   // R8-2:同 TTS 面板——防抖自动保存走共享三件套 hook,重对齐仅随 selectedId。
@@ -462,7 +465,10 @@ export function AsrSection({
   // 同 McpServerEditor 的 serversRef 说明)。
   const providersRef = React.useRef(providers);
   providersRef.current = providers;
+  const lastSelectedRef = React.useRef(selectedId);
   React.useEffect(() => {
+    if (lastSelectedRef.current === selectedId) return;
+    lastSelectedRef.current = selectedId;
     const next = providersRef.current.find((provider) => provider.id === selectedId) ?? providersRef.current[0];
     setDraft(next ? clone(next) : null);
     autosave.reset();

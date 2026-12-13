@@ -285,7 +285,7 @@ export function SearchSection({
   const { flashId, reveal, clearFlash } = useListReveal();
   const selected = (settings.searchServices.find((item) => String(item.id) === selectedId) ??
     settings.searchServices[0]) as Record<string, unknown> | undefined;
-  const [draft, setDraft] = React.useState<Record<string, unknown>>(
+  const [draft, setDraft] = React.useState<Record<string, unknown>>(() =>
     selected ? clone(selected) : createSearchService(),
   );
   const [testing, setTesting] = React.useState(false);
@@ -321,7 +321,10 @@ export function SearchSection({
   // round-trip (would overwrite mid-flight keystrokes). See McpServerEditor for rationale.
   const searchServicesRef = React.useRef(settings.searchServices);
   searchServicesRef.current = settings.searchServices;
+  const lastSelectedRef = React.useRef(selectedId);
   React.useEffect(() => {
+    if (lastSelectedRef.current === selectedId) return;
+    lastSelectedRef.current = selectedId;
     const next = (searchServicesRef.current.find((item) => String(item.id) === selectedId) ??
       searchServicesRef.current[0]) as Record<string, unknown> | undefined;
     if (next) setDraft(clone(next));

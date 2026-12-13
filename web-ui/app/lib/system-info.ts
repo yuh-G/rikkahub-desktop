@@ -41,6 +41,16 @@ function fallbackInfo(): SystemInfo {
 
 let cached: SystemInfo | null = null;
 
+/** 同步读取已缓存的系统版本摘要;桌面壳尚未完成首次探测时返回空串,Web 环境直接返回兜底值。 */
+export function getCachedSystemSummary(): string {
+  if (cached) return cached.summary;
+  if (!isTauriEnvironment()) {
+    cached = fallbackInfo();
+    return cached.summary;
+  }
+  return "";
+}
+
 /** 是否 Windows 平台(shell 路径等 Windows-only 设置的渲染开关)。
  *  同步快照:summary 以 Windows 开头即视为 Windows;异步首判经 getSystemInfo 预热缓存。 */
 export function isWindowsPlatform(): boolean {

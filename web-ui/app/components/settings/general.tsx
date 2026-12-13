@@ -90,6 +90,18 @@ export function ProfileSection({ settings }: PageProps) {
   );
 }
 
+let cachedMinimizeToTray: boolean | null = null;
+
+export async function prefetchMinimizeToTray(): Promise<void> {
+  if (!isTauriEnvironment() || cachedMinimizeToTray !== null) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    cachedMinimizeToTray = await invoke<boolean>("get_minimize_to_tray");
+  } catch {
+    // 桌面壳外的单元测试或早期未就绪环境静默忽略
+  }
+}
+
 /** 通用 › 应用:对话显示、终端(Bash,仅 Windows)、应用窗口(仅桌面壳)。 */
 export function AppSection({ settings }: PageProps) {
   const { t, i18n } = useTranslation();
@@ -104,7 +116,7 @@ export function AppSection({ settings }: PageProps) {
   // 是否桌面壳同步可知,首帧即决定板块在不在;开关真值异步读,读到之前禁用、不显示勾选态
   // (否则关过托盘的用户会先看到 ON 再跳 OFF)。
   const tauri = isTauriEnvironment();
-  const [minimizeToTray, setMinimizeToTray] = React.useState<boolean | null>(null);
+  const [minimizeToTray, setMinimizeToTray] = React.useState<boolean | null>(cachedMinimizeToTray);
   React.useEffect(() => {
     if (!tauri) return;
     let cancelled = false;
@@ -112,6 +124,7 @@ export function AppSection({ settings }: PageProps) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         const value = await invoke<boolean>("get_minimize_to_tray");
+        cachedMinimizeToTray = value;
         if (!cancelled) setMinimizeToTray(value);
       } catch (err) {
         console.warn("[tray] get_minimize_to_tray failed", err);
@@ -238,11 +251,13 @@ export function AppSection({ settings }: PageProps) {
               onCheckedChange={async (checked) => {
                 // 乐观更新:先改 UI,失败回滚。invoke 走 Tauri command 写 user-config.json。
                 const prev = minimizeToTray;
+                cachedMinimizeToTray = checked;
                 setMinimizeToTray(checked);
                 try {
                   const { invoke } = await import("@tauri-apps/api/core");
                   await invoke("set_minimize_to_tray", { enabled: checked });
                 } catch (err) {
+                  cachedMinimizeToTray = prev;
                   setMinimizeToTray(prev);
                   toast.error(t("settings:common.save_failed"));
                   console.warn("[tray] set_minimize_to_tray failed", err);

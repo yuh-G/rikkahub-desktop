@@ -157,7 +157,7 @@ export function AssistantsSection({
   const { flashId, reveal, clearFlash } = useListReveal();
   const assistant = (settings.assistants.find((item) => item.id === assistantId) ??
     settings.assistants[0]) as AssistantProfile | undefined;
-  const [draft, setDraft] = React.useState<AssistantProfile | null>(
+  const [draft, setDraft] = React.useState<AssistantProfile | null>(() =>
     assistant ? clone(assistant) : null,
   );
   // 「高级设置」展开态:切换助手不收起,离开本页(重挂载)复位为收起。
@@ -181,7 +181,11 @@ export function AssistantsSection({
   const assistantsRef = React.useRef(settings.assistants);
   assistantsRef.current = settings.assistants;
   const hasAssistants = settings.assistants.length > 0;
+  const initialSyncKeyRef = React.useRef(`${assistantId}:${hasAssistants}`);
   React.useEffect(() => {
+    const syncKey = `${assistantId}:${hasAssistants}`;
+    if (initialSyncKeyRef.current === syncKey) return;
+    initialSyncKeyRef.current = syncKey;
     const next =
       assistantsRef.current.find((item) => item.id === assistantId) ?? assistantsRef.current[0];
     autosave.reset();

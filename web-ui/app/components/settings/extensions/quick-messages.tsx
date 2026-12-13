@@ -35,7 +35,7 @@ export function QuickMessagesSection({ settings, onSettings }: SectionProps) {
   const { flashId, reveal, clearFlash } = useListReveal();
   const selected = items.find((item) => String(item.id) === selectedId) ??
     items[0] ?? { id: createId(), title: "", content: "" };
-  const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
+  const [draft, setDraft] = React.useState<Record<string, unknown>>(() => clone(selected));
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
   const autosave = useAutosaveDraft(
     async () => {
@@ -51,7 +51,10 @@ export function QuickMessagesSection({ settings, onSettings }: SectionProps) {
   // (would overwrite mid-flight keystrokes). See McpServerEditor for rationale.
   const itemsRef = React.useRef(items);
   itemsRef.current = items;
+  const lastSelectedRef = React.useRef(selectedId);
   React.useEffect(() => {
+    if (lastSelectedRef.current === selectedId) return;
+    lastSelectedRef.current = selectedId;
     const next = itemsRef.current.find((item) => String(item.id) === selectedId) ?? itemsRef.current[0];
     if (next) {
       setSelectedId(String(next.id));

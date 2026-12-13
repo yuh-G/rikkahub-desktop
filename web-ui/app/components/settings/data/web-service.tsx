@@ -11,17 +11,29 @@ import { patchSettingsLocal } from "~/lib/settings-patch";
 import type { Settings } from "~/types";
 import { PasswordInput, SettingsGroup, SettingsStack } from "~/components/settings/shared";
 
+let cachedWebAuthStatus: WebAuthStatus | null = null;
+
+export async function prefetchWebAuthStatus(): Promise<void> {
+  try {
+    cachedWebAuthStatus = await fetchWebAuthStatus();
+  } catch {
+    // 静默忽略,页面回退到 settings.webServerJwtEnabled
+  }
+}
+
 /** 数据管理 › Web 服务:访问密码。对外暴露(Docker/反代)时必备。 */
 export function WebServiceSection({ settings }: { settings: Settings; onSettings: (settings: Settings) => void }) {
   const { t } = useTranslation();
   // —— 访问密码(P1):状态经独立端点 /api/web-auth/status(只回布尔,不含哈希)。——
-  const [webAuthStatus, setWebAuthStatus] = React.useState<WebAuthStatus | null>(null);
+  const [webAuthStatus, setWebAuthStatus] = React.useState<WebAuthStatus | null>(cachedWebAuthStatus);
   const [webPwCurrent, setWebPwCurrent] = React.useState("");
   const [webPwNew, setWebPwNew] = React.useState("");
   const [webPwBusy, setWebPwBusy] = React.useState(false);
   const refreshWebAuthStatus = React.useCallback(async () => {
     try {
-      setWebAuthStatus(await fetchWebAuthStatus());
+      const next = await fetchWebAuthStatus();
+      cachedWebAuthStatus = next;
+      setWebAuthStatus(next);
     } catch {
       // 状态探测失败(网络抖动)→ 保持现状,密码表单按已有 settings.webServerJwtEnabled 兜底显示。
     }

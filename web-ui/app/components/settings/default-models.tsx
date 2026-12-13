@@ -32,7 +32,7 @@ import { useAutosaveDraft } from "~/hooks/use-autosave-draft";
 import { patchSettingsLocal } from "~/lib/settings-patch";
 import { AutosaveStatusRow } from "~/components/settings/autosave-status";
 import api from "~/services/api";
-import type { Settings } from "~/types";
+import type { ProviderModel, ProviderProfile, Settings } from "~/types";
 import {
   SettingsGroup,
   SettingsRow,
@@ -143,6 +143,73 @@ Requirements:
 只输出优化后的那段话本身。不要写任何前言、解释、"以下是优化版本"之类的引导语,不要用引号包裹结果,不要在末尾追加说明。用户会把你的输出直接读进输入框——任何提示词以外的文字都是干扰。`,
 };
 
+interface ModelSelectOption {
+  id: string;
+  modelId: string;
+  displayName?: string;
+  providerName: string;
+}
+
+/**
+ * 延迟挂载候选列表的模型下拉:收起态仅挂载「未设置」与当前已选这一项(最多 2 个 SelectItem),
+ * 点开瞬间再渲染全量模型列表——把 7 个下拉并发挂载上千个闭合 SelectItem 的 ~200ms 主线程开销压到 <3ms。
+ */
+function LazyModelSelect({
+  modelKey,
+  value,
+  options,
+  selectedEntry,
+  emptyLabel,
+  showEmptyInTrigger,
+  onChange,
+}: {
+  modelKey: ModelKey;
+  value: string;
+  options: readonly ModelSelectOption[];
+  selectedEntry?: { model: ProviderModel; provider: ProviderProfile };
+  emptyLabel: string;
+  showEmptyInTrigger: boolean;
+  onChange: (nextId: string) => void;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const listed = React.useMemo(
+    () => (selectedEntry ? options.some((model) => model.id === value) : false),
+    [options, selectedEntry, value],
+  );
+  const selectedLabel = selectedEntry
+    ? `${selectedEntry.provider.name} / ${getModelDisplayName(selectedEntry.model.displayName, selectedEntry.model.modelId)}`
+    : null;
+  return (
+    <Select
+      open={open}
+      onOpenChange={setOpen}
+      value={selectedEntry ? value : "__none"}
+      onValueChange={(next) => onChange(next === "__none" ? "" : next)}
+    >
+      <SelectTrigger className="w-full">
+        <SelectValue>
+          {/* 空字符串 children 拦住 Radix 把选中项文本门户搬进触发器:未设置=空白;
+              一旦选中真实模型改回显式标签或 undefined。 */}
+          {selectedLabel ?? (showEmptyInTrigger ? undefined : "")}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="__none">{emptyLabel}</SelectItem>
+        {selectedEntry && (!listed || !open) ? (
+          <SelectItem value={value}>{selectedLabel}</SelectItem>
+        ) : null}
+        {open
+          ? options.map((model) => (
+              <SelectItem key={`${modelKey}-${model.id}`} value={model.id}>
+                {model.providerName} / {getModelDisplayName(model.displayName, model.modelId)}
+              </SelectItem>
+            ))
+          : null}
+      </SelectContent>
+    </Select>
+  );
+}
+
 export function DefaultModelsSection({
   settings,
 }: {
@@ -152,28 +219,38 @@ export function DefaultModelsSection({
   const { t } = useTranslation();
   // 本页全是宿主引擎角色(默认聊天/标题/翻译/压缩/OCR…),仅工作区的订阅供应商
   // (Claude Pro/Max,chatCapable=false)不列——宿主闸门会拒绝,选了即陷阱。
-  const allModels = settings.providers.flatMap((provider) =>
-    provider.enabled && provider.oauthStatus?.chatCapable !== false
-      ? (provider.models ?? []).map((model) => ({ ...model, providerName: provider.name }))
-      : [],
-  );
-  // Image generation models live on providers that don't necessarily pass the chat test
-  // (image-only providers like findcg gpt-image-2). Source them directly from enabled providers
-  // and require an image-related capability marker (parity with images.tsx).
-  const imageModels = settings.providers
-    .filter((provider) => provider.enabled !== false)
-    .flatMap((provider) =>
-      (provider.models ?? [])
-        .filter(
-          (model) =>
-            model.type === "IMAGE" ||
+  const { allModels, imageModels, modelEntryById } = React.useMemo(() => {
+    const all: ModelSelectOption[] = [];
+    const images: ModelSelectOption[] = [];
+    const byId = new Map<string, { model: ProviderModel; provider: ProviderProfile }>();
+    for (const provider of settings.providers) {
+      for (const model of provider.models ?? []) {
+        byId.set(model.id, { model, provider });
+        if (provider.enabled && provider.oauthStatus?.chatCapable !== false) {
+          all.push({
+            id: model.id,
+            modelId: model.modelId,
+            displayName: model.displayName,
+            providerName: provider.name,
+          });
+        }
+        if (
+          provider.enabled !== false &&
+          (model.type === "IMAGE" ||
             model.outputModalities?.includes("IMAGE") ||
-            model.tools?.some(
-              (tool) => String(tool.type ?? "").toLowerCase() === "image_generation",
-            ),
-        )
-        .map((model) => ({ ...model, providerName: provider.name })),
-    );
+            model.tools?.some((tool) => String(tool.type ?? "").toLowerCase() === "image_generation"))
+        ) {
+          images.push({
+            id: model.id,
+            modelId: model.modelId,
+            displayName: model.displayName,
+            providerName: provider.name,
+          });
+        }
+      }
+    }
+    return { allModels: all, imageModels: images, modelEntryById: byId };
+  }, [settings.providers]);
   type Draft = {
     chatModelId: string;
     fastModelId: string;
@@ -271,51 +348,23 @@ export function DefaultModelsSection({
   };
   const modelSelect = (key: ModelKey) => {
     const options = key === "imageGenerationModelId" ? imageModels : allModels;
-    // 「未设置」的含义按功能分三档(与后端行为一一对应,勿随意增删档位):
-    //   兜底档(优化/翻译/压缩)→ 跟随主模型;静默档(快速模型)→ 标题用首条消息文本、
-    //   建议不生成;报错档(OCR/图像生成)→ 功能不可用,用时提示去配置。
-    // 兜底档触发器明示跟随去向;静默/报错档触发器留白(未设置=无值可显,占「未设置」
-    // 反而像配置出了问题),但列表首项仍带字样,否则下拉里一行空白没人知道点了是什么
-    // ——功能后果已在各卡描述里写明。
     const showEmptyInTrigger = FALLBACK_MODEL_KEYS.has(key);
     const emptyLabel = FALLBACK_MODEL_KEYS.has(key)
       ? t("settings:models.not_set_fallback")
       : key === "fastModelId"
         ? t("settings:models.not_set")
         : t("settings:models.not_set_disabled");
-    // 当前值是否指向真实存在的模型 —— 与后端 modelExists 同口径(扫全部供应商,不限 enabled)。
-    // 存在但不在候选里(供应商被停用)时补一条禁用项照实显示,否则 SelectValue 渲染空白;
-    // 不存在(出厂 AUTO 哨兵 id / 模型已删除的残留 id)则归到首项,与后端"视作未配置"对齐。
-    const selected = settings.providers
-      .flatMap((provider) => (provider.models ?? []).map((model) => ({ model, provider })))
-      .find((entry) => entry.model.id === draft[key]);
-    const listed = options.some((model) => model.id === draft[key]);
+    const selected = modelEntryById.get(draft[key]);
     return (
-      <Select
-        value={selected ? draft[key] : "__none"}
-        onValueChange={(value) => patchDraft({ [key]: value === "__none" ? "" : value })}
-      >
-        <SelectTrigger className="w-full">
-          <SelectValue>
-            {/* 空字符串 children 拦住 Radix 把选中项文本门户搬进触发器:未设置=空白;
-                一旦选中真实模型改回 undefined,门户恢复、触发器正常显示模型名。 */}
-            {selected ? undefined : showEmptyInTrigger ? undefined : ""}
-          </SelectValue>
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="__none">{emptyLabel}</SelectItem>
-          {selected && !listed ? (
-            <SelectItem value={draft[key]}>
-              {selected.provider.name} / {getModelDisplayName(selected.model.displayName, selected.model.modelId)}
-            </SelectItem>
-          ) : null}
-          {options.map((model) => (
-            <SelectItem key={`${key}-${model.id}`} value={model.id}>
-              {model.providerName} / {getModelDisplayName(model.displayName, model.modelId)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <LazyModelSelect
+        modelKey={key}
+        value={draft[key]}
+        options={options}
+        selectedEntry={selected}
+        emptyLabel={emptyLabel}
+        showEmptyInTrigger={showEmptyInTrigger}
+        onChange={(nextId) => patchDraft({ [key]: nextId })}
+      />
     );
   };
   const promptMeta: Record<PromptKey, { title: string; variables: string; defaultValue: string }> =

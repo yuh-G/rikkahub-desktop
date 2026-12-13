@@ -106,29 +106,32 @@ function usePluginViewScroll(
 ) {
   const lastTop = React.useRef(0);
   const shownKey = React.useRef(viewKey);
-  const panelOf = () => rootRef.current?.closest<HTMLElement>(`#${SETTINGS_PAGE_PANEL_ID}`) ?? null;
+  const scrollerOf = () => {
+    const panel = rootRef.current?.closest<HTMLElement>(`#${SETTINGS_PAGE_PANEL_ID}`);
+    return panel?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? panel ?? null;
+  };
 
   React.useEffect(() => {
-    const panel = panelOf();
-    if (!panel) return;
+    const scroller = scrollerOf();
+    if (!scroller) return;
     const onScroll = () => {
-      lastTop.current = panel.scrollTop;
-      setPluginsScrolled(panel.scrollTop > 0);
+      lastTop.current = scroller.scrollTop;
+      setPluginsScrolled(scroller.scrollTop > 0);
     };
     onScroll();
-    panel.addEventListener("scroll", onScroll, { passive: true });
-    return () => panel.removeEventListener("scroll", onScroll);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
   }, []);
 
   React.useLayoutEffect(() => {
     if (shownKey.current === viewKey) return;
     rememberPluginScroll(shownKey.current, lastTop.current);
     shownKey.current = viewKey;
-    const panel = panelOf();
-    if (!panel) return;
-    panel.scrollTop = direction === "back" ? (usePluginsViewStore.getState().scrollByView[viewKey] ?? 0) : 0;
-    lastTop.current = panel.scrollTop;
-    setPluginsScrolled(panel.scrollTop > 0);
+    const scroller = scrollerOf();
+    if (!scroller) return;
+    scroller.scrollTop = direction === "back" ? (usePluginsViewStore.getState().scrollByView[viewKey] ?? 0) : 0;
+    lastTop.current = scroller.scrollTop;
+    setPluginsScrolled(scroller.scrollTop > 0);
   }, [viewKey]);
 }
 

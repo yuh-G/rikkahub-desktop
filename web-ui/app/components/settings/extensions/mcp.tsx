@@ -114,7 +114,7 @@ function McpServerEditor({
   const { flashId, reveal, clearFlash } = useListReveal();
   const selected =
     servers.find((item) => String(item.id) === selectedId) ?? servers[0] ?? createMcpServer();
-  const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
+  const [draft, setDraft] = React.useState<Record<string, unknown>>(() => clone(selected));
   // 请求头以结构化列表编辑(视图形状 {key,value});持久化形状由 @server/tools/mcp-headers 单源换算。
   const [headers, setHeaders] = React.useState<SettingsKeyValue[]>(() =>
     headersOf(selected.commonOptions),
@@ -163,7 +163,10 @@ function McpServerEditor({
 
   const markDirty = () => autosave.markDirty();
 
+  const lastSelectedRef = React.useRef(selectedId);
   React.useEffect(() => {
+    if (lastSelectedRef.current === selectedId) return;
+    lastSelectedRef.current = selectedId;
     // Re-load the form only when the user switches server (selectedId). settings.mcpServers
     // is intentionally NOT a dep — see serversRef above.
     const all = serversRef.current;

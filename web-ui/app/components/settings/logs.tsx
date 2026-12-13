@@ -25,7 +25,15 @@ type LogFilter = "all" | "requests" | "errors";
 
 // 2026-07-30 用户拍板:请求日志与应用错误完全并列,合入同一条时间线(按时间倒序),
 // 顶部筛选片 全部/请求/错误 决定纳入哪类,默认全部;清空按钮作用于当前筛选可见的类别。
-export function LogsSection({ logs, onClear }: { logs: RequestLog[]; onClear: () => void }) {
+export function LogsSection({
+  logs,
+  loading = false,
+  onClear,
+}: {
+  logs: RequestLog[];
+  loading?: boolean;
+  onClear: () => void;
+}) {
   const { t } = useTranslation();
   const [active, setActive] = React.useState<RequestLog | null>(null);
   const [activeError, setActiveError] = React.useState<AppErrorDto | null>(null);
@@ -70,7 +78,7 @@ export function LogsSection({ logs, onClear }: { logs: RequestLog[]; onClear: ()
         ) : null}
       </div>
       <p className="mb-3 text-xs text-[var(--ds-text-tertiary)]">{t("settings:logs.subtitle")}</p>
-      {feed.length === 0 ? (
+      {feed.length === 0 && !loading ? (
         <SettingsEmpty size="md">
           {t("settings:logs.empty")}
         </SettingsEmpty>

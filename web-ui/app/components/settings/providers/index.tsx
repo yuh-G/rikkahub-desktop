@@ -119,7 +119,7 @@ export function ProvidersSection({
   const { flashId, reveal, clearFlash } = useListReveal();
   const selected =
     settings.providers.find((provider) => provider.id === selectedId) ?? settings.providers[0];
-  const [draft, setDraft] = React.useState<ProviderProfile | null>(
+  const [draft, setDraft] = React.useState<ProviderProfile | null>(() =>
     selected ? clone(selected) : null,
   );
   const [fetchingModels, setFetchingModels] = React.useState(false);
@@ -150,17 +150,16 @@ export function ProvidersSection({
   const providersRef = React.useRef(settings.providers);
   providersRef.current = settings.providers;
   React.useEffect(() => {
+    const selectedChanged = lastSelectedRef.current !== selectedId;
+    if (!selectedChanged) return;
+    lastSelectedRef.current = selectedId;
     const next =
       providersRef.current.find((provider) => provider.id === selectedId) ?? providersRef.current[0];
-    const selectedChanged = lastSelectedRef.current !== selectedId;
-    lastSelectedRef.current = selectedId;
     setDraft(next ? clone(next) : null);
     autosave.reset();
-    if (selectedChanged) {
-      setFetchedModels([]);
-      setBalanceResult("");
-      setUsageSnapshot(null);
-    }
+    setFetchedModels([]);
+    setBalanceResult("");
+    setUsageSnapshot(null);
   }, [selectedId]);
 
   // 登录/登出是服务端写路径(commitLogin 置 enabled=true 并铺入捆绑模型,logoutProvider 置

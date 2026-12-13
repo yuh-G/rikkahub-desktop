@@ -279,6 +279,9 @@ export function ProviderTestPanel({
     }
   };
 
+  const [testSelectOpen, setTestSelectOpen] = React.useState(false);
+  const selectedTestModel = mergedTestModels.find((model) => model.modelId === effectiveTestModelId);
+
   return (
     <SettingsGroup title={t("settings:providers.test_title")} fields>
       {/* 先选模型再测:下拉与「测试」同排,顺序即操作顺序。 */}
@@ -287,16 +290,34 @@ export function ProviderTestPanel({
           label={t("settings:providers.test_model")}
           control={
             <>
-              <Select value={effectiveTestModelId} onValueChange={setTestModelId}>
+              <Select
+                open={testSelectOpen}
+                onOpenChange={setTestSelectOpen}
+                value={effectiveTestModelId}
+                onValueChange={setTestModelId}
+              >
                 <SelectTrigger className="w-48 max-w-full" aria-label={t("settings:providers.test_model")}>
-                  <SelectValue placeholder={t("settings:providers.test_model_ph")} />
+                  <SelectValue placeholder={t("settings:providers.test_model_ph")}>
+                    {selectedTestModel
+                      ? getModelDisplayName(selectedTestModel.displayName, selectedTestModel.modelId)
+                      : undefined}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {mergedTestModels.map((model) => (
-                    <SelectItem key={model.id ?? model.modelId} value={model.modelId}>
-                      {getModelDisplayName(model.displayName, model.modelId)}
-                    </SelectItem>
-                  ))}
+                  {testSelectOpen
+                    ? mergedTestModels.map((model) => (
+                        <SelectItem key={model.id ?? model.modelId} value={model.modelId}>
+                          {getModelDisplayName(model.displayName, model.modelId)}
+                        </SelectItem>
+                      ))
+                    : selectedTestModel ? (
+                        <SelectItem
+                          key={selectedTestModel.id ?? selectedTestModel.modelId}
+                          value={selectedTestModel.modelId}
+                        >
+                          {getModelDisplayName(selectedTestModel.displayName, selectedTestModel.modelId)}
+                        </SelectItem>
+                      ) : null}
                 </SelectContent>
               </Select>
               <Button variant="tertiary" size="compact" onClick={() => void test()} disabled={testing}>

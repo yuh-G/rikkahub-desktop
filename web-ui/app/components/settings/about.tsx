@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import { UpdateDialog, type UpdateInfo } from "~/components/update-dialog";
 import api from "~/services/api";
-import { getSystemInfo } from "~/lib/system-info";
+import { getCachedSystemSummary, getSystemInfo } from "~/lib/system-info";
 import { openExternal } from "~/lib/external-link";
 import { cn } from "~/lib/utils";
 import { SettingsRows, SettingsStack } from "~/components/settings/shared";
@@ -85,8 +85,8 @@ export function AboutSection() {
   const [checking, setChecking] = React.useState(false);
   const [updateInfo, setUpdateInfo] = React.useState<UpdateInfo | null>(null);
   const [updateOpen, setUpdateOpen] = React.useState(false);
-  // 真实系统版本(走 Tauri OS 插件),异步加载。
-  const [systemSummary, setSystemSummary] = React.useState("");
+  // 真实系统版本(走 Tauri OS 插件),优先读已预热的同步缓存避免切页文字跳变。
+  const [systemSummary, setSystemSummary] = React.useState(() => getCachedSystemSummary());
 
   React.useEffect(() => {
     void getSystemInfo().then((info) => setSystemSummary(info.summary));

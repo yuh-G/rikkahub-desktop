@@ -110,12 +110,15 @@ function ModeInjectionEditor({
   const [selectedId, setSelectedId] = React.useState(textValue(items[0]?.id));
   const selected =
     items.find((item) => String(item.id) === selectedId) ?? items[0] ?? createModeInjection();
-  const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
+  const [draft, setDraft] = React.useState<Record<string, unknown>>(() => clone(selected));
   // itemsRef: avoid re-running this effect after every autosave → pullSettings round-trip
   // (would overwrite mid-flight keystrokes). See McpServerEditor for rationale.
   const itemsRef = React.useRef(items);
   itemsRef.current = items;
+  const lastModeSelectedRef = React.useRef(selectedId);
   React.useEffect(() => {
+    if (lastModeSelectedRef.current === selectedId) return;
+    lastModeSelectedRef.current = selectedId;
     const next = itemsRef.current.find((item) => String(item.id) === selectedId) ?? itemsRef.current[0];
     if (next) {
       setSelectedId(String(next.id));
@@ -464,7 +467,7 @@ function LorebookEditor({
   const { flashId, reveal, clearFlash } = useListReveal();
   const selected =
     items.find((item) => String(item.id) === selectedId) ?? items[0] ?? createLorebook();
-  const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
+  const [draft, setDraft] = React.useState<Record<string, unknown>>(() => clone(selected));
   const draftIdRef = React.useRef(draft.id);
   draftIdRef.current = draft.id;
   // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
@@ -482,7 +485,10 @@ function LorebookEditor({
   // (would overwrite mid-flight keystrokes). See McpServerEditor for rationale.
   const itemsRef = React.useRef(items);
   itemsRef.current = items;
+  const lastLorebookSelectedRef = React.useRef(selectedId);
   React.useEffect(() => {
+    if (lastLorebookSelectedRef.current === selectedId) return;
+    lastLorebookSelectedRef.current = selectedId;
     const next = itemsRef.current.find((item) => String(item.id) === selectedId) ?? itemsRef.current[0];
     if (!next) return;
     setSelectedId(String(next.id));

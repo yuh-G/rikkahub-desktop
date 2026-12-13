@@ -57,6 +57,10 @@ type ModelDialogState = {
   modelIdLocked: boolean;
 };
 
+const INITIAL_MODEL_RENDER_COUNT = 24;
+const MODEL_RENDER_BATCH_SIZE = 48;
+const MODEL_ROW_STRIDE_PX = 60;
+
 export function ProviderModelList({
   draft,
   fetchedModels,
@@ -80,6 +84,10 @@ export function ProviderModelList({
   // 深链高亮的模型行只滚动进视野一次(列表限高,靠后的模型否则在可视区外)。
   const focusScrolledRef = React.useRef(false);
   const selectedModelIds = new Set((draft.models ?? []).map((model) => model.modelId));
+  const persistedByModelId = React.useMemo(
+    () => new Map((draft.models ?? []).map((item) => [item.modelId, item])),
+    [draft.models],
+  );
   // Display source: merge fetchedModels with draft.models, deduping by modelId. Fetched
   // entries win on overlap (canonical upstream view); manually-added extras are appended.
   // Persisted per-row customizations are still applied downstream via the `persisted` lookup.
@@ -295,6 +303,33 @@ export function ProviderModelList({
     element.scrollIntoView({ block: "nearest" });
   };
 
+  // max-h-72(288px)视窗仅可见约 5–6 行:首帧仅同步挂载前 24 行(含深链目标行),其余按内滚需量渐进展开,
+  // 消除数百模型供应商切页时同步调和数千个 Checkbox/AIIcon 子树带来的 ~110ms 掉帧。
+  const minRequiredCount = React.useMemo(() => {
+    if (!focusModelId) return INITIAL_MODEL_RENDER_COUNT;
+    const idx = visibleModels.findIndex(
+      (model) => model.modelId === focusModelId || model.id === focusModelId,
+    );
+    return idx >= 0
+      ? Math.max(INITIAL_MODEL_RENDER_COUNT, idx + 8)
+      : INITIAL_MODEL_RENDER_COUNT;
+  }, [focusModelId, visibleModels]);
+  const [renderLimit, setRenderLimit] = React.useState(minRequiredCount);
+  React.useEffect(() => {
+    setRenderLimit(minRequiredCount);
+  }, [draft.id, modelFilter, minRequiredCount]);
+  const effectiveLimit = Math.min(visibleModels.length, Math.max(renderLimit, minRequiredCount));
+  const renderedModels =
+    effectiveLimit < visibleModels.length ? visibleModels.slice(0, effectiveLimit) : visibleModels;
+  const remainingHeightPx = Math.max(0, visibleModels.length - renderedModels.length) * MODEL_ROW_STRIDE_PX;
+  const handleListScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    if (effectiveLimit >= visibleModels.length) return;
+    const el = event.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 320) {
+      setRenderLimit((prev) => Math.min(visibleModels.length, Math.max(prev, minRequiredCount) + MODEL_RENDER_BATCH_SIZE));
+    }
+  };
+
   return (
     <>
       <SettingsGroup
@@ -343,14 +378,12 @@ export function ProviderModelList({
             </Button>
           </div>
         )}
-        <div className="max-h-72 space-y-2 overflow-auto">
-          {visibleModels.map((model) => {
+        <div className="max-h-72 space-y-2 overflow-auto" onScroll={handleListScroll}>
+          {renderedModels.map((model) => {
               const focused =
                 focusModelId !== "" && (model.modelId === focusModelId || model.id === focusModelId);
               const enabled = selectedModelIds.has(model.modelId);
-              const persisted = (draft.models ?? []).find(
-                (item) => item.modelId === model.modelId,
-              );
+              const persisted = persistedByModelId.get(model.modelId);
               const currentType =
                 (persisted?.type as "CHAT" | "IMAGE" | "EMBEDDING" | undefined) ?? "CHAT";
               const currentAbilities = Array.isArray(persisted?.abilities)
@@ -424,6 +457,9 @@ export function ProviderModelList({
                 </div>
               );
             })}
+            {remainingHeightPx > 0 ? (
+              <div aria-hidden style={{ height: remainingHeightPx }} />
+            ) : null}
             {displayModels.length === 0 ? (
               <SettingsEmpty>{t("settings:providers.no_models")}</SettingsEmpty>
             ) : visibleModels.length === 0 ? (

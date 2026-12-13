@@ -10,14 +10,20 @@ import { useTranslation } from "react-i18next";
 import { AboutSection, DonateSection } from "~/components/settings/about";
 import { AssistantsSection } from "~/components/settings/assistants";
 import { BackupSection } from "~/components/settings/data/backup";
-import { WebServiceSection } from "~/components/settings/data/web-service";
+import { prefetchWebAuthStatus, WebServiceSection } from "~/components/settings/data/web-service";
 import { DefaultModelsSection } from "~/components/settings/default-models";
 import { McpSection } from "~/components/settings/extensions/mcp";
 import { PluginsSection } from "~/components/settings/extensions/plugins";
 import { PromptInjectionSection } from "~/components/settings/extensions/injection";
 import { QuickMessagesSection } from "~/components/settings/extensions/quick-messages";
-import { SkillsSection } from "~/components/settings/extensions/skills";
-import { AppSection, AppearanceSection, ProfileSection, ShortcutsSection } from "~/components/settings/general";
+import { prefetchSkills, SkillsSection } from "~/components/settings/extensions/skills";
+import {
+  AppSection,
+  AppearanceSection,
+  prefetchMinimizeToTray,
+  ProfileSection,
+  ShortcutsSection,
+} from "~/components/settings/general";
 import { LogsSection, type RequestLog } from "~/components/settings/logs";
 import { PortRequestSection, ProxySection } from "~/components/settings/proxy";
 import { ProvidersSection } from "~/components/settings/providers";
@@ -25,6 +31,7 @@ import { SearchSection } from "~/components/settings/search";
 import { AsrSection, TtsSection } from "~/components/settings/speech";
 import { StatsSection, type StatsPayload } from "~/components/settings/stats";
 import { MemorySection } from "~/components/memory/memory-section";
+import { getSystemInfo } from "~/lib/system-info";
 import api from "~/services/api";
 import type { Settings } from "~/types";
 
@@ -36,15 +43,46 @@ export interface SettingsSectionProps {
   onSettings: (settings: Settings) => void;
 }
 
+// 会话级缓存(stale-while-revalidate):打开设置后在空闲帧预热一次,切页时首帧直接用缓存原位渲染,
+// 同时后台静默刷新最新值,彻底消除「统计」「日志」「技能」等自取数据子页在标签切换时的加载转圈与空状态跳闪。
+let cachedStats: StatsPayload | null = null;
+let cachedLogs: RequestLog[] | null = null;
+
+export function prefetchSettingsAsyncData(): void {
+  void api
+    .get<StatsPayload>("stats")
+    .then((next) => {
+      cachedStats = next;
+    })
+    .catch(() => {});
+  void api
+    .get<RequestLog[]>("logs")
+    .then((next) => {
+      cachedLogs = next;
+    })
+    .catch(() => {});
+  void prefetchSkills();
+  void prefetchWebAuthStatus();
+  void prefetchMinimizeToTray();
+  void getSystemInfo();
+}
+
 // stats 的数据不在 settings 里、由本页自取。承载形态(整页/模态)无论怎样换壳,
 // 页面的数据依赖都不必外传。
 function StatsSectionHost() {
-  const [stats, setStats] = React.useState<StatsPayload | null>(null);
+  const [stats, setStats] = React.useState<StatsPayload | null>(cachedStats);
   React.useEffect(() => {
+    let cancelled = false;
     api
       .get<StatsPayload>("stats")
-      .then(setStats)
+      .then((next) => {
+        cachedStats = next;
+        if (!cancelled) setStats(next);
+      })
       .catch((error: Error) => toast.error(error.message));
+    return () => {
+      cancelled = true;
+    };
   }, []);
   return <StatsSection stats={stats} />;
 }
@@ -53,23 +91,31 @@ function StatsSectionHost() {
 // (一次确认管请求+错误两类),这里绝不能再弹一次(双弹窗)或先删后问。
 function LogsSectionHost() {
   const { t } = useTranslation();
-  const [logs, setLogs] = React.useState<RequestLog[]>([]);
+  const [logs, setLogs] = React.useState<RequestLog[] | null>(cachedLogs);
   React.useEffect(() => {
+    let cancelled = false;
     api
       .get<RequestLog[]>("logs")
-      .then(setLogs)
+      .then((next) => {
+        cachedLogs = next;
+        if (!cancelled) setLogs(next);
+      })
       .catch((error: Error) => toast.error(error.message));
+    return () => {
+      cancelled = true;
+    };
   }, []);
   const clearLogs = React.useCallback(async () => {
     try {
       await api.delete("logs");
+      cachedLogs = [];
       setLogs([]);
       toast.success(t("settings:logs.cleared"));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     }
   }, [t]);
-  return <LogsSection logs={logs} onClear={clearLogs} />;
+  return <LogsSection logs={logs ?? []} loading={logs === null} onClear={clearLogs} />;
 }
 
 /** 无入参的页:闭包吞掉 props,函数体不进 jsx 泄漏 unused 符号。 */
@@ -109,10 +155,10 @@ export const SETTINGS_PAGES: Record<SettingsPageKey, React.ComponentType<Setting
 
 /**
  * 「列表/详情双栏、两栏各自独立滚动」的页面(见 SettingsSplit 的 scroll 模式)。宿主面板
- * (两套外壳:模态与窄屏整页)据此把内容容器从「随内容增长」(min-h-full)切成「定高占满
- * 视口」(h-full)——栏内滚动的整条高度链从这里才闭环;不在此集合的页面维持整页滚动。
- * 判据:页面主区被 SettingsSplit(scroll) 独占。语音朗读页不是——它还有整页级的
- * 「朗读过滤」,两套滚轴会打架。插件页也在此:它是页内视图栈,吸顶工具栏要以定高的面板为滚动容器。
+ * (两套外壳:模态与窄屏整页)均统一走 Radix ScrollArea 悬浮滚动条,并在宽屏双栏形态(>=45rem)下
+ * 把内容容器锁成定高占满视口(h-full)以接通栏内滚动高度链;窄于断点堆叠成单栏时自动退回整页悬浮滚动。
+ * 判据:页面主区被 SettingsSplit(scroll) 独占。语音朗读页不是——它还有整页级的「朗读过滤」;
+ * 插件页是整页滚动视图栈,直接复用外层 ScrollArea Viewport。
  */
 export const SETTINGS_DOCKED_PAGES: ReadonlySet<SettingsPageKey> = new Set([
   "assistants",
@@ -120,7 +166,6 @@ export const SETTINGS_DOCKED_PAGES: ReadonlySet<SettingsPageKey> = new Set([
   "network/search",
   "extensions/mcp",
   "extensions/skills",
-  "extensions/plugins",
   "extensions/injection",
   "extensions/quick",
   "speech/asr",

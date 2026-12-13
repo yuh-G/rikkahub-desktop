@@ -86,6 +86,7 @@ export function ExpandChevron({ expanded }: { expanded: boolean }) {
 
 export function EditorShell({
   items,
+  loading = false,
   selectedId,
   flashId,
   onFlashEnd,
@@ -100,6 +101,8 @@ export function EditorShell({
   children,
 }: {
   items: Array<Record<string, unknown>>;
+  /** 首屏异步拉取尚未落定:暂不渲染虚线空状态框,避免 15ms 后真实条目到达时虚线框闪现再消失。 */
+  loading?: boolean;
   selectedId: string;
   flashId?: string | null;
   onFlashEnd?: () => void;
@@ -130,7 +133,7 @@ export function EditorShell({
           <SettingsListAddButton label={t("settings:mcp.add_new")} onClick={() => void onCreate?.()} />
         )}
         <div className="space-y-1">
-          {items.length === 0 ? (
+          {items.length === 0 && !loading ? (
             <SettingsEmpty size="md">
               {emptyLabel}
             </SettingsEmpty>
