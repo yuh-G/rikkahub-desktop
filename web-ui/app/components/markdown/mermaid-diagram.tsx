@@ -193,6 +193,20 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
   const [copied, setCopied] = React.useState(false);
   const dragOriginRef = React.useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
 
+  // 监听 <html class="light|dark" data-theme="..."> 的真实 DOM 属性提交(而非仅依赖子组件 useEffect):
+  // React 子组件 useEffect 早于父级 ThemeProvider 的 useEffect 执行,同步读取计算样式会拿到切换前的旧类;
+  // 用 MutationObserver + rAF 确保一定在新主题/明暗类已落到 html 根元素后再采样 --ds-* 色板并重绘 SVG。
+  const [domThemeEpoch, setDomThemeEpoch] = React.useState(0);
+  React.useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {
+      setDomThemeEpoch((n) => n + 1);
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ["class", "data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+
   React.useEffect(() => {
     const trimmed = code.trim();
     if (!trimmed) {
@@ -202,23 +216,31 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
     }
 
     let cancelled = false;
-    const palette = readActiveMermaidPalette(resolvedMode === "dark");
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
+      const isDarkNow =
+        typeof document !== "undefined"
+          ? document.documentElement.classList.contains("dark")
+          : resolvedMode === "dark";
+      const palette = readActiveMermaidPalette(isDarkNow);
 
-    void renderMermaidSvgQueued(trimmed, palette)
-      .then((renderedSvg) => {
-        if (cancelled) return;
-        setSvg(renderedSvg);
-        setError(null);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
-      });
+      void renderMermaidSvgQueued(trimmed, palette)
+        .then((renderedSvg) => {
+          if (cancelled) return;
+          setSvg(renderedSvg);
+          setError(null);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setError(err instanceof Error ? err.message : String(err));
+        });
+    });
 
     return () => {
       cancelled = true;
+      cancelAnimationFrame(rafId);
     };
-  }, [code, colorTheme, resolvedMode]);
+  }, [code, colorTheme, resolvedMode, domThemeEpoch]);
 
   const clampScale = (next: number) => Math.min(3, Math.max(0.4, Number(next.toFixed(2))));
 
