@@ -311,7 +311,12 @@ void SyncProgressFromNative() {
   int span = rng.iHigh - rng.iLow;
   if (span <= 0) return;
   float pct = Clamp01(static_cast<float>(pos - rng.iLow) / static_cast<float>(span));
-  if (pct > g_ui.progTarget) g_ui.progTarget = pct;
+  if (g_ui.page == PageKind::InstFiles && !g_ui.unpackCompleted) {
+    // 98% of install work runs inside the single ExtractPayload opcode; cap pre-unpack NSIS opcode
+    // progress (WebView2 check & process stop) to <=2% so the bar never jumps to ~26% at t=0ms.
+    if (pct > 0.02f) pct = 0.02f;
+  }
+  if (!g_ui.unpackHalted && pct > g_ui.progTarget) g_ui.progTarget = pct;
 }
 
 bool StepWidgetAnimations(std::vector<CanvasWidget>& widgets, float dtSec) {

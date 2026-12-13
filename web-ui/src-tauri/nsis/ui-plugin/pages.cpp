@@ -614,14 +614,16 @@ bool TickStageAnimations(double nowMs, float dtSec, bool& stageDirty) {
       g_ui.progDoneT = Clamp01(g_ui.progDoneT + dtSec / 0.24f);
     } else {
       g_ui.progDoneT = 0.0f;
-      if (g_ui.progTarget > 0.0f) {
+      if (!g_ui.unpackHalted && g_ui.progTarget > 0.0f) {
         g_ui.progShimmer += dtSec * 0.62f;
         if (g_ui.progShimmer > 1.0f) g_ui.progShimmer -= 1.0f;
       }
     }
 
     stageDirty = true;
-    if (g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.999f && g_ui.progDoneT >= 0.999f) {
+    const bool settledAtTarget = std::fabs(g_ui.progTarget - g_ui.progDisplay) < 0.0015f;
+    if ((g_ui.progTarget >= 0.999f && g_ui.progDisplay >= 0.999f && g_ui.progDoneT >= 0.999f) ||
+        (g_ui.unpackHalted && settledAtTarget)) {
       g_ui.progAnimActive = false;
     } else {
       keepRunning = true;
@@ -936,6 +938,8 @@ void SetupInstFilesPage(HWND inner, HWND status, HWND prog, HWND detailsBtn, HWN
   g_ui.progShimmer = 0.0f;
   g_ui.progDoneT = 0.0f;
   g_ui.progAnimActive = true;
+  g_ui.unpackCompleted = false;
+  g_ui.unpackHalted = false;
 
   AttachStatusObserver(status);
   AttachProgressObserver(prog);

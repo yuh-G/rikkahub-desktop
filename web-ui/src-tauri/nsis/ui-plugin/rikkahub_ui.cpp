@@ -568,10 +568,16 @@ LRESULT CALLBACK OuterParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case kMsgUnpackWake:
+      g_ui.unpackHalted = false;
       g_ui.progAnimActive = true;
       EnsureMasterTimer();
       return 0;
     case kMsgUnpackFlush:
+      if (wp != 0) {
+        g_ui.unpackCompleted = true;
+      } else {
+        g_ui.unpackHalted = true;
+      }
       SyncUnpackProgressToUi(true, wp != 0);
       g_ui.progAnimActive = true;
       EnsureMasterTimer();
@@ -595,6 +601,8 @@ UINT_PTR __cdecl PluginCallback(enum NSPIM msg) {
 }
 
 DWORD WaitProcessPumpingMessages(HANDLE hProcess) {
+  bool sawQuit = false;
+  int quitCode = 0;
   for (;;) {
     DWORD wait = MsgWaitForMultipleObjects(1, &hProcess, FALSE, INFINITE, QS_ALLINPUT);
     if (wait == WAIT_OBJECT_0) break;
@@ -602,11 +610,17 @@ DWORD WaitProcessPumpingMessages(HANDLE hProcess) {
       MSG msg{};
       while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
-          PostQuitMessage(static_cast<int>(msg.wParam));
+          sawQuit = true;
+          quitCode = static_cast<int>(msg.wParam);
           break;
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+      }
+      if (sawQuit) {
+        WaitForSingleObject(hProcess, INFINITE);
+        PostQuitMessage(quitCode);
+        break;
       }
     } else {
       break;
@@ -1170,6 +1184,16 @@ NSIS_EXPORT RefreshChrome(HWND, int string_size, WCHAR* variables,
   nsis::InitCall(string_size, variables, stacktop, extra);
   if (!rk::g_ui.initialized) return;
   rk::LayoutOuterChrome();
+}
+
+// HaltProgress() — stops progress shimmer & 60Hz master timer cleanly when install/uninstall aborts.
+NSIS_EXPORT HaltProgress(HWND, int string_size, WCHAR* variables,
+                         stack_t** stacktop, extra_parameters* extra) {
+  nsis::InitCall(string_size, variables, stacktop, extra);
+  if (!rk::g_ui.initialized) return;
+  rk::g_ui.unpackHalted = true;
+  rk::g_ui.progAnimActive = true;
+  rk::EnsureMasterTimer();
 }
 
 // ExtractPayload(exePath, instDir) -> pushes "0" on success, "ABORTED" on cancel, or localized error text.

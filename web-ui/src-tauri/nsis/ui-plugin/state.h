@@ -201,6 +201,8 @@ struct UiState {
   float progShimmer = 0.0f;
   float progDoneT = 0.0f;
   bool progAnimActive = false;
+  bool unpackCompleted = false;
+  bool unpackHalted = false;
   UnpackSharedProgress unpack{};
 
   void RebuildNativeResources() {

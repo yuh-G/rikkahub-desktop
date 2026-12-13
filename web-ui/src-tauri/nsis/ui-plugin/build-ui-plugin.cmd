@@ -4,7 +4,15 @@ setlocal
 REM Build the 32-bit x86-unicode NSIS UI plugin (rikkahub_ui.dll) using MSVC 2022 BuildTools.
 REM NSIS 3.x installers are 32-bit x86 Unicode executables, so plugins must target x86.
 
-call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars32.bat" > nul
+set "VCVARS32=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars32.bat"
+if not exist "%VCVARS32%" (
+  if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+      if exist "%%I\VC\Auxiliary\Build\vcvars32.bat" set "VCVARS32=%%I\VC\Auxiliary\Build\vcvars32.bat"
+    )
+  )
+)
+call "%VCVARS32%" > nul
 if errorlevel 1 (
   echo Failed to activate MSVC x86 build tools.
   exit /b 1

@@ -102,6 +102,18 @@ std::wstring FormatWin32ErrMsg(bool zh, const WCHAR* zhPrefix, const WCHAR* enPr
   return msg;
 }
 
+std::wstring CanonicalizeWin32Path(const std::wstring& rawPath) {
+  if (rawPath.empty()) return rawPath;
+  if (rawPath.rfind(L"\\\\?\\", 0) == 0) return rawPath;
+  DWORD needed = GetFullPathNameW(rawPath.c_str(), 0, nullptr, nullptr);
+  if (needed == 0) return rawPath;
+  std::wstring buf(static_cast<size_t>(needed), L'\0');
+  DWORD written = GetFullPathNameW(rawPath.c_str(), needed, buf.data(), nullptr);
+  if (written == 0 || written >= needed) return rawPath;
+  buf.resize(static_cast<size_t>(written));
+  return buf;
+}
+
 std::wstring ToWin32LongPath(const std::wstring& absPath) {
   if (absPath.rfind(L"\\\\?\\", 0) == 0) return absPath;
   if (absPath.size() < 240) return absPath;
@@ -220,7 +232,7 @@ bool TryReadRkpkFooterAt(HANDLE hFile, uint64_t logicalEof,
   if (candidate.formatVersion != kRkpkFormatVersion) return false;
   if (candidate.fileCount == 0 || candidate.fileCount > 500000u) return false;
   if (candidate.compressedSize == 0 || candidate.uncompressedSize == 0) return false;
-  if (candidate.compressedSize + sizeof(RkpkFooter) >= logicalEof) return false;
+  if (candidate.compressedSize >= logicalEof - sizeof(RkpkFooter)) return false;
 
   outFooter = candidate;
   outPayloadOffset = logicalEof - sizeof(RkpkFooter) - candidate.compressedSize;
@@ -262,9 +274,13 @@ bool LocateRkpkFooter(HANDLE hFile, uint64_t physicalSize,
           }
           if (secFileOffset > sizeof(RkpkFooter) && secSize > 0 &&
               static_cast<uint64_t>(secFileOffset) + static_cast<uint64_t>(secSize) <= physicalSize) {
-            if (TryReadRkpkFooterAt(hFile, static_cast<uint64_t>(secFileOffset),
-                                    outFooter, outPayloadOffset)) {
-              return true;
+            // Authenticode signtool pads 0..7 zero bytes before WIN_CERTIFICATE for 8-byte alignment.
+            for (uint64_t pad = 0; pad < 8; ++pad) {
+              if (static_cast<uint64_t>(secFileOffset) > sizeof(RkpkFooter) + pad &&
+                  TryReadRkpkFooterAt(hFile, static_cast<uint64_t>(secFileOffset) - pad,
+                                      outFooter, outPayloadOffset)) {
+                return true;
+              }
             }
           }
         }
@@ -640,11 +656,12 @@ void ApplyMtimeUnixMs(HANDLE hFile, int64_t mtimeUnixMs) {
   SetFileTime(hFile, nullptr, nullptr, &ft);
 }
 
-std::wstring RunUnpackPipeline(const std::wstring& exePath,
-                               const std::wstring& instDir,
+std::wstring RunUnpackPipeline(const std::wstring& exePathRaw,
+                               const std::wstring& instDirRaw,
                                bool zh,
                                extra_parameters* extra) {
-  const std::wstring instDirClean = TrimTrailingSlashes(instDir);
+  const std::wstring exePath = CanonicalizeWin32Path(exePathRaw);
+  const std::wstring instDirClean = TrimTrailingSlashes(CanonicalizeWin32Path(instDirRaw));
   if (exePath.empty() || instDirClean.size() < 3) {
     return PickMsg(zh, L"安装路径无效。", L"Invalid installation directory path.");
   }
@@ -867,15 +884,18 @@ void SyncUnpackProgressToUi(bool finalFlush, bool succeeded) {
 
   float nextTarget = g_ui.progTarget;
   if (phase == UnpackPhase::VerifyingSha256) {
-    nextTarget = (std::max)(nextTarget, static_cast<float>(0.04 * ratio));
+    nextTarget = (std::max)(nextTarget, static_cast<float>(0.02 + 0.03 * ratio));
     g_ui.statusText = zh ? L"正在校验安装包完整性…" : L"Verifying package integrity…";
+    g_ui.lastRawStatusInput.clear();
   } else if (phase == UnpackPhase::CleaningStaleWebUi) {
     nextTarget = (std::max)(nextTarget, 0.05f);
     g_ui.statusText = zh ? L"正在清理旧版缓存资源…" : L"Cleaning previous build assets…";
+    g_ui.lastRawStatusInput.clear();
   } else if (phase == UnpackPhase::ExtractingFiles) {
     nextTarget = (std::max)(nextTarget, static_cast<float>(0.05 + 0.93 * ratio));
     if (!curRel.empty()) {
       g_ui.statusText = (zh ? L"解压缩: " : L"Extract: ") + curRel;
+      g_ui.lastRawStatusInput.clear();
     }
   }
   g_ui.progTarget = nextTarget;
@@ -927,6 +947,8 @@ std::wstring ExecuteExtractPayload(const std::wstring& exePath,
 
   g_ui.progAnimActive = true;
   EnsureMasterTimer();
+  bool sawQuit = false;
+  int quitCode = 0;
   for (;;) {
     DWORD wait = MsgWaitForMultipleObjects(1, &hThread.h, FALSE, 16, QS_ALLINPUT);
     if (wait == WAIT_OBJECT_0) break;
@@ -935,18 +957,28 @@ std::wstring ExecuteExtractPayload(const std::wstring& exePath,
       while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
           g_ui.unpack.cancelRequested.store(true, std::memory_order_relaxed);
-          PostQuitMessage(static_cast<int>(msg.wParam));
+          sawQuit = true;
+          quitCode = static_cast<int>(msg.wParam);
           break;
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
       }
+      if (sawQuit) break;
     }
     SyncUnpackProgressToUi(false, false);
   }
 
   WaitForSingleObject(hThread.h, INFINITE);
+  if (sawQuit) {
+    PostQuitMessage(quitCode);
+  }
   g_ui.unpack.active.store(false, std::memory_order_release);
+  if (ctx.result == L"0") {
+    g_ui.unpackCompleted = true;
+  } else {
+    g_ui.unpackHalted = true;
+  }
   SyncUnpackProgressToUi(true, ctx.result == L"0");
   return ctx.result;
 }

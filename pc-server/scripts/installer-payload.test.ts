@@ -190,4 +190,24 @@ describe("RKPK v1 installer payload packer", () => {
     corrupted[payloadFirstByteIdx] ^= 0x01;
     expect(() => unpackRkpkOverlay(corrupted)).toThrow(/SHA-256 mismatch/);
   });
+
+  test("locks 32-bit x86 PE architecture and required NSIS plugin exports in rikkahub_ui.dll", () => {
+    const dllPath = join(
+      import.meta.dir,
+      "../../web-ui/src-tauri/nsis/plugins/x86-unicode/rikkahub_ui.dll",
+    );
+    expect(existsSync(dllPath)).toBe(true);
+    const dll = readFileSync(dllPath);
+    // MZ header + PE\0\0 signature + IMAGE_FILE_MACHINE_I386 (0x014c) required by 32-bit Unicode NSIS
+    expect(dll.readUInt16LE(0)).toBe(0x5a4d);
+    const peOffset = dll.readUInt32LE(0x3c);
+    expect(dll.subarray(peOffset, peOffset + 4).toString("ascii")).toBe("PE\0\0");
+    expect(dll.readUInt16LE(peOffset + 4)).toBe(0x014c);
+
+    // Ensure compiled binary embeds RKPK v1 magic and latest ExtractPayload + HaltProgress exports
+    const latin1 = dll.toString("latin1");
+    expect(latin1).toContain("RIKKAHUB_RKPK_V1");
+    expect(latin1).toContain("ExtractPayload");
+    expect(latin1).toContain("HaltProgress");
+  });
 });

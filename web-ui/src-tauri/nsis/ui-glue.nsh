@@ -377,6 +377,23 @@ Function RikkahubOnInstFilesLeave
   Pop $0
 FunctionEnd
 
+Function .onInstFailed
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  Push $0
+  Push $1
+  rikkahub_ui::HaltProgress /NOUNLOAD
+  !insertmacro RK_PICK $0 RK_INST_ABORT_TITLE
+  !insertmacro RK_PICK $1 RK_INST_ABORT_SUB
+  !insertmacro MUI_HEADER_TEXT "$0" "$1"
+  rikkahub_ui::SetHeader /NOUNLOAD "$0" "$1" "$RikkahubStepTotal" "$RikkahubStepTotal" "0"
+  Call RikkahubSyncNavButtons
+  rikkahub_ui::RefreshChrome /NOUNLOAD
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Function RikkahubOnFinishShow
   ${If} ${Silent}
     Return
@@ -561,6 +578,14 @@ Function un.RikkahubOnInstFilesLeave
   rikkahub_ui::RefreshChrome /NOUNLOAD
   Pop $1
   Pop $0
+FunctionEnd
+
+Function un.onUninstFailed
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  rikkahub_ui::HaltProgress /NOUNLOAD
+  rikkahub_ui::RefreshChrome /NOUNLOAD
 FunctionEnd
 
 Function un.RikkahubToggleLanguage
