@@ -30,6 +30,8 @@ interface ChainOfThoughtStepBaseProps {
   onClick?: () => void;
   children?: React.ReactNode;
   contentVisible?: boolean;
+  /** 流式动态新挂载且初始即展开的步骤体，走 0fr→1fr 平滑长出而非 1 帧硬跳。 */
+  animateContentOnMount?: boolean;
   className?: string;
   active?: boolean;
   isFirst?: boolean;
@@ -45,9 +47,11 @@ interface ControlledChainOfThoughtStepProps extends ChainOfThoughtStepBaseProps 
   onExpandedChange: (expanded: boolean) => void;
 }
 
+export const DEFAULT_CHAIN_VISIBLE_STEPS = 4;
+
 function ChainOfThought<T>({
   steps,
-  collapsedVisibleCount = 2,
+  collapsedVisibleCount = DEFAULT_CHAIN_VISIBLE_STEPS,
   renderStep,
   collapseLabel = "Collapse",
   showMoreLabel,
@@ -64,9 +68,31 @@ function ChainOfThought<T>({
     if (controlledExpanded === undefined) setInnerExpanded(next);
   };
   const canCollapse = steps.length > collapsedVisibleCount;
-  const hiddenCount = Math.max(steps.length - collapsedVisibleCount, 0);
-  const hiddenSteps = canCollapse ? steps.slice(0, hiddenCount) : [];
-  const tailSteps = canCollapse ? steps.slice(hiddenCount) : steps;
+  const hiddenCount = canCollapse ? Math.max(steps.length - collapsedVisibleCount, 0) : 0;
+  const firstVisibleIndex = expanded ? 0 : hiddenCount;
+
+  // 区分「前序已提交的步骤」与「挂载后流式动态新追加的步骤」（渲染期纯读，StrictMode 双调幂等）：
+  // 历史消息挂载（含虚拟列表滚回重挂）0ms 静态直出；流式实时追加的新步骤行从 0fr→1fr 平滑长出，
+  // 与顶部滑入折叠区步骤的 1fr→0fr 平滑收拢相互对冲，消除卡片高度 1 帧跳变。
+  const hasMountedRef = React.useRef(false);
+  const committedKeysRef = React.useRef<Set<string>>(new Set());
+
+  const renderedEntries = steps.map((step, index) => {
+    const node = renderStep(step, index, {
+      isFirst: index === firstVisibleIndex,
+      isLast: index === steps.length - 1,
+    });
+    const rawKey = React.isValidElement(node) && node.key != null ? String(node.key) : `idx-${index}`;
+    const isNewAfterMount = hasMountedRef.current && !committedKeysRef.current.has(rawKey);
+    return { node, key: rawKey, isNewAfterMount, visible: expanded || index >= hiddenCount };
+  });
+
+  React.useEffect(() => {
+    hasMountedRef.current = true;
+    for (const entry of renderedEntries) {
+      committedKeysRef.current.add(entry.key);
+    }
+  });
 
   return (
     <Card
@@ -76,7 +102,7 @@ function ChainOfThought<T>({
       )}
       {...props}
     >
-      {canCollapse && (
+      <Collapse open={canCollapse} animateOnMount={hasMountedRef.current}>
         <button
           type="button"
           className={cn(
@@ -98,27 +124,16 @@ function ChainOfThought<T>({
               : (showMoreLabel?.(hiddenCount) ?? `Show ${hiddenCount} more steps`)}
           </span>
         </button>
-      )}
+      </Collapse>
 
       <div>
-        {/* 隐藏的前序步骤放进 Collapse,与尾步分离:尾步(通常包含运行中步骤)恒留在外层不重挂载,
-            前序步骤展开/收起则平滑过渡高度,不再 1 帧突变。 */}
-        {canCollapse ? (
-          <Collapse open={expanded}>
-            {hiddenSteps.map((step, index) =>
-              renderStep(step, index, {
-                isFirst: index === 0,
-                isLast: false,
-              }),
-            )}
+        {/* 单一扁平步骤树：步骤从尾窗滑入折叠区时不跨父容器重挂载（实例与用户展开态完整存活），
+            且由各自 Collapse 从 1fr→0fr 平滑收拢后卸载，彻底根除 slice 切分造成的 1 帧塌陷跳动。 */}
+        {renderedEntries.map(({ node, key, isNewAfterMount, visible }) => (
+          <Collapse key={key} open={visible} animateOnMount={isNewAfterMount}>
+            {node}
           </Collapse>
-        ) : null}
-        {tailSteps.map((step, index) =>
-          renderStep(step, hiddenCount + index, {
-            isFirst: (!canCollapse || !expanded) && index === 0,
-            isLast: index === tailSteps.length - 1,
-          }),
-        )}
+        ))}
       </div>
     </Card>
   );
@@ -171,6 +186,7 @@ function ChainOfThoughtStepContent({
   expanded,
   onExpandedChange,
   contentVisible,
+  animateContentOnMount = false,
   className,
   active,
   isFirst,
@@ -259,7 +275,11 @@ function ChainOfThoughtStepContent({
         {/* 收起后卸载(历史思考的 Markdown、终端输出不常驻 DOM,也不能被 Tab 聚焦);
             chevron 与它同节奏。 */}
         {hasContent && (
-          <Collapse open={contentVisible} className="w-full">
+          <Collapse
+            open={contentVisible}
+            animateOnMount={animateContentOnMount}
+            className="w-full"
+          >
             <div className="px-1 pb-2 pt-1">{children}</div>
           </Collapse>
         )}

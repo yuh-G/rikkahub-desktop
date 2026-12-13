@@ -19,6 +19,7 @@ export function Collapse({
   className,
   innerClassName,
   keepMounted = false,
+  animateOnMount = false,
 }: {
   open: boolean;
   children: React.ReactNode;
@@ -26,18 +27,43 @@ export function Collapse({
   innerClassName?: string;
   /** 收起后保留 DOM(内容很小、或需要保留内部状态时)。 */
   keepMounted?: boolean;
+  /** 流式动态新插入且初始 open=true 时，从 0fr 平滑过渡至 1fr 而非首帧硬撑开；静态历史挂载保持默认 false 0ms 直出。 */
+  animateOnMount?: boolean;
 }) {
+  const shouldAnimateInitialOpen =
+    open && animateOnMount && typeof window !== "undefined" && !prefersReducedMotion();
   const [mounted, setMounted] = React.useState(open);
-  const [expanded, setExpanded] = React.useState(open);
+  const [expanded, setExpanded] = React.useState(() => (shouldAnimateInitialOpen ? false : open));
   // 停在完全展开态(过渡已结束):此时才放开 overflow。
-  const [settled, setSettled] = React.useState(open);
+  const [settled, setSettled] = React.useState(() => (shouldAnimateInitialOpen ? false : open));
   const fallbackRef = React.useRef<number>(0);
   const prevOpenRef = React.useRef(open);
   const mountedRef = React.useRef(mounted);
   mountedRef.current = mounted;
+  const expandedRef = React.useRef(expanded);
+  expandedRef.current = expanded;
+  const didScheduleMountAnimRef = React.useRef(false);
 
   React.useLayoutEffect(() => {
-    if (prevOpenRef.current === open) return undefined;
+    if (prevOpenRef.current === open) {
+      if (!didScheduleMountAnimRef.current && open && !expandedRef.current) {
+        didScheduleMountAnimRef.current = true;
+        if (prefersReducedMotion()) {
+          setExpanded(true);
+          setSettled(true);
+          return undefined;
+        }
+        let inner = 0;
+        const outer = requestAnimationFrame(() => {
+          inner = requestAnimationFrame(() => setExpanded(true));
+        });
+        return () => {
+          cancelAnimationFrame(outer);
+          cancelAnimationFrame(inner);
+        };
+      }
+      return undefined;
+    }
     prevOpenRef.current = open;
     window.clearTimeout(fallbackRef.current);
     setSettled(false);
@@ -64,7 +90,7 @@ export function Collapse({
         cancelAnimationFrame(inner);
       };
     }
-    if (prefersReducedMotion()) {
+    if (prefersReducedMotion() || !expandedRef.current) {
       setExpanded(false);
       if (!keepMounted) setMounted(false);
       return undefined;
