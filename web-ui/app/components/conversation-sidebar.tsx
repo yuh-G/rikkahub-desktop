@@ -70,8 +70,10 @@ import {
 } from "~/components/ui/sidebar";
 import { UIAvatar } from "~/components/ui/ui-avatar";
 import {
+  BUILTIN_COLOR_THEME_CATALOG,
+  ThemeSwatchCircle,
+  useResolvedThemeMode,
   useTheme,
-  type ColorTheme,
   type CustomThemeCss,
   type UserTheme,
 } from "~/components/theme-provider";
@@ -87,49 +89,6 @@ import { useConversationEngineStatus } from "~/stores/conversation-store";
 import { warmConversationStream } from "~/stores/conversation-stream";
 import api from "~/services/api";
 import type { AssistantAvatar, AssistantProfile, AssistantTag, ConversationListDto } from "~/types";
-
-const COLOR_THEME_OPTIONS: Array<{
-  value: ColorTheme;
-  labelKey?: string;
-  label?: string;
-}> = [
-  {
-    value: "default",
-    labelKey: "color_default",
-  },
-  {
-    value: "mono",
-    labelKey: "color_mono",
-  },
-  {
-    value: "claude",
-    labelKey: "color_claude",
-  },
-  {
-    value: "claude-plus",
-    label: "Claude +",
-  },
-  {
-    value: "vermillion",
-    label: "Vermillion",
-  },
-  {
-    value: "amber-mono",
-    label: "Amber Mono",
-  },
-  {
-    value: "mx-brutalist",
-    label: "MX Brutalist",
-  },
-  {
-    value: "tiesen",
-    label: "Tiesen",
-  },
-  {
-    value: "vescrow",
-    label: "Vescrow",
-  },
-];
 
 type ConversationListItem =
   | { type: "pinned-header" }
@@ -642,12 +601,12 @@ export const ConversationSidebar = React.memo(
       avatar: userAvatar ?? { type: "dummy" },
     });
 
-    const currentColorThemeOption = COLOR_THEME_OPTIONS.find(
-      (option) => option.value === colorTheme,
+    const resolvedThemeMode = useResolvedThemeMode();
+    const currentColorThemeOption = BUILTIN_COLOR_THEME_CATALOG.find(
+      (option) => option.id === colorTheme,
     );
     const currentColorLabel = currentColorThemeOption
-      ? (currentColorThemeOption.label ??
-        t(`conversation_sidebar.${currentColorThemeOption.labelKey}`))
+      ? t(`conversation_sidebar.${currentColorThemeOption.labelKey}`)
       : (userThemes.find((ut) => ut.id === colorTheme)?.name ??
         t("conversation_sidebar.color_default"));
 
@@ -1269,21 +1228,23 @@ export const ConversationSidebar = React.memo(
                   <Palette className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-52" side="top" align="end">
+              <DropdownMenuContent className="w-56" side="top" align="end">
                 <DropdownMenuLabel>{t("conversation_sidebar.theme_color")}</DropdownMenuLabel>
-                {COLOR_THEME_OPTIONS.map((option) => {
-                  const selected = option.value === colorTheme;
+                {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
+                  const selected = option.id === colorTheme;
+                  const swatch = option.preview[resolvedThemeMode];
                   return (
                     <DropdownMenuItem
-                      key={option.value}
+                      key={option.id}
                       onClick={() => {
-                        setColorTheme(option.value);
+                        setColorTheme(option.id);
                       }}
                     >
-                      <span className="flex-1">
-                        {option.label ?? t(`conversation_sidebar.${option.labelKey}`)}
+                      <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
+                      <span className="flex-1 truncate">
+                        {t(`conversation_sidebar.${option.labelKey}`)}
                       </span>
-                      <Check className={selected ? "size-4" : "size-4 opacity-0"} />
+                      <Check className={selected ? "size-4 text-[var(--ds-accent)]" : "size-4 opacity-0"} />
                     </DropdownMenuItem>
                   );
                 })}

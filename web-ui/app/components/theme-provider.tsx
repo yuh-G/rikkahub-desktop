@@ -7,20 +7,115 @@ import type { DisplaySetting } from "~/types";
 export type ThemeMode = "dark" | "light" | "system";
 export type Theme = ThemeMode;
 
-// 所有内置预置主题的 data-theme 值。新增预置主题时:在 app.css 写对应的
-// :root[data-theme="..."] / :root.dark[data-theme="..."] 变量块,再在这里登记,
-// 然后到 conversation-sidebar 的 COLOR_THEME_OPTIONS 加选项。
-export const BUILTIN_COLOR_THEMES: readonly string[] = [
-  "default",
-  "mono",
-  "claude",
-  "claude-plus",
-  "vermillion",
-  "amber-mono",
-  "mx-brutalist",
-  "tiesen",
-  "vescrow",
+export interface BuiltinColorThemeMeta {
+  readonly id: string;
+  readonly labelKey: string;
+  readonly descKey: string;
+  readonly preview: {
+    readonly light: { readonly bg: string; readonly accent: string };
+    readonly dark: { readonly bg: string; readonly accent: string };
+  };
+}
+
+// 所有内置精调双模主题的单一目录源:CSS 定义在 app.css(default) 与 styles/color-themes.css。
+export const BUILTIN_COLOR_THEME_CATALOG: readonly BuiltinColorThemeMeta[] = [
+  {
+    id: "default",
+    labelKey: "color_default",
+    descKey: "color_default_desc",
+    preview: {
+      light: { bg: "#f5f2eb", accent: "#2d4739" },
+      dark: { bg: "#1e211f", accent: "#78ba98" },
+    },
+  },
+  {
+    id: "claude",
+    labelKey: "color_claude",
+    descKey: "color_claude_desc",
+    preview: {
+      light: { bg: "#f5f3ec", accent: "#d97757" },
+      dark: { bg: "#1d1d1b", accent: "#d97757" },
+    },
+  },
+  {
+    id: "azure",
+    labelKey: "color_azure",
+    descKey: "color_azure_desc",
+    preview: {
+      light: { bg: "#f4f6f9", accent: "#0a64d6" },
+      dark: { bg: "#1b1d21", accent: "#3b8eff" },
+    },
+  },
+  {
+    id: "ocean",
+    labelKey: "color_ocean",
+    descKey: "color_ocean_desc",
+    preview: {
+      light: { bg: "#edf5fa", accent: "#0b6a9e" },
+      dark: { bg: "#0e2230", accent: "#7cb8d4" },
+    },
+  },
+  {
+    id: "nature",
+    labelKey: "color_nature",
+    descKey: "color_nature_desc",
+    preview: {
+      light: { bg: "#f4eee0", accent: "#2d5a27" },
+      dark: { bg: "#191f15", accent: "#82b882" },
+    },
+  },
+  {
+    id: "dusk",
+    labelKey: "color_dusk",
+    descKey: "color_dusk_desc",
+    preview: {
+      light: { bg: "#f1f1ec", accent: "#635e33" },
+      dark: { bg: "#161820", accent: "#cfd0a0" },
+    },
+  },
+  {
+    id: "elegant",
+    labelKey: "color_elegant",
+    descKey: "color_elegant_desc",
+    preview: {
+      light: { bg: "#eff2f6", accent: "#475263" },
+      dark: { bg: "#1b212d", accent: "#d4a64d" },
+    },
+  },
+  {
+    id: "luxury",
+    labelKey: "color_luxury",
+    descKey: "color_luxury_desc",
+    preview: {
+      light: { bg: "#f2f2f2", accent: "#1e1e1e" },
+      dark: { bg: "#1b1b1b", accent: "#c9b56a" },
+    },
+  },
+  {
+    id: "retro",
+    labelKey: "color_retro",
+    descKey: "color_retro_desc",
+    preview: {
+      light: { bg: "#f6efe0", accent: "#9a4a12" },
+      dark: { bg: "#1d1917", accent: "#e4bf6a" },
+    },
+  },
 ];
+
+export const BUILTIN_COLOR_THEMES: readonly string[] = BUILTIN_COLOR_THEME_CATALOG.map((item) => item.id);
+
+// 已汰换的早期预设平滑映射至最接近的新版双模主题，升级后零断档。
+export const LEGACY_BUILTIN_THEME_MAP: Readonly<Record<string, string>> = {
+  "claude-plus": "claude",
+  vermillion: "claude",
+  mono: "luxury",
+  "amber-mono": "retro",
+  tiesen: "azure",
+  vescrow: "ocean",
+  "mx-brutalist": "default",
+  "t3-chat": "default",
+  bubblegum: "default",
+};
 
 // colorTheme 是内置主题名(default/claude/mono)或用户主题的 id("user-xxx"),所以用 string。
 export type ColorTheme = string;
@@ -161,13 +256,14 @@ function sanitizeUserThemes(raw: unknown): UserTheme[] | null {
   );
 }
 
-// 归一化 colorTheme:兜底已删除的内置主题、旧版 "custom"、以及指向不存在用户主题的脏值。
-function resolveColorTheme(stored: unknown, userThemes: UserTheme[], fallback: ColorTheme): ColorTheme {
+// 归一化 colorTheme:平滑迁移旧版预设、旧版 "custom"、以及指向不存在用户主题的脏值。
+export function resolveColorTheme(stored: unknown, userThemes: UserTheme[], fallback: ColorTheme): ColorTheme {
   if (typeof stored !== "string" || !stored) return fallback;
   // 旧版固定槽 "custom" → 映射到迁移后的第一条用户主题
   if (stored === "custom") return userThemes[0]?.id ?? fallback;
-  // 已移除的内置主题
-  if (stored === "t3-chat" || stored === "bubblegum") return fallback;
+  // 已升级替换的旧版内置主题 → 自动映射到色相最接近的新版主题
+  const mappedLegacy = LEGACY_BUILTIN_THEME_MAP[stored];
+  if (mappedLegacy) return mappedLegacy;
   // 指向不存在用户主题的脏值
   if (stored.startsWith("user-")) {
     return userThemes.some((u) => u.id === stored) ? stored : fallback;
@@ -508,3 +604,57 @@ export const useTheme = () => {
 
   return context;
 };
+
+/** 解析当前实际生效的明暗态("light" | "dark")，供主题色卡双色预览圆实时同步。 */
+export function useResolvedThemeMode(): "light" | "dark" {
+  const { theme } = useTheme();
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== "undefined" && window.matchMedia
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (theme !== "system" || typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => setSystemDark(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [theme]);
+
+  if (theme === "dark") return "dark";
+  if (theme === "light") return "light";
+  return systemDark ? "dark" : "light";
+}
+
+/** 双色偏心预览圆:外圈承载画布底色，内圆偏心展示品牌/强调色，一眼分辨主题性格。 */
+export function ThemeSwatchCircle({
+  bg,
+  accent,
+  size = "sm",
+}: {
+  bg: string;
+  accent: string;
+  size?: "sm" | "md";
+}) {
+  const outerClass = size === "md" ? "size-8" : "size-4";
+  const innerClass = size === "md" ? "size-4 right-0.5 bottom-0.5" : "size-2 right-[1px] bottom-[1px]";
+  return (
+    <span
+      aria-hidden="true"
+      data-ds-round-control="true"
+      className={`relative inline-flex shrink-0 overflow-hidden rounded-full ${outerClass}`}
+      style={{
+        backgroundColor: bg,
+        boxShadow: "inset 0 0 0 1px rgba(128, 128, 128, 0.22)",
+      }}
+    >
+      <span
+        data-ds-round-control="true"
+        className={`absolute rounded-full ${innerClass}`}
+        style={{ backgroundColor: accent }}
+      />
+    </span>
+  );
+}

@@ -234,6 +234,9 @@
       "auto_scroll": "自动滚动"
     },
     "font_title": "字体字号",
+    "theme_title": "主题与配色",
+    "theme_mode": "颜色模式",
+    "theme_color": "主题配色",
     "display_title": "对话显示",
     "avatar": "头像"
   },
