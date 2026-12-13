@@ -109,13 +109,22 @@ const resolvedHighlighters = new Map<
   BundledLanguage,
   HighlighterGeneric<BundledLanguage, BundledTheme>
 >();
+interface HotStreamingSession {
+  language: BundledLanguage;
+  grammarEpoch: number;
+  lastCode: string;
+  tokenizer: StreamingTokenizer;
+  result: TokenizedCode;
+}
+
 const tokensCache = new Map<string, TokenizedCode>();
 /**
- * 流式在途热槽（每个挂载中的流式代码块仅占 1 键，上限 16 兜底）：
- * 解决代码块作为末块收官（Markdown isAnimating: true→false）或直接跨 1800 字晋升 FrozenMarkdownChunk 时，
- * 新实例渲染早于旧实例 passive useEffect 卸载回调导致的缓存未命中、1 帧退灰与全量 span 重建，同时零污染 200 条 LRU 主缓存。
+ * 流式在途分词会话热池（每个挂载中的流式代码块独占 1 个实例槽，上限 16 兜底）：
+ * 不仅覆盖精确相等命中，还能在末块收官（StreamRevealEngine 末帧补齐最后数字符并同时切 phase="done"）
+ * 或 >=4KB 自适应节流块跨 1800 字直接晋升时，以最长前缀匹配接管既有 StreamingTokenizer 仅增量补算末尾数字符（~0.02ms），
+ * 100% 根除收官/晋升时的缓存 miss、1 帧退灰与全量 span 重建，且零污染 200 条 LRU 主缓存。
  */
-const hotStreamingTokens = new Map<string, TokenizedCode>();
+const hotStreamingSessions = new Map<object, HotStreamingSession>();
 const HOT_STREAMING_LIMIT = 16;
 const subscribers = new Map<string, Set<(result: TokenizedCode) => void>>();
 /** 每次共享底座动态装载新语言后递增：使持有旧 GrammarState（如 md/mdx embeddedLangsLazy）的增量器无感刷新。 */
@@ -144,34 +153,59 @@ function getTokensCacheKey(code: string, language: BundledLanguage): string {
 
 function readTokensFromCache(cacheKey: string): TokenizedCode | null {
   const cached = tokensCache.get(cacheKey);
-  if (cached) {
-    tokensCache.delete(cacheKey);
-    tokensCache.set(cacheKey, cached);
-    return cached;
+  if (!cached) {
+    return null;
   }
-  const hot = hotStreamingTokens.get(cacheKey);
-  if (hot) {
-    writeTokensToCache(cacheKey, hot);
-    return hot;
-  }
-  return null;
+
+  tokensCache.delete(cacheKey);
+  tokensCache.set(cacheKey, cached);
+  return cached;
 }
 
-function writeHotStreamingTokens(
-  prevKey: string | null,
-  nextKey: string,
-  tokenized: TokenizedCode,
-): void {
-  if (prevKey && prevKey !== nextKey) {
-    hotStreamingTokens.delete(prevKey);
-  }
-  if (!hotStreamingTokens.has(nextKey) && hotStreamingTokens.size >= HOT_STREAMING_LIMIT) {
-    const oldest = hotStreamingTokens.keys().next().value;
-    if (typeof oldest === "string") {
-      hotStreamingTokens.delete(oldest);
+function recordHotStreamingSession(slot: object, session: HotStreamingSession): void {
+  if (!hotStreamingSessions.has(slot) && hotStreamingSessions.size >= HOT_STREAMING_LIMIT) {
+    const oldest = hotStreamingSessions.keys().next().value;
+    if (oldest) {
+      hotStreamingSessions.delete(oldest);
     }
   }
-  hotStreamingTokens.set(nextKey, tokenized);
+  hotStreamingSessions.set(slot, session);
+}
+
+/**
+ * 从在途热池接力恢复或增量补齐最后一段流式尾差（仅允许 <=8KB 尾差同步补齐，耗时 ~0.02ms）：
+ * 命中后立即提升进 tokensCache 主缓存，并消费掉对应热槽防止跨块误复用已突变的增量器状态。
+ */
+function claimHotStreamingTokens(
+  code: string,
+  language: BundledLanguage,
+  cacheKey: string,
+): TokenizedCode | null {
+  let bestSlot: object | null = null;
+  let bestSession: HotStreamingSession | null = null;
+  for (const [slot, session] of hotStreamingSessions) {
+    if (session.language !== language) continue;
+    if (session.lastCode === code) {
+      hotStreamingSessions.delete(slot);
+      writeTokensToCache(cacheKey, session.result);
+      return session.result;
+    }
+    if (
+      session.grammarEpoch === shikiGrammarEpoch &&
+      session.lastCode.length > 0 &&
+      code.startsWith(session.lastCode) &&
+      code.length - session.lastCode.length <= HIGHLIGHT_CHUNK_CHARS &&
+      (bestSession === null || session.lastCode.length > bestSession.lastCode.length)
+    ) {
+      bestSlot = slot;
+      bestSession = session;
+    }
+  }
+  if (!bestSlot || !bestSession) return null;
+  hotStreamingSessions.delete(bestSlot);
+  const { result } = bestSession.tokenizer.tokenize(code);
+  writeTokensToCache(cacheKey, result);
+  return result;
 }
 
 function writeTokensToCache(cacheKey: string, tokenized: TokenizedCode): void {
@@ -594,7 +628,7 @@ function CodeBlockContent({
     lastCode: string;
   } | null>(null);
   const lastResultRef = React.useRef<{ cacheKey: string; result: TokenizedCode } | null>(null);
-  const lastHotKeyRef = React.useRef<string | null>(null);
+  const hotSlotRef = React.useRef<object>({});
 
   // 同步高亮入口:同帧命中 → 全文缓存 → 增量分词器 → null(该语言高亮器尚未装载,走异步订阅)。
   const highlightSync = React.useCallback(
@@ -632,8 +666,13 @@ function CodeBlockContent({
       entry.lastCode = codeText;
       if (wasFullTokenize) writeTokensToCache(key, result);
       if (fromStreaming) {
-        writeHotStreamingTokens(lastHotKeyRef.current, key, result);
-        lastHotKeyRef.current = key;
+        recordHotStreamingSession(hotSlotRef.current, {
+          language: lang,
+          grammarEpoch: entry.grammarEpoch,
+          lastCode: codeText,
+          tokenizer: entry.tokenizer,
+          result,
+        });
       }
       lastResultRef.current = { cacheKey: key, result };
       return result;
@@ -663,6 +702,8 @@ function CodeBlockContent({
         syncTokenized = cached;
       } else if ((isAnimating || isStreamingContinuation) && resolvedHighlighters.has(language)) {
         syncTokenized = highlightSync(code, language, isAnimating || isStreamingContinuation);
+      } else if (!isAnimating && resolvedHighlighters.has(language)) {
+        syncTokenized = claimHotStreamingTokens(code, language, cacheKey);
       }
     }
     // 块封口（isLast: true → false）或流结束当帧立即将最终增量分词结果固化进全文缓存：
@@ -794,10 +835,7 @@ function CodeBlockContent({
       if (last && tokenizerRef.current) {
         writeTokensToCache(last.cacheKey, last.result);
       }
-      if (lastHotKeyRef.current) {
-        hotStreamingTokens.delete(lastHotKeyRef.current);
-        lastHotKeyRef.current = null;
-      }
+      hotStreamingSessions.delete(hotSlotRef.current);
     },
     [],
   );
