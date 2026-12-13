@@ -1278,16 +1278,17 @@
   min-height: 32px;
   width: 100%;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   border-radius: var(--ds-radius-md);
   padding: 6px 10px;
   font-size: 0.8125rem;
-  line-height: 1rem;
+  line-height: 1.125rem;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
   color: var(--ds-text-primary);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .ds-menu-item:hover,
 .ds-menu-item[data-highlighted] {
@@ -1297,7 +1298,7 @@
   opacity: 0.72;
   transition-duration: 0ms;
 }
-.ds-menu-item > svg {
+.ds-menu-item > svg:not([data-keep-color]) {
   color: var(--ds-icon);
   flex-shrink: 0;
 }
@@ -1305,7 +1306,7 @@
   color: var(--ds-brand-primary);
   font-weight: 500;
 }
-.ds-menu-item[data-active="true"] > svg {
+.ds-menu-item[data-active="true"] > svg:not([data-keep-color]) {
   color: currentColor;
 }
 .ds-menu-item[data-disabled] {
@@ -1315,13 +1316,22 @@
 }
 .ds-menu-item-danger,
 .ds-menu-item-danger > svg {
-  color: #e54d42 !important;
+  color: var(--ds-danger) !important;
 }
-.ds-menu-item-danger:hover {
-  background: color-mix(in srgb, var(--ds-danger) 6%, transparent) !important;
+.ds-menu-item-danger:hover,
+.ds-menu-item-danger[data-highlighted] {
+  background: color-mix(in srgb, var(--ds-danger) 8%, transparent) !important;
+}
+.ds-menu-label {
+  padding: 5px 10px 4px;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  color: var(--ds-text-tertiary);
+  user-select: none;
 }
 .ds-menu-divider {
-  margin: 4px 0;
+  margin: 4px 2px;
   height: 1px;
   background-color: var(--ds-on-surface);
 }

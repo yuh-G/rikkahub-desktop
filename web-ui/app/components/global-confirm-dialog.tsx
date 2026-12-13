@@ -21,13 +21,13 @@ export function GlobalConfirmDialog() {
 
   return (
     <Dialog open={pending !== null} onOpenChange={(open) => { if (!open) settle(null); }}>
-      <DialogContent key={shown?.requestId} className="sm:max-w-sm" showCloseButton={false}>
+      <DialogContent key={shown?.requestId} className="sm:max-w-[400px]" showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>{shown?.title}</DialogTitle>
+          <DialogTitle className="pr-0 text-[1rem]">{shown?.title}</DialogTitle>
           {shown?.description ? <DialogDescription>{shown.description}</DialogDescription> : null}
         </DialogHeader>
-        <DialogFooter>
-          <Button variant="outline" autoFocus={Boolean(shown?.danger)} onClick={() => settle(false)}>
+        <DialogFooter className="pt-1">
+          <Button variant="secondary" autoFocus={Boolean(shown?.danger)} onClick={() => settle(false)}>
             {shown?.cancelLabel ?? t("confirm_dialog.cancel")}
           </Button>
           <Button

@@ -488,7 +488,7 @@ function HeaderNameSuggestions({ input, onPick }: { input: string; onPick: (name
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label="header suggestions" title="header suggestions">
+        <Button type="button" size="icon-xs" variant="ghost" aria-label="header suggestions">
           <ChevronDown className="size-4" />
         </Button>
       </DropdownMenuTrigger>

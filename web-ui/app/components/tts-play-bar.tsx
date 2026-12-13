@@ -266,29 +266,30 @@ export function TtsPlayBar() {
                     variant="ghost"
                     size="sm"
                     className="h-9 px-2.5 text-sm tabular-nums"
-                    title={t("tts_bar.speed")}
+                    aria-label={t("tts_bar.speed")}
                   >
                     ×{state.speed.toFixed(1)}
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent side="top" align="center" className="w-24 p-1">
+                <PopoverContent side="top" align="center" className="w-24 p-1.5">
                   <div className="flex flex-col gap-0.5">
-                    {SPEED_OPTIONS.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => {
-                          ttsController.setSpeed(s);
-                          setSpeedOpen(false);
-                        }}
-                        className={cn(
-                          "ds-menu-item px-2 py-1 text-left text-sm tabular-nums",
-                          Math.abs(s - state.speed) < 0.01 && "bg-primary/10 text-primary font-medium",
-                        )}
-                      >
-                        ×{s.toFixed(1)}
-                      </button>
-                    ))}
+                    {SPEED_OPTIONS.map((s) => {
+                      const active = Math.abs(s - state.speed) < 0.01;
+                      return (
+                        <button
+                          key={s}
+                          type="button"
+                          data-active={active || undefined}
+                          onClick={() => {
+                            ttsController.setSpeed(s);
+                            setSpeedOpen(false);
+                          }}
+                          className="ds-menu-item justify-center px-2 py-1 tabular-nums"
+                        >
+                          ×{s.toFixed(1)}
+                        </button>
+                      );
+                    })}
                   </div>
                 </PopoverContent>
               </Popover>
