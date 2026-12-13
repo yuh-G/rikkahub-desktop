@@ -151,11 +151,14 @@ interface FadeCharacter {
 }
 
 interface TextNodeEntry {
-  node: Text;
+  /** null 表示已被 O(1) 剪枝跳过的整棵排除子树（代码块、表格、公式等）边界哨兵。 */
+  node: Text | null;
   start: number;
   end: number;
   eligible: boolean;
 }
+
+const EXCLUDED_SUBTREE_SENTINEL = "\uFFFC";
 
 interface PreservedStyle {
   value: string;
@@ -289,6 +292,8 @@ export class StreamFadeController {
   private lastAppendAt: number | null = null;
   private disposed = false;
   private readonly observer: MutationObserver;
+  private resizeObserver: ResizeObserver | null = null;
+  private cachedColumnWidthPx: number | undefined;
   private nodes: TextNodeEntry[] = [];
   private ineligiblePrefix: number[] = [0];
   private excludedElements = new WeakMap<Element, { parent: Element | null; excluded: boolean }>();
@@ -310,6 +315,26 @@ export class StreamFadeController {
     private readonly onIdleDispose?: () => void,
   ) {
     scheduler.clients.add(this);
+    // 仅在构造时读一次初始列宽，后续由 ResizeObserver 异步刷新，杜绝 reconcile() 内读 clientWidth 触发每帧强制同步重排
+    const initialWidth = (root as { clientWidth?: unknown }).clientWidth;
+    this.cachedColumnWidthPx =
+      typeof initialWidth === "number" && Number.isFinite(initialWidth) && initialWidth > 0
+        ? initialWidth
+        : undefined;
+    if (typeof scheduler.window.ResizeObserver === "function") {
+      try {
+        this.resizeObserver = new scheduler.window.ResizeObserver((entries) => {
+          const last = entries[entries.length - 1];
+          const width = last?.contentRect?.width;
+          if (typeof width === "number" && Number.isFinite(width) && width > 0) {
+            this.cachedColumnWidthPx = width;
+          }
+        });
+        this.resizeObserver.observe(root);
+      } catch {
+        this.resizeObserver = null;
+      }
+    }
     this.observer = new scheduler.window.MutationObserver((records) => {
       this.onDomMutation(records);
     });
@@ -357,33 +382,63 @@ export class StreamFadeController {
     }
   }
 
+  private isInsideExcludedContainer(node: Node | null): boolean {
+    if (!node || node === this.root) return false;
+    const el =
+      (node as { nodeType?: number }).nodeType === 1
+        ? (node as Element)
+        : (node as { parentElement?: Element | null }).parentElement ?? null;
+    if (!el || el === this.root) return false;
+    return this.isElementExcluded(el);
+  }
+
   private onDomMutation(records: MutationRecord[]): void {
     let changed = false;
     let exclusionMoved = false;
     for (const record of records) {
       if (record.type === "childList") {
+        // 代码块（Shiki 逐帧增删 token span）、表格（逐帧增行/改单元格）、公式等已排除容器内部变更
+        // 绝不影响可淡入散文节点，O(1) 直接忽略，避免每帧触发全量子树扫描与重排。
+        if (!exclusionMoved && this.isInsideExcludedContainer(record.target)) {
+          continue;
+        }
         this.structureRevision += 1;
         changed = true;
         continue;
       }
       if (record.type === "characterData") {
+        if (!exclusionMoved && this.isInsideExcludedContainer(record.target)) {
+          continue;
+        }
         changed = true;
         continue;
       }
       // 忽略本控制器在 root 自身增删 SCOPE_CLASS 产生的 class 变更，避免误清缓存并重入扫描
       if (record.target === this.root) continue;
       if (!attributeActuallyChanged(record)) continue;
+      // 祖先已被排除时，其后代元素（如代码块内按钮/折叠层）属性变化不会解除排除状态
+      const parentEl = (record.target as { parentElement?: Element | null }).parentElement ?? null;
+      if (!exclusionMoved && parentEl !== null && parentEl !== this.root && this.isElementExcluded(parentEl)) {
+        continue;
+      }
       exclusionMoved = true;
-      changed = true;
-    }
-    if (!changed) return;
-    if (exclusionMoved) {
       this.excludedElements = new WeakMap();
       this.ownExcluded = new WeakMap();
       this.structureRevision += 1;
+      changed = true;
     }
+    if (!changed) return;
     this.domRevision += 1;
     this.reconcile();
+  }
+
+  private isElementOwnExcluded(element: Element): boolean {
+    let own = this.ownExcluded.get(element);
+    if (own === undefined) {
+      own = typeof element.matches === "function" && element.matches(EXCLUDED_SELECTOR);
+      this.ownExcluded.set(element, own);
+    }
+    return own;
   }
 
   private isElementExcluded(element: Element): boolean {
@@ -391,26 +446,46 @@ export class StreamFadeController {
     if (cached !== undefined && cached.parent === element.parentElement) return cached.excluded;
     const parent = element.parentElement;
     const inherited = parent && parent !== this.root ? this.isElementExcluded(parent) : false;
-    let own = this.ownExcluded.get(element);
-    if (own === undefined) {
-      own = element.matches(EXCLUDED_SELECTOR);
-      this.ownExcluded.set(element, own);
-    }
+    const own = inherited ? false : this.isElementOwnExcluded(element);
     const excluded = inherited || own;
     this.excludedElements.set(element, { parent, excluded });
     return excluded;
   }
 
+  private walkEligibleNodes(container: Node, out: TextNodeEntry[]): void {
+    for (let child = container.firstChild; child !== null; child = child.nextSibling) {
+      const nodeType = (child as { nodeType?: number }).nodeType;
+      if (nodeType === 3) {
+        out.push({ node: child as Text, start: 0, end: 0, eligible: true });
+      } else if (nodeType === 1) {
+        const el = child as Element;
+        if (this.isElementOwnExcluded(el)) {
+          this.excludedElements.set(el, { parent: el.parentElement, excluded: true });
+          out.push({ node: null, start: 0, end: 0, eligible: false });
+          continue;
+        }
+        this.excludedElements.set(el, { parent: el.parentElement, excluded: false });
+        this.walkEligibleNodes(el, out);
+      }
+    }
+  }
+
   private scanNodes(): void {
     this.excludedElements = new WeakMap();
     const nodes: TextNodeEntry[] = [];
-    // NodeFilter.SHOW_TEXT === 4（标准常量值，避免跨 realm 或非全局 DOM 环境引用异常）
-    const walker = this.root.ownerDocument.createTreeWalker(this.root, 4);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const text = node as Text;
-      const parent = text.parentElement;
-      const eligible = parent !== null && !this.isElementExcluded(parent);
-      nodes.push({ node: text, start: 0, end: 0, eligible });
+    if ("firstChild" in (this.root as unknown as Record<string, unknown>)) {
+      // 真实 DOM 快速路径：遇到代码块/表格/公式等排除元素直接整棵子树剪枝跳过，
+      // 不再遍历成百上千个 Shiki token span 与表格单元格文本节点。
+      this.walkEligibleNodes(this.root, nodes);
+    } else {
+      // 兼容仅实现 createTreeWalker 的极简测试替身
+      const walker = this.root.ownerDocument.createTreeWalker(this.root, 4);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const text = node as Text;
+        const parent = text.parentElement;
+        const eligible = parent !== null && !this.isElementExcluded(parent);
+        nodes.push({ node: text, start: 0, end: 0, eligible });
+      }
     }
     this.nodes = nodes;
     this.scannedStructureRevision = this.structureRevision;
@@ -421,7 +496,7 @@ export class StreamFadeController {
       this.scanNodes();
     } else {
       for (const entry of this.nodes) {
-        if (!this.root.contains(entry.node)) {
+        if (entry.node !== null && !this.root.contains(entry.node)) {
           this.scanNodes();
           break;
         }
@@ -435,7 +510,7 @@ export class StreamFadeController {
     let offset = 0;
     for (let i = 0; i < nodes.length; i += 1) {
       const entry = nodes[i]!;
-      const data = entry.node.data;
+      const data = entry.node !== null ? entry.node.data : EXCLUDED_SUBTREE_SENTINEL;
       entry.start = offset;
       offset += data.length;
       entry.end = offset;
@@ -504,8 +579,7 @@ export class StreamFadeController {
   }
 
   private resolveRootMaxSpanChars(): number {
-    const rawWidth = (this.root as { clientWidth?: unknown }).clientWidth;
-    const columnWidthPx = typeof rawWidth === "number" && rawWidth > 0 ? rawWidth : undefined;
+    const columnWidthPx = this.cachedColumnWidthPx;
     const parentClassList = (this.root.parentElement as { classList?: { contains?: (cls: string) => boolean } } | null)
       ?.classList;
     const compact = Boolean(parentClassList?.contains?.("reasoning-markdown"));
@@ -711,20 +785,22 @@ export class StreamFadeController {
       ) {
         const firstPart = nodes[first]!;
         const lastPart = nodes[last]!;
-        const range = retained?.range ?? this.root.ownerDocument.createRange();
-        const startOffset = start - firstPart.start;
-        const endOffset = segEnd - lastPart.start;
-        if (range.startContainer !== firstPart.node || range.startOffset !== startOffset) {
-          range.setStart(firstPart.node, startOffset);
-        }
-        if (range.endContainer !== lastPart.node || range.endOffset !== endOffset) {
-          range.setEnd(lastPart.node, endOffset);
-        }
-        if (retained) {
-          retainedBySpan.delete(spanKey);
-          this.characters.push(retained);
-        } else {
-          this.characters.push({ start, end: segEnd, born, duration, range, bucket: -1 });
+        if (firstPart.node && lastPart.node) {
+          const range = retained?.range ?? this.root.ownerDocument.createRange();
+          const startOffset = start - firstPart.start;
+          const endOffset = segEnd - lastPart.start;
+          if (range.startContainer !== firstPart.node || range.startOffset !== startOffset) {
+            range.setStart(firstPart.node, startOffset);
+          }
+          if (range.endContainer !== lastPart.node || range.endOffset !== endOffset) {
+            range.setEnd(lastPart.node, endOffset);
+          }
+          if (retained) {
+            retainedBySpan.delete(spanKey);
+            this.characters.push(retained);
+          } else {
+            this.characters.push({ start, end: segEnd, born, duration, range, bucket: -1 });
+          }
         }
       }
     }
@@ -793,6 +869,8 @@ export class StreamFadeController {
     if (this.disposed) return;
     this.disposed = true;
     this.observer.disconnect();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.clearRanges();
     this.restoreInkColor();
     this.nodes = [];

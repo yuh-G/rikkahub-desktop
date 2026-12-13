@@ -293,4 +293,220 @@ describe("stream-motion-physics (32 档反向对数跨行舒缓墨水显影)", (
     expect(extractThinkingTitle("只有普通文本与行内 **非独占加粗** 内容")).toBeNull();
     expect(extractThinkingTitle("****\n**   **")).toBeNull();
   });
+
+  test("StreamFadeController 零每帧强制重排（不读 clientWidth）且 O(1) 剪枝跳过代码块与表格子树变更", () => {
+    let now = 100;
+    let clientWidthReads = 0;
+    let excludedDescendantReads = 0;
+    const registry = new Map<string, Set<unknown>>();
+    class FakeHighlight extends Set<unknown> {}
+    class FakeRange {
+      startContainer: unknown = null;
+      startOffset = 0;
+      endContainer: unknown = null;
+      endOffset = 0;
+      setStart(node: unknown, offset: number) {
+        this.startContainer = node;
+        this.startOffset = offset;
+      }
+      setEnd(node: unknown, offset: number) {
+        this.endContainer = node;
+        this.endOffset = offset;
+      }
+      toString() {
+        const node = this.startContainer as { data?: string } | null;
+        return node?.data?.slice(this.startOffset, this.endOffset) ?? "";
+      }
+    }
+
+    type FakeNode = {
+      nodeType: number;
+      parentElement: FakeNode | null;
+      firstChild: FakeNode | null;
+      nextSibling: FakeNode | null;
+      matches?: (sel: string) => boolean;
+      data?: string;
+    };
+
+    const classSet = new Set<string>();
+    const styleMap = new Map<string, string>();
+    const root: FakeNode & Record<string, unknown> = {
+      nodeType: 1,
+      parentElement: null,
+      firstChild: null,
+      nextSibling: null,
+      isConnected: true,
+      ownerDocument: null,
+      matches: () => false,
+      contains: () => true,
+      classList: {
+        add: (cls: string) => classSet.add(cls),
+        remove: (cls: string) => classSet.delete(cls),
+        contains: (cls: string) => classSet.has(cls),
+      },
+      style: {
+        getPropertyValue: (k: string) => styleMap.get(k) ?? "",
+        getPropertyPriority: () => "",
+        setProperty: (k: string, v: string) => styleMap.set(k, v),
+        removeProperty: (k: string) => styleMap.delete(k),
+      },
+    };
+    Object.defineProperty(root, "clientWidth", {
+      get() {
+        clientWidthReads += 1;
+        return 720;
+      },
+    });
+
+    const pBefore: FakeNode = {
+      nodeType: 1,
+      parentElement: root,
+      firstChild: null,
+      nextSibling: null,
+      matches: () => false,
+    };
+    const textBefore: FakeNode = {
+      nodeType: 3,
+      parentElement: pBefore,
+      firstChild: null,
+      nextSibling: null,
+      data: "前文",
+    };
+    pBefore.firstChild = textBefore;
+
+    const codeCard: FakeNode = {
+      nodeType: 1,
+      parentElement: root,
+      firstChild: null,
+      nextSibling: null,
+      matches: (sel) => sel.includes(".code-block"),
+    };
+    const shikiSpan: FakeNode = {
+      nodeType: 1,
+      parentElement: codeCard,
+      firstChild: null,
+      nextSibling: null,
+      matches: () => false,
+    };
+    const shikiText: FakeNode = {
+      nodeType: 3,
+      parentElement: shikiSpan,
+      firstChild: null,
+      nextSibling: null,
+    };
+    Object.defineProperty(shikiText, "data", {
+      get() {
+        excludedDescendantReads += 1;
+        return "const heavy = 1;";
+      },
+    });
+    shikiSpan.firstChild = shikiText;
+    codeCard.firstChild = shikiSpan;
+
+    const pAfter: FakeNode = {
+      nodeType: 1,
+      parentElement: root,
+      firstChild: null,
+      nextSibling: null,
+      matches: () => false,
+    };
+    const textAfter: FakeNode = {
+      nodeType: 3,
+      parentElement: pAfter,
+      firstChild: null,
+      nextSibling: null,
+      data: "后",
+    };
+    pAfter.firstChild = textAfter;
+
+    pBefore.nextSibling = codeCard;
+    codeCard.nextSibling = pAfter;
+    root.firstChild = pBefore;
+
+    let observerCb:
+      | ((records: Array<{ type: string; target: unknown; attributeName: string | null; oldValue?: string | null }>) => void)
+      | null = null;
+    class FakeMutationObserver {
+      constructor(cb: typeof observerCb) {
+        observerCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+
+    let resizeCb: ((entries: Array<{ contentRect: { width: number } }>) => void) | null = null;
+    class FakeResizeObserver {
+      constructor(cb: typeof resizeCb) {
+        resizeCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+
+    const doc: Record<string, unknown> = {
+      visibilityState: "visible",
+      documentElement: {},
+      body: {},
+      defaultView: null,
+      addEventListener() {},
+      removeEventListener() {},
+      createRange: () => new FakeRange(),
+      createTreeWalker: () => {
+        throw new Error("真实 DOM 快速路径不应退回全量 TreeWalker");
+      },
+    };
+    const win = {
+      document: doc,
+      Highlight: FakeHighlight,
+      CSS: { highlights: registry, supports: () => true },
+      MutationObserver: FakeMutationObserver,
+      ResizeObserver: FakeResizeObserver,
+      performance: { now: () => now },
+      getComputedStyle: () => ({ color: "rgb(20, 20, 19)" }),
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+    };
+    doc.defaultView = win;
+    root.ownerDocument = doc;
+
+    const controller = StreamFadeController.create(root as unknown as HTMLElement)!;
+    expect(clientWidthReads).toBe(1); // 仅构造期读取 1 次初始列宽
+
+    controller.update(true, true, 300);
+    expect(clientWidthReads).toBe(1);
+    expect(excludedDescendantReads).toBe(0); // 代码块子树被 O(1) 剪枝，完全不读内部 token 文本
+
+    // 模拟流式代码块连续 50 帧 Shiki DOM 增删改与内部按钮属性变化：零重排、零子树扫描
+    for (let i = 0; i < 50; i += 1) {
+      now += 16;
+      observerCb?.([
+        { type: "childList", target: shikiSpan, attributeName: null },
+        { type: "characterData", target: shikiText, attributeName: null },
+      ]);
+      controller.update(true, true, 300);
+    }
+    expect(clientWidthReads).toBe(1);
+    expect(excludedDescendantReads).toBe(0);
+
+    // 紧随代码块之后的散文段落追加新字，仍精准进入淡入且零 clientWidth 读取
+    now += 16;
+    textAfter.data = "后续正文";
+    observerCb?.([{ type: "characterData", target: textAfter, attributeName: null }]);
+    controller.update(true, true, 300);
+    expect(clientWidthReads).toBe(1);
+    expect(excludedDescendantReads).toBe(0);
+
+    const chars: string[] = [];
+    for (const set of registry.values()) {
+      for (const r of set) chars.push((r as FakeRange).toString());
+    }
+    expect(chars.sort().join("")).toBe("文正续");
+
+    // ResizeObserver 异步更新缓存列宽，无需读 clientWidth
+    resizeCb?.([{ contentRect: { width: 360 } }]);
+    expect(clientWidthReads).toBe(1);
+
+    controller.dispose();
+  });
 });
