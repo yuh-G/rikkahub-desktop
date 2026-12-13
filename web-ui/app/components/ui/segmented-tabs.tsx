@@ -47,21 +47,37 @@ function useSegmentIndicator(selectedIndex: number) {
   const itemRefs = React.useRef<(HTMLButtonElement | null)[]>([]);
   const selectedRef = React.useRef(selectedIndex);
   selectedRef.current = selectedIndex;
+  const lastContainerSizeRef = React.useRef<{ w: number; h: number } | null>(null);
   const [indicator, setIndicator] = React.useState<Indicator | null>(null);
 
   const measure = React.useCallback((animate: boolean) => {
+    const container = containerRef.current;
+    if (container) {
+      lastContainerSizeRef.current = { w: container.clientWidth, h: container.clientHeight };
+    }
     const item = itemRefs.current[selectedRef.current];
     if (!item) {
-      setIndicator(null);
+      setIndicator((prev) => (prev === null ? prev : null));
       return;
     }
-    setIndicator((prev) => ({
-      left: item.offsetLeft,
-      top: item.offsetTop,
-      width: item.offsetWidth,
-      height: item.offsetHeight,
-      animated: animate && prev !== null,
-    }));
+    const left = item.offsetLeft;
+    const top = item.offsetTop;
+    const width = item.offsetWidth;
+    const height = item.offsetHeight;
+    setIndicator((prev) => {
+      const animated = animate && prev !== null;
+      if (
+        prev &&
+        prev.left === left &&
+        prev.top === top &&
+        prev.width === width &&
+        prev.height === height &&
+        prev.animated === animated
+      ) {
+        return prev;
+      }
+      return { left, top, width, height, animated };
+    });
   }, []);
 
   React.useLayoutEffect(() => measure(true), [selectedIndex, measure]);
@@ -69,7 +85,13 @@ function useSegmentIndicator(selectedIndex: number) {
   React.useEffect(() => {
     const container = containerRef.current;
     if (!container || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => measure(false));
+    const observer = new ResizeObserver(() => {
+      const prevSize = lastContainerSizeRef.current;
+      if (prevSize && prevSize.w === container.clientWidth && prevSize.h === container.clientHeight) {
+        return;
+      }
+      measure(false);
+    });
     observer.observe(container);
     return () => observer.disconnect();
   }, [measure]);

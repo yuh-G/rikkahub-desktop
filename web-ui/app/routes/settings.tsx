@@ -20,7 +20,11 @@ import {
   useSettingsSnapshot,
 } from "~/components/settings/settings-panel";
 import { SettingsSidebarNav, useSettingsSearchFocus } from "~/components/settings/settings-search";
-import { SETTINGS_PAGES, SETTINGS_DOCKED_PAGES } from "~/components/settings/settings-registry";
+import {
+  prefetchSettingsAsyncData,
+  SETTINGS_DOCKED_PAGES,
+  SETTINGS_PAGES,
+} from "~/components/settings/settings-registry";
 
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
@@ -109,16 +113,19 @@ function SettingsPage({
     onLocation({ section, sub: resolved });
     navigate(`/settings${withSettingsLocation("", section, resolved)}`, { replace: true });
   };
-  const targetPageKey = settingsPageKey(location.section, location.sub);
-  const pageKey = React.useDeferredValue(targetPageKey);
-  const isPagePending = pageKey !== targetPageKey;
+  const pageKey = settingsPageKey(location.section, location.sub);
   const renderedHasSub = pageKey.includes("/");
-  const renderedPage = React.useMemo(() => {
-    if (!settings) return null;
-    const Page = SETTINGS_PAGES[pageKey];
-    return <Page settings={settings} onSettings={setSettings} />;
-  }, [pageKey, settings, setSettings]);
+  const Page = SETTINGS_PAGES[pageKey];
   useSettingsSearchFocus(pageKey);
+  React.useEffect(() => {
+    prefetchSettingsAsyncData();
+  }, []);
+  const initialPageKeyRef = React.useRef(pageKey);
+  const hasSwitchedPageRef = React.useRef(false);
+  if (initialPageKeyRef.current !== pageKey) {
+    hasSwitchedPageRef.current = true;
+  }
+  const animatePageSwitch = hasSwitchedPageRef.current;
   // 钻进内容 / 退回导航只换显示的一屏;切二级时内容按页键重新挂载、从顶部开始。
   const openContent = (section: SettingsTabId, sub: string | null) => {
     go(section, sub);
@@ -173,7 +180,7 @@ function SettingsPage({
       </aside>
       <div
         className={cn(
-          "rk-content-enter min-w-0 flex-1 flex-col bg-[var(--ds-surface-200)] text-foreground",
+          "min-w-0 flex-1 flex-col bg-[var(--ds-surface-200)] text-foreground",
           contentOpen ? "flex" : "hidden",
         )}
       >
@@ -197,39 +204,23 @@ function SettingsPage({
           }
         />
         <main className="flex min-h-0 flex-1 flex-col">
-          {docked ? (
-            // 停靠页不走 Radix ScrollArea(其 display:table 内容层掐断栏内滚动的高度链),
-            // 定高 + overflow 收口的容器让 Split 栏内滚动接管。窄屏钻取式下 Split 堆叠成
-            // 单栏、栏内滚动类不生效(@2xl 以下),堆叠内容的滚动靠 min-h-0 撑出来的这根
-            // 容器滚动条——双栏宽时 Split 定高占满、容器本身无溢出,滚动条不出现。
+          <ScrollArea
+            key={pageKey}
+            data-settings-scroll=""
+            data-docked={docked ? "" : undefined}
+            className={cn("@container h-full", (animatePageSwitch || contentOpen) && "rk-content-enter")}
+          >
             <div
-              key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={renderedHasSub ? "tabpanel" : undefined}
               className={cn(
-                "rk-content-enter mx-auto min-h-0 w-full max-w-5xl overflow-y-auto px-6 pt-1 pb-8 transition-opacity duration-(--ds-duration-micro)",
-                isPagePending && "opacity-75",
+                "mx-auto min-h-full w-full max-w-5xl px-6 pt-1 pb-8",
+                docked && "@[45rem]:flex @[45rem]:h-full @[45rem]:min-h-0 @[45rem]:flex-col",
               )}
             >
-              {renderedPage}
+              <Page settings={settings} onSettings={setSettings} />
             </div>
-          ) : (
-            <ScrollArea
-              key={pageKey}
-              className={cn(
-                "rk-content-enter h-full transition-opacity duration-(--ds-duration-micro)",
-                isPagePending && "opacity-75",
-              )}
-            >
-              <div
-                id={SETTINGS_PAGE_PANEL_ID}
-                role={renderedHasSub ? "tabpanel" : undefined}
-                className="mx-auto w-full max-w-5xl px-6 pt-1 pb-8"
-              >
-                {renderedPage}
-              </div>
-            </ScrollArea>
-          )}
+          </ScrollArea>
         </main>
       </div>
     </div>

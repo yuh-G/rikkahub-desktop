@@ -2418,23 +2418,22 @@
 }
 
 /* 内容进场:旧内容在同一次 React 提交里移除,只让新的、仍然可交互的 DOM 进场;
-   不拍旧快照、不加遮罩,也没有新旧文字重叠的阶段。只动 opacity/transform 这两个合成属性。
-   设置/详情/弹窗标签页:从 0.35 高底色伴随 3px 克制微升落定(消除切页跌回 0% 纯灰底的闪切感);
-   会话:180ms 淡入并微升 4px(配合 RetainedTimelines 旧槽交叉淡出)。
-   均用 both 保持 translate3d(0,0,0) 最终合成层:避免结束退回 transform:none 时在分数 DPR 下触发重栅格化跳变。 */
+   不拍旧快照、不加遮罩,也没有新旧文字重叠的阶段。
+   设置/详情/弹窗标签页:面板骨架与行分隔线原地静止(零位移避免 1px 分隔线与文字亚像素抖动),
+   仅以 0.65 高底色做 140ms 克制纯透明度落定(既不断帧闪灰底,也柔和承接新内容);
+   会话:180ms 淡入并微升 4px(配合 RetainedTimelines 旧槽交叉淡出,用 both 保持最终合成层)。 */
 .rk-content-enter {
-  animation: rk-content-fade var(--ds-duration-fast) var(--ds-ease-soft) both;
+  animation: rk-content-fade 140ms var(--ds-ease-soft) both;
 }
 .rk-content-enter--conversation {
   animation: rk-conversation-enter var(--ds-duration-fast) var(--ds-ease-soft) both;
 }
 @keyframes rk-content-fade {
   from {
-    opacity: 0.35;
-    transform: translate3d(0, 3px, 0);
+    opacity: 0.65;
   }
   to {
-    transform: translate3d(0, 0, 0);
+    opacity: 1;
   }
 }
 @keyframes rk-conversation-enter {
@@ -2443,12 +2442,28 @@
     transform: translate3d(0, 4px, 0);
   }
   to {
+    opacity: 1;
     transform: translate3d(0, 0, 0);
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .rk-content-enter,
   .rk-content-enter--conversation { animation: none; }
+}
+
+/* 设置页统一走 Radix ScrollArea(悬浮滚动条 0px 布局占位,切页永不出现 10–17px 原生滚动条挤宽抖动):
+   覆写 Radix Viewport 内层默认的 display:table(恢复 sticky 吸顶与双栏定高滚动链);
+   停靠双栏页在容器宽 >=45rem(= 扣除 px-6 后的 SettingsSplit @2xl 42rem)时锁死 100% 高度由双栏各自内滚,
+   窄于 45rem 堆叠成单栏时退回自然高度,由外层悬浮滚动条整页接管。 */
+[data-settings-scroll] > [data-slot="scroll-area-viewport"] > div {
+  display: block !important;
+}
+@container (min-width: 45rem) {
+  [data-settings-scroll][data-docked] > [data-slot="scroll-area-viewport"] > div {
+    display: flex !important;
+    flex-direction: column;
+    height: 100%;
+  }
 }
 
 /* 抽屉(vaul):它在运行时注入不分层的 0.5s 动画样式,工具类压不过;这里按它的选择器再加

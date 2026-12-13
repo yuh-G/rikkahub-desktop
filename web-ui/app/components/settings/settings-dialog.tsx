@@ -7,7 +7,11 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 
 import { settingsPageKey } from "~/components/settings/settings-nav";
-import { SETTINGS_DOCKED_PAGES, SETTINGS_PAGES } from "~/components/settings/settings-registry";
+import {
+  prefetchSettingsAsyncData,
+  SETTINGS_DOCKED_PAGES,
+  SETTINGS_PAGES,
+} from "~/components/settings/settings-registry";
 import {
   SETTINGS_PAGE_PANEL_ID,
   SettingsPageHeader,
@@ -123,28 +127,23 @@ function SettingsDialogBody() {
   const section = useSettingsDialogStore((state) => state.section);
   const sub = useSettingsDialogStore(currentSettingsSub);
   const { settings, setSettings } = useSettingsSnapshot();
-  const targetPageKey = settingsPageKey(section, sub);
-  // 左栏高亮与顶部分段滑块紧跟 section/sub 即时响应(<2ms);右侧重页面经 useDeferredValue
-  // 并发准备且随时可打断,过渡期间旧页保持在屏微暗衔接,不卡死点击、不闪空白灰底。
-  const pageKey = React.useDeferredValue(targetPageKey);
-  const isPagePending = pageKey !== targetPageKey;
+  // 各重型子页(场景模型、供应商列表)首屏挂载均已压至 <5ms:不再走 useDeferredValue 拆成两帧提交,
+  // 从而保证左栏高亮、页头高度/分段滑块与新页面内容在同一帧原子切换——零新旧错位、零二次降透明度闪动。
+  const pageKey = settingsPageKey(section, sub);
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
   const renderedHasSub = pageKey.includes("/");
-  // 缓存页面元素引用:useDeferredValue 的紧急渲染帧(pageKey 未变、仅左栏/滑块与 isPagePending 变)
-  // 直接命中引用相等短路,零开销跳过旧重页面(如数百模型的供应商页)的整棵子树调和。
-  const renderedPage = React.useMemo(() => {
-    if (!settings) return null;
-    const Page = SETTINGS_PAGES[pageKey];
-    return <Page settings={settings} onSettings={setSettings} />;
-  }, [pageKey, settings, setSettings]);
+  const Page = SETTINGS_PAGES[pageKey];
   useSettingsSearchFocus(pageKey);
 
   // 首开帧把模态壳体(毛玻璃遮罩 + 左栏 + 页头)优先交由 GPU 合成线程启动进场动画,
-  // 下一帧再并发挂载右侧重设置分页,避免首帧同步挂载数百节点吃掉 ease-out 前半程;
+  // 下一帧再并发挂载右侧设置分页,避免首帧同步挂载吃掉 ease-out 前半程;
   // 同时首开帧不叠内层 .rk-content-enter,消除外层模态与内层内容的双重淡入割裂感。
   const [pageMounted, setPageMounted] = React.useState(() => prefersReducedMotion());
   React.useEffect(() => {
-    if (pageMounted) return;
+    if (pageMounted) {
+      prefetchSettingsAsyncData();
+      return;
+    }
     const raf = window.requestAnimationFrame(() => {
       React.startTransition(() => setPageMounted(true));
     });
@@ -203,43 +202,26 @@ function SettingsDialogBody() {
         {!pageMounted ? (
           <div className="min-h-0 flex-1" />
         ) : settings ? (
-          // key=页键:切一级或二级时滚动位置归零,"新页从顶部开始";仅弹窗内切页播进场动效,首开随整窗一体浮现。
-          // 停靠页(SETTINGS_DOCKED_PAGES,双栏各自内滚)不走 Radix ScrollArea:其内容
-          // 包裹层是 display:table(table 的子元素拿不到受约束高度,栏内滚动链必断),
-          // 改用普通定高容器,栏内滚动自己管;普通页维持 Radix 整页滚动。overflow-y-auto
-          // 双栏形态下无溢出(栏内精确占满),仅堆叠形态(面板主区 <42rem,Split 退单栏时)
-          // 接管滚动——与窄屏整页外壳的停靠分支同款,否则堆叠内容会被 hidden 裁死滚不动。
-          docked ? (
+          // 全部分页统一承载在 Radix ScrollArea(悬浮滚动条 0px 布局占位),消除原生滚动条显隐引起的 10–17px 横向抖动;
+          // 停靠双栏页(SETTINGS_DOCKED_PAGES)经 [data-settings-scroll][data-docked] 在 >=45rem 时锁死 h-full 接通双栏内滚,
+          // 窄于 45rem 堆叠成单栏时自动退回外层悬浮滚动。
+          <ScrollArea
+            key={pageKey}
+            data-settings-scroll=""
+            data-docked={docked ? "" : undefined}
+            className={cn("@container min-h-0 flex-1", animatePageSwitch && "rk-content-enter")}
+          >
             <div
-              key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}
               role={renderedHasSub ? "tabpanel" : undefined}
               className={cn(
-                "flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 pt-1 pb-8 transition-opacity duration-(--ds-duration-micro)",
-                animatePageSwitch && "rk-content-enter",
-                isPagePending && "opacity-75",
+                "min-h-full px-6 pt-1 pb-8",
+                docked && "@[45rem]:flex @[45rem]:h-full @[45rem]:min-h-0 @[45rem]:flex-col",
               )}
             >
-              {renderedPage}
+              <Page settings={settings} onSettings={setSettings} />
             </div>
-          ) : (
-            <ScrollArea
-              key={pageKey}
-              className={cn(
-                "min-h-0 flex-1 transition-opacity duration-(--ds-duration-micro)",
-                animatePageSwitch && "rk-content-enter",
-                isPagePending && "opacity-75",
-              )}
-            >
-              <div
-                id={SETTINGS_PAGE_PANEL_ID}
-                role={renderedHasSub ? "tabpanel" : undefined}
-                className="min-h-full px-6 pt-1 pb-8"
-              >
-                {renderedPage}
-              </div>
-            </ScrollArea>
-          )
+          </ScrollArea>
         ) : (
           <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">
             <Loader2 className="mr-2 size-4 animate-spin" />

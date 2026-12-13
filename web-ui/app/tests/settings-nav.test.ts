@@ -10,7 +10,7 @@ import {
   settingsPageKey,
   settingsSubItems,
 } from "~/components/settings/settings-nav";
-import { SETTINGS_PAGES } from "~/components/settings/settings-registry";
+import { SETTINGS_DOCKED_PAGES, SETTINGS_PAGES } from "~/components/settings/settings-registry";
 import { EXTENSION_CATEGORIES } from "~/components/settings/extensions/categories";
 
 function allPageKeys(): string[] {
@@ -43,6 +43,14 @@ describe("页键", () => {
 
   test("拓展的二级清单与顺序就是拓展类别表", () => {
     expect(settingsSubItems("extensions")).toEqual(EXTENSION_CATEGORIES);
+  });
+
+  test("停靠页均为已登记页键,且整页滚动的插件页不在停靠集合中", () => {
+    const valid = new Set(allPageKeys());
+    for (const key of SETTINGS_DOCKED_PAGES) {
+      expect(valid.has(key)).toBe(true);
+    }
+    expect(SETTINGS_DOCKED_PAGES.has("extensions/plugins")).toBe(false);
   });
 });
 

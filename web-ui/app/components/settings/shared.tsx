@@ -777,6 +777,17 @@ export function SettingsSplit({
   /** 见上方注释:仅当本组件独占页面主区时开启。 */
   scroll?: boolean;
 }) {
+  // 首次挂载与异步首屏注水("empty" → 首条记录)由外层设置面板统一承载进场,右栏不叠加第二层淡入;
+  // 仅当用户在已挂载的列表内主动切换不同真实条目时,右栏才独立播一次轻淡入。
+  const prevDetailKeyRef = React.useRef<React.Key>(detailKey);
+  const animateDetailSwitchRef = React.useRef(false);
+  if (prevDetailKeyRef.current !== detailKey) {
+    if (prevDetailKeyRef.current !== "empty" && detailKey !== "empty") {
+      animateDetailSwitchRef.current = true;
+    }
+    prevDetailKeyRef.current = detailKey;
+  }
+
   return (
     <div className={cn("@container", scroll && "min-h-0 h-full")}>
       <div
@@ -797,7 +808,8 @@ export function SettingsSplit({
         <div
           key={detailKey}
           className={cn(
-            "rk-content-enter min-w-0 @2xl:pl-6",
+            "min-w-0 @2xl:pl-6",
+            animateDetailSwitchRef.current && "rk-content-enter",
             scroll &&
               "@2xl:min-h-0 @2xl:overflow-y-auto @2xl:overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           )}
