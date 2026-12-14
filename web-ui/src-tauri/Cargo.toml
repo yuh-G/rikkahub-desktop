@@ -1,6 +1,6 @@
 [package]
 name = "rikkahub"
-version = "2.0.0-preview-s5-typography"
+version = "2.0.0-preview-s6-composer"
 description = "Rikkahub — a native Windows LLM chat client."
 authors = ["yuh-G"]
 edition = "2021"
