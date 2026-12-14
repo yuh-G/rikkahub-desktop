@@ -51,7 +51,14 @@ describe("PC → APP 导出净化", () => {
             apiKey: "sk-x",
             enabled: true,
             usageOption: { adapter: "zhipu-coding-plan-team", credentials: { zhipu_organization_id: "org", zhipu_project_id: "prj" } },
-            models: [],
+            models: [
+              {
+                id: "m-custom-1",
+                modelId: "my-reasoner",
+                displayName: "My Reasoner",
+                reasoningOverride: { mode: "effort", levels: ["low", "high"], canDisable: true },
+              },
+            ],
           },
         ],
       },
@@ -79,6 +86,7 @@ describe("PC → APP 导出净化", () => {
     const custom = out.providers.find((p: any) => p.id === "custom-1");
     expect(custom.apiKey).toBe("sk-x");
     expect("usageOption" in custom).toBe(false);
+    expect("reasoningOverride" in custom.models[0]).toBe(false);
   });
 });
 
@@ -159,6 +167,89 @@ describe("APP → PC 供应商合并防污染", () => {
     expect(openai.models.find((m: any) => m.id === "m2")?.contextLength).toBe(200_000);
     expect(openai.models.find((m: any) => m.id === "m3")?.contextLength).toBe(1_000_000);
     expect("contextLength" in openai.models.find((m: any) => m.id === "m4")).toBe(false);
+  });
+
+  test("APP → PC 导入带模型的 chatgpt/grok 账号订阅时，模型 UUID 保真映射至桌面端 Codex/Grok OAuth 预置且不携带移动端凭据", () => {
+    const CODEX_PRESET_ID = "98d0557b-0700-41e5-b1d6-ee875a53ae5a";
+    const GROK_PRESET_ID = "5ec4bda4-5511-4e86-9c3f-b08d37d23dc1";
+    const XIAOLIHAI_ID = "66b91691-6ea3-43d5-9cbf-256adf719206";
+    const pc = defaultProviders();
+
+    const merged = mergeAppProvidersIntoPc(pc as any[], [
+      // Android 3.4.0 新增默认内置未配置空壳：必须跳过
+      { id: XIAOLIHAI_ID, type: "openai", name: "小力孩文游AI", baseUrl: "https://wen.ygxnhzy.cn/v1", apiKey: "", enabled: true, models: [] },
+      // 带已同步模型的移动端 ChatGPT 账号订阅（底层 Codex 通道）
+      {
+        id: "android-chatgpt-acc",
+        type: "chatgpt",
+        name: "ChatGPT",
+        enabled: true,
+        credential: { accessToken: "mobile-at", refreshToken: "mobile-rt" },
+        models: [
+          { id: "app-codex-model-uuid", modelId: "gpt-5.4", displayName: "GPT-5.4", contextLength: 272_000 },
+        ],
+      },
+      // 带已同步模型的移动端 Grok 账号订阅
+      {
+        id: "android-grok-acc",
+        type: "grok",
+        name: "Grok",
+        enabled: true,
+        credential: { accessToken: "grok-at", refreshToken: "grok-rt" },
+        models: [
+          { id: "app-grok-model-uuid", modelId: "grok-4", displayName: "Grok 4", contextLength: 1_000_000 },
+        ],
+      },
+    ] as any[]);
+
+    expect(merged.some((p) => p.id === XIAOLIHAI_ID)).toBe(false);
+
+    const codex = merged.find((p) => p.id === CODEX_PRESET_ID) as any;
+    expect(codex).toBeDefined();
+    expect(codex.authMode).toBe("oauth");
+    expect(codex.oauthFlow).toBe("openai-codex");
+    expect(codex.oauth).toBeUndefined();
+    expect(codex.enabled).toBe(false);
+    expect(codex.models).toHaveLength(1);
+    expect(codex.models[0].id).toBe("app-codex-model-uuid");
+    expect(codex.models[0].contextLength).toBe(272_000);
+    // 紧跟在宿主 OpenAI 之后
+    expect(merged.map((p) => p.id).indexOf(CODEX_PRESET_ID)).toBe(merged.map((p) => p.id).indexOf(CORE_PROVIDER_IDS[0]!) + 1);
+
+    const grok = merged.find((p) => p.id === GROK_PRESET_ID) as any;
+    expect(grok).toBeDefined();
+    expect(grok.authMode).toBe("oauth");
+    expect(grok.oauthFlow).toBe("xai");
+    expect(grok.oauth).toBeUndefined();
+    expect(grok.enabled).toBe(false);
+    expect(grok.models).toHaveLength(1);
+    expect(grok.models[0].id).toBe("app-grok-model-uuid");
+
+    // 二次合入已登录的桌面端 Codex 行时：不覆盖桌面端已登录 oauth 凭据，且追加缺失的移动端模型 UUID
+    const signedInPc = merged.map((p) =>
+      p.id === CODEX_PRESET_ID
+        ? {
+            ...p,
+            enabled: true,
+            oauth: { flow: "openai-codex", signedInAt: 1, credential: { access: "pc-at", refresh: "pc-rt", expires: 999 } },
+          }
+        : p,
+    );
+    const mergedAgain = mergeAppProvidersIntoPc(signedInPc as any[], [
+      {
+        id: "android-chatgpt-acc-2",
+        type: "chatgpt",
+        name: "ChatGPT",
+        enabled: true,
+        models: [
+          { id: "app-codex-model-uuid-2", modelId: "gpt-5.3-codex", displayName: "GPT-5.3 Codex", contextLength: 272_000 },
+        ],
+      },
+    ] as any[]);
+    const codexAfter = mergedAgain.find((p) => p.id === CODEX_PRESET_ID) as any;
+    expect(codexAfter.enabled).toBe(true);
+    expect(codexAfter.oauth?.credential?.access).toBe("pc-at");
+    expect(codexAfter.models.map((m: any) => m.id)).toEqual(["app-codex-model-uuid", "app-codex-model-uuid-2"]);
   });
 });
 

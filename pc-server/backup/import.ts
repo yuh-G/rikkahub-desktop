@@ -10,6 +10,7 @@ import type { AssistantMemory, Conversation, JsonValue, Message, MessageNode, Me
 import { guessMimeFromExt, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
 import { insertListItem } from "../foundation/list-insert";
 import { ANDROID_EXTRA_PRESET_PROVIDER_IDS, CORE_PROVIDER_IDS, catalogEntryById, companionParentIdOfProvider, presetIdOfProvider } from "../model-providers/catalog";
+import { providerFromCatalogEntry } from "../model-providers";
 import { normalizeUserContextLength, resolveContextWindow } from "../model-providers/model-limits";
 import { modelsDevCache } from "../inference-engine/providers";
 import { dataDir, filesDir, skillsDir, statePath } from "../foundation/paths";
@@ -132,11 +133,17 @@ export function mergeKeyedCollectionById<T extends { id: string; apiKey?: unknow
   return result;
 }
 
-const ANDROID_UNSUPPORTED_ACCOUNT_PROVIDER_TYPES = new Set(["chatgpt", "grok"]);
+const ANDROID_ACCOUNT_PROVIDER_TO_PC_PRESET_ID: Readonly<Record<string, string>> = {
+  chatgpt: "98d0557b-0700-41e5-b1d6-ee875a53ae5a", // ChatGPT (Codex) — openai-codex
+  grok: "5ec4bda4-5511-4e86-9c3f-b08d37d23dc1",    // Grok — xai
+};
 
 /**
- * APP → PC 的供应商合并（瘦身目录后的跨端防污染）：
- * 1) 过滤 APP 独有的 Account 密封子类（type: "chatgpt" | "grok"，无 baseUrl/apiKey，PC 协议层不认）；
+ * APP → PC 的供应商合并（瘦身目录后的跨端防污染 + 订阅模型 UUID 保真）：
+ * 1) APP 独有的 Account 密封子类（type: "chatgpt" | "grok"）：不导入移动端 OAuth 凭据（防止消费移动端单次轮转
+ *    refresh token），若为空壳（无模型）直接跳过；若携带已同步模型，将其模型列表（保留原始 Model.id UUID 与
+ *    非默认 contextLength）合并到桌面端对应的 Codex / Grok OAuth 预置供应商下（保持未登录态），防止手机端助手
+ *    与会话引用的模型 UUID 断链；
  * 2) 同 id 已在 PC：PC 无 key 而 APP 有 key 时采用 APP，否则保 PC；
  * 3) PC 不存在该 id：若属于两端已知预置目录（PC 目录 + APP DEFAULT/RECOMMENDED）但未配置（无 key 且无模型），
  *    直接跳过不污染 PC 左栏；真正配置过或自定义供应商按统一四态规则合入（插在 MiniMax 后或同族末尾）。
@@ -176,7 +183,55 @@ export function mergeAppProvidersIntoPc<T extends { id: string; type?: unknown; 
   for (const rawAppItem of appList) {
     if (!rawAppItem || typeof rawAppItem.id !== "string" || !rawAppItem.id) continue;
     const rawType = String(rawAppItem.type ?? "").toLowerCase();
-    if (ANDROID_UNSUPPORTED_ACCOUNT_PROVIDER_TYPES.has(rawType)) continue;
+    const mappedOAuthPresetId = ANDROID_ACCOUNT_PROVIDER_TO_PC_PRESET_ID[rawType];
+    if (mappedOAuthPresetId) {
+      const presetEntry = catalogEntryById(mappedOAuthPresetId);
+      const rawModels = Array.isArray(rawAppItem.models) ? rawAppItem.models : [];
+      if (!presetEntry || rawModels.length === 0) continue;
+      const sanitizedModels = (
+        sanitizeAndroidImportedModels({
+          type: presetEntry.type,
+          baseUrl: presetEntry.baseUrl,
+          models: rawModels,
+        }).models ?? []
+      ).filter(
+        (m): m is Record<string, unknown> =>
+          isRecord(m) && typeof m.id === "string" && m.id.trim() !== "" && typeof m.modelId === "string" && m.modelId.trim() !== "",
+      );
+      if (sanitizedModels.length === 0) continue;
+      const targetIdx = result.findIndex((item) => presetIdOfProvider(item as any) === presetEntry.id);
+      if (targetIdx >= 0) {
+        const existing = result[targetIdx]!;
+        const existingModels = Array.isArray(existing.models) ? [...(existing.models as Record<string, unknown>[])] : [];
+        const isSignedIn = (existing as { oauth?: unknown }).oauth != null;
+        for (const appModel of sanitizedModels) {
+          if (existingModels.some((m) => isRecord(m) && m.id === appModel.id)) continue;
+          if (!isSignedIn) {
+            const sameModelIdx = existingModels.findIndex((m) => isRecord(m) && m.modelId === appModel.modelId);
+            if (sameModelIdx >= 0) {
+              existingModels[sameModelIdx] = { ...existingModels[sameModelIdx], ...appModel, id: appModel.id };
+              continue;
+            }
+          }
+          existingModels.push(appModel);
+        }
+        result[targetIdx] = { ...existing, models: existingModels } as T;
+      } else {
+        const rawHeaders = (rawAppItem as { customHeaders?: unknown }).customHeaders;
+        const created = providerFromCatalogEntry(presetEntry, {
+          enabled: false,
+          models: sanitizedModels as any,
+          ...(Array.isArray(rawHeaders) && rawHeaders.length > 0 ? { customHeaders: rawHeaders as JsonValue[] } : {}),
+        }) as unknown as T;
+        result = insertListItem(result, created, {
+          getId: (item) => item.id,
+          getFamilyKey: (item) => presetIdOfProvider(item as any),
+          getCompanionParentKey: (item) => companionParentIdOfProvider(item as any),
+          anchorIds: CORE_PROVIDER_IDS,
+        });
+      }
+      continue;
+    }
     const appItem = sanitizeAndroidImportedModels(rawAppItem);
     const idx = result.findIndex((item) => item.id === appItem.id);
     if (idx >= 0) {

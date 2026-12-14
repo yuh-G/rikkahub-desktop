@@ -442,6 +442,8 @@ export const ANDROID_EXTRA_PRESET_PROVIDER_IDS: ReadonlySet<string> = new Set([
   "aecf04fd-cb5c-4582-aed2-e8bf393923fd", // 随想AI网关
   "afbc54ad-807e-4455-9594-7d7a546356ad", // MaruCode
   "3de58b04-7ac6-4f25-8880-2e2638aeb1d6", // STA1N API
+  "66b91691-6ea3-43d5-9cbf-256adf719206", // 小力孩文游AI
+  "d8a0f36a-4b57-4d6d-9952-cf63bd2fc4e7", // Sean AI
   "228e2443-f3bb-4222-970c-2c800aff514d", // APP 推荐列表中的钠API
 ]);
 
