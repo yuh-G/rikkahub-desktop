@@ -95,9 +95,9 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
         </span>
 
         <div className="flex min-w-0 flex-col">
-          <span key={activePhase} className="rikkahub-animate-fade-in text-[13px] font-medium leading-4 text-foreground/90">{stableSubtitle}</span>
+          <span key={activePhase} className="rikkahub-animate-fade-in text-compact font-medium leading-4 text-foreground/90">{stableSubtitle}</span>
           {state.transcript ? (
-            <span className="mt-0.5 line-clamp-1 text-[12px] leading-4 text-muted-foreground/80">
+            <span className="mt-0.5 line-clamp-1 text-xs leading-4 text-muted-foreground/80">
               {state.transcript}
             </span>
           ) : null}
@@ -107,7 +107,7 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
           <button
             type="button"
             onClick={onRetry}
-            className="ml-1 flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[12px] text-muted-foreground transition-[color,background-color,opacity] hover:bg-foreground/5 hover:text-foreground active:opacity-70 active:duration-0"
+            className="ml-1 flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-xs text-muted-foreground transition-[color,background-color,opacity] hover:bg-foreground/5 hover:text-foreground active:opacity-70 active:duration-0"
           >
             <RotateCcw className="size-3" />
             {t("voice.retry")}

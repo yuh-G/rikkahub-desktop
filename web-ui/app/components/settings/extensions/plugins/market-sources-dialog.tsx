@@ -138,7 +138,7 @@ export function MarketSourcesDialog({
         </form>
         {added.length > 0 ? (
           <section className="space-y-1.5 border-t border-[var(--ds-divider)] pt-4">
-            <h3 className="text-xs font-semibold text-[var(--ds-text-secondary)]">{t("settings:plugins.added_sources")}</h3>
+            <h3 className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("settings:plugins.added_sources")}</h3>
             <ul className="divide-y divide-[var(--ds-divider)]">
               {added.map((source) => (
                 <li key={source.id} className="flex items-center gap-3 py-2">

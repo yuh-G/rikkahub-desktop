@@ -95,7 +95,7 @@ export function SettingsPageHeader({
     <div className={cn("shrink-0 select-none px-6 pt-4", className)} {...windowDragRegionProps()}>
       <div className="flex min-h-8 items-center gap-2 pb-3">
         {leading}
-        <h2 className="min-w-0 truncate text-lg font-semibold text-[var(--ds-text-primary)]">{title}</h2>
+        <h2 className="min-w-0 truncate text-lg font-medium tracking-[-0.02em] text-[var(--ds-text-primary)]">{title}</h2>
         {trailing != null && <div className="ml-auto flex shrink-0 items-center">{trailing}</div>}
       </div>
       {subs.length > 0 && (

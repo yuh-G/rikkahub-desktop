@@ -120,7 +120,7 @@ function RequestLogRow({ log, onClick }: { log: RequestLog; onClick: () => void 
     >
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-2">
-          <span className="font-semibold text-primary">{log.method ?? "POST"}</span>
+          <span className="font-medium text-primary">{log.method ?? "POST"}</span>
           <CacheWarmBadge log={log} />
         </span>
         <span className={cn("text-xs font-medium", log.ok ? "text-success" : "text-destructive")}>
@@ -128,7 +128,7 @@ function RequestLogRow({ log, onClick }: { log: RequestLog; onClick: () => void 
         </span>
       </div>
       <div className="mt-1 truncate font-mono text-xs text-muted-foreground">{log.url}</div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
         <span>{new Date(log.at).toLocaleString()}</span>
         <span>{log.durationMs ?? 0}ms</span>
         <span className="truncate">

@@ -484,7 +484,7 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
     <main className="flex items-center justify-center min-h-screen bg-background p-4">
       <div className="max-w-md w-full space-y-6 text-center">
         <div className="space-y-3">
-          <h1 className="text-6xl font-bold text-primary">{message}</h1>
+          <h1 className="text-6xl font-medium tracking-tight text-primary tabular-nums">{message}</h1>
           <p className="text-lg text-muted-foreground">{details}</p>
         </div>
         {stack && (

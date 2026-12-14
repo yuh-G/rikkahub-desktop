@@ -890,7 +890,7 @@ export const ConversationSidebar = React.memo(
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px] text-[var(--ds-text-primary)]"
+                className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
                 onClick={onCreateConversation}
               >
                 <Plus className="size-[18px] text-[var(--ds-icon)]" strokeWidth={1.75} />
@@ -903,7 +903,7 @@ export const ConversationSidebar = React.memo(
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-9 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px] tabular-nums"
+                    className="h-9 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact tabular-nums"
                     onClick={() => void handleBatchDelete()}
                     disabled={batchDeleting || selectedConversationIds.length === 0}
                   >
@@ -945,7 +945,7 @@ export const ConversationSidebar = React.memo(
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px] text-[var(--ds-text-primary)]"
+                  className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
                   onClick={() => setSelectionMode(true)}
                   disabled={!onDeleteMany || conversations.length === 0}
                 >
@@ -988,7 +988,7 @@ export const ConversationSidebar = React.memo(
                   if (listItem.type === "pinned-header") {
                     return (
                       <SidebarMenuItem key="pinned_header">
-                        <div className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-semibold text-[var(--ds-text-secondary)]">
+                        <div className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-[var(--ds-text-secondary)]">
                           <Pin className="size-3" />
                           {t("conversation_sidebar.pinned")}
                         </div>
@@ -998,7 +998,7 @@ export const ConversationSidebar = React.memo(
                   if (listItem.type === "date-header") {
                     return (
                       <SidebarMenuItem key={`date_${listItem.date}`}>
-                        <div className="px-2 py-1.5 text-xs font-semibold text-[var(--ds-text-secondary)]">
+                        <div className="px-2 py-1.5 text-xs font-medium text-[var(--ds-text-secondary)]">
                           {listItem.label}
                         </div>
                       </SidebarMenuItem>

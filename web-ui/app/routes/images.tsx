@@ -385,7 +385,7 @@ export default function ImagesPage() {
           </Button>
         </div>
         <div className="mt-6 space-y-1">
-          <div className="flex items-center gap-2 text-xl font-semibold">
+          <div className="flex items-center gap-2 text-xl font-medium tracking-[-0.03em]">
             <WandSparkles className="size-5 text-primary" />
             {t("image_page.title")}
           </div>

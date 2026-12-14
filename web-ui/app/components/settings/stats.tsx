@@ -156,7 +156,7 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
         ].map(({ label, value, full }) => (
           <div key={label} className="min-w-0 md:px-4 md:first:pl-0" title={full}>
             <div className="truncate text-xs text-[var(--ds-text-secondary)]">{label}</div>
-            <div className="mt-1.5 text-2xl font-semibold tabular-nums">{value}</div>
+            <div className="mt-1.5 text-2xl font-medium tracking-[-0.03em] tabular-nums">{value}</div>
           </div>
         ))}
       </div>

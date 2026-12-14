@@ -158,7 +158,7 @@ export function AboutSection() {
       <SettingsStack>
         <div className="flex flex-col items-center gap-3 py-4 text-center">
           <img src="/app-icon.png" alt="RikkaHub" className="size-24 rounded-full shadow-sm" />
-          <div className="text-2xl font-semibold tracking-normal">RikkaHub</div>
+          <div className="text-xl font-medium tracking-[-0.03em]">RikkaHub</div>
         </div>
         <SettingsRows>
           {aboutRows.map((row) => {

@@ -19,7 +19,7 @@ export function EmptyGreeting({ className }: { className?: string }) {
   const { t } = useTranslation("page");
   const greeting = t(`conversations.greeting.${currentPeriod(new Date().getHours())}`);
   return (
-    <h1 className={cn("text-2xl font-semibold tracking-tight text-foreground", className)}>
+    <h1 className={cn("ds-cjk-no-orphan text-xl font-medium tracking-[-0.03em] text-[var(--ds-text-primary)]", className)}>
       {t("conversations.greeting_line", { greeting })}
     </h1>
   );

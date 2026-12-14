@@ -135,7 +135,7 @@ function MarketDetailHeader({
         <PluginIconTile size="header" />
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
-            <h2 className="truncate text-base font-semibold text-[var(--ds-text-primary)]">{name}</h2>
+            <h2 className="truncate text-base font-medium text-[var(--ds-text-primary)]">{name}</h2>
             {item?.version ? <StatusBadge>{item.version}</StatusBadge> : null}
           </div>
           {meta.length > 0 ? <p className="mt-0.5 truncate text-xs text-[var(--ds-text-secondary)]">{meta.join(" · ")}</p> : null}

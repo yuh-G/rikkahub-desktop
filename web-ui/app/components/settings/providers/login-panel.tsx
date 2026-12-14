@@ -357,7 +357,7 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
               </div>
               <div className="flex items-center gap-3 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-3 py-2">
                 <span className="text-xs text-muted-foreground">{t("settings:providers.oauth.device_code_fallback_hint")}</span>
-                <span className="font-mono text-lg font-bold tracking-widest">{authEvent.deviceCode.userCode}</span>
+                <span className="font-mono text-lg font-medium tracking-widest tabular-nums">{authEvent.deviceCode.userCode}</span>
                 <Button variant="ghost" size="sm" onClick={() => void copy(authEvent.deviceCode!.userCode)}>
                   {t("settings:providers.oauth.copy_code")}
                 </Button>
@@ -370,7 +370,7 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
             // 裸地址(Copilot / ChatGPT 设备码):授权页不预填,验证码保持大字便于手抄。
             <div className="mt-3 space-y-2">
               <div className="flex items-center gap-3 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-3 py-2">
-                <span className="font-mono text-2xl font-bold tracking-widest">{authEvent.deviceCode.userCode}</span>
+                <span className="font-mono text-2xl font-medium tracking-widest tabular-nums">{authEvent.deviceCode.userCode}</span>
                 <Button variant="ghost" size="sm" onClick={() => void copy(authEvent.deviceCode!.userCode)}>
                   {t("settings:providers.oauth.copy_code")}
                 </Button>

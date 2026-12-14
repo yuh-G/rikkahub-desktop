@@ -1012,7 +1012,7 @@ const ChatMessageNerdLineRow = React.memo(
       return (
         <div
           className={cn(
-            "flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-1 text-mini text-muted-foreground/50",
+            "flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-1 text-mini tabular-nums text-muted-foreground/50",
             alignRight ? "justify-end" : "justify-start",
           )}
         >
@@ -1022,7 +1022,7 @@ const ChatMessageNerdLineRow = React.memo(
     }
 
     return (
-      <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-mini text-muted-foreground/50">
+      <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-mini tabular-nums text-muted-foreground/50">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           {items.map(renderStat)}
         </div>
@@ -1314,7 +1314,7 @@ const TranslationBlock = React.memo(
           <Languages className="size-4 text-primary" />
           <button
             type="button"
-            className="text-sm font-semibold text-primary"
+            className="text-sm font-medium text-primary"
             onClick={() => setCollapsed((current) => !current)}
           >
             {t("chat_message.translation")}

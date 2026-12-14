@@ -57,10 +57,12 @@
     "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
   --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
-  /* 全应用唯一的等宽令牌:font-mono 工具类与 --rikkahub-code-font 同源,一处改全屏改。 */
+  /* 全应用唯一的等宽令牌:font-mono 工具类与 --rikkahub-code-font 同源,一处改全屏改。
+     等宽西文兜底栈置于对话/界面比例字体之前,确保 Cascadia Code 尚未加载或字形回退时仍严格保持等宽度量,
+     仅在西文等宽栈均无字形(如代码注释内的中文字符)时自然落入 CJK 对话字体。 */
   --rikkahub-code-font:
-    "Cascadia Code", var(--rikkahub-chat-font, var(--font-sans)), ui-monospace, SFMono-Regular,
-    Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    "Courier New", var(--rikkahub-chat-font, var(--font-sans)), monospace;
   --font-mono: var(--rikkahub-code-font);
   --radius: 0.75rem;
   --shadow-x: 0;
@@ -688,6 +690,26 @@
   ::selection {
     background-color: var(--ds-selection-bg);
     color: inherit;
+  }
+
+  /* 全局等宽字体默认关闭编程连字(=>、!=、=== 等保持独立字形,覆盖日志、设置 JSON、代码块与快捷键徽标) */
+  code,
+  kbd,
+  samp,
+  pre,
+  .font-mono {
+    font-feature-settings: "calt" 0, "liga" 0, "clig" 0;
+  }
+
+  /* 中文排版防单字孤行与严格禁则折行 */
+  .ds-cjk-no-orphan {
+    text-wrap: pretty;
+    line-break: strict;
+  }
+
+  /* 暗色长文阅读抗眩光(Halation Relief):极微正字距抵消深底亮字笔画晕染,同时不干扰 400/500/600 字重梯度 */
+  .dark .markdown {
+    letter-spacing: 0.004em;
   }
 
   /* 鼠标指针点击触发的焦点隐藏环形轮廓，键盘 Tab 导航完整保留 :focus-visible 焦点环 */

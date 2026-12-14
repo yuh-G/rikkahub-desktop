@@ -153,7 +153,7 @@ export function SettingsSidebarNav({
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium text-[var(--ds-text-primary)]">{result.title}</div>
                     {result.breadcrumb ? (
-                      <div className="truncate text-[11px] text-[var(--ds-text-tertiary)]">{result.breadcrumb}</div>
+                      <div className="truncate text-mini text-[var(--ds-text-tertiary)]">{result.breadcrumb}</div>
                     ) : null}
                   </div>
                 </div>

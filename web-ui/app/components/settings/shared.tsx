@@ -230,7 +230,7 @@ export function InlineEditText({
   placeholder?: string;
   ariaLabel: string;
   allowEmpty?: boolean;
-  /** 文字的字号/字重(详情标题 text-base font-semibold,行内值 text-sm)。 */
+  /** 文字的字号/字重(详情标题 text-base font-medium,行内值 text-sm)。 */
   className?: string;
   /** 输入框宽度(默认 w-60)。 */
   inputClassName?: string;
@@ -612,7 +612,7 @@ export function SettingsGroup({
         <div data-settings-item="" className="flex min-h-7 items-start justify-between gap-4">
           <div className="min-w-0">
             {title != null ? (
-              <h2 data-settings-label="" className="text-xs font-semibold leading-7 text-[var(--ds-text-secondary)]">{title}</h2>
+              <h2 data-settings-label="" className="text-xs font-medium leading-7 text-[var(--ds-text-secondary)]">{title}</h2>
             ) : null}
             {description != null ? (
               <p className="text-xs text-[var(--ds-text-tertiary)]">{description}</p>
@@ -872,13 +872,13 @@ export function SettingsDetailHeader({
                   value={typeof title === "string" ? title : ""}
                   placeholder={titlePlaceholder}
                   ariaLabel={titleLabel ?? titlePlaceholder ?? ""}
-                  className="text-base font-semibold"
+                  className="text-base font-medium"
                   inputClassName="w-72 text-base"
                   onCommit={onTitleCommit}
                 />
               </h2>
             ) : (
-              <h2 className="truncate text-base font-semibold text-[var(--ds-text-primary)]">{title}</h2>
+              <h2 className="truncate text-base font-medium text-[var(--ds-text-primary)]">{title}</h2>
             )}
             {titleAddon}
           </div>

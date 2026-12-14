@@ -14,9 +14,9 @@
 
 import type { FontEntry } from "~/types/font";
 
-/** CJK 覆盖的码位:标点/假名/注音、扩展A、基本区、兼容表意、竖排形式、全角形式。 */
+/** CJK 覆盖的码位:中文排版常用标点(间隔号/破折号/弯引号/省略号)、标点/假名/注音、扩展A、基本区、兼容表意、竖排形式、全角形式与扩展B–F。 */
 export const CJK_UNICODE_RANGE =
-  "U+2E80-303F, U+3040-33FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF";
+  "U+00B7, U+2014, U+2018-2019, U+201C-201D, U+2026, U+2E80-303F, U+3040-33FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-2CEAF";
 
 /** 界面字体的中文覆盖合成族名(root.tsx 与设置页预览共用)。 */
 export const UI_CJK_OVERRIDE_FAMILY = "rikkahub-cjk-ui";

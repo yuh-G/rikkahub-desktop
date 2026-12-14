@@ -236,7 +236,7 @@ export function ReadmeWithInfo({ info, children }: { info: React.ReactNode; chil
   const { t } = useTranslation();
   return (
     <div className="space-y-2">
-      <h3 className="text-xs font-semibold text-[var(--ds-text-secondary)]">{t("settings:plugins.readme_title")}</h3>
+      <h3 className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("settings:plugins.readme_title")}</h3>
       <div className="flow-root">
         {/* relative z-[1]:README 收起时的渐隐遮罩自成层叠上下文,它的盒子伸到卡片底下;卡片得压在上面,链接才点得到。 */}
         <div className="relative z-[1] mb-6 @min-[40rem]:float-right @min-[40rem]:mb-4 @min-[40rem]:ml-6 @min-[40rem]:w-64">{info}</div>
@@ -251,7 +251,7 @@ export function InfoCard({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   return (
     <aside className="rounded-[var(--ds-radius-md)] border border-[var(--ds-divider)] bg-[var(--ds-surface-100)] px-4 py-3">
-      <h3 className="pb-1 text-xs font-semibold text-[var(--ds-text-secondary)]">{t("settings:plugins.info_title")}</h3>
+      <h3 className="pb-1 text-xs font-medium text-[var(--ds-text-secondary)]">{t("settings:plugins.info_title")}</h3>
       <dl className="divide-y divide-[var(--ds-divider)]">{children}</dl>
     </aside>
   );
