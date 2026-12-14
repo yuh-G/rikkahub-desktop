@@ -1360,17 +1360,21 @@
   background-color: var(--ds-on-surface);
 }
 
-/* 工具条图标钮:输入卡底行的常驻底色钮(参考项目 .toolbar-btn) */
+/* 工具条图标钮:常态透明融入输入卡底色(去 !important 以免吞掉语音/菜单激活态底色),悬停浮现柔和洗层 */
 .toolbar-btn {
-  background-color: var(--ds-on-surface) !important;
+  background-color: transparent;
 }
 .toolbar-btn:hover {
-  background-color: var(--ds-on-surface-active) !important;
+  background-color: var(--ds-on-surface);
+}
+.toolbar-btn[data-state="open"] {
+  background-color: var(--ds-on-surface-hover);
+  color: var(--ds-text-primary);
 }
 
-/* 品牌色胶囊(权限模式/技能 pill) */
+/* 品牌色胶囊(权限模式/技能 pill):悬停由 11%(--ds-pill-bg)提亮至 16%,修复此前 5% 悬停反变淡 Bug */
 .skill-pill:not(.skill-pill-solid):hover {
-  background-color: color-mix(in srgb, var(--ds-brand-primary) 5%, transparent) !important;
+  background-color: color-mix(in srgb, var(--ds-brand-primary) 16%, transparent) !important;
 }
 
 /* 按钮/图标继承文字色(覆盖 lucide 默认) */
@@ -1581,9 +1585,24 @@
     padding: 0;
     justify-content: center;
   }
+  .cpd-action-btn--idle.cpd-action-btn--idle {
+    background-color: var(--ds-on-surface);
+  }
+  .cpd-action-btn--idle.cpd-action-btn--idle:hover {
+    background-color: var(--ds-on-surface-active);
+  }
   .cpd-action-btn--send.cpd-action-btn--send {
-    background-color: var(--ds-brand-primary);
-    color: var(--ds-brand-primary-text);
+    background-color: var(--ds-action-primary);
+    color: var(--ds-action-primary-text);
+  }
+  .cpd-action-btn--stop-armed.cpd-action-btn--stop-armed {
+    background-color: var(--destructive);
+    color: #fff;
+    width: 68px;
+    padding-left: 10px;
+    padding-right: 10px;
+    gap: 5px;
+    justify-content: center;
   }
   .cpd-action-btn--recording.cpd-action-btn--recording {
     background-color: var(--destructive);

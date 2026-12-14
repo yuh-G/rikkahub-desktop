@@ -12,7 +12,6 @@ import { MemoryBadge } from "~/components/memory/memory-badge";
 import { ExtensionPickerButton } from "~/components/input/extension-picker";
 import { CommandHighlightOverlay, SlashCommandMenu, TEXTAREA_METRICS, slashOptionId } from "~/components/input/slash-command-menu";
 import { WorkspacePermissionPicker } from "~/components/input/workspace-permission-picker";
-import { WorkspaceFilesButton } from "~/components/input/workspace-files-button";
 import { useSlashCommand } from "~/hooks/use-slash-command";
 import type { ComposerPicker, ComposerPickerRequest, SlashCommandComposer } from "~/lib/client-commands";
 import { parseSlashCommand, type SlashCommandDto } from "~/lib/slash-commands";
@@ -420,6 +419,10 @@ function ChatInputInner({
   const [optimizing, setOptimizing] = React.useState(false);
   const [optimizeHint, setOptimizeHint] = React.useState<string | null>(null);
   const [originalBeforeOptimize, setOriginalBeforeOptimize] = React.useState<string | null>(null);
+  // 双击 Esc 防误触停止生成:首次按 Esc 进入 2.2s 预备确认态(停止钮展开显示 Esc 键帽),
+  // 2.2s 内再按一次才真正中断;鼠标直接点击红色停止按钮维持单次立即停止。
+  const [escStopArmed, setEscStopArmed] = React.useState(false);
+  const escStopTimerRef = React.useRef<number>(0);
 
   const isEmpty = value.trim().length === 0 && attachments.length === 0;
 
@@ -504,6 +507,15 @@ function ChatInputInner({
     }
   }, [canUpload]);
 
+  React.useEffect(() => {
+    if (!canStop) {
+      window.clearTimeout(escStopTimerRef.current);
+      setEscStopArmed(false);
+    }
+  }, [canStop]);
+
+  React.useEffect(() => () => window.clearTimeout(escStopTimerRef.current), []);
+
   const handlePrimaryAction = React.useCallback(async () => {
     if (actionDisabled) {
       return;
@@ -542,6 +554,8 @@ function ChatInputInner({
       }
 
       if (canStop) {
+        window.clearTimeout(escStopTimerRef.current);
+        setEscStopArmed(false);
         await onStop?.();
         return;
       }
@@ -790,7 +804,17 @@ function ChatInputInner({
           onCancelEdit?.();
         } else if (canStop) {
           event.preventDefault();
-          void onStop?.();
+          if (escStopArmed) {
+            window.clearTimeout(escStopTimerRef.current);
+            setEscStopArmed(false);
+            void onStop?.();
+          } else {
+            setEscStopArmed(true);
+            window.clearTimeout(escStopTimerRef.current);
+            escStopTimerRef.current = window.setTimeout(() => {
+              setEscStopArmed(false);
+            }, 2200);
+          }
         }
         return;
       }
@@ -814,7 +838,7 @@ function ChatInputInner({
       event.preventDefault();
       void handlePrimaryAction();
     },
-    [canStop, handlePrimaryAction, hasParsingAttachments, isEditing, isGenerating, onCancelEdit, onStop, sendOnEnter, slash.handleMenuKeyDown, t],
+    [canStop, escStopArmed, handlePrimaryAction, hasParsingAttachments, isEditing, isGenerating, onCancelEdit, onStop, sendOnEnter, slash.handleMenuKeyDown, t],
   );
 
   const handleUploadInputChange = React.useCallback(
@@ -870,10 +894,9 @@ function ChatInputInner({
   return (
     <div className={className}>
       <div className="mx-auto w-full max-w-3xl px-4 py-4">
-        {/* 可拖拽的上沿手柄：上下拖改变输入框高度（左右锁定）。对标微信等桌面聊天
-            应用，让用户按需放大/收起输入区，尺寸跨会话与重启保留。 */}
+        {/* 可拖拽的上沿手柄：常态隐形保持输入卡上沿纯净，仅悬停顶边或拖拽中轻柔浮现。 */}
         <div
-          className="group/resize flex h-3 cursor-ns-resize touch-none items-center justify-center"
+          className="group/resize flex h-2.5 cursor-ns-resize touch-none items-center justify-center"
           onPointerDown={onResizePointerDown}
           onPointerMove={onResizePointerMove}
           onPointerUp={onResizePointerUp}
@@ -886,10 +909,10 @@ function ChatInputInner({
         >
           <div
             className={cn(
-              "h-1 w-10 rounded-full transition-[background-color,scale] duration-(--ds-duration-micro) ease-(--ds-ease-swift)",
+              "h-1 w-9 rounded-full transition-[opacity,background-color,scale] duration-(--ds-duration-fast) ease-(--ds-ease-swift)",
               resizing
-                ? "scale-x-125 bg-primary/70"
-                : "bg-border/70 group-hover/resize:scale-x-110 group-hover/resize:bg-primary/50",
+                ? "scale-x-125 bg-primary/70 opacity-100"
+                : "bg-[var(--ds-on-surface-active)] opacity-0 group-hover/resize:scale-x-110 group-hover/resize:opacity-100",
             )}
           />
         </div>
@@ -928,13 +951,13 @@ function ChatInputInner({
           </div>
 
           <Collapse open={isEditing}>
-            <div className="flex items-center justify-between rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-              <span className="text-primary">{t("chat.editing_tip")}</span>
+            <div className="flex items-center justify-between rounded-[var(--ds-radius-md)] bg-[var(--ds-pill-bg)] px-3 py-2 text-xs">
+              <span className="font-medium text-[var(--ds-brand-primary)]">{t("chat.editing_tip")}</span>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-xs"
+                className="h-6 rounded-full px-2.5 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
                 onClick={onCancelEdit}
                 disabled={submitting || uploading}
               >
@@ -1080,10 +1103,11 @@ function ChatInputInner({
                     size="icon"
                     disabled={!canUpload}
                     aria-label={t("chat.add_menu")}
-                    className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-foreground"
+                    className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                   >
                     <Plus
-                      className={cn("size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", uploadMenuOpen && "rotate-45")}
+                      strokeWidth={1.75}
+                      className={cn("size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-spring)", uploadMenuOpen && "rotate-45")}
                     />
                   </Button>
                 </DropdownMenuTrigger>
@@ -1149,16 +1173,16 @@ function ChatInputInner({
                   size="icon"
                   onClick={onToggleVoiceMode}
                   className={cn(
-                    "size-8 rounded-full toolbar-btn",
+                    "size-8 rounded-full",
                     voiceModeActive
-                      ? "bg-[var(--ds-brand-primary)]/15 text-[var(--ds-brand-primary)]"
-                      : "text-[var(--ds-icon)] hover:text-foreground",
+                      ? "bg-[var(--ds-pill-bg)] text-[var(--ds-brand-primary)] hover:bg-[color-mix(in_srgb,var(--ds-brand-primary)_16%,transparent)]"
+                      : "toolbar-btn text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]",
                   )}
                   title={voiceModeActive ? t("voice.end_title") : t("voice.start")}
                   aria-label={voiceModeActive ? t("voice.end_title") : t("voice.start")}
                   aria-pressed={voiceModeActive}
                 >
-                  <PhoneCall className="size-4" />
+                  <PhoneCall className="size-4" strokeWidth={1.75} />
                 </Button>
               ) : null}
               <SearchPickerButton disabled={!canSwitchModel} />
@@ -1170,13 +1194,16 @@ function ChatInputInner({
                 disabled={!canSwitchModel}
                 openRequest={pickerRequest}
               />
-              <WorkspaceFilesButton />
               <WorkspacePermissionPicker />
             </div>
             <div className="relative flex min-w-0 shrink items-center gap-1">
-              {/* 优化较慢提示:浮在按钮组上方,绝对定位不挤占布局(原方案放底部会把整个输入区往下顶)。 */}
-              {optimizeHint ? (
-                <span className="rikkahub-animate-fade-in absolute -top-8 right-0 z-10 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-mini text-muted-foreground shadow-sm">
+              {/* 优化较慢提示 / 双击 Esc 确认气泡:浮在按钮组上方,绝对定位不挤占布局。 */}
+              {escStopArmed && isGenerating && !isEmpty ? (
+                <span className="rikkahub-animate-scale-in absolute -top-9 right-0 z-10 whitespace-nowrap rounded-full bg-destructive px-2.5 py-1 text-mini font-medium text-white shadow-[var(--ds-elevation-200)]">
+                  {t("chat.stop_esc_confirm")}
+                </span>
+              ) : optimizeHint ? (
+                <span className="rikkahub-animate-fade-in absolute -top-9 right-0 z-10 whitespace-nowrap rounded-full bg-[var(--ds-surface-elevated)] px-2.5 py-1 text-mini font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-elevation-200)]">
                   {optimizeHint}
                 </span>
               ) : null}
@@ -1188,14 +1215,14 @@ function ChatInputInner({
                 onClick={() => {
                   void handleOptimize();
                 }}
-                className="size-8 rounded-full text-muted-foreground hover:text-foreground"
+                className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                 title={t("optimize.title")}
               >
                 <IconSwap activeKey={optimizing ? "loading" : "idle"}>
                   {optimizing ? (
                     <LoaderCircle className="size-4 animate-spin" />
                   ) : (
-                    <Sparkles className="size-4" />
+                    <Sparkles className="size-4" strokeWidth={1.75} />
                   )}
                 </IconSwap>
               </Button>
@@ -1233,7 +1260,9 @@ function ChatInputInner({
                 title={
                   isGenerating
                     ? isEmpty
-                      ? t("chat.stop_generating_esc")
+                      ? escStopArmed
+                        ? t("chat.stop_esc_confirm")
+                        : t("chat.stop_generating_esc")
                       : t("chat.queue_send")
                     : asrListening
                       ? t("asr.stop")
@@ -1248,7 +1277,9 @@ function ChatInputInner({
                 aria-label={
                   isGenerating
                     ? isEmpty
-                      ? t("chat.stop_generating_esc")
+                      ? escStopArmed
+                        ? t("chat.stop_esc_confirm")
+                        : t("chat.stop_generating_esc")
                       : t("chat.queue_send")
                     : asrListening
                       ? t("asr.stop")
@@ -1265,11 +1296,13 @@ function ChatInputInner({
                 className={cn(
                   "cpd-action-btn size-8 rounded-full",
                   isGenerating && isEmpty
-                    ? "cpd-action-btn--send !bg-destructive !text-white"
+                    ? escStopArmed
+                      ? "cpd-action-btn--stop-armed"
+                      : "cpd-action-btn--send !bg-destructive !text-white"
                     : asrListening
                       ? "cpd-action-btn--recording"
                       : isEmpty
-                        ? "cpd-action-btn--idle toolbar-btn text-[var(--ds-icon)] hover:text-foreground"
+                        ? "cpd-action-btn--idle text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                         : "cpd-action-btn--send",
                 )}
               >
@@ -1278,9 +1311,16 @@ function ChatInputInner({
                     <LoaderCircle className="size-4 animate-spin" />
                   </span>
                 ) : isGenerating && isEmpty ? (
-                  <span className="cpd-icon-enter" key="stop">
-                    <Square className="size-4" />
-                  </span>
+                  escStopArmed ? (
+                    <span className="cpd-icon-enter items-center gap-1" key="stop-armed">
+                      <Square className="size-3 fill-current" />
+                      <span className="font-sans text-mini font-medium tracking-tight">Esc</span>
+                    </span>
+                  ) : (
+                    <span className="cpd-icon-enter" key="stop">
+                      <Square className="size-3.5 fill-current" />
+                    </span>
+                  )
                 ) : asrListening ? (
                   <span className="cpd-voice-bars rikkahub-icon-in" key="bars">
                     <span />
@@ -1289,15 +1329,15 @@ function ChatInputInner({
                   </span>
                 ) : isEmpty && asrConfigured ? (
                   <span className="cpd-icon-enter" key="mic">
-                    <Mic className="size-4" />
+                    <Mic className="size-4" strokeWidth={1.75} />
                   </span>
                 ) : isEmpty ? (
                   <span className="flex" key="send">
-                    <ArrowUp className="size-4" />
+                    <ArrowUp className="size-4" strokeWidth={1.75} />
                   </span>
                 ) : (
                   <span className="cpd-icon-enter" key="send">
-                    <ArrowUp className="size-4" />
+                    <ArrowUp className="size-4" strokeWidth={1.75} />
                   </span>
                 )}
               </Button>
@@ -1322,7 +1362,7 @@ function ChatInputInner({
             ))}
           </div>
         ) : null}
-        <p className="mt-2 text-center text-xs text-muted-foreground">{sendHint}</p>
+        <p className="mt-1.5 select-none text-center text-mini text-[var(--ds-text-tertiary)]/70">{sendHint}</p>
         {error ? <p className="rikkahub-animate-fade-in mt-1 text-center text-xs text-destructive">{error}</p> : null}
       </div>
     </div>
@@ -1362,9 +1402,9 @@ function QuickMessageButton({
           size="icon"
           disabled={disabled}
           aria-label={t("chat.quick_message_default_title")}
-          className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-foreground"
+          className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
         >
-          <Zap className="size-4" />
+          <Zap className="size-4" strokeWidth={1.75} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-64" side="top" align="start" sideOffset={8}>

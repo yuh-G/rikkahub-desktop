@@ -39,10 +39,10 @@ describe("专题五排版体系与出版级 Markdown 契约", () => {
     // h2 不再带整行粗底线
     const h2Block = MARKDOWN_CSS.match(/\.markdown h2\s*\{([^}]+)\}/)?.[1] ?? "";
     expect(h2Block).not.toContain("border-b");
-    // blockquote 禁用中文伪斜体
+    // blockquote 禁用中文伪斜体(注意 JS 正则中 "-" 算词边界,\bitalic\b 会误命中 not-italic)
     const bqBlock = MARKDOWN_CSS.match(/\.markdown blockquote\s*\{([^}]+)\}/)?.[1] ?? "";
     expect(bqBlock).toContain("not-italic");
-    expect(bqBlock).not.toMatch(/\bitalic\b/);
+    expect(bqBlock).not.toMatch(/(?<!not-)\bitalic\b/);
     // table 去除四面网格线与斑马纹
     expect(MARKDOWN_CSS).not.toContain("tr:nth-child(even)");
   });

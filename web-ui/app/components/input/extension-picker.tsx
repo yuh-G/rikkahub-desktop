@@ -119,7 +119,7 @@ function ExtensionPickerButtonImpl({
             className,
           )}
         >
-          <PackageIcon className="size-4" />
+          <PackageIcon className="size-4" strokeWidth={1.75} />
           {selectedCount > 0 ? (
             <span className="text-micro font-medium tabular-nums">{selectedCount}</span>
           ) : null}

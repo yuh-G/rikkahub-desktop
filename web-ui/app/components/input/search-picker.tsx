@@ -250,7 +250,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
             {toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending ? (
               <LoaderCircle className="size-4 animate-spin" />
             ) : builtInSearchEnabled ? (
-              <Sparkles className="size-4" />
+              <Sparkles className="size-4" strokeWidth={1.75} />
             ) : searchEnabled && currentService ? (
               <AIIcon
                 name={getServiceLabel(currentService, t)}
@@ -259,7 +259,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                 imageClassName="h-full w-full"
               />
             ) : (
-              <Earth className="size-4" />
+              <Earth className="size-4" strokeWidth={1.75} />
             )}
           </IconSwap>
           <span className="@max-2xl/composer:hidden">
