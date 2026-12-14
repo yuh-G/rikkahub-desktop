@@ -33,7 +33,7 @@ import {
   reasoningLevelNormalized,
 } from "../request-dialect";
 import type { CatalogModelEntry } from "./catalog-index";
-import { ORDERED_REASONING_EFFORT_LEVELS } from "./normalize";
+import { ORDERED_REASONING_EFFORT_LEVELS, canonicalizeModelIdForMatch } from "./normalize";
 
 export type ReasoningWireDialect =
   | "none"
@@ -166,7 +166,8 @@ export function supportsOpenAiResponsesReasoningSummary(host: string, modelId = 
   if (NON_OPENAI_RESPONSES_HOST_RE.test(lowerHost)) {
     return false;
   }
-  if (modelId && NON_OPENAI_MODEL_FAMILY_RE.test(modelId.trim())) {
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId.trim();
+  if (canonical && NON_OPENAI_MODEL_FAMILY_RE.test(canonical)) {
     return false;
   }
   return true;
@@ -174,7 +175,7 @@ export function supportsOpenAiResponsesReasoningSummary(host: string, modelId = 
 
 /** Claude ≥ 4.6 判定（4.6 / 4.7 / 4.8 / 5.x / fable / mythos 支持 adaptive + output_config.effort；≤ 4.5 走 budget_tokens）。 */
 export function isClaudeAdaptiveModel(modelId: string): boolean {
-  const lower = modelId.toLowerCase();
+  const lower = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
   if (!lower.includes("claude")) return false;
   if (/claude-(?:fable|mythos)/i.test(lower)) return true;
   const modernMatch = /claude-(?:opus|sonnet|haiku)-(\d+)(?:[.-](\d+))?(?![0-9])/i.exec(lower);
@@ -203,12 +204,13 @@ export function isClaudeAdaptiveModel(modelId: string): boolean {
 }
 
 export function isClaudeModelFamily(modelId: string): boolean {
-  return /(^|[/:_.-])claude[-._0-9a-z]/i.test(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  return /(^|[/:_.-])claude[-._0-9a-z]/i.test(canonical);
 }
 
 /** 判定 `/anthropic` 兼容端点上的非 Claude 模型是否明确采用 `thinking:{type:"enabled"} + output_config:{effort}`。 */
 function usesNonClaudeAnthropicEffort(host: string, modelId: string, hasExplicitEffortValues: boolean): boolean {
-  const lower = modelId.toLowerCase();
+  const lower = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
   if (/deepseek[-._/]?v[-._]?4|deepseek-flash/i.test(lower)) return true;
   if (isKimiK3Model(lower)) return true;
   if ((host.includes("minimax") || /minimax/i.test(lower)) && hasExplicitEffortValues) return true;
@@ -225,24 +227,25 @@ export function selectReasoningWireDialect(params: {
 }): ReasoningWireDialect {
   const { transport, host, modelId, supportsReasoning, hasExplicitEffortValues } = params;
   if (!supportsReasoning) return "none";
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
 
   if (transport === "google-interactions") return "gemini-interactions-level";
   if (transport === "google-generate-content") {
-    return isThinkingLevelGeminiModel(modelId) ? "gemini-level" : "gemini-budget";
+    return isThinkingLevelGeminiModel(canonical) ? "gemini-level" : "gemini-budget";
   }
 
   if (transport === "anthropic-messages") {
-    if (isClaudeModelFamily(modelId)) {
-      return isClaudeAdaptiveModel(modelId) ? "anthropic-adaptive" : "anthropic-budget";
+    if (isClaudeModelFamily(canonical)) {
+      return isClaudeAdaptiveModel(canonical) ? "anthropic-adaptive" : "anthropic-budget";
     }
-    if (usesNonClaudeAnthropicEffort(host, modelId, hasExplicitEffortValues)) {
+    if (usesNonClaudeAnthropicEffort(host, canonical, hasExplicitEffortValues)) {
       return "anthropic-effort";
     }
     return "anthropic-budget";
   }
 
   if (transport === "openai-responses") {
-    if ((host === "api.x.ai" || host.endsWith(".x.ai")) && /grok-4/i.test(modelId) && !hasExplicitEffortValues) {
+    if ((host === "api.x.ai" || host.endsWith(".x.ai")) && /grok-4/i.test(canonical) && !hasExplicitEffortValues) {
       return "none";
     }
     return "openai-responses-effort";
@@ -252,19 +255,19 @@ export function selectReasoningWireDialect(params: {
   if (host === "api.mistral.ai") return "none";
   if (host === "openrouter.ai") return "openrouter-reasoning";
   if (host === "dashscope.aliyuncs.com") {
-    if (isDashScopeEffortQwenModel(modelId)) return "openai-chat-effort";
+    if (isDashScopeEffortQwenModel(canonical)) return "openai-chat-effort";
     return "dashscope-thinking";
   }
   if (host === "api.siliconflow.cn") return "siliconflow-thinking";
   if (host === "api.moonshot.cn" || host === "api.moonshot.ai") {
-    if (isKimiK3Model(modelId)) return "openai-chat-effort";
-    if (isKimiK27Model(modelId)) return "none";
-    if (/kimi-for-coding/i.test(modelId)) return "kimi-thinking";
+    if (isKimiK3Model(canonical)) return "openai-chat-effort";
+    if (isKimiK27Model(canonical)) return "none";
+    if (/kimi-for-coding/i.test(canonical)) return "kimi-thinking";
     return "openai-thinking-type";
   }
   if (host === "api.kimi.com") {
-    if (isKimiK3Model(modelId)) return "openai-chat-effort";
-    if (/kimi-for-coding-highspeed/i.test(modelId)) return "openai-thinking-type";
+    if (isKimiK3Model(canonical)) return "openai-chat-effort";
+    if (/kimi-for-coding-highspeed/i.test(canonical)) return "openai-thinking-type";
     return hasExplicitEffortValues ? "openai-chat-effort" : "kimi-thinking";
   }
   if (host === "ark.cn-beijing.volces.com" || isZhipuOfficialHost(host) || host === "api.deepseek.com") {
@@ -273,10 +276,10 @@ export function selectReasoningWireDialect(params: {
   if (isMiMoOfficialHost(host)) return "openai-thinking-type";
   if (host === "integrate.api.nvidia.com") return "nvidia-chat-effort";
   if (host === "chat.intern-ai.org.cn") return "intern-thinking-mode";
-  if ((host === "api.x.ai" || host.endsWith(".x.ai")) && /grok-4/i.test(modelId) && !hasExplicitEffortValues) {
+  if ((host === "api.x.ai" || host.endsWith(".x.ai")) && /grok-4/i.test(canonical) && !hasExplicitEffortValues) {
     return "none";
   }
-  if (/\bgemini[-._]?\d/i.test(modelId)) return "openai-gemini-extra";
+  if (/\bgemini[-._]?\d/i.test(canonical)) return "openai-gemini-extra";
   return "openai-chat-effort";
 }
 
@@ -558,10 +561,11 @@ export function encodeReasoningPayload(
 
     case "openai-gemini-extra": {
       const useLevel = isThinkingLevelGeminiModel(spec.modelId);
+      const allowXhigh = effortLevels.includes("xhigh");
       const thinkingConfig: Record<string, JsonValue> = { include_thoughts: true };
       if (wantsOff) {
         if (useLevel) {
-          thinkingConfig.thinking_level = gemini3ThinkingLevelFor(spec.modelId, "minimal");
+          thinkingConfig.thinking_level = gemini3ThinkingLevelFor(spec.modelId, "minimal", allowXhigh);
         } else if (canDisable) {
           thinkingConfig.thinking_budget = 0;
           thinkingConfig.include_thoughts = false;
@@ -572,7 +576,7 @@ export function encodeReasoningPayload(
         }
       } else if (normalized !== "auto") {
         if (useLevel) {
-          thinkingConfig.thinking_level = gemini3ThinkingLevelFor(spec.modelId, normalized);
+          thinkingConfig.thinking_level = gemini3ThinkingLevelFor(spec.modelId, normalized, allowXhigh);
         } else {
           thinkingConfig.thinking_budget = budgetTokensForSpec(normalized, budgetRange);
         }
@@ -584,9 +588,10 @@ export function encodeReasoningPayload(
     }
 
     case "anthropic-adaptive": {
-      const display = /deepseek/i.test(spec.modelId) ? "raw" : "summarized";
+      const canonicalId = canonicalizeModelIdForMatch(spec.modelId) || spec.modelId;
+      const display = /deepseek/i.test(canonicalId) ? "raw" : "summarized";
       if (wantsOff) {
-        if (/claude-sonnet-5[.-]5/i.test(spec.modelId)) {
+        if (/claude-sonnet-5[.-]5/i.test(canonicalId)) {
           return { payload: { thinking: { type: "between_tools" } }, effectiveReasoningOff: true };
         }
         if (canDisable) {
@@ -654,11 +659,12 @@ export function encodeReasoningPayload(
     }
 
     case "gemini-level": {
+      const allowXhigh = effortLevels.includes("xhigh");
       const thinkingConfig: Record<string, JsonValue> = { includeThoughts: true };
       if (wantsOff) {
-        thinkingConfig.thinkingLevel = gemini3ThinkingLevelFor(spec.modelId, "minimal");
+        thinkingConfig.thinkingLevel = gemini3ThinkingLevelFor(spec.modelId, "minimal", allowXhigh);
       } else if (normalized !== "auto") {
-        thinkingConfig.thinkingLevel = gemini3ThinkingLevelFor(spec.modelId, normalized);
+        thinkingConfig.thinkingLevel = gemini3ThinkingLevelFor(spec.modelId, normalized, allowXhigh);
       }
       return { payload: { thinkingConfig }, effectiveReasoningOff: false };
     }
@@ -678,12 +684,15 @@ export function encodeReasoningPayload(
     }
 
     case "gemini-interactions-level": {
+      const allowXhigh = effortLevels.includes("xhigh");
       const patch: Record<string, JsonValue> = { thinking_summaries: "auto" };
       if (wantsOff) {
         patch.thinking_level = isThinkingLevelGeminiModel(spec.modelId) ? "minimal" : "low";
       } else if (normalized !== "auto") {
         if (normalized === "minimal" || normalized === "low" || normalized === "medium") {
           patch.thinking_level = normalized;
+        } else if (allowXhigh && (normalized === "xhigh" || normalized === "max")) {
+          patch.thinking_level = "xhigh";
         } else {
           patch.thinking_level = "high";
         }

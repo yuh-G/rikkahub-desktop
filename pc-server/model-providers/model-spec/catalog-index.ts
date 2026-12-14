@@ -13,6 +13,7 @@ import { OAUTH_FLOWS } from "../auth/flows";
 import { isOfficialOpenAiHost } from "../request-dialect";
 import {
   ORDERED_REASONING_EFFORT_LEVELS,
+  canonicalizeModelIdForMatch,
   foldVersionDots,
   normalizeModelLookupCandidates,
   stripBedrockWrapper,
@@ -90,11 +91,10 @@ export interface LiveRuntimeModelMetadata {
   supportsTemperature?: boolean;
 }
 
-/** 一线原厂及官方云目录键——自训模型原厂严格排在多厂商云市场(azure/vertex/bedrock/siliconflow 等)之前,
- *  防止未知中转站回退查表时被云市场托管的第三方同名副本(如 azure 的 fw-kimi-k3)抢先遮蔽原厂权威定义;
- *  当用户真实直连 Azure / Vertex / 火山 / SiliconFlow 时,由 officialCatalogKeys(host) 在主梯队精确命中。 */
-export const FIRST_PARTY_CATALOG_KEYS: readonly string[] = [
-  // 1. 自训模型原厂权威目录
+/** 自训模型原厂权威目录键（Tier 1A）：未知中转站查表时跨全部归一化阶段优先检索此集合，
+ *  彻底杜绝多厂商云市场（如 siliconflow / nvidia / azure 以 `deepseek-ai/...` 或 `fw-...` 托管的残缺副本）
+ *  在 exact 层抢先遮蔽自训原厂（如 `deepseek` / `anthropic` / `moonshotai-cn`）的完整思考挡位定义。 */
+export const NATIVE_MAKER_CATALOG_KEYS: readonly string[] = [
   "openai",
   "anthropic",
   "google",
@@ -110,6 +110,8 @@ export const FIRST_PARTY_CATALOG_KEYS: readonly string[] = [
   "kimi-code-plan-global",
   "alibaba-cn",
   "alibaba",
+  "alibaba-coding-plan-cn",
+  "alibaba-coding-plan",
   "minimax-cn",
   "minimax",
   "minimax-cn-coding-plan",
@@ -118,16 +120,22 @@ export const FIRST_PARTY_CATALOG_KEYS: readonly string[] = [
   "xiaomi-token-plan-cn",
   "stepfun",
   "stepfun-ai",
+  "stepfun-step-plan",
+  "stepfun-ai-step-plan",
+  "longcat",
   "tencent-coding-plan",
   "mistral",
   "cohere",
   "perplexity",
   "meta",
   "llama",
-  "sensenova",
   "upstage",
   "inception",
-  // 2. 自有模型与第三方托管并存的官方云平台（兜底云原生独占型号如 doubao-* / nemotron-*）
+];
+
+/** 自有模型与第三方托管并存的官方云平台（Tier 1B）：仅在自训原厂集未命中时兜底云原生独占型号（如 `doubao-*` / `hy3` / `nemotron-*`）。
+ *  当用户真实直连 Azure / Vertex / 火山 / SiliconFlow / TokenHub 时，由 `hostIndexOf` + `officialCatalogKeys(host)` 在主梯队直接命中。 */
+export const CLOUD_HOST_CATALOG_KEYS: readonly string[] = [
   "volcengine",
   "azure",
   "google-vertex",
@@ -137,7 +145,14 @@ export const FIRST_PARTY_CATALOG_KEYS: readonly string[] = [
   "tencent-tokenhub",
   "nvidia",
   "modelscope",
-  "lmstudio",
+];
+
+export const NATIVE_MAKER_KEY_SET: ReadonlySet<string> = new Set(NATIVE_MAKER_CATALOG_KEYS);
+
+/** 一线原厂及官方云目录合并视图（兼容既有调用方）。 */
+export const FIRST_PARTY_CATALOG_KEYS: readonly string[] = [
+  ...NATIVE_MAKER_CATALOG_KEYS,
+  ...CLOUD_HOST_CATALOG_KEYS,
 ];
 
 // ── 进程内活跃 models.dev 目录引用与实时 /v1/models 动态元数据表 ──────────────
@@ -253,21 +268,37 @@ export function resolveCatalogKeys(catalog: ModelCatalog, host: string): string[
   return FIRST_PARTY_CATALOG_KEYS.filter((key) => Boolean(catalog[key]));
 }
 
-/** 端点身份 → 两级目录键：[主梯队(端点精确命中), 回退梯队(一线原厂集,去重)]。 */
-export function resolveCatalogKeyTiers(catalog: ModelCatalog, host: string): [string[], string[]] {
+/** 端点身份 → 分级检索链：
+ *  - `hostKeys`: 当前端点域名精确命中的目录键（未知中转站为空数组）；
+ *  - `fallbackTiers`: 先自训模型原厂集（`NATIVE_MAKER_CATALOG_KEYS`），再官方云平台集（`CLOUD_HOST_CATALOG_KEYS`）。 */
+export function resolveCatalogSearchChain(
+  catalog: ModelCatalog,
+  host: string,
+): { hostKeys: string[]; fallbackTiers: string[][] } {
   const normalizedHost = host.toLowerCase();
   const byHost = normalizedHost ? hostIndexOf(catalog).get(normalizedHost) : undefined;
   const official = officialCatalogKeys(normalizedHost).filter((key) => Boolean(catalog[key]));
-  const primary: string[] = [];
+  const hostKeys: string[] = [];
   for (const k of [...(byHost ?? []), ...official]) {
-    if (!primary.includes(k)) primary.push(k);
+    if (!hostKeys.includes(k)) hostKeys.push(k);
   }
-  if (primary.length === 0) {
-    return [FIRST_PARTY_CATALOG_KEYS.filter((key) => Boolean(catalog[key])), []];
+  const seen = new Set(hostKeys);
+  const nativeTier = NATIVE_MAKER_CATALOG_KEYS.filter((key) => !seen.has(key) && Boolean(catalog[key]));
+  for (const k of nativeTier) seen.add(k);
+  const cloudTier = CLOUD_HOST_CATALOG_KEYS.filter((key) => !seen.has(key) && Boolean(catalog[key]));
+  const fallbackTiers: string[][] = [];
+  if (nativeTier.length > 0) fallbackTiers.push(nativeTier);
+  if (cloudTier.length > 0) fallbackTiers.push(cloudTier);
+  return { hostKeys, fallbackTiers };
+}
+
+/** 端点身份 → 两级目录键：[主梯队, 回退梯队]（兼容既有调用方；未知中转站拆为 [自训原厂集, 官方云平台集]）。 */
+export function resolveCatalogKeyTiers(catalog: ModelCatalog, host: string): [string[], string[]] {
+  const { hostKeys, fallbackTiers } = resolveCatalogSearchChain(catalog, host);
+  if (hostKeys.length === 0) {
+    return [fallbackTiers[0] ?? [], fallbackTiers[1] ?? []];
   }
-  const seen = new Set(primary);
-  const fallback = FIRST_PARTY_CATALOG_KEYS.filter((key) => !seen.has(key) && Boolean(catalog[key]));
-  return [primary, fallback];
+  return [hostKeys, fallbackTiers.flat()];
 }
 
 // ── 每 Provider 惰性指针索引（直接保存 CatalogModelEntry 原对象引用，零拷贝） ──
@@ -329,6 +360,22 @@ function indexForCatalogProvider(catalog: ModelCatalog, providerKey: string): Pr
       const canonicalStripped = stripVariantSuffix(stripBedrockWrapper(stripPathPrefix(canonical)));
       addHit(byStripped, canonicalStripped, hit);
       addHit(byFolded, foldVersionDots(canonicalStripped), hit);
+    }
+  }
+
+  // 次级展示名索引：在全部真实 ID 与 canonical_model_id 入表后，补充无冲突的官方展示名归一化键，
+  // 零维护覆盖直接将官方展示名（如 "Claude Sonnet 5" / "Daybreak Blue" / "Kimi K2.7 Code"）作为 modelId 返回的中转网关。
+  for (const { hit } of allEntries) {
+    const rawName = hit.entry.name?.trim();
+    if (!rawName) continue;
+    const nameSlug = stripPathPrefix(canonicalizeModelIdForMatch(rawName));
+    if (!nameSlug || byExact.has(nameSlug)) continue;
+    if (!byStripped.has(nameSlug)) {
+      addHit(byStripped, nameSlug, hit);
+    }
+    const foldedName = foldVersionDots(nameSlug);
+    if (foldedName && !byExact.has(foldedName) && !byFolded.has(foldedName)) {
+      addHit(byFolded, foldedName, hit);
     }
   }
 
@@ -417,7 +464,7 @@ export function lookupCatalogHitsByTier(
   return results;
 }
 
-/** 按端点身份查询最精确匹配的单个 CatalogModelEntry（主梯队优先，未收录则回退一线原厂集）。 */
+/** 按端点身份查询最精确匹配的单个 CatalogModelEntry（端点主梯队 → 自训模型原厂集 → 官方云平台集）。 */
 export function lookupCatalogEntry(
   catalog: ModelCatalog | null | undefined,
   host: string,
@@ -426,20 +473,36 @@ export function lookupCatalogEntry(
 ): (IndexedCatalogHit & { tierSource: "primary" | "fallback" }) | null {
   if (!catalog || !modelId) return null;
   const allowPrefix = options?.allowPrefix ?? false;
-  const [primary, fallback] = resolveCatalogKeyTiers(catalog, host);
-  if (primary.length > 0) {
-    const primaryTiers = lookupCatalogHitsByTier(catalog, primary, modelId, allowPrefix);
+  const { hostKeys, fallbackTiers } = resolveCatalogSearchChain(catalog, host);
+  if (hostKeys.length > 0) {
+    const primaryTiers = lookupCatalogHitsByTier(catalog, hostKeys, modelId, allowPrefix);
     if (primaryTiers.length > 0 && primaryTiers[0]!.hits.length > 0) {
       return { ...primaryTiers[0]!.hits[0]!, tierSource: "primary" };
     }
   }
-  if (fallback.length > 0) {
-    const fallbackTiers = lookupCatalogHitsByTier(catalog, fallback, modelId, allowPrefix);
-    if (fallbackTiers.length > 0 && fallbackTiers[0]!.hits.length > 0) {
-      return { ...fallbackTiers[0]!.hits[0]!, tierSource: "fallback" };
+  for (const tierKeys of fallbackTiers) {
+    if (tierKeys.length === 0) continue;
+    const tiers = lookupCatalogHitsByTier(catalog, tierKeys, modelId, allowPrefix);
+    if (tiers.length > 0 && tiers[0]!.hits.length > 0) {
+      return {
+        ...tiers[0]!.hits[0]!,
+        tierSource: hostKeys.length === 0 ? "primary" : "fallback",
+      };
     }
   }
   return null;
+}
+
+/** 仅在自训模型原厂集（`NATIVE_MAKER_CATALOG_KEYS`）中查询模型权威定义（供半收录中转站/聚合商补齐缺失的 `reasoning_options`）。 */
+export function lookupNativeMakerCatalogEntry(
+  catalog: ModelCatalog | null | undefined,
+  modelId: string,
+): IndexedCatalogHit | null {
+  if (!catalog || !modelId) return null;
+  const nativeKeys = NATIVE_MAKER_CATALOG_KEYS.filter((key) => Boolean(catalog[key]));
+  if (nativeKeys.length === 0) return null;
+  const tiers = lookupCatalogHitsByTier(catalog, nativeKeys, modelId, false);
+  return tiers.length > 0 && tiers[0]!.hits.length > 0 ? tiers[0]!.hits[0]! : null;
 }
 
 // ── 随包 PI_BUILTIN_MODELS 统一索引（零额外体积，覆盖离线与 models.dev 已下架旧型号） ──
@@ -502,6 +565,7 @@ function bundledModelsIndex(): BundledModelsIndex {
     if (!entries) continue;
     const allowGlobal = firstPartySet.has(providerKey);
     const provMap = new Map<string, BundledModelEntry>();
+    const deferredDisplayEntries: BundledModelEntry[] = [];
     for (const [rawId, rawEntry] of Object.entries(entries)) {
       if (!rawEntry) continue;
       const entry: BundledModelEntry = {
@@ -534,6 +598,7 @@ function bundledModelsIndex(): BundledModelsIndex {
       if (!provMap.has(lower)) provMap.set(lower, entry);
       if (!provMap.has(stripped)) provMap.set(stripped, entry);
       if (!provMap.has(folded)) provMap.set(folded, entry);
+      deferredDisplayEntries.push(entry);
       if (allowGlobal) {
         const isQwenTokenPlan = providerKey === "qwen-token-plan-cn" || providerKey === "qwen-token-plan";
         // qwen-token-plan* 仅代表阿里云订阅计划专属配额通道(其内还混托管了第三方 glm-5 等且带计划私有 off:null 限制):
@@ -550,6 +615,33 @@ function bundledModelsIndex(): BundledModelsIndex {
           if (!globalByExact.has(lower)) globalByExact.set(lower, globalEntry);
           if (!globalByStripped.has(stripped)) globalByStripped.set(stripped, globalEntry);
           if (!globalByFolded.has(folded)) globalByFolded.set(folded, globalEntry);
+        }
+      }
+    }
+    for (const entry of deferredDisplayEntries) {
+      if (!entry.name) continue;
+      const nameSlug = stripPathPrefix(canonicalizeModelIdForMatch(entry.name));
+      if (!nameSlug) continue;
+      const foldedName = foldVersionDots(nameSlug);
+      if (!provMap.has(nameSlug)) provMap.set(nameSlug, entry);
+      if (foldedName && !provMap.has(foldedName)) provMap.set(foldedName, entry);
+      if (allowGlobal) {
+        const isQwenTokenPlan = providerKey === "qwen-token-plan-cn" || providerKey === "qwen-token-plan";
+        if (!isQwenTokenPlan || /^qwen/i.test(entry.id)) {
+          const globalEntry = isQwenTokenPlan && entry.thinkingLevelMap
+            ? {
+                ...entry,
+                thinkingLevelMap: Object.fromEntries(
+                  Object.entries(entry.thinkingLevelMap).filter(([k]) => k !== "off"),
+                ),
+              }
+            : entry;
+          if (!globalByExact.has(nameSlug) && !globalByStripped.has(nameSlug)) {
+            globalByStripped.set(nameSlug, globalEntry);
+          }
+          if (foldedName && !globalByExact.has(foldedName) && !globalByFolded.has(foldedName)) {
+            globalByFolded.set(foldedName, globalEntry);
+          }
         }
       }
     }

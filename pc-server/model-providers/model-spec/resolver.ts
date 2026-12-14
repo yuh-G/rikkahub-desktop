@@ -32,15 +32,18 @@ import {
 import {
   type CatalogReasoningOption,
   type ModelCatalog,
+  NATIVE_MAKER_KEY_SET,
   extractBundledReasoningOptions,
   getActiveModelsCatalog,
   getRuntimeModelMetadata,
   getRuntimeModelMetadataVersion,
   lookupBundledModelEntry,
   lookupCatalogEntry,
+  lookupNativeMakerCatalogEntry,
 } from "./catalog-index";
 import {
   ORDERED_REASONING_EFFORT_LEVELS,
+  canonicalizeModelIdForMatch,
   hostOfProvider,
   normalizeModelReasoningOverride,
 } from "./normalize";
@@ -120,7 +123,7 @@ interface AlgebraicFallbackFacts {
 
 /** 极简家族代数保底（仅在 models.dev 与 PI_BUILTIN_MODELS 均未命中或单测离线时使用）。 */
 function deriveAlgebraicFallback(modelId: string, host: string): AlgebraicFallbackFacts {
-  const lower = modelId.trim().toLowerCase();
+  const lower = canonicalizeModelIdForMatch(modelId) || modelId.trim().toLowerCase();
 
   // OpenAI GPT-5-chat 等明确非推理变体
   if (/gpt-5(?:\.\d+)?-chat/i.test(lower)) {
@@ -455,6 +458,32 @@ function deriveAlgebraicFallback(modelId: string, host: string): AlgebraicFallba
     };
   }
 
+  // 百度文心 ERNIE 家族（ERNIE-5.x / ERNIE-X1 / ERNIE-Light-DT / ERNIE-4.5-*-Thinking）
+  if (/(^|[/:_-])ernie\b/i.test(lower)) {
+    const isLightDt = /ernie-light-dt/i.test(lower);
+    const isErnie5 = /ernie-5(?![0-9])/i.test(lower);
+    const isErnieX1 = /ernie-x1/i.test(lower);
+    const isThinking = /thinking/i.test(lower);
+    if (isLightDt || isErnie5 || isErnieX1 || isThinking) {
+      return {
+        knownFamily: true,
+        supportsReasoning: true,
+        effortLevels: isLightDt ? ["low", "high", "max"] : isErnie5 ? ["low", "medium", "high"] : [],
+        canDisable: !isErnieX1,
+        sampling: "always",
+        interleavedField: "reasoning_content",
+      };
+    }
+    return {
+      knownFamily: true,
+      supportsReasoning: false,
+      effortLevels: [],
+      canDisable: true,
+      sampling: "always",
+      interleavedField: null,
+    };
+  }
+
   return {
     knownFamily: false,
     supportsReasoning: false,
@@ -483,16 +512,22 @@ function clipEffortLevelsForDialect(
   modelId: string,
 ): ReasoningEffortLevel[] {
   if (levels.length === 0) return [];
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
   if (
     dialect === "gemini-level" ||
     dialect === "gemini-interactions-level" ||
-    (dialect === "openai-gemini-extra" && isThinkingLevelGeminiModel(modelId))
+    (dialect === "openai-gemini-extra" && isThinkingLevelGeminiModel(canonical))
   ) {
-    const is30Pro = isGemini3ProModel(modelId) && !/3[.-][1-9]/i.test(modelId);
-    const allowed = is30Pro ? new Set(["low", "high"]) : new Set(["low", "medium", "high"]);
+    const is30Pro = isGemini3ProModel(canonical) && !/3[.-][1-9]/i.test(canonical);
+    const isGemini4Plus = /\bgemini[-._]?[4-9]\b/i.test(canonical);
+    const allowed = is30Pro
+      ? new Set(["low", "high"])
+      : isGemini4Plus
+        ? new Set(["low", "medium", "high", "xhigh"])
+        : new Set(["low", "medium", "high"]);
     return levels.filter((lvl) => allowed.has(lvl));
   }
-  if (host === "ark.cn-beijing.volces.com" && isArkSeed2Model(modelId)) {
+  if (host === "ark.cn-beijing.volces.com" && isArkSeed2Model(canonical)) {
     const allowed = new Set(["low", "medium", "high"]);
     return levels.filter((lvl) => allowed.has(lvl));
   }
@@ -582,8 +617,14 @@ export function resolveModelSpec(
   const liveMeta = getRuntimeModelMetadata(provider.id, modelId);
   const catalogHit = lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false });
   const catalogEntry = catalogHit?.entry ?? null;
+  const nativeMakerHit =
+    catalog && (!catalogHit || !NATIVE_MAKER_KEY_SET.has(catalogHit.providerKey))
+      ? lookupNativeMakerCatalogEntry(catalog, modelId)
+      : null;
+  const nativeMakerEntry = nativeMakerHit?.entry ?? null;
   const bundledEntry = lookupBundledModelEntry(provider, modelId);
   const algebraic = deriveAlgebraicFallback(modelId, host);
+  const canonicalModelId = canonicalizeModelIdForMatch(modelId) || modelId;
 
   // 1. 上下文窗口与输出上限（严格委托给 model-limits 单源）
   const contextInput =
@@ -597,7 +638,12 @@ export function resolveModelSpec(
   const maxOutput = liveMeta?.maxOutput ?? outputLimitFor(catalog ?? null, provider, modelId);
 
   // 2. 基础能力与细粒度模态
-  const catalogReasoning = typeof catalogEntry?.reasoning === "boolean" ? catalogEntry.reasoning : undefined;
+  const catalogReasoning =
+    typeof catalogEntry?.reasoning === "boolean"
+      ? catalogEntry.reasoning
+      : typeof nativeMakerEntry?.reasoning === "boolean"
+        ? nativeMakerEntry.reasoning
+        : undefined;
   const bundledReasoning = typeof bundledEntry?.reasoning === "boolean" ? bundledEntry.reasoning : undefined;
   const inferredSupportsReasoning =
     liveMeta?.supportsReasoning ??
@@ -641,7 +687,12 @@ export function resolveModelSpec(
   let canDisable = true;
   let budgetRange: { min: number; max: number } | undefined;
 
-  const catalogOpts = parseCatalogReasoningOptions(catalogEntry?.reasoning_options);
+  const primaryCatalogOpts = parseCatalogReasoningOptions(catalogEntry?.reasoning_options);
+  const nativeCatalogOpts =
+    !primaryCatalogOpts.hasOptions && nativeMakerEntry
+      ? parseCatalogReasoningOptions(nativeMakerEntry.reasoning_options)
+      : null;
+  const catalogOpts = nativeCatalogOpts?.hasOptions ? nativeCatalogOpts : primaryCatalogOpts;
   const bundledOpts = bundledEntry ? extractBundledReasoningOptions(bundledEntry) : null;
 
   if (liveMeta && (liveMeta.effortLevels?.length || liveMeta.budgetRange || liveMeta.canDisable !== undefined)) {
@@ -649,7 +700,7 @@ export function resolveModelSpec(
     rawEffortLevels = liveMeta.effortLevels ? [...liveMeta.effortLevels] : [];
     budgetRange = liveMeta.budgetRange;
     canDisable = liveMeta.canDisable ?? true;
-  } else if (catalogEntry && (catalogOpts.hasOptions || catalogEntry.reasoning !== undefined)) {
+  } else if ((catalogEntry || nativeMakerEntry) && (catalogOpts.hasOptions || catalogReasoning !== undefined)) {
     autoSource = "catalog";
     rawEffortLevels = catalogOpts.effortLevels;
     budgetRange = catalogOpts.budgetRange ?? algebraic.budgetRange;
@@ -671,30 +722,30 @@ export function resolveModelSpec(
   }
 
   // 跨目录已知代际边界硬约束修正（防目录缺失或跨渠道污染）
-  if (host.endsWith(".openai.azure.com") && /(^|[/:_-])(?:gpt[-._]?[56]|o[134])/i.test(modelId)) {
+  if (host.endsWith(".openai.azure.com") && /(^|[/:_-])(?:gpt[-._]?[56]|o[134])/i.test(canonicalModelId)) {
     canDisable = false;
   }
-  if (isZhipuOfficialHost(host) && isZhipuForcedThinkingModel(modelId)) {
+  if (isZhipuOfficialHost(host) && isZhipuForcedThinkingModel(canonicalModelId)) {
     canDisable = false;
   }
   if (
-    isKimiK3Model(modelId) &&
+    isKimiK3Model(canonicalModelId) &&
     host !== "dashscope.aliyuncs.com" &&
     host !== "api.kimi.com" &&
     host !== "openrouter.ai"
   ) {
     canDisable = false;
   }
-  if (/claude-sonnet-5[.-]5/i.test(modelId)) {
+  if (/claude-sonnet-5[.-]5/i.test(canonicalModelId)) {
     canDisable = true;
   }
-  if (host === "dashscope.aliyuncs.com" && isDashScopeEffortQwenModel(modelId)) {
+  if (host === "dashscope.aliyuncs.com" && isDashScopeEffortQwenModel(canonicalModelId)) {
     canDisable = true;
   }
   if (host === "openrouter.ai" || host === "ark.cn-beijing.volces.com") {
     canDisable = true;
   }
-  if (isThinkingLevelGeminiModel(modelId) || /gemini-2[.-]5.*pro/i.test(modelId)) {
+  if (isThinkingLevelGeminiModel(canonicalModelId) || /gemini-2[.-]5.*pro/i.test(canonicalModelId)) {
     canDisable = false;
   }
   // OpenAI Chat / Responses 上部分模型（如 kimi-k3、glm-5.3）在 models.dev 其他计划下偶有无 effort 条目，
@@ -743,6 +794,14 @@ export function resolveModelSpec(
       autoEffortLevels = [...ORDERED_REASONING_EFFORT_LEVELS];
     } else if (autoDialect === "openrouter-reasoning" && autoEffortLevels.length === 0) {
       autoEffortLevels = [...ORDERED_REASONING_EFFORT_LEVELS];
+    } else if (
+      budgetRange &&
+      autoEffortLevels.length === 0 &&
+      (autoDialect === "openai-chat-effort" || autoDialect === "openai-responses-effort")
+    ) {
+      // 原生采用 budget_tokens 的模型（如 Claude 3.7 / 4.0 / Sonnet 4.5 / Haiku 4.5）经 OpenAI 兼容网关暴露时，
+      // 上游官方兼容层及主流中转网关均将标准三挡 reasoning_effort (low/medium/high) 映射为对应预算阶梯。
+      autoEffortLevels = ["low", "medium", "high"];
     } else if (
       autoSource === "fallback-unknown" &&
       autoEffortLevels.length === 0 &&

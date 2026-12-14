@@ -308,10 +308,15 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
         const stripped = { ...withCaching };
         delete stripped.usageOption;
         delete stripped.balanceApiKey;
-        if (Array.isArray(stripped.models) && stripped.models.some((m: JsonValue) => isRecord(m) && "reasoningOverride" in m)) {
+        if (
+          Array.isArray(stripped.models) &&
+          stripped.models.some(
+            (m: JsonValue) => isRecord(m) && ("reasoningOverride" in m || "disabledAbilities" in m),
+          )
+        ) {
           stripped.models = stripped.models.map((m: JsonValue): JsonValue => {
-            if (!isRecord(m) || !("reasoningOverride" in m)) return m;
-            const { reasoningOverride: _drop, ...restModel } = m;
+            if (!isRecord(m) || (!("reasoningOverride" in m) && !("disabledAbilities" in m))) return m;
+            const { reasoningOverride: _dropOverride, disabledAbilities: _dropDisabled, ...restModel } = m;
             return restModel;
           });
         }

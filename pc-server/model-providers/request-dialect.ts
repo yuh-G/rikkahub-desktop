@@ -7,6 +7,8 @@
  *    max_tokens 字段名、Responses 历史思考回传门控、一手文档核实的 OUTPUT_LIMIT_FACTS 输出上限表、
  *    标准思考预算阶梯与精简模型代际谓词）。 */
 
+import { canonicalizeModelIdForMatch } from "./model-spec/normalize";
+
 /** 官方 OpenAI 系主机（api.openai.com / Azure OpenAI）。 */
 export function isOfficialOpenAiHost(host: string): boolean {
   return host === "api.openai.com" || host.endsWith(".openai.azure.com");
@@ -33,19 +35,19 @@ const KIMI_K2_6_RE = /(kimi[-._/]?|^)k[-._]?2[-._]6(?![0-9])/i;
 const KIMI_SAMPLING_LOCKED_RE = /(kimi[-._/]?|^)k[-._]?(3|2[-._][567])(?![0-9])/i;
 
 export function isKimiK3Model(modelId: string): boolean {
-  return KIMI_K3_RE.test(modelId);
+  return KIMI_K3_RE.test(canonicalizeModelIdForMatch(modelId) || modelId);
 }
 export function isKimiK27Model(modelId: string): boolean {
-  return KIMI_K2_7_RE.test(modelId);
+  return KIMI_K2_7_RE.test(canonicalizeModelIdForMatch(modelId) || modelId);
 }
 export function isKimiK26Model(modelId: string): boolean {
-  return KIMI_K2_6_RE.test(modelId);
+  return KIMI_K2_6_RE.test(canonicalizeModelIdForMatch(modelId) || modelId);
 }
 export function isKimiSamplingLockedModel(modelId: string): boolean {
-  return KIMI_SAMPLING_LOCKED_RE.test(modelId);
+  return KIMI_SAMPLING_LOCKED_RE.test(canonicalizeModelIdForMatch(modelId) || modelId);
 }
 export function isKimiReasoningModel(modelId: string): boolean {
-  return KIMI_SAMPLING_LOCKED_RE.test(modelId);
+  return KIMI_SAMPLING_LOCKED_RE.test(canonicalizeModelIdForMatch(modelId) || modelId);
 }
 
 /** 标准思考预算阶梯（token）：对话引擎与工作区引擎共用。 */
@@ -138,8 +140,9 @@ export const OUTPUT_LIMIT_FACTS: readonly OutputLimitFact[] = [
 ];
 
 export function registeredOutputLimit(modelId: string): number | null {
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
   for (const fact of OUTPUT_LIMIT_FACTS) {
-    if (fact.match(modelId)) return fact.cap;
+    if (fact.match(canonical)) return fact.cap;
   }
   return null;
 }
@@ -157,7 +160,8 @@ export function isZhipuOfficialHost(host: string): boolean {
 }
 
 export function isZhipuEffortModel(modelId: string): boolean {
-  const m = /glm[-._]?(\d+)(?:\.(\d+))?/i.exec(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  const m = /glm[-._]?(\d+)(?:\.(\d+))?/i.exec(canonical);
   if (!m) return false;
   const major = Number(m[1]);
   const minor = Number(m[2] ?? 0);
@@ -165,19 +169,27 @@ export function isZhipuEffortModel(modelId: string): boolean {
 }
 
 export function isZhipuGlm53Model(modelId: string): boolean {
-  return /glm[-._]?5\.3(?![0-9])/i.test(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  return /glm[-._]?5[.-]3(?![0-9])/i.test(canonical);
 }
 
 export function isZhipuForcedThinkingModel(modelId: string): boolean {
-  return isZhipuGlm53Model(modelId) || /glm[-._]?4\.7(?![0-9])/i.test(modelId) || /glm[-._]?4\.5v(?![0-9a-z])/i.test(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  return (
+    isZhipuGlm53Model(canonical) ||
+    /glm[-._]?4[.-]7(?![0-9])/i.test(canonical) ||
+    /glm[-._]?4[.-]5v(?![0-9a-z])/i.test(canonical)
+  );
 }
 
 export function isArkSeed2Model(modelId: string): boolean {
-  return /doubao-seed-[2-9]/i.test(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  return /doubao-seed-[2-9]/i.test(canonical);
 }
 
 export function isDashScopeEffortQwenModel(modelId: string): boolean {
-  const m = /qwen[-._]?(\d+)(?:\.(\d+))?/i.exec(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  const m = /qwen[-._]?(\d+)(?:\.(\d+))?/i.exec(canonical);
   if (!m) return false;
   const major = Number(m[1]);
   const minor = Number(m[2] ?? 0);
@@ -209,14 +221,17 @@ const GEMINI3_THINKING_LEVEL_BY_LEVEL = {
 } as const;
 
 export function isGemini3ProModel(modelId: string): boolean {
-  return /gemini-3(?:\.\d+)?-pro/i.test(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  return /gemini-3(?:[.-]\d+)?-pro/i.test(canonical);
 }
 
 export function isThinkingLevelGeminiModel(modelId: string): boolean {
-  return /\bgemini[-._]?[34]\b/i.test(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  return /\bgemini[-._]?[34]\b/i.test(canonical);
 }
 
-export function gemini3ThinkingLevelFor(modelId: string, level: string): string {
+export function gemini3ThinkingLevelFor(modelId: string, level: string, allowXhigh = false): string {
+  if (allowXhigh && (level === "xhigh" || level === "max")) return "xhigh";
   const table = isGemini3ProModel(modelId) ? GEMINI3_PRO_THINKING_LEVEL_BY_LEVEL : GEMINI3_THINKING_LEVEL_BY_LEVEL;
   return (table as Record<string, string>)[level] ?? "high";
 }
@@ -224,5 +239,6 @@ export function gemini3ThinkingLevelFor(modelId: string, level: string): string 
 // ===== 基础采样参数永久锁定谓词 =====
 
 export function isSamplingLockedModel(modelId: string): boolean {
-  return /(^o\d|[/:_-]o\d)/i.test(modelId) || /^gpt[-._]?5$/i.test(modelId) || isKimiSamplingLockedModel(modelId);
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId;
+  return /(^o\d|[/:_-]o\d)/i.test(canonical) || /^gpt[-._]?5$/i.test(canonical) || isKimiSamplingLockedModel(canonical);
 }

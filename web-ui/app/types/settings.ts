@@ -259,6 +259,8 @@ export interface ProviderModel {
   contextLength?: number;
   /** PC-only: 用户手动覆盖的思考控制方式与合法挡位子集(undefined = 自动识别)。 */
   reasoningOverride?: ModelReasoningOverride;
+  /** PC-only: 用户显式手动关闭的能力集合(如 ["REASONING"])。 */
+  disabledAbilities?: ModelAbility[];
   [key: string]: unknown;
 }
 

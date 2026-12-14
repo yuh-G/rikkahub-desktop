@@ -20,7 +20,7 @@ import { routeStatic } from "./api/static";
 import { routeApi } from "./api/router";
 import { hasProxyForwardHeaders, isLoopbackAddress, markRequestNetworkContext } from "./api/net-context";
 import { loadModelsDev, modelsDevCache } from "./inference-engine/providers";
-import { backfillModelDisplayNames } from "./model-providers/display-names";
+import { backfillModelCapabilities, backfillModelDisplayNames } from "./model-providers/display-names";
 import { checkpointConversationsDb, flushConvDirtyNow, getConversation, persistConversation } from "./conversations";
 
 import process from "node:process";
@@ -413,9 +413,12 @@ void (async () => {
   // R1-13:数据目录卫生(超龄 corrupt 隔离、过时安装包、化石快照、孤儿附件统计)。
   // 就绪后台执行,内部自捕获,绝不影响运行。
   void runDataDirHygiene();
-  // 懒加载 models.dev 模型目录(用于 context window 显示)。fire-and-forget,失败不影响启动。
-  // 加载完成后回填模型官方显示名(只认领还顶着裸 id 的行,幂等;见 display-names.ts)。
-  void loadModelsDev().then(() => backfillModelDisplayNames(modelsDevCache));
+  // 懒加载 models.dev 模型目录(用于 context window 显示与模型事实合成)。fire-and-forget,失败不影响启动。
+  // 加载完成后幂等回填官方显示名及首启/新增模型的推理、工具、视觉能力(严格尊重用户显式关闭项)。
+  void loadModelsDev().then(() => {
+    backfillModelDisplayNames(modelsDevCache);
+    backfillModelCapabilities(modelsDevCache);
+  });
   console.log("Press Ctrl+C to stop RikkaHub PC.");
 
   // Start anonymous analytics (DAU tracking).  Fire-and-forget — a failed ping

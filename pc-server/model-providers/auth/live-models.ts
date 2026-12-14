@@ -19,6 +19,7 @@ import { state } from "../../persistence/json-store";
 import {
   enrichModel,
   model,
+  normalizeDisabledAbilities,
   normalizeFetchedModels,
   providerCustomHeaderRecords,
   textBody,
@@ -59,7 +60,7 @@ const OPENAI_NON_CHAT_MODEL_RE =
   /^(text-embedding-|embedding-|tts-|whisper-|omni-moderation|text-moderation|dall-e-|gpt-image-|chatgpt-image-|sora-|babbage-|davinci-|canary-|ft:)|-(embedding|tts|transcribe|moderation|realtime|audio-preview|search-api)\b/i;
 
 const OPENAI_RETIRED_OR_SPECIAL_MODEL_RE =
-  /^(gpt-3\.5|gpt-4-0314|gpt-4-0613|gpt-4-32k|gpt-4-1106|gpt-4-0125|gpt-4-turbo-2024|gpt-4-turbo-preview|gpt-4-vision-preview|chatgpt-4o-latest|computer-use|codex-mini-latest)\b/i;
+  /^(gpt-3\.5|gpt-4-0314|gpt-4-0613|gpt-4-32k|gpt-4-1106|gpt-4-0125|gpt-4-turbo-2024|gpt-4-turbo-preview|gpt-4-vision-preview|chatgpt-4o-latest|chat-latest$|computer-use|codex-mini-latest)\b/i;
 
 const GROK_NON_CHAT_MODEL_RE =
   /^(text-embedding-|embedding-|grok-2-image|grok-imagine)|-(image|video|imagine|embedding|tts|whisper)\b/i;
@@ -508,11 +509,18 @@ export function mergeOAuthDiscoveredModels(
   const inheritExistingCustomizations = (target: Model, existing?: Model, bundled?: Model): Model => {
     const providerOverwrite =
       target.providerOverwrite ?? bundled?.providerOverwrite ?? existing?.providerOverwrite;
+    const disabledAbilities = normalizeDisabledAbilities(existing?.disabledAbilities);
+    const disabledSet = new Set(disabledAbilities ?? []);
+    const filteredAbilities = (target.abilities ?? []).filter(
+      (ability) => !disabledSet.has(ability.toUpperCase()),
+    );
     return {
       ...target,
+      abilities: filteredAbilities,
       id: existing?.id ?? bundled?.id ?? target.id,
       ...(existing?.contextLength !== undefined ? { contextLength: existing.contextLength } : {}),
       ...(existing?.reasoningOverride ? { reasoningOverride: existing.reasoningOverride } : {}),
+      ...(disabledAbilities ? { disabledAbilities } : {}),
       ...(existing?.customHeaders?.length ? { customHeaders: existing.customHeaders } : {}),
       ...(existing?.customBodies?.length ? { customBodies: existing.customBodies } : {}),
       tools: existing?.tools?.length

@@ -169,7 +169,16 @@ export function ProviderModelList({
       const next = enabled
         ? Array.from(new Set([...current, ability]))
         : current.filter((value) => value !== ability);
-      return { ...item, abilities: next };
+      const prevDisabled = Array.isArray(item.disabledAbilities) ? item.disabledAbilities : [];
+      const nextDisabled = enabled
+        ? prevDisabled.filter((value) => value !== ability)
+        : Array.from(new Set([...prevDisabled, ability]));
+      const { disabledAbilities: _drop, ...rest } = item;
+      return {
+        ...rest,
+        abilities: next,
+        ...(nextDisabled.length > 0 ? { disabledAbilities: nextDisabled } : {}),
+      };
     });
     patchDraft({ models });
   };

@@ -2,6 +2,7 @@
 
 export {
   ORDERED_REASONING_EFFORT_LEVELS,
+  canonicalizeModelIdForMatch,
   foldVersionDots,
   hostOfProvider,
   hostOfUrl,
@@ -15,7 +16,10 @@ export {
 } from "./normalize";
 
 export {
+  CLOUD_HOST_CATALOG_KEYS,
   FIRST_PARTY_CATALOG_KEYS,
+  NATIVE_MAKER_CATALOG_KEYS,
+  NATIVE_MAKER_KEY_SET,
   clearRuntimeModelMetadata,
   extractBundledReasoningOptions,
   getActiveModelsCatalog,
@@ -24,9 +28,11 @@ export {
   lookupBundledModelEntry,
   lookupCatalogEntry,
   lookupCatalogHitsByTier,
+  lookupNativeMakerCatalogEntry,
   registerRuntimeModelMetadata,
   resolveCatalogKeyTiers,
   resolveCatalogKeys,
+  resolveCatalogSearchChain,
   setActiveModelsCatalog,
   type BundledModelEntry,
   type CatalogModelEntry,

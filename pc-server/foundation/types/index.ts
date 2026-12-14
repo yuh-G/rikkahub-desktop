@@ -45,6 +45,9 @@ export interface Model {
   /** PC-only:用户显式覆盖的思考控制方式与挡位集。缺省/undefined = 自动识别(跟随 models.dev 与协议方言);
    *  PC→APP 导出时剥离,PC→PC 备份原样保留。 */
   reasoningOverride?: ModelReasoningOverride;
+  /** PC-only:用户在设置页显式手动关闭的能力集合(如 ["REASONING"])。
+   *  启动规范化、目录刷新与重拉模型列表时保留该关闭意图,避免自动能力回填违背用户选择;PC→APP 导出剥离。 */
+  disabledAbilities?: string[];
 }
 
 // ── 订阅制供应商登录(OAuth)────────────────────────────────────────────────

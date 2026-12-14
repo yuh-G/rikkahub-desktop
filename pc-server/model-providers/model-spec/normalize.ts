@@ -115,6 +115,72 @@ function unfoldVersionHyphens(id: string): string {
   return id.replace(/([a-z]-?\d)-(\d)(?=$|-[a-z])/g, "$1.$2");
 }
 
+/** 剥除企业/中转网关（OneAPI / NewAPI 等）常见的前置渠道徽标、尾随中文营销标签并折叠空白/下划线为标准连字符，
+ *  同时对无歧义裸 Claude 档次名（如 `Opus 5.5` / `Fable 5.2 尝鲜`）补全 `claude-` 前缀。
+ *  仅用于本地目录查表与家族代数匹配，绝不改动发往上游的原始 `modelId`。 */
+export function canonicalizeModelIdForMatch(rawModelId: string | null | undefined): string {
+  if (typeof rawModelId !== "string") return "";
+  let s = rawModelId.trim().toLowerCase();
+  if (!s) return "";
+
+  // 1. 剥除前置渠道/分组方括号与圆括号徽标（如 `[VIP] `、`【官转】`、`(渠道A) `）
+  for (let i = 0; i < 2; i += 1) {
+    const next = s
+      .replace(/^(?:\[[^\]\r\n]{1,24}\]|【[^】\r\n]{1,24}】|（[^）\r\n]{1,24}）|\([^)\r\n]{1,24}\))\s*/, "")
+      .trim();
+    if (next && next !== s) s = next;
+    else break;
+  }
+
+  // 2. 剥除尾部目录/渠道括注噪音（如 `(latest)`、`（尝鲜）`、`【满血】`、`[高速]`、`(官转)`）
+  for (let i = 0; i < 2; i += 1) {
+    const next = s
+      .replace(/\s*(?:【[^】\r\n]{1,24}】|（[^）\r\n]{1,24}）|\[[^\]\r\n]{1,24}\])\s*$/, "")
+      .replace(
+        /\s*\((?:latest|preview|beta|alpha|free|vip|official|[^)\r\n]*[\u4e00-\u9fff][^)\r\n]*)\)\s*$/i,
+        "",
+      )
+      .trim();
+    if (next && next !== s) s = next;
+    else break;
+  }
+
+  // 3. 剥除紧跟在西文型号后的中文营销/渠道尾缀（如 `Fable 5.2 尝鲜`、`gpt-6.1-sol-满血版`、`claude-opus-4-6-逆向`）
+  const withoutCjkSuffix = s.replace(/(?:[\s\-_:]+[\u4e00-\u9fff][\u4e00-\u9fff0-9a-z]*)+$/i, "").trim();
+  if (withoutCjkSuffix && /[a-z0-9]/i.test(withoutCjkSuffix)) {
+    s = withoutCjkSuffix;
+  }
+
+  // 4. 规整斜杠两侧空白并将空白/下划线折叠为单连字符（`Claude Sonnet 5` → `claude-sonnet-5`）
+  s = s
+    .replace(/\s*\/\s*/g, "/")
+    .replace(/[\s_]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+  // 5. 无歧义裸 Claude 档次前缀补全（保留路径前缀时仅转换末段：`Opus 5.5` → `claude-opus-5.5`，`Fable 5.1` → `claude-fable-5.1`）
+  const slashIdx = s.lastIndexOf("/");
+  const prefix = slashIdx >= 0 ? s.slice(0, slashIdx + 1) : "";
+  const stem = slashIdx >= 0 ? s.slice(slashIdx + 1) : s;
+  if (/^(?:opus|sonnet|haiku|fable|mythos)-(?=\d)/i.test(stem)) {
+    return `${prefix}claude-${stem}`;
+  }
+  return s;
+}
+
+/** 生成 Anthropic 版本与档次双向词序候选（`claude-4.6-opus` ↔ `claude-opus-4.6`、`claude-3.7-sonnet` ↔ `claude-sonnet-3.7`）。 */
+function swapAnthropicTierVersionOrder(stem: string): string | null {
+  const verFirst = /^claude-(\d+(?:[.-]\d+)?)-(opus|sonnet|haiku|fable|mythos)(?=$|-)(.*)$/i.exec(stem);
+  if (verFirst) {
+    return `claude-${verFirst[2]}-${verFirst[1]}${verFirst[3] ?? ""}`;
+  }
+  const tierFirst = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+(?:[.-]\d+)?)(?=$|-)(.*)$/i.exec(stem);
+  if (tierFirst) {
+    return `claude-${tierFirst[2]}-${tierFirst[1]}${tierFirst[3] ?? ""}`;
+  }
+  return null;
+}
+
 function pushUnique(target: string[], value: string | null | undefined): void {
   if (value && !target.includes(value)) target.push(value);
 }
@@ -128,15 +194,23 @@ export function normalizeModelLookupCandidates(modelId: string | null | undefine
   if (!lower) {
     return { exact: [], sizedStripped: [], stripped: [], dateTrimmed: [], versionFolded: [] };
   }
+  const canonical = canonicalizeModelIdForMatch(modelId);
 
   const exact: string[] = [lower];
-  const colonSizedFull = convertColonSizeSuffix(lower);
+  if (canonical && canonical !== lower) {
+    pushUnique(exact, canonical);
+  }
+  const colonSizedFull = convertColonSizeSuffix(canonical || lower);
   if (!colonSizedFull) {
     pushUnique(exact, stripVariantSuffix(lower));
+    if (canonical && canonical !== lower) {
+      pushUnique(exact, stripVariantSuffix(canonical));
+    }
   }
 
+  const baseForStem = canonical || lower;
   const sizedStripped: string[] = [];
-  const bedrockStripped = stripBedrockWrapper(stripPathPrefix(lower));
+  const bedrockStripped = stripBedrockWrapper(stripPathPrefix(baseForStem));
   const colonSizedStem = convertColonSizeSuffix(bedrockStripped);
   if (colonSizedFull) pushUnique(sizedStripped, colonSizedFull);
   if (colonSizedStem) {
@@ -145,23 +219,35 @@ export function normalizeModelLookupCandidates(modelId: string | null | undefine
   }
 
   const stripped: string[] = [];
-  pushUnique(stripped, bedrockStripped);
+  const pushStrippedWithClaudeSwap = (val: string) => {
+    pushUnique(stripped, val);
+    const swapped = swapAnthropicTierVersionOrder(val);
+    if (swapped) pushUnique(stripped, swapped);
+  };
+
+  pushStrippedWithClaudeSwap(bedrockStripped);
   const noVariant = stripVariantSuffix(bedrockStripped);
-  pushUnique(stripped, noVariant);
+  pushStrippedWithClaudeSwap(noVariant);
   const noAggPrefix = stripAggregatorHyphenPrefix(noVariant);
-  pushUnique(stripped, noAggPrefix);
+  pushStrippedWithClaudeSwap(noAggPrefix);
   const noQuant = stripQuantAndModeDecorators(noAggPrefix, false);
-  pushUnique(stripped, noQuant);
+  pushStrippedWithClaudeSwap(noQuant);
   const noThinkingTag = stripQuantAndModeDecorators(noAggPrefix, true);
-  pushUnique(stripped, noThinkingTag);
+  pushStrippedWithClaudeSwap(noThinkingTag);
 
   const dateTrimmed: string[] = [];
   for (const cand of [...exact, ...sizedStripped, ...stripped]) {
     const trimmed = stripTrailingDate(cand);
     if (trimmed !== cand) {
       pushUnique(dateTrimmed, trimmed);
+      const swappedTrimmed = swapAnthropicTierVersionOrder(trimmed);
+      if (swappedTrimmed) pushUnique(dateTrimmed, swappedTrimmed);
       const postQuant = stripQuantAndModeDecorators(trimmed, true);
-      if (postQuant !== trimmed) pushUnique(dateTrimmed, postQuant);
+      if (postQuant !== trimmed) {
+        pushUnique(dateTrimmed, postQuant);
+        const swappedPostQuant = swapAnthropicTierVersionOrder(postQuant);
+        if (swappedPostQuant) pushUnique(dateTrimmed, swappedPostQuant);
+      }
     }
   }
 

@@ -24,11 +24,12 @@ import {
 import { state } from "../../persistence/json-store";
 import { defaultAssistant } from "../../assistants/index";
 import { selectionOf, withMcpServerSelected, withMcpToolOverride, type McpSelection } from "../../assistants/extension-selection";
-import { effectiveProviderForModel, firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, presetIdOfProvider, providerTestModel } from "../../model-providers/index";
+import { effectiveProviderForModel, firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, normalizeDisabledAbilities, presetIdOfProvider, providerTestModel } from "../../model-providers/index";
 import { oauthFlowFor } from "../../model-providers/auth/flows";
 import { loadModelsDev, modelsDevCache, resetModelsDevRetryCooldown } from "../../inference-engine/providers";
 import { normalizeUserContextLength } from "../../model-providers/model-limits";
-import { backfillModelDisplayNames } from "../../model-providers/display-names";
+import { normalizeModelReasoningOverride } from "../../model-providers/model-spec";
+import { backfillModelCapabilities, backfillModelDisplayNames } from "../../model-providers/display-names";
 import { syncMcpServerTools } from "../../tools/mcp";
 import { normalizeMcpHeaders } from "../../tools/mcp-headers";
 import { clearMcpOAuth, completeMcpOAuth, ensureFreshMcpToken, startMcpOAuth } from "../../tools/mcp-oauth";
@@ -862,16 +863,40 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     const { oauthStatus: _view, insertAfterId: rawInsertAfterId, ...rawBody } = await readJson<
       Provider & { oauthStatus?: unknown; insertAfterId?: unknown }
     >(request);
-    // 清洗模型的 contextLength:非正整数 / null 一律剥离(回落自动识别),防止脏值落盘。
+    // 清洗模型的 contextLength / reasoningOverride / disabledAbilities:非法或空值一律剥离,防止脏值落盘。
     const body: Provider = {
       ...rawBody,
       models: Array.isArray(rawBody.models)
         ? rawBody.models.map((m) => {
-            if (!("contextLength" in m)) return m;
-            const valid = normalizeUserContextLength(m.contextLength);
-            if (valid != null) return valid === m.contextLength ? m : { ...m, contextLength: valid };
-            const { contextLength: _drop, ...rest } = m;
-            return rest;
+            let next = m;
+            if ("contextLength" in next) {
+              const valid = normalizeUserContextLength(next.contextLength);
+              if (valid != null) {
+                next = valid === next.contextLength ? next : { ...next, contextLength: valid };
+              } else {
+                const { contextLength: _drop, ...rest } = next;
+                next = rest;
+              }
+            }
+            if ("reasoningOverride" in next) {
+              const validOverride = normalizeModelReasoningOverride(next.reasoningOverride);
+              if (validOverride != null) {
+                next = { ...next, reasoningOverride: validOverride };
+              } else {
+                const { reasoningOverride: _drop, ...rest } = next;
+                next = rest;
+              }
+            }
+            if ("disabledAbilities" in next) {
+              const validDisabled = normalizeDisabledAbilities(next.disabledAbilities);
+              if (validDisabled != null) {
+                next = { ...next, disabledAbilities: validDisabled };
+              } else {
+                const { disabledAbilities: _drop, ...rest } = next;
+                next = rest;
+              }
+            }
+            return next;
           })
         : [],
     };
@@ -1261,7 +1286,10 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     // 的 context 上限与官方显示名立即可用(不用等每日 TTL)。fire-and-forget 列表返回
     // 不被阻塞;刷新完成后回填未认领行,前端经 SSE 静默收到规整名(第一帧已由渲染层
     // 启发式兜底,此处是权威真值落地)。
-    void loadModelsDev(true).then(() => backfillModelDisplayNames(modelsDevCache));
+    void loadModelsDev(true).then(() => {
+      backfillModelDisplayNames(modelsDevCache);
+      backfillModelCapabilities(modelsDevCache);
+    });
     try {
       const result = await fetchProviderModels(providerItem);
       if (body.save) {

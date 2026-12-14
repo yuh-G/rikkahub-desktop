@@ -17,8 +17,8 @@ import {
   lookupBundledModelEntry,
   lookupCatalogHitsByTier,
   normalizeModelLookupCandidates,
-  resolveCatalogKeyTiers,
   resolveCatalogKeys,
+  resolveCatalogSearchChain,
 } from "./model-spec";
 import { DEFAULT_OUTPUT_TOKENS, registeredOutputLimit } from "./request-dialect";
 
@@ -79,7 +79,7 @@ function lookupInProviderKeys(
   return { value: null, matchedAnyRow };
 }
 
-/** 按端点身份查模型极限。主梯队优先；主梯队未收录该模型时回退一线原厂集。 */
+/** 按端点身份查模型极限。端点主梯队优先；未收录该模型时依次回退自训模型原厂集与官方云平台集。 */
 export function lookupModelLimit(
   catalog: ModelCatalog | null,
   host: string,
@@ -87,17 +87,20 @@ export function lookupModelLimit(
   field: LimitField,
 ): number | null {
   if (!catalog || !modelId) return null;
-  const [primary, fallback] = resolveCatalogKeyTiers(catalog, host);
-  if (primary.length === 0 && fallback.length === 0) return null;
+  const { hostKeys, fallbackTiers } = resolveCatalogSearchChain(catalog, host);
+  if (hostKeys.length > 0) {
+    const first = lookupInProviderKeys(catalog, hostKeys, modelId, field);
+    if (first.value != null) return first.value;
+    // output 纪律：主梯队端点明确收录了该模型但给出脏占位行(output>=context)，不跨级借用别家值(防 400)。
+    if (field === "output" && first.matchedAnyRow) return null;
+  }
 
-  const first = lookupInProviderKeys(catalog, primary, modelId, field);
-  if (first.value != null) return first.value;
-
-  // output 纪律：主梯队已收录该模型但给出的是脏占位行(output>=context)，不跨级借用别家值(防 400)。
-  if (field === "output" && first.matchedAnyRow) return null;
-  if (fallback.length === 0) return null;
-
-  return lookupInProviderKeys(catalog, fallback, modelId, field).value;
+  for (const tierKeys of fallbackTiers) {
+    if (tierKeys.length === 0) continue;
+    const res = lookupInProviderKeys(catalog, tierKeys, modelId, field);
+    if (res.value != null) return res.value;
+  }
+  return null;
 }
 
 /** 随包 pi 内建目录离线保底查询（仅用于 contextWindow，models.dev 离线或未收录时生效）。 */

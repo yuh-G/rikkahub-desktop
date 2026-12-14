@@ -17,6 +17,7 @@ import { Input } from "~/components/ui/input";
 import api from "~/services/api";
 import { getModelDisplayName } from "~/lib/display";
 import { prettifyModelId } from "@server/model-providers/model-name-heuristic";
+import { canonicalizeModelIdForMatch } from "@server/model-providers/model-spec/normalize";
 import {
   Select,
   SelectContent,
@@ -113,28 +114,28 @@ export function inferLocalManualModelCapabilities(modelId: string): {
 } {
   const trimmed = modelId.trim();
   if (!trimmed) return { abilities: [], inputModalities: ["TEXT"] };
-  const lower = trimmed.toLowerCase();
+  const canonical = canonicalizeModelIdForMatch(trimmed) || trimmed.toLowerCase();
   const abilities: ModelAbility[] = [];
   if (
-    /(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse|k3)/i.test(
-      trimmed,
+    /(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse|ernie|mai-(?:code|\d)|k3)/i.test(
+      canonical,
     )
   ) {
     abilities.push("TOOL");
   }
   const isExplicitNonReasoning =
-    /gpt-5(?:\.\d+)?-chat|qwen3-coder|(?<!thinking-)instruct$/i.test(lower) && !/thinking/i.test(lower);
+    /gpt-5(?:\.\d+)?-chat|qwen3-coder|(?<!thinking-)instruct$/i.test(canonical) && !/thinking/i.test(canonical);
   if (
     !isExplicitNonReasoning &&
-    (/(gpt-[56]|^o[134]|[/:_-]o[134]|reason|reasoning|thinking|deepseek-r1|deepseek-reasoner|deepseek-v4|deepseek.*v4|deepseek-v3[.-][12]|deepseek-flash|qwq|qvq|qwen3|glm-[45]|glm-z1|hunyuan-a13b|[/:_-]hy[3-9]|^hy[3-9]|mimo-v2|mimo-v3|minimax[-/_]?m[-._]?[234]|doubao-seed|longcat|step[-._]?3|muse|claude-3[.-]7|claude-4|claude-5|claude-(opus|sonnet|haiku)-(3[.-]7|[4-9]|\d{2,})|gemini-2[.-]5|gemini-[34]|grok-3-mini|grok-4|(?:kimi[-._/]?|^)k[-._]?(?:3|2[-._][567])(?![0-9])|kimi-for-coding)/i.test(
-      lower,
+    (/(gpt-[56]|^o[134]|[/:_-]o[134]|reason|reasoning|thinking|deepseek-r1|deepseek-reasoner|deepseek-v4|deepseek.*v4|deepseek-v3[.-][12]|deepseek-flash|qwq|qvq|qwen3|glm-[45]|glm-z1|hunyuan-a13b|[/:_-]hy[3-9]|^hy[3-9]|mimo-v2|mimo-v3|minimax[-/_]?m[-._]?[234]|doubao-seed|longcat|step[-._]?3|muse|ernie-(?:5(?![0-9])|x1|light-dt)|claude-3[.-]7|claude-[45]|claude-(?:fable|mythos)|claude-(opus|sonnet|haiku)-(3[.-]7|[4-9]|\d{2,})|gemini-2[.-]5|gemini-[34]|grok-3-mini|grok-4|(?:kimi[-._/]?|^)k[-._]?(?:3|2[-._][567])(?![0-9])|kimi-for-coding)/i.test(
+      canonical,
     ))
   ) {
     abilities.push("REASONING");
   }
   const hasVision =
-    /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-3|claude-4|claude-5|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|grok-vision|llava|pixtral|(?:kimi[-._/]?|^)k[-._]?3(?![0-9]))/i.test(
-      trimmed,
+    /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-[345]|claude-(?:fable|mythos)|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|ernie-5|grok-vision|llava|pixtral|(?:kimi[-._/]?|^)k[-._]?3(?![0-9]))/i.test(
+      canonical,
     );
   return {
     abilities,
@@ -496,15 +497,21 @@ export function ModelEditDialog({
         ? buildReasoningOverrideForSave(reasoningMode, reasoningEfforts, reasoningCanDisable)
         : undefined;
 
+    const nextDisabledAbilities = ABILITY_OPTIONS.map((opt) => opt.value).filter((v) =>
+      toArray(draft.disabledAbilities).includes(v),
+    );
+
     const {
       contextLength: _prevCtx,
       reasoningOverride: _prevReasoningOverride,
+      disabledAbilities: _prevDisabledAbilities,
       ...draftRest
     } = draft;
     onSave({
       ...draftRest,
       ...(nextContextLength != null ? { contextLength: nextContextLength } : {}),
       ...(nextReasoningOverride != null ? { reasoningOverride: nextReasoningOverride } : {}),
+      ...(nextDisabledAbilities.length > 0 ? { disabledAbilities: nextDisabledAbilities } : {}),
       modelId,
       displayName,
       inputModalities: toArray(draft.inputModalities),
@@ -610,7 +617,20 @@ export function ModelEditDialog({
                 onSetAbility={(ability, enabled) => {
                   setAbilitiesDirty(true);
                   abilitiesDirtyRef.current = true;
-                  update("abilities", abilityToggle(toArray(draft.abilities), ability, enabled));
+                  setDraft((current) => {
+                    const nextAbilities = abilityToggle(toArray(current.abilities), ability, enabled);
+                    const prevDisabled = toArray(current.disabledAbilities);
+                    const nextDisabled = enabled
+                      ? prevDisabled.filter((item) => item !== ability)
+                      : ABILITY_OPTIONS.map((opt) => opt.value).filter(
+                          (val) => prevDisabled.includes(val) || val === ability,
+                        );
+                    return {
+                      ...current,
+                      abilities: nextAbilities,
+                      disabledAbilities: nextDisabled,
+                    };
+                  });
                 }}
               />
             )}

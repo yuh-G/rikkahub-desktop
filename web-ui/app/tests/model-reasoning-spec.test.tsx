@@ -154,5 +154,21 @@ describe("ModelEditDialog 思考控制高级逃生舱状态与保存序列化", 
       abilities: ["TOOL"],
       inputModalities: ["TEXT", "IMAGE"],
     });
+    expect(inferLocalManualModelCapabilities("Claude Sonnet 5")).toEqual({
+      abilities: ["TOOL", "REASONING"],
+      inputModalities: ["TEXT", "IMAGE"],
+    });
+    expect(inferLocalManualModelCapabilities("Opus 5.5")).toEqual({
+      abilities: ["TOOL", "REASONING"],
+      inputModalities: ["TEXT", "IMAGE"],
+    });
+    expect(inferLocalManualModelCapabilities("Fable 5.2 尝鲜")).toEqual({
+      abilities: ["TOOL", "REASONING"],
+      inputModalities: ["TEXT", "IMAGE"],
+    });
+    expect(inferLocalManualModelCapabilities("ERNIE-5.5-Flash-Preview")).toEqual({
+      abilities: ["TOOL", "REASONING"],
+      inputModalities: ["TEXT", "IMAGE"],
+    });
   });
 });

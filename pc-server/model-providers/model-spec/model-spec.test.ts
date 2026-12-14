@@ -3,11 +3,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Model, Provider } from "../../foundation/types";
-import { provider } from "../index";
+import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../../backup/export";
+import { enrichModel, inferModelAbilities, provider } from "../index";
 import {
   type ModelCatalog,
   applyReasoningToBody,
   applySamplingToBody,
+  canonicalizeModelIdForMatch,
   clearRuntimeModelMetadata,
   encodeReasoningPayload,
   normalizeModelLookupCandidates,
@@ -480,6 +482,231 @@ describe("resolveModelSpec — 正交 (Wire Dialect × Model Capability) 合成"
     const azureDirect = makeProvider({ baseUrl: "https://my-resource.openai.azure.com/openai/v1" });
     const azureSpec = resolveModelSpec(mixedCatalog, azureDirect, makeModel("fw-kimi-k3"));
     expect(azureSpec.reasoning.selectableLevels).toEqual(["auto", "low", "medium", "high", "max"]);
+  });
+
+  test("企业/OneAPI 中转站真实异形模型 ID（空格展示名、裸 Claude 档次名、中文营销尾缀、反序词序与 Gemini 4 xhigh）", () => {
+    const relayCatalog: ModelCatalog = {
+      anthropic: {
+        models: {
+          "claude-sonnet-5": {
+            id: "claude-sonnet-5",
+            name: "Claude Sonnet 5",
+            reasoning: true,
+            tool_call: true,
+            reasoning_options: [
+              { type: "toggle" },
+              { type: "effort", values: ["low", "medium", "high", "xhigh", "max"] },
+            ],
+          },
+          "claude-opus-5-5": {
+            id: "claude-opus-5-5",
+            name: "Claude Opus 5.5",
+            reasoning: true,
+            tool_call: true,
+            reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh", "max"] }],
+          },
+          "claude-fable-5-2": {
+            id: "claude-fable-5-2",
+            name: "Claude Fable 5.2",
+            reasoning: true,
+            tool_call: true,
+            reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh", "max"] }],
+          },
+          "claude-sonnet-4-5": {
+            id: "claude-sonnet-4-5",
+            reasoning: true,
+            tool_call: true,
+            reasoning_options: [{ type: "toggle" }, { type: "budget_tokens", min: 1_024, max: 32_000 }],
+          },
+        },
+      },
+      google: {
+        models: {
+          "gemini-4-hydrogen": {
+            id: "gemini-4-hydrogen",
+            name: "Gemini 4 Hydrogen",
+            reasoning: true,
+            tool_call: true,
+            reasoning_options: [{ type: "effort", values: ["minimal", "low", "medium", "high", "xhigh"] }],
+          },
+          "gemini-4-argon": {
+            id: "gemini-4-argon",
+            name: "Gemini 4 Argon",
+            reasoning: true,
+            tool_call: true,
+            reasoning_options: [{ type: "effort", values: ["minimal", "low", "medium", "high"] }],
+          },
+        },
+      },
+      deepseek: {
+        api: "https://api.deepseek.com",
+        models: {
+          "deepseek-v4-flash": {
+            id: "deepseek-v4-flash",
+            reasoning: true,
+            tool_call: true,
+            reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["low", "high", "max"] }],
+          },
+        },
+      },
+      "siliconflow-cn": {
+        api: "https://api.siliconflow.cn/v1",
+        models: {
+          // 多厂商云市场使用 HuggingFace 完整前缀作为 exact key 且只暴露残缺 2 挡
+          "deepseek-ai/deepseek-v4-flash": {
+            id: "deepseek-ai/deepseek-v4-flash",
+            reasoning: true,
+            tool_call: true,
+            reasoning_options: [{ type: "effort", values: ["high", "max"] }],
+          },
+        },
+      },
+      agentrouter: {
+        api: "https://agentrouter.org/v1",
+        models: {
+          // 半收录中转站仅声明了 limit/reasoning，缺失 reasoning_options
+          "claude-sonnet-5": {
+            id: "claude-sonnet-5",
+            reasoning: true,
+            limit: { context: 1_000_000, output: 128_000 },
+          },
+        },
+      },
+    };
+
+    expect(canonicalizeModelIdForMatch("Claude Sonnet 5")).toBe("claude-sonnet-5");
+    expect(canonicalizeModelIdForMatch("Opus 5.5")).toBe("claude-opus-5.5");
+    expect(canonicalizeModelIdForMatch("Fable 5.2 尝鲜")).toBe("claude-fable-5.2");
+    expect(canonicalizeModelIdForMatch("[VIP] gpt-6.1-sol-满血版 (官转)")).toBe("gpt-6.1-sol");
+
+    const oneApi = makeProvider({ baseUrl: "https://oneapi.enterprise.internal/v1", type: "openai" });
+
+    // 1. 空格展示名与反序词序命中 anthropic 原厂 5 挡
+    expect(inferModelAbilities("Claude Sonnet 5", { catalog: relayCatalog })).toEqual(["TOOL", "REASONING"]);
+    const sonnet5 = resolveModelSpec(relayCatalog, oneApi, "Claude Sonnet 5");
+    expect(sonnet5.reasoning.source).toBe("catalog");
+    expect(sonnet5.reasoning.selectableLevels).toEqual(["off", "auto", "low", "medium", "high", "xhigh", "max"]);
+
+    const swappedSonnet5 = resolveModelSpec(relayCatalog, oneApi, "[VIP] Claude-5-Sonnet (官转)");
+    expect(swappedSonnet5.reasoning.selectableLevels).toEqual(["off", "auto", "low", "medium", "high", "xhigh", "max"]);
+
+    // 2. 裸档次名 + 中文营销后缀命中 Opus 5.5 / Fable 5.2（常驻思考无 off）
+    expect(inferModelAbilities("Opus 5.5", { catalog: relayCatalog })).toEqual(["TOOL", "REASONING"]);
+    expect(resolveModelSpec(relayCatalog, oneApi, "Opus 5.5").reasoning.selectableLevels).toEqual([
+      "auto",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(resolveModelSpec(relayCatalog, oneApi, "Fable 5.2 尝鲜").reasoning.selectableLevels).toEqual([
+      "auto",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+
+    // 3. Anthropic 协议中转站遇到空格/裸档次名仍精确识别为 anthropic-adaptive
+    const anthropicRelay = makeProvider({ baseUrl: "https://anthropic-relay.example/v1", type: "claude" });
+    expect(resolveModelSpec(relayCatalog, anthropicRelay, "Opus 5.5").reasoning.dialect).toBe("anthropic-adaptive");
+
+    // 4. Gemini 4 Hydrogen 保留 xhigh 4 挡，Gemini 4 Argon 保持 3 挡
+    const gem4H = resolveModelSpec(relayCatalog, oneApi, "Gemini 4 Hydrogen");
+    expect(gem4H.reasoning.selectableLevels).toEqual(["auto", "low", "medium", "high", "xhigh"]);
+    expect(encodeReasoningPayload(gem4H, "xhigh").payload).toEqual({
+      extra_body: { google: { thinking_config: { include_thoughts: true, thinking_level: "xhigh" } } },
+    });
+    expect(resolveModelSpec(relayCatalog, oneApi, "Gemini 4 Argon").reasoning.selectableLevels).toEqual([
+      "auto",
+      "low",
+      "medium",
+      "high",
+    ]);
+
+    // 5. 未知中转站收到 HuggingFace 前缀 ID 时优先命中自训原厂 deepseek 而非 siliconflow-cn 的 exact 残缺行
+    const dsRelay = resolveModelSpec(relayCatalog, oneApi, "deepseek-ai/DeepSeek-V4-Flash");
+    expect(dsRelay.reasoning.selectableLevels).toEqual(["off", "auto", "low", "high", "max"]);
+
+    // 6. 半收录中转站缺失 reasoning_options 时自动借用自训原厂挡位定义
+    const halfIndexed = makeProvider({ baseUrl: "https://agentrouter.org/v1", type: "openai" });
+    expect(resolveModelSpec(relayCatalog, halfIndexed, "claude-sonnet-5").reasoning.selectableLevels).toEqual([
+      "off",
+      "auto",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+
+    // 7. 预算原生 Claude 4.5 经 OpenAI 兼容网关暴露时提供标准三挡 reasoning_effort
+    expect(resolveModelSpec(relayCatalog, oneApi, "claude-sonnet-4-5").reasoning.selectableLevels).toEqual([
+      "off",
+      "auto",
+      "low",
+      "medium",
+      "high",
+    ]);
+
+    // 8. 百度文心 ERNIE 代数保底识别
+    expect(inferModelAbilities("ERNIE-5.5-Flash-Preview", { catalog: null })).toEqual(["TOOL", "REASONING"]);
+    expect(resolveModelSpec(null, oneApi, "ERNIE-Light-DT-1.0").reasoning.selectableLevels).toEqual([
+      "off",
+      "auto",
+      "low",
+      "high",
+      "max",
+    ]);
+  });
+
+  test("enrichModel 尊重用户显式关闭的 disabledAbilities，且 PC→APP 导出自动剥离该 PC-only 字段", () => {
+    const legacyUnenriched: Model = {
+      id: "m-1",
+      modelId: "Claude Sonnet 5",
+      displayName: "Claude Sonnet 5",
+      type: "CHAT",
+      inputModalities: ["TEXT"],
+      outputModalities: ["TEXT"],
+      abilities: ["TOOL"],
+      tools: [],
+    };
+    // 历史漏标 REASONING 的存量模型在升级启动后自动点亮 REASONING 与 IMAGE
+    const autoUpgraded = enrichModel(legacyUnenriched, undefined, { catalog: null });
+    expect(autoUpgraded.abilities).toContain("REASONING");
+    expect(autoUpgraded.inputModalities).toContain("IMAGE");
+
+    // 用户显式手动关闭 REASONING 后，重启规范化与重拉列表永久保持关闭
+    const userDisabled = enrichModel(
+      { ...legacyUnenriched, disabledAbilities: ["REASONING"] },
+      undefined,
+      { catalog: null },
+    );
+    expect(userDisabled.abilities).toEqual(["TOOL"]);
+    expect(userDisabled.disabledAbilities).toEqual(["REASONING"]);
+
+    // PC→APP 导出时剥离 disabledAbilities 与 reasoningOverride，保证移动端 kotlinx 反序列化零超界
+    const exported = rewriteAvatarsInSettings(
+      {
+        providers: [
+          makeProvider({
+            baseUrl: "https://oneapi.example.com/v1",
+            models: [
+              {
+                ...userDisabled,
+                reasoningOverride: { mode: "effort", levels: ["low", "high"] },
+              },
+            ],
+          }),
+        ],
+      },
+      PC_AVATAR_TYPE_TO_ANDROID,
+      "to-android",
+    );
+    expect("disabledAbilities" in exported.providers[0].models[0]).toBe(false);
+    expect("reasoningOverride" in exported.providers[0].models[0]).toBe(false);
   });
 
   test("真实 pc-data/models-dev-cache.json 冒烟（存在时自动验证查询延迟 < 0.05ms）", () => {

@@ -12,11 +12,14 @@ import {
   type ProviderCatalogEntry,
 } from "./catalog";
 import {
+  NATIVE_MAKER_KEY_SET,
   ORDERED_REASONING_EFFORT_LEVELS,
+  canonicalizeModelIdForMatch,
   getActiveModelsCatalog,
   hostOfProvider,
   lookupBundledModelEntry,
   lookupCatalogEntry,
+  lookupNativeMakerCatalogEntry,
   normalizeModelReasoningOverride,
   registerRuntimeModelMetadata,
   type LiveRuntimeModelMetadata,
@@ -71,23 +74,47 @@ export interface ModelFactLookupOptions {
   useBundled?: boolean;
 }
 
+const KNOWN_DISABLED_ABILITIES = new Set(["TOOL", "REASONING"]);
+
+export function normalizeDisabledAbilities(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = uniqueStrings(
+    raw
+      .map((item) => String(item ?? "").trim().toUpperCase())
+      .filter((item) => KNOWN_DISABLED_ABILITIES.has(item)),
+  );
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 export function inferModelAbilities(modelId: string, options?: ModelFactLookupOptions): string[] {
   const catalog = options?.catalog === undefined ? getActiveModelsCatalog() : options.catalog;
   const host = options?.host ?? "";
   const useBundled = options?.useBundled ?? (options?.catalog !== null);
-  const catalogEntry = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false })?.entry : null;
+  const catalogHit = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false }) : null;
+  const catalogEntry = catalogHit?.entry ?? null;
+  const nativeMakerEntry =
+    catalog && (!catalogHit || !NATIVE_MAKER_KEY_SET.has(catalogHit.providerKey))
+      ? lookupNativeMakerCatalogEntry(catalog, modelId)?.entry ?? null
+      : null;
   const bundledEntry = useBundled ? lookupBundledModelEntry(null, modelId) : null;
 
-  const name = modelId.toLowerCase();
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
   const abilities: string[] = [];
 
-  if (typeof catalogEntry?.tool_call === "boolean") {
-    if (catalogEntry.tool_call) abilities.push("TOOL");
+  const catalogToolCall =
+    typeof catalogEntry?.tool_call === "boolean"
+      ? catalogEntry.tool_call
+      : typeof nativeMakerEntry?.tool_call === "boolean"
+        ? nativeMakerEntry.tool_call
+        : undefined;
+
+  if (typeof catalogToolCall === "boolean") {
+    if (catalogToolCall) abilities.push("TOOL");
   } else if (
-    /(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse)/i.test(
-      modelId,
+    /(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse|ernie|mai-(?:code|\d))/i.test(
+      canonical,
     ) ||
-    isKimiK3Model(modelId)
+    isKimiK3Model(canonical)
   ) {
     abilities.push("TOOL");
   }
@@ -95,18 +122,21 @@ export function inferModelAbilities(modelId: string, options?: ModelFactLookupOp
   let isReasoning: boolean | undefined;
   if (typeof catalogEntry?.reasoning === "boolean") {
     isReasoning = catalogEntry.reasoning;
+  } else if (typeof nativeMakerEntry?.reasoning === "boolean") {
+    isReasoning = nativeMakerEntry.reasoning;
   } else if (typeof bundledEntry?.reasoning === "boolean") {
     isReasoning = bundledEntry.reasoning;
   }
 
   if (isReasoning === undefined) {
-    const isExplicitNonReasoning = /gpt-5(?:\.\d+)?-chat|qwen3-coder|(?<!thinking-)instruct$/i.test(name) && !/thinking/i.test(name);
+    const isExplicitNonReasoning =
+      /gpt-5(?:\.\d+)?-chat|qwen3-coder|(?<!thinking-)instruct$/i.test(canonical) && !/thinking/i.test(canonical);
     isReasoning =
       !isExplicitNonReasoning &&
-      (/(gpt-[56]|^o[134]|[/:_-]o[134]|reason|reasoning|thinking|deepseek-r1|deepseek-reasoner|deepseek-v4|deepseek.*v4|deepseek-v3[.-][12]|deepseek-flash|qwq|qvq|qwen3|glm-[45]|glm-z1|hunyuan-a13b|[/:_-]hy[3-9]|^hy[3-9]|mimo-v2|mimo-v3|minimax[-/_]?m[-._]?[234]|doubao-seed|longcat|step[-._]?3|muse|claude-3[.-]7|claude-4|claude-(opus|sonnet|haiku)-(3[.-]7|[4-9]|\d{2,})|gemini-2[.-]5|gemini-[34]|grok-3-mini|grok-4)/i.test(
-        name,
+      (/(gpt-[56]|^o[134]|[/:_-]o[134]|reason|reasoning|thinking|deepseek-r1|deepseek-reasoner|deepseek-v4|deepseek.*v4|deepseek-v3[.-][12]|deepseek-flash|qwq|qvq|qwen3|glm-[45]|glm-z1|hunyuan-a13b|[/:_-]hy[3-9]|^hy[3-9]|mimo-v2|mimo-v3|minimax[-/_]?m[-._]?[234]|doubao-seed|longcat|step[-._]?3|muse|ernie-(?:5(?![0-9])|x1|light-dt)|claude-3[.-]7|claude-[45]|claude-(?:fable|mythos)|claude-(opus|sonnet|haiku)-(3[.-]7|[4-9]|\d{2,})|gemini-2[.-]5|gemini-[34]|grok-3-mini|grok-4)/i.test(
+        canonical,
       ) ||
-        isKimiReasoningModel(name));
+        isKimiReasoningModel(canonical));
   }
 
   if (isReasoning) {
@@ -132,8 +162,14 @@ export function inferInputModalities(modelId: string, raw?: any, options?: Model
   const catalog = options?.catalog === undefined ? getActiveModelsCatalog() : options.catalog;
   const host = options?.host ?? "";
   const useBundled = options?.useBundled ?? (options?.catalog !== null);
-  const catalogEntry = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false })?.entry : null;
-  if (Array.isArray(catalogEntry?.modalities?.input) && catalogEntry.modalities.input.some((m) => String(m).toLowerCase() === "image")) {
+  const catalogHit = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false }) : null;
+  const catalogEntry = catalogHit?.entry ?? null;
+  const nativeMakerEntry =
+    catalog && (!catalogHit || !NATIVE_MAKER_KEY_SET.has(catalogHit.providerKey))
+      ? lookupNativeMakerCatalogEntry(catalog, modelId)?.entry ?? null
+      : null;
+  const catalogInputMods = catalogEntry?.modalities?.input ?? nativeMakerEntry?.modalities?.input;
+  if (Array.isArray(catalogInputMods) && catalogInputMods.some((m) => String(m).toLowerCase() === "image")) {
     return ["TEXT", "IMAGE"];
   }
   const bundledEntry = useBundled ? lookupBundledModelEntry(null, modelId) : null;
@@ -141,9 +177,10 @@ export function inferInputModalities(modelId: string, raw?: any, options?: Model
     return ["TEXT", "IMAGE"];
   }
 
-  return /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-3|claude-4|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|grok-vision|llava|pixtral)/i.test(
-    modelId,
-  ) || isKimiK3Model(modelId)
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
+  return /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-[345]|claude-(?:fable|mythos)|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|ernie-5|grok-vision|llava|pixtral)/i.test(
+    canonical,
+  ) || isKimiK3Model(canonical)
     ? ["TEXT", "IMAGE"]
     : ["TEXT"];
 }
@@ -167,7 +204,8 @@ export function inferOutputModalities(modelId: string, raw?: any, options?: Mode
     return hasImage ? ["TEXT", "IMAGE"] : ["TEXT"];
   }
 
-  return /(dall-e|gpt-image|image|imagen|flux|stable-diffusion|sd3|midjourney|recraft)/i.test(modelId)
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
+  return /(dall-e|gpt-image|image|imagen|flux|stable-diffusion|sd3|midjourney|recraft)/i.test(canonical)
     ? ["TEXT", "IMAGE"]
     : ["TEXT"];
 }
@@ -178,11 +216,13 @@ export function enrichModel(input: Model, raw?: any, options?: ModelFactLookupOp
   if (rawParams.includes("tools") || rawParams.includes("tool_choice")) liveAbilities.push("TOOL");
   if (rawParams.includes("reasoning") || rawParams.includes("include_reasoning")) liveAbilities.push("REASONING");
 
+  const disabledAbilities = normalizeDisabledAbilities(input.disabledAbilities);
+  const disabledSet = new Set(disabledAbilities ?? []);
   const abilities = uniqueStrings([
     ...(input.abilities ?? []),
     ...liveAbilities,
     ...inferModelAbilities(input.modelId, options),
-  ]);
+  ]).filter((ability) => !disabledSet.has(ability.toUpperCase()));
   const inputModalities = uniqueStrings([
     ...(input.inputModalities ?? []),
     ...inferInputModalities(input.modelId, raw, options),
@@ -194,10 +234,11 @@ export function enrichModel(input: Model, raw?: any, options?: ModelFactLookupOp
   const tools = (input.tools?.length ? input.tools : inferModelTools(input.modelId)) as JsonValue[];
   const sanitizedOverride =
     "reasoningOverride" in input ? normalizeModelReasoningOverride(input.reasoningOverride) : undefined;
-  const { reasoningOverride: _prevOverride, ...restInput } = input;
+  const { reasoningOverride: _prevOverride, disabledAbilities: _prevDisabled, ...restInput } = input;
   return {
     ...restInput,
     ...(sanitizedOverride ? { reasoningOverride: sanitizedOverride } : {}),
+    ...(disabledAbilities ? { disabledAbilities } : {}),
     abilities,
     inputModalities: inputModalities.length ? inputModalities : ["TEXT"],
     outputModalities: outputModalities.length ? outputModalities : ["TEXT"],

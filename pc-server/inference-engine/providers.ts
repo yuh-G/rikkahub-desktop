@@ -79,6 +79,25 @@ export function resetModelsDevRetryCooldown(): void {
   modelsDevLastFailedAt = 0;
 }
 
+/** 启动早期（`loadState` / `normalizeState` 之前）同步从本地磁盘缓存预热 `activeModelsCatalog`：
+ *  零网络阻塞（纯本地 JSON 读取 ~10ms），保证首帧 `enrichModel` 与 `/api/model-spec` 立即可用全量目录能力；
+ *  若缓存未满 1 天 TTL 同时置好 `modelsDevCache` 让后续 `loadModelsDev()` 直接 0ms 跳过，
+ *  若已过 TTL 则保留 `modelsDevCache = null` 以便后台照常静默拉取最新目录。 */
+export function primeModelsDevFromDiskSync(): void {
+  try {
+    const stat = statSync(MODELS_DEV_CACHE_PATH);
+    const parsed = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8")) as Record<string, any>;
+    if (!parsed || typeof parsed !== "object") return;
+    setActiveModelsCatalog(parsed);
+    if (Date.now() - stat.mtimeMs < MODELS_DEV_TTL_MS) {
+      modelsDevCache = parsed;
+      modelsDevLastFailedAt = 0;
+    }
+  } catch {
+    // 首次安装尚无磁盘缓存或缓存损坏：静默跳过，交由启动完成后的异步 loadModelsDev() 拉取并回填。
+  }
+}
+
 // 启动时 fire-and-forget 触发(见 server-main.ts),之后内存命中。失败只打日志,绝不抛。
 // SWR 语义:非强制调用只要内存已有缓存就 0ms 立即返回(哪怕后台正有 force=true 刷新在跑,
 // 绝不让用户刚点完「获取模型列表」就被 10s 网络超时卡住编辑弹窗或上下文查询)。
