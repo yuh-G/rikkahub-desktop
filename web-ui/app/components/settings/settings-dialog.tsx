@@ -159,7 +159,10 @@ function SettingsDialogBody() {
 
   return (
     <>
-      <aside className="flex w-56 shrink-0 flex-col bg-[var(--ds-surface-300)]">
+      <aside
+        data-sidebar-surface=""
+        className="flex w-56 shrink-0 flex-col border-r border-[var(--ds-divider)] bg-[var(--ds-surface-300)]"
+      >
         <div
           className="flex shrink-0 select-none items-center gap-1.5 px-4 pt-4 pb-2"
           {...windowDragRegionProps()}
@@ -190,7 +193,7 @@ function SettingsDialogBody() {
             <Button
               variant="ghost"
               size="icon-sm"
-              className="-mr-2 text-muted-foreground hover:text-foreground"
+              className="-mr-2 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               aria-label={t("settings:nav.close")}
               title={t("settings:nav.close")}
               onClick={closeSettingsDialog}

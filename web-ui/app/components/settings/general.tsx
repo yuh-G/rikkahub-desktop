@@ -431,7 +431,12 @@ export function AppearanceSection({ settings }: PageProps) {
                       : "bg-[var(--ds-on-surface)]/55 hover:bg-[var(--ds-on-surface)]",
                   )}
                 >
-                  <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="md" />
+                  <ThemeSwatchCircle
+                    bg={swatch.bg}
+                    accent={swatch.accent}
+                    size="md"
+                    className="transition-transform duration-(--ds-duration-base) ease-(--ds-ease-spring) group-hover:scale-105 group-active:scale-95"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[0.8125rem] font-medium leading-tight text-[var(--ds-text-primary)]">
                       {t(`conversation_sidebar.${option.labelKey}`)}
@@ -574,6 +579,7 @@ export function AppearanceSection({ settings }: PageProps) {
             min={0.85}
             max={1.8}
             step={0.01}
+            formatValue={(v) => `${Math.round(v * 100)}%`}
             aria-label={t("settings:general.ui_font_size")}
             onValueChange={(value) => setUiFontSlider(value[0])}
             onValueCommit={(value) => {

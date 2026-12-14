@@ -1051,10 +1051,14 @@ export function SettingsListRow({
         // data-menu:菜单打开态挂在这个共同祖先上,徽标与「⋯」都按它显隐——它俩不是兄弟
         // (各包了 span),跨元素 peer 选择器够不着,菜单开着徽标不会隐、会重叠。
         data-menu={menuOpen ? "open" : undefined}
-        className={[
-          "group/settings-row flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm transition",
-          active ? "bg-[var(--ds-on-surface-active)]" : "hover:bg-[var(--ds-on-surface)]",
-        ].join(" ")}
+        className={cn(
+          "group/settings-row flex w-full items-center gap-2 rounded-[var(--ds-radius-md)] px-2.5 py-2 text-left text-sm transition-colors",
+          active
+            ? "bg-[var(--ds-on-surface-active)]"
+            : onSelect
+              ? "hover:bg-[var(--ds-on-surface)]"
+              : "",
+        )}
         data-sort-id={id}
       >
         {canMove ? (
@@ -1069,9 +1073,13 @@ export function SettingsListRow({
             <GripVertical className="size-4" />
           </span>
         ) : null}
-        <button type="button" className="min-w-0 flex-1" onClick={onSelect}>
-          {children}
-        </button>
+        {onSelect ? (
+          <button type="button" className="min-w-0 flex-1 text-left" onClick={onSelect}>
+            {children}
+          </button>
+        ) : (
+          <div className="min-w-0 flex-1">{children}</div>
+        )}
         {trailing != null ? <div className="flex shrink-0 items-center gap-3">{trailing}</div> : null}
 
         {/* 行尾槽:常驻徽标与「⋯」触发钮同位(grid 叠放),悬停/聚焦/菜单打开时互换。

@@ -633,10 +633,12 @@ export function ThemeSwatchCircle({
   bg,
   accent,
   size = "sm",
+  className,
 }: {
   bg: string;
   accent: string;
   size?: "sm" | "md";
+  className?: string;
 }) {
   const outerClass = size === "md" ? "size-8" : "size-4";
   const innerClass = size === "md" ? "size-4 right-0.5 bottom-0.5" : "size-2 right-[1px] bottom-[1px]";
@@ -644,7 +646,7 @@ export function ThemeSwatchCircle({
     <span
       aria-hidden="true"
       data-ds-round-control="true"
-      className={`relative inline-flex shrink-0 overflow-hidden rounded-full ${outerClass}`}
+      className={`relative inline-flex shrink-0 overflow-hidden rounded-full ${outerClass}${className ? ` ${className}` : ""}`}
       style={{
         backgroundColor: bg,
         boxShadow: "inset 0 0 0 1px rgba(128, 128, 128, 0.22)",

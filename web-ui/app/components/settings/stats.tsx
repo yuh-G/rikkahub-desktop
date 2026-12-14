@@ -1,8 +1,46 @@
 // components/settings/stats.tsx — 统计日志 › 统计
 
+import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import { SettingsGroup, SettingsRows, SettingsStack } from "~/components/settings/shared";
+import { getModelDisplayName } from "~/lib/display";
+import { useSettingsStore } from "~/stores/app-store";
+import type { ProviderProfile } from "~/types";
+
+const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function resolveStatsModelLabel(
+  item: { id: string; name?: string; providerName?: string },
+  providers: readonly ProviderProfile[] | undefined,
+  deletedLabel: (shortId: string) => string,
+): string {
+  let resolvedProvider = item.providerName?.trim() || "";
+  let resolvedModel = item.name?.trim() || "";
+
+  if ((!resolvedModel || UUID_LIKE_RE.test(resolvedModel)) && providers) {
+    for (const provider of providers) {
+      const matched = provider.models?.find(
+        (m) => m.id === item.id || m.modelId === item.id,
+      );
+      if (matched) {
+        if (!resolvedProvider) resolvedProvider = provider.name?.trim() || "";
+        resolvedModel = getModelDisplayName(matched.displayName, matched.modelId) || matched.modelId;
+        break;
+      }
+    }
+  }
+
+  if (!resolvedModel) {
+    resolvedModel = UUID_LIKE_RE.test(item.id)
+      ? deletedLabel(item.id.slice(-6))
+      : item.id;
+  } else if (UUID_LIKE_RE.test(resolvedModel)) {
+    resolvedModel = deletedLabel(resolvedModel.slice(-6));
+  }
+
+  return [resolvedProvider, resolvedModel].filter(Boolean).join(" / ");
+}
 
 export interface StatsPayload {
   totals: {
@@ -45,6 +83,7 @@ const STAT_EMPTY = "py-2 text-sm text-[var(--ds-text-secondary)]";
 
 export function StatsSection({ stats }: { stats: StatsPayload | null }) {
   const { t } = useTranslation();
+  const providers = useSettingsStore((state) => state.settings?.providers);
   if (!stats) {
     return (
       <div className="flex h-64 items-center justify-center text-muted-foreground">
@@ -238,16 +277,21 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
       </SettingsGroup>
       <div className="grid gap-8 md:grid-cols-2">
         <SettingsGroup title={t("settings:stats.model_usage")}>
-          {/* 不截断:条目本就不多,截前 8 项会让排在后面的模型/供应商无处可查;过长时组内滚动。 */}
-          <SettingsRows className="max-h-80 overflow-y-auto">
-            {stats.models.map((item) => (
-              <div key={item.id} className={STAT_ROW}>
-                <span className="truncate">
-                  {[item.providerName, item.name || item.id].filter(Boolean).join(" / ")}
-                </span>
-                <span className="shrink-0 tabular-nums text-[var(--ds-text-secondary)]">{item.count}</span>
-              </div>
-            ))}
+          {/* 由外层设置页 ScrollArea 统一承载整页滚动，避免页内再套 max-h-80 原生滚动条形成双重滚轴。 */}
+          <SettingsRows>
+            {stats.models.map((item) => {
+              const label = resolveStatsModelLabel(item, providers, (shortId) =>
+                t("settings:stats.deleted_model", { shortId }),
+              );
+              return (
+                <div key={item.id} className={STAT_ROW}>
+                  <span className="truncate" title={label}>
+                    {label}
+                  </span>
+                  <span className="shrink-0 tabular-nums text-[var(--ds-text-secondary)]">{item.count}</span>
+                </div>
+              );
+            })}
             {stats.models.length === 0 ? (
               <div className={STAT_EMPTY}>{t("settings:stats.no_models")}</div>
             ) : null}
@@ -270,7 +314,7 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
           </SettingsRows>
         </SettingsGroup>
         <SettingsGroup title={t("settings:stats.provider_requests")}>
-          <SettingsRows className="max-h-80 overflow-y-auto">
+          <SettingsRows>
             {stats.providers.map((item) => (
               <div key={item.name} className={STAT_ROW}>
                 <span className="truncate">{item.name}</span>
