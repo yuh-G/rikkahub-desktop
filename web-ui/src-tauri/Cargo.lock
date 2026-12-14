@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "rikkahub"
-version = "2.0.0-preview-s6-composer"
+version = "2.0.0-preview-s8-polish"
 dependencies = [
  "image",
  "serde",
