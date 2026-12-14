@@ -110,3 +110,63 @@ export async function freshSubscriptionCredential(
   if (!refreshed) throw new Error(`OAuth credential unavailable for ${provider.id}`);
   return refreshed;
 }
+
+/** 上游返回 HTTP 401 时的单次强制刷新入口(应对本地 expires 尚未进入 5 分钟窗口但服务端已提前吊销/轮换令牌的场景)。
+ *  传入 failedAccessToken 时采用并发去重谓词:若等待串行锁期间已有并发请求完成了刷新(access 已不等于失败令牌),
+ *  直接复用最新凭据,绝不二次消费单次有效的 refresh token。 */
+export async function forceRefreshSubscriptionCredential(
+  provider: Provider,
+  opts?: { failedAccessToken?: string },
+): Promise<OAuthCredential> {
+  const flow = provider.oauth ? OAUTH_FLOWS[provider.oauth.flow] : undefined;
+  if (!flow) throw new Error(`OAuth credential unavailable for ${provider.id}`);
+  const store = createPiCredentialStore();
+  const stored = await store.read(provider.id);
+  if (!stored) throw new Error(`OAuth credential unavailable for ${provider.id}`);
+  const failedToken = opts?.failedAccessToken?.trim();
+  const shouldRefresh = (credential: OAuthCredential) =>
+    failedToken ? credential.access === failedToken : true;
+  if (!shouldRefresh(stored)) return stored;
+  const oauth = await loadOAuthFlow(flow.id);
+  const refreshed = await refreshStoredOAuthCredential(
+    store,
+    provider.id,
+    oauth as unknown as OAuthAuth,
+    shouldRefresh,
+    new AbortController().signal,
+  );
+  if (!refreshed) throw new Error(`OAuth credential unavailable for ${provider.id}`);
+  return refreshed;
+}
+
+/** 宿主聊天/连通性测试路径遭遇上游 HTTP 401 时的单次强制刷新鉴权入口。 */
+export async function forceRefreshProviderAuthForProvider(
+  provider: Provider,
+  opts?: { signal?: AbortSignal; failedAccessToken?: string },
+): Promise<ResolvedProviderAuth> {
+  if (provider.authMode !== "oauth" || !provider.oauth) {
+    return resolveProviderAuthForProvider(provider, { signal: opts?.signal });
+  }
+  const flow = OAUTH_FLOWS[provider.oauth.flow];
+  if (!flow) throw new Error(`OAuth flow not registered: ${provider.oauth.flow}`);
+  if (flow.chatCapable === false) {
+    throw new Error("Claude 订阅(Claude Pro/Max)仅在工作区可用,不接入对话模型。请在工作区任务中使用该供应商的模型。");
+  }
+  const credential = await forceRefreshSubscriptionCredential(provider, {
+    failedAccessToken: opts?.failedAccessToken,
+  });
+  const oauth = await loadOAuthFlow(flow.id);
+  const auth = await oauth.toAuth(credential);
+  const headers: Record<string, string> = {};
+  if (auth.headers) {
+    for (const [key, value] of Object.entries(auth.headers)) {
+      if (typeof value === "string") headers[key] = value;
+    }
+  }
+  if (auth.apiKey && !headers.Authorization) headers.Authorization = `Bearer ${auth.apiKey}`;
+  return {
+    headers,
+    baseUrl: auth.baseUrl,
+    accountId: typeof credential.accountId === "string" ? credential.accountId : undefined,
+  };
+}

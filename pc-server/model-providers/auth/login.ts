@@ -13,8 +13,12 @@ import { invalidateProviderUsage } from "../usage/executor";
 import type { OAuthFlowId, Provider } from "../../foundation/types";
 import { reportError } from "../../observability/app-errors";
 import { state } from "../../persistence/json-store";
+import { modelsDevCache } from "../../inference-engine/providers";
+import { hostOfProvider } from "../../inference-engine/message-builder";
+import { isUnclaimedDisplayName, officialDisplayNameFor } from "../display-names";
 import { bundledModelsFor } from "./catalog";
-import { OAUTH_FLOWS, loadOAuthFlow, oauthFlowFor, oauthDeviceId } from "./flows";
+import { OAUTH_FLOWS, isOAuthFlowOverridden, loadOAuthFlow, oauthFlowFor, oauthDeviceId } from "./flows";
+import { discoverOAuthProviderModels, mergeOAuthDiscoveredModels } from "./live-models";
 import { shapingFor } from "./shaping";
 
 export type LoginPhase =
@@ -95,12 +99,13 @@ function finish(providerId: string, event: ProviderAuthEvent, owner?: AttemptSta
  *  时铺入捆绑目录。CAS 由调用方独占(此时 attempt 已独占该 provider 的写通道),直接读-改-写
  *  即可。flowId 从 startLogin 显式传入(它已做过"oauth 行 → 登记表"的判定),不再推断、不落
  *  兜底值。enabled 走 shapingFor(flowId).autoEnable——声明是唯一真源,缺省 true 防新 flow 漏声明。 */
-function commitLogin(providerId: string, flowId: OAuthFlowId, credential: OAuthCredential): boolean {
+function commitLogin(providerId: string, flowId: OAuthFlowId, credential: OAuthCredential): number | null {
   const provider = state.settings.providers.find((p) => p.id === providerId);
-  if (!provider) return false;
+  if (!provider) return null;
   // 仅在「当前无模型」时铺捆绑目录——用户若已手动加过模型,不覆盖其裁剪结果。
   const bundled = provider.models.length > 0 ? provider.models : bundledModelsFor(flowId, [], credential as unknown as Record<string, unknown>);
   const autoEnable = shapingFor(flowId).autoEnable ?? true;
+  const signedInAt = Date.now();
   const providers = state.settings.providers.map((p): Provider =>
     p.id === providerId
       ? {
@@ -112,13 +117,52 @@ function commitLogin(providerId: string, flowId: OAuthFlowId, credential: OAuthC
           oauth: {
             flow: flowId,
             credential: credential as unknown as Record<string, import("../../foundation/types").JsonValue>,
-            signedInAt: Date.now(),
+            signedInAt,
           },
         }
       : p,
   );
   updateSettings({ ...state.settings, providers });
   invalidateProviderUsage(providerId);
+  return signedInAt;
+}
+
+/** 登录成功落盘后的后台实时模型发现同步:
+ *  以 signedInAt 作 CAS 世代戳,防止用户登出/换号重登期间旧后台请求写回覆盖新状态;
+ *  仅当上游实时发现成功(非 bundled-catalog 回退)时以权威合并结果更新模型列表并广播设置更新。 */
+export async function syncOAuthModelsAfterLogin(
+  providerId: string,
+  expectedSignedInAt?: number,
+): Promise<boolean> {
+  const snapshot = state.settings.providers.find((p) => p.id === providerId);
+  if (!snapshot?.oauth) return false;
+  if (expectedSignedInAt != null && snapshot.oauth.signedInAt !== expectedSignedInAt) return false;
+
+  const discovered = await discoverOAuthProviderModels(snapshot);
+  if (discovered.endpoint.startsWith("bundled-catalog://") || discovered.models.length === 0) {
+    return false;
+  }
+
+  const latest = state.settings.providers.find((p) => p.id === providerId);
+  if (!latest?.oauth) return false;
+  if (expectedSignedInAt != null && latest.oauth.signedInAt !== expectedSignedInAt) return false;
+
+  const flow = oauthFlowFor(latest);
+  const bundled = flow ? bundledModelsFor(flow.id, latest.models, latest.oauth.credential) : [];
+  let nextModels = mergeOAuthDiscoveredModels(discovered.models, bundled, latest.models);
+  if (modelsDevCache) {
+    const host = hostOfProvider(latest);
+    nextModels = nextModels.map((m) =>
+      isUnclaimedDisplayName(m)
+        ? { ...m, displayName: officialDisplayNameFor(modelsDevCache, host, m.modelId) ?? m.displayName }
+        : m,
+    );
+  }
+
+  const nextProviders = state.settings.providers.map((p): Provider =>
+    p.id === providerId ? { ...p, models: nextModels } : p,
+  );
+  updateSettings({ ...state.settings, providers: nextProviders });
   return true;
 }
 
@@ -303,12 +347,16 @@ async function runLogin(
     const loginOptions = OAUTH_FLOWS[flowId].requiresDeviceId ? { getDeviceId: oauthDeviceId } : undefined;
     const credential = await oauth.login(makeInteraction(providerId, flowId, attempt), loginOptions);
     if (controller.signal.aborted) return { ok: false, error: "cancelled" };
-    const ok = commitLogin(providerId, flowId, credential);
-    if (!ok) {
+    const signedInAt = commitLogin(providerId, flowId, credential);
+    if (signedInAt == null) {
       finish(providerId, { providerId, flow: flowId, phase: "error", message: "登录成功但凭据落盘失败,请重试" }, attempt);
       return { ok: false, error: "commit failed" };
     }
     finish(providerId, { providerId, flow: flowId, phase: "success", message: "登录成功" }, attempt);
+    // 真实 OAuth 登录落盘后立即异步同步账号实时模型列表(测试替身注入时不隐式发真实外网请求)。
+    if (!isOAuthFlowOverridden(flowId)) {
+      void syncOAuthModelsAfterLogin(providerId, signedInAt).catch(() => {});
+    }
     return { ok: true };
   } catch (error) {
     const cancelled = controller.signal.aborted || (error instanceof Error && /cancelled/i.test(error.message));

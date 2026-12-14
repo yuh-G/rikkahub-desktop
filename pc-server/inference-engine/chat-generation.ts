@@ -6,8 +6,8 @@
 import type { Assistant, Conversation, Model, Provider } from "../foundation/types";
 import type { GenerationEventSink, GenerationTarget, StreamHooksWithSink, ToolExecutor } from "./events";
 import { state } from "../persistence/json-store";
-import { applyCustomBody, applyRequestHeaders, findModel } from "../model-providers";
-import { resolveProviderAuthForProvider, applyShaping } from "../model-providers/auth";
+import { applyCustomBody, applyRequestHeaders, effectiveProviderForModel, findModel } from "../model-providers";
+import { applyShaping, forceRefreshProviderAuthForProvider, resolveProviderAuthForProvider } from "../model-providers/auth";
 import { endpointFor } from "../model-providers/checks";
 import { openAiMaxTokensField } from "../model-providers/request-dialect";
 import { requiredOutputCap } from "../model-providers/model-limits";
@@ -59,7 +59,74 @@ export interface GenerationSnapshot {
   model: Model;
 }
 
+function isInitialUpstream401Error(err: unknown, providerName: string): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.message.startsWith(`${providerName} 401:`);
+}
+
+async function refreshSnapshotAfterOAuth401(
+  assistant: Assistant,
+  providerItem: Provider,
+  modelItem: Model,
+  signal?: AbortSignal,
+): Promise<GenerationSnapshot | null> {
+  if (providerItem.authMode !== "oauth" || !providerItem.oauth) return null;
+  const storedBefore = state?.settings?.providers?.find((p) => p.id === providerItem.id);
+  if (!storedBefore?.oauth) return null;
+  const failedToken =
+    typeof providerItem.oauth.credential?.access === "string"
+      ? providerItem.oauth.credential.access.trim()
+      : undefined;
+  try {
+    await forceRefreshProviderAuthForProvider(providerItem, {
+      signal,
+      failedAccessToken: failedToken || undefined,
+    });
+  } catch {
+    return null;
+  }
+  const latestStored = state?.settings?.providers?.find((p) => p.id === providerItem.id);
+  if (!latestStored?.oauth) return null;
+  return {
+    assistant,
+    provider: effectiveProviderForModel(latestStored, modelItem),
+    model: modelItem,
+  };
+}
+
 export async function callProvider(
+  conversation: Conversation,
+  signal?: AbortSignal,
+  hooks?: StreamHooksWithSink,
+  snapshot?: GenerationSnapshot,
+): Promise<string> {
+  const assistant = snapshot?.assistant ?? conversationAssistant(conversation);
+  const picked = snapshot
+    ? { provider: snapshot.provider, model: snapshot.model }
+    : findModel(assistant.chatModelId ?? state.settings.chatModelId);
+  try {
+    return await callProviderOnce(conversation, signal, hooks, {
+      assistant,
+      provider: picked.provider,
+      model: picked.model,
+    });
+  } catch (err) {
+    if (isInitialUpstream401Error(err, picked.provider.name)) {
+      const refreshedSnapshot = await refreshSnapshotAfterOAuth401(
+        assistant,
+        picked.provider,
+        picked.model,
+        signal,
+      );
+      if (refreshedSnapshot) {
+        return await callProviderOnce(conversation, signal, hooks, refreshedSnapshot);
+      }
+    }
+    throw err;
+  }
+}
+
+async function callProviderOnce(
   conversation: Conversation,
   signal?: AbortSignal,
   hooks?: StreamHooksWithSink,
@@ -227,6 +294,39 @@ export async function callProvider(
 }
 
 export async function callProviderStreaming(
+  conversation: Conversation,
+  target: GenerationTarget,
+  ctx: { signal?: AbortSignal; sink: GenerationEventSink; executeTool: ToolExecutor; snapshot?: GenerationSnapshot; onSteerBoundary?: () => string[] },
+): Promise<string> {
+  const assistant = ctx.snapshot?.assistant ?? conversationAssistant(conversation);
+  const picked = ctx.snapshot
+    ? { provider: ctx.snapshot.provider, model: ctx.snapshot.model }
+    : findModel(assistant.chatModelId ?? state.settings.chatModelId);
+  try {
+    return await callProviderStreamingOnce(conversation, target, {
+      ...ctx,
+      snapshot: { assistant, provider: picked.provider, model: picked.model },
+    });
+  } catch (err) {
+    if (isInitialUpstream401Error(err, picked.provider.name)) {
+      const refreshedSnapshot = await refreshSnapshotAfterOAuth401(
+        assistant,
+        picked.provider,
+        picked.model,
+        ctx.signal,
+      );
+      if (refreshedSnapshot) {
+        return await callProviderStreamingOnce(conversation, target, {
+          ...ctx,
+          snapshot: refreshedSnapshot,
+        });
+      }
+    }
+    throw err;
+  }
+}
+
+async function callProviderStreamingOnce(
   conversation: Conversation,
   target: GenerationTarget,
   ctx: { signal?: AbortSignal; sink: GenerationEventSink; executeTool: ToolExecutor; snapshot?: GenerationSnapshot; onSteerBoundary?: () => string[] },

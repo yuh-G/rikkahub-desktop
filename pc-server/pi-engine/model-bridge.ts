@@ -76,6 +76,8 @@ export type PiModelMapping =
       headers: Record<string, string>;
       /** 授权的模型身份:内建目录无此 id 时,克隆同供应商模板并按此改写 id/名称/能力。 */
       template: Pick<ModelGrant, "modelId" | "displayName" | "reasoning" | "imageInput">;
+      /** 授权声明的目标协议:同供应商含多协议模板(如 GitHub Copilot 含 completions/responses/anthropic)时优先匹配同协议模板克隆。 */
+      preferredApi?: KnownApi;
       /** 用户在模型设置里显式指定的上下文窗口覆盖(缺省 = 沿用 pi 内建目录口径)。 */
       contextWindowOverride?: number;
       /** 预解析模型事实规格(供 createPiModelRuntime onPayload 整形同源消费)。 */
@@ -502,6 +504,7 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
   if (grant.credential.kind === "subscription") {
     const flow = grant.credential.flow ? OAUTH_FLOWS[grant.credential.flow] : undefined;
     if (!flow) return { ok: false, reason: `订阅供应商 ${grant.providerName} 未登记 OAuth flow，无法映射到 pi 引擎` };
+    const preferredApi = piApiFor(grant) ?? undefined;
     return {
       ok: true,
       mapping: {
@@ -516,6 +519,7 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
           reasoning: grant.reasoning,
           imageInput: grant.imageInput,
         },
+        ...(preferredApi ? { preferredApi } : {}),
         ...(typeof grant.limits.contextWindowOverride === "number" && grant.limits.contextWindowOverride > 0
           ? { contextWindowOverride: grant.limits.contextWindowOverride }
           : {}),
@@ -593,7 +597,13 @@ function resolveBuiltinPiModel(
   mapping: Extract<PiModelMapping, { kind: "builtin" }>,
 ): PiModel<Api> {
   const exact = runtime.getModel(mapping.providerId, mapping.modelId);
-  const template = exact ?? runtime.getModels(mapping.providerId)[0];
+  const providerModels = exact ? [] : runtime.getModels(mapping.providerId);
+  const template =
+    exact ??
+    (mapping.preferredApi
+      ? providerModels.find((item) => item.api === mapping.preferredApi)
+      : undefined) ??
+    providerModels[0];
   if (!template) {
     throw new Error(`pi 内建目录没有订阅供应商 ${mapping.providerId}（vendor 快照缺该 provider，请检查 pi 基线）`);
   }

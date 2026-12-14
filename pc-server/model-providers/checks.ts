@@ -11,7 +11,7 @@ import type { Assistant, Model, Provider } from "../foundation/types";
 import { state } from "../persistence/json-store";
 import { addLog } from "../api/logs";
 import { findAssistant } from "../assistants";
-import { applyCustomBody, jsonBody, normalizeFetchedModels, applyRequestHeaders, providerCustomHeaderRecords, providerTestCorePassed, providerTestModel, resolveModelsEndpointCandidates, textBody } from "./index";
+import { applyCustomBody, effectiveProviderForModel, jsonBody, normalizeFetchedModels, applyRequestHeaders, providerCustomHeaderRecords, providerTestCorePassed, providerTestModel, resolveModelsEndpointCandidates, textBody } from "./index";
 import {
   canNegotiateClaudeBearer,
   cleanProviderApiKey,
@@ -19,7 +19,14 @@ import {
   hasAuthorizationHeader,
   toClaudeBearerOnlyHeaders,
 } from "./claude-auth";
-import { applyShaping, discoverOAuthProviderModels, isOAuthProvider, resolveProviderAuthForProvider } from "./auth";
+import {
+  applyShaping,
+  discoverOAuthProviderModels,
+  forceRefreshProviderAuthForProvider,
+  isOAuthProvider,
+  resolveProviderAuthForProvider,
+  shapingFor,
+} from "./auth";
 import { hostOfProvider } from "../inference-engine/message-builder";
 import { deltaReasoningContent, deltaTextContent, modelsDevCache, parseSseChunks, responseEventToDelta, upstreamHttpError } from "../inference-engine/providers";
 import { internalOutputCap } from "./model-limits";
@@ -270,7 +277,14 @@ function providerTestAssistant(modelItem?: Model): Assistant {
   } as Assistant;
 }
 
-function providerTestPayload(providerItem: Provider, mode: "non_stream" | "stream" | "tools", selectedModel: string, baseUrlOverride?: string) {
+function providerTestPayload(
+  providerItem: Provider,
+  mode: "non_stream" | "stream" | "tools",
+  selectedModel: string,
+  baseUrlOverride?: string,
+  forceStreamWire = false,
+) {
+  const streamWire = mode === "stream" || forceStreamWire;
   if (providerItem.type === "google") {
     const body: any = {
       contents: [{ role: "user", parts: [{ text: mode === "tools" ? "Use the get_current_time tool." : "hello" }] }],
@@ -279,7 +293,7 @@ function providerTestPayload(providerItem: Provider, mode: "non_stream" | "strea
     if (mode === "tools") {
       body.tools = [{ functionDeclarations: [{ name: "get_current_time", description: "Get the current date and time.", parameters: { type: "object", properties: {} } }] }];
     }
-    const suffix = mode === "stream" ? "streamGenerateContent?alt=sse" : "generateContent";
+    const suffix = streamWire ? "streamGenerateContent?alt=sse" : "generateContent";
     return { url: `${(baseUrlOverride?.trim() || providerItem.baseUrl).replace(/\/+$/, "")}/models/${selectedModel}:${suffix}`, body };
   }
   if (providerItem.type === "claude") {
@@ -289,7 +303,7 @@ function providerTestPayload(providerItem: Provider, mode: "non_stream" | "strea
       // 探测定的预算(不是用户的选择)——经 internalOutputCap 收进模型真实上限,否则对
       // 输出上限低于 4096 的模型(目录里有 cohere command-r 系 4000)测试会假失败。
       max_tokens: internalOutputCap(modelsDevCache, providerItem, selectedModel, PROVIDER_TEST_OUTPUT_TOKENS),
-      stream: mode === "stream",
+      stream: streamWire,
       system: "You are a helpful assistant",
       messages: [{ role: "user", content: mode === "tools" ? "Use the get_current_time tool." : "hello" }],
     };
@@ -306,7 +320,7 @@ function providerTestPayload(providerItem: Provider, mode: "non_stream" | "strea
         { role: "system", content: "You are a helpful assistant" },
         { role: "user", content: mode === "tools" ? "Use the get_current_time tool." : "hello" },
       ],
-      stream: mode === "stream",
+      stream: streamWire,
       store: false,
     };
     if (mode === "tools") {
@@ -321,9 +335,9 @@ function providerTestPayload(providerItem: Provider, mode: "non_stream" | "strea
       { role: "system", content: "You are a helpful assistant" },
       { role: "user", content: mode === "tools" ? "Use the get_current_time tool." : "hello" },
     ],
-    stream: mode === "stream",
+    stream: streamWire,
   };
-  if (mode === "stream" && hostOfProvider(providerItem) !== "api.mistral.ai") body.stream_options = { include_usage: true };
+  if (streamWire && hostOfProvider(providerItem) !== "api.mistral.ai") body.stream_options = { include_usage: true };
   if (mode === "tools") {
     body.tools = [{ type: "function", function: { name: "get_current_time", description: "Get the current date and time.", parameters: { type: "object", properties: {} } } }];
     // Use `"auto"` to match the live request path (conversations/orchestrator.ts) and the Android client
@@ -413,51 +427,97 @@ async function readProviderTestStream(response: Response, providerItem: Provider
 
 export async function runProviderCheck(providerItem: Provider, mode: "non_stream" | "stream" | "tools", selectedModel: string, fetchedModels: Model[] = []) {
   const modelItem = providerTestModel(providerItem, selectedModel, fetchedModels);
+  const effectiveProvider = effectiveProviderForModel(providerItem, modelItem);
   const assistant = providerTestAssistant(modelItem);
   const started = Date.now();
+  const isStreamingOnly =
+    effectiveProvider.authMode === "oauth" &&
+    effectiveProvider.oauth != null &&
+    shapingFor(effectiveProvider.oauth.flow).streamingOnly === true;
+  const useStreamWire = mode === "stream" || isStreamingOnly;
+
+  const buildAttempt = (resolved: Awaited<ReturnType<typeof resolveProviderAuthForProvider>>, currentOAuth = effectiveProvider.oauth) => {
+    const { url, body: rawBody } = providerTestPayload(
+      effectiveProvider,
+      mode,
+      selectedModel,
+      resolved.baseUrl,
+      isStreamingOnly,
+    );
+    const body = applyCustomBody(rawBody, assistant, modelItem);
+    const headers = applyRequestHeaders(
+      {
+        "Content-Type": "application/json",
+        ...(useStreamWire ? { Accept: "text/event-stream" } : {}),
+        ...resolved.headers,
+      },
+      assistant,
+      effectiveProvider,
+      modelItem,
+    );
+    if (effectiveProvider.authMode === "oauth" && currentOAuth) {
+      applyShaping(currentOAuth.flow, headers, body, currentOAuth.credential);
+    }
+    return { url, body, headers };
+  };
+
   // 先解析凭据(可能触发锁内刷新)再拼 URL:订阅供应商的 baseUrl 可能由凭证派生(Copilot)。
-  const resolved = await resolveProviderAuthForProvider(providerItem);
-  const { url, body: rawBody } = providerTestPayload(providerItem, mode, selectedModel, resolved.baseUrl);
-  const body = applyCustomBody(rawBody, assistant, modelItem);
-  const credentialHeaders = resolved.headers;
-  const headers = applyRequestHeaders(
-    {
-      "Content-Type": "application/json",
-      ...(mode === "stream" ? { Accept: "text/event-stream" } : {}),
-      ...credentialHeaders,
-    },
-    assistant,
-    providerItem,
-    modelItem,
-  );
-  // 订阅供应商整形与生成链路同一时机:body 定稿后。缺 chatgpt-account-id/OpenAI-Beta 头
-  // 的探测请求会被 Codex 后端 400,测试连接对订阅供应商假红(§13.3 整形全路径覆盖)。
-  if (providerItem.authMode === "oauth" && providerItem.oauth) {
-    applyShaping(providerItem.oauth.flow, headers, body, providerItem.oauth.credential);
-  }
+  const resolved = await resolveProviderAuthForProvider(effectiveProvider);
+  let { url, body, headers } = buildAttempt(resolved);
   let response: Response;
   let usedHeaders = headers;
-  try {
-    if (providerItem.type === "claude") {
-      const outcome = await fetchClaudeMessagesWithBearerFallback(providerItem, headers, (effectiveHeaders) =>
-        fetchWithTimeout(url, {
+
+  const dispatchOnce = async (reqUrl: string, reqHeaders: Record<string, string>, reqBody: Record<string, any>) => {
+    if (effectiveProvider.type === "claude") {
+      return await fetchClaudeMessagesWithBearerFallback(effectiveProvider, reqHeaders, (effectiveHeaders) =>
+        fetchWithTimeout(reqUrl, {
           method: "POST",
           headers: effectiveHeaders,
-          body: JSON.stringify(body),
-          timeoutMs: mode === "stream" ? 300_000 : 60_000,
+          body: JSON.stringify(reqBody),
+          timeoutMs: useStreamWire ? 300_000 : 60_000,
         }),
       );
-      response = outcome.response;
-      usedHeaders = outcome.usedHeaders;
-    } else {
-      response = await fetchWithTimeout(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-        // 流式测试响应体可合法慢速产出(下游另有 120s 空闲超时),总时长给 300s 上限;
-        // 非流式/工具测试 60s 足够。
-        timeoutMs: mode === "stream" ? 300_000 : 60_000,
-      });
+    }
+    const res = await fetchWithTimeout(reqUrl, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify(reqBody),
+      // 流式测试响应体可合法慢速产出(下游另有 120s 空闲超时),总时长给 300s 上限;
+      // 非流式/工具测试 60s 足够。
+      timeoutMs: useStreamWire ? 300_000 : 60_000,
+    });
+    return { response: res, usedHeaders: reqHeaders };
+  };
+
+  try {
+    const first = await dispatchOnce(url, headers, body);
+    response = first.response;
+    usedHeaders = first.usedHeaders;
+
+    const storedProvider = state?.settings?.providers?.find((item) => item.id === providerItem.id);
+    if (
+      response.status === 401 &&
+      effectiveProvider.authMode === "oauth" &&
+      effectiveProvider.oauth != null &&
+      storedProvider?.oauth != null
+    ) {
+      const failedToken = resolved.headers.Authorization?.replace(/^Bearer\s+/i, "").trim();
+      response.body?.cancel().catch(() => {});
+      try {
+        const refreshedAuth = await forceRefreshProviderAuthForProvider(effectiveProvider, {
+          failedAccessToken: failedToken,
+        });
+        const latestStored = state?.settings?.providers?.find((item) => item.id === providerItem.id);
+        const rebuilt = buildAttempt(refreshedAuth, latestStored?.oauth ?? effectiveProvider.oauth);
+        url = rebuilt.url;
+        body = rebuilt.body;
+        headers = rebuilt.headers;
+        const retried = await dispatchOnce(url, headers, body);
+        response = retried.response;
+        usedHeaders = retried.usedHeaders;
+      } catch {
+        // 刷新失败维持 401 诊断返回
+      }
     }
   } catch (err) {
     const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
@@ -488,7 +548,7 @@ export async function runProviderCheck(providerItem: Provider, mode: "non_stream
     capturePassiveProviderUsageHeaders(providerItem, response.headers);
   }
   try {
-    text = mode === "stream" && response.ok ? await readProviderTestStream(response, providerItem) : await response.text();
+    text = useStreamWire && response.ok ? await readProviderTestStream(response, effectiveProvider) : await response.text();
   } catch (err) {
     const detail = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     addLog({
@@ -534,7 +594,7 @@ export async function runProviderCheck(providerItem: Provider, mode: "non_stream
     ok: response.ok,
     status: response.status,
     endpoint: url,
-    preview: textBody(text || (mode === "stream" && response.ok ? "流式测试已收到事件" : "")),
+    preview: textBody(text || (useStreamWire && response.ok ? "流式测试已收到事件" : "")),
   };
 }
 

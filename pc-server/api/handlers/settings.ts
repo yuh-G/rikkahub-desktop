@@ -24,7 +24,7 @@ import {
 import { state } from "../../persistence/json-store";
 import { defaultAssistant } from "../../assistants/index";
 import { selectionOf, withMcpServerSelected, withMcpToolOverride, type McpSelection } from "../../assistants/extension-selection";
-import { firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, presetIdOfProvider } from "../../model-providers/index";
+import { effectiveProviderForModel, firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, presetIdOfProvider, providerTestModel } from "../../model-providers/index";
 import { oauthFlowFor } from "../../model-providers/auth/flows";
 import { loadModelsDev, modelsDevCache, resetModelsDevRetryCooldown } from "../../inference-engine/providers";
 import { normalizeUserContextLength } from "../../model-providers/model-limits";
@@ -62,7 +62,7 @@ import {
 } from "../../model-providers/usage/executor";
 import { defaultBalanceCurrencyFor, resolveUsageCapability } from "../../model-providers/usage/probe-meta";
 import type { UsageAxis, UsageCapability } from "../../model-providers/usage/types";
-import { cancelLogin, currentLoginEvent, loginInProgress, logoutProvider, resumePrompt, startLogin } from "../../model-providers/auth";
+import { cancelLogin, currentLoginEvent, loginInProgress, logoutProvider, resumePrompt, shapingFor, startLogin } from "../../model-providers/auth";
 
 // 全面审查 R5-4:MCP 服务器写操作按 id 串行化。detail/sync 在 await 网络同步(秒级)
 // 期间存在并发写窗口——同 id 的第二个写请求先落地后,慢的那个整对象覆盖会吃掉它的改动
@@ -1110,13 +1110,31 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     try {
       const result = await fetchProviderModels(providerItem);
       const selectedModel = firstProviderModel(providerItem, body.modelId, result.models);
+      const effectiveProvider = effectiveProviderForModel(
+        providerItem,
+        providerTestModel(providerItem, selectedModel, result.models),
+      );
+      const isStreamingOnly =
+        effectiveProvider.authMode === "oauth" &&
+        effectiveProvider.oauth != null &&
+        shapingFor(effectiveProvider.oauth.flow).streamingOnly === true;
       const checks = [];
       for (const mode of ["non_stream", "stream", "tools"] as const) {
+        if (isStreamingOnly && mode === "non_stream") {
+          checks.push({
+            mode,
+            ok: true,
+            status: 200,
+            endpoint: endpointFor(effectiveProvider),
+            preview: "该订阅通道仅开放 SSE 流式端点，非流式调用已自动转为流式收集。",
+          });
+          continue;
+        }
         checks.push(await runProviderCheck(providerItem, mode, selectedModel, result.models).catch((err) => ({
           mode,
           ok: false,
           status: 0,
-          endpoint: endpointFor(providerItem),
+          endpoint: endpointFor(effectiveProvider),
           preview: friendlyRequestError(err, state.settings.proxyConfig),
         })));
       }
@@ -1124,7 +1142,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       return json({
         status: "ok",
         endpoint: result.endpoint,
-        responseApiEndpoint: endpointFor(providerItem),
+        responseApiEndpoint: endpointFor(effectiveProvider),
         testModelId: selectedModel,
         modelCount: result.models.length,
         models: result.models.slice(0, 20),
@@ -1174,9 +1192,17 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
           send("progress", { message: "正在读取模型列表..." });
           const result = await fetchProviderModels(providerItem);
           const selectedModel = firstProviderModel(providerItem, body.modelId, result.models);
+          const effectiveProvider = effectiveProviderForModel(
+            providerItem,
+            providerTestModel(providerItem, selectedModel, result.models),
+          );
+          const isStreamingOnly =
+            effectiveProvider.authMode === "oauth" &&
+            effectiveProvider.oauth != null &&
+            shapingFor(effectiveProvider.oauth.flow).streamingOnly === true;
           send("models", {
             endpoint: result.endpoint,
-            responseApiEndpoint: endpointFor(providerItem),
+            responseApiEndpoint: endpointFor(effectiveProvider),
             testModelId: selectedModel,
             modelCount: result.models.length,
             models: result.models.slice(0, 20),
@@ -1185,11 +1211,23 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
           const checks = [];
           for (const mode of ["non_stream", "stream", "tools"] as const) {
             send("progress", { message: `正在测试 ${mode}...` });
+            if (isStreamingOnly && mode === "non_stream") {
+              const skippedCheck = {
+                mode,
+                ok: true,
+                status: 200,
+                endpoint: endpointFor(effectiveProvider),
+                preview: "该订阅通道仅开放 SSE 流式端点，非流式调用已自动转为流式收集。",
+              };
+              checks.push(skippedCheck);
+              send("check", skippedCheck);
+              continue;
+            }
             const check = await runProviderCheck(providerItem, mode, selectedModel, result.models).catch((err) => ({
               mode,
               ok: false,
               status: 0,
-              endpoint: endpointFor(providerItem),
+              endpoint: endpointFor(effectiveProvider),
               preview: friendlyRequestError(err, state.settings.proxyConfig),
             }));
             checks.push(check);
@@ -1199,7 +1237,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
           send("done", {
             status: "ok",
             endpoint: result.endpoint,
-            responseApiEndpoint: endpointFor(providerItem),
+            responseApiEndpoint: endpointFor(effectiveProvider),
             testModelId: selectedModel,
             modelCount: result.models.length,
             models: result.models.slice(0, 20),

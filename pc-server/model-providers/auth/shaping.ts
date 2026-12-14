@@ -46,12 +46,12 @@ export const OAUTH_PROVIDER_SHAPING: Record<string, ProviderShaping> = {
   "openai-codex": {
     ensureHeaders: {
       "OpenAI-Beta": "responses=experimental",
-      originator: "rikkahub",
+      originator: "codex_cli_rs",
     },
     // pi openai-codex-responses.ts buildBaseCodexHeaders 同款:账号 id 来自登录时写进凭证的
     // accountId(pi 从 access JWT 的 chatgpt_account_id 声明提取)。
     credentialHeaders: { "chatgpt-account-id": "accountId" },
-    dropBodyFields: ["max_output_tokens"],
+    dropBodyFields: ["max_output_tokens", "max_tokens", "max_completion_tokens", "temperature", "top_p"],
     mergeBody: { include: ["reasoning.encrypted_content"] },
     streamingOnly: true,
     autoEnable: true,
@@ -64,8 +64,11 @@ export const OAUTH_PROVIDER_SHAPING: Record<string, ProviderShaping> = {
     dropBodyFields: ["max_output_tokens", "temperature", "prompt_cache_retention", "prompt_cache_options"],
     autoEnable: true,
   },
-  // Kimi Coding:Anthropic 协议,Authorization: Bearer 而非 x-api-key。
+  // Kimi Coding:Anthropic 协议,Authorization: Bearer 而非 x-api-key;补齐 KimiCLI/1.0 UA(??= 语义)通过上游客户端校验。
   "kimi-coding": {
+    ensureHeaders: {
+      "User-Agent": "KimiCLI/1.0",
+    },
     autoEnable: true,
   },
   // GitHub Copilot:身份头缺一可能 401(P1-R2 教训),静态头与 pi auth/oauth/github-copilot.ts

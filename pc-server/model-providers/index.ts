@@ -303,26 +303,29 @@ export function defaultProviders(): Provider[] {
   return CORE_PROVIDER_IDS.map((pid) => providerFromCatalogEntry(catalogEntryById(pid)!));
 }
 
+/** 展开单模型级 providerOverwrite,同时显式保留宿主供应商的 id 与 OAuth 订阅凭据状态(Copilot 多协议分流依赖)。 */
+export function effectiveProviderForModel(provider: Provider, modelItem?: Model | null): Provider {
+  const overwrite = modelItem?.providerOverwrite;
+  if (overwrite && typeof overwrite === "object" && overwrite.type) {
+    return {
+      ...provider,
+      ...overwrite,
+      id: provider.id,
+      models: [],
+      ...(provider.authMode ? { authMode: provider.authMode } : {}),
+      ...(provider.oauthFlow ? { oauthFlow: provider.oauthFlow } : {}),
+      ...(provider.oauth ? { oauth: provider.oauth } : {}),
+    } as Provider;
+  }
+  return provider;
+}
+
 export function findModel(modelId: string | null | undefined) {
   const wanted = modelId || state.settings.chatModelId;
   for (const provider of state.settings.providers) {
     const modelItem = provider.models.find((item) => item.id === wanted || item.modelId === wanted);
     if (modelItem) {
-      // Per-model provider override: if this model carries a `providerOverwrite` object,
-      // it replaces the parent provider entirely for outbound requests (baseUrl, apiKey,
-      // type, etc.). Mirrors Android's `Model.findProvider()` (PreferencesStore.kt:648):
-      //   if (providerOverwrite != null) return providerOverwrite.copyProvider(models=[])
-      // We spread the override on top of the parent so any fields the override omits
-      // (like `enabled`, `id`, `testPassed`) fall through to the parent — these are
-      // bookkeeping fields the override doesn't need to redefine. `models: []` is also
-      // forced because the override carries its own (irrelevant) model list in Android;
-      // we use the parent's `modelItem` regardless.
-      const overwrite = modelItem.providerOverwrite;
-      if (overwrite && typeof overwrite === "object" && overwrite.type) {
-        const effectiveProvider = { ...provider, ...overwrite, id: provider.id, models: [] } as Provider;
-        return { provider: effectiveProvider, model: modelItem };
-      }
-      return { provider, model: modelItem };
+      return { provider: effectiveProviderForModel(provider, modelItem), model: modelItem };
     }
   }
   return { provider: state.settings.providers.find((item) => item.enabled) ?? state.settings.providers[0], model: model("auto", "Auto") };

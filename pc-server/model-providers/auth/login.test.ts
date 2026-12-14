@@ -10,7 +10,7 @@
 // oauthFlowFor(flows.ts 的 presetProviderId 反查),不是按 host 嗅探。
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { activeLoginEvents, cancelLogin, currentLoginEvent, initProviderAuthBroadcast, loginInProgress, logoutProvider, resumePrompt, startLogin, type ProviderAuthEvent } from "./login";
+import { activeLoginEvents, cancelLogin, currentLoginEvent, initProviderAuthBroadcast, loginInProgress, logoutProvider, resumePrompt, startLogin, syncOAuthModelsAfterLogin, type ProviderAuthEvent } from "./login";
 import { clearOAuthFlowOverride, invalidateOauthDeviceIdCache, oauthDeviceId, overrideOAuthFlow } from "./flows";
 import { setState, state } from "../../persistence/json-store";
 import { defaultSettings } from "../../app-config/defaults";
@@ -485,6 +485,56 @@ describe("login orchestration", () => {
     } finally {
       clearOAuthFlowOverride("openai-chatgpt");
       invalidateOauthDeviceIdCache();
+    }
+  });
+
+  test("syncOAuthModelsAfterLogin: 登录成功后异步拉取实时模型写回,且在登出/世代变化(CAS 不匹配)时安全放弃", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          models: [
+            { slug: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", visibility: "list" },
+            { slug: "gpt-5.3-codex", display_name: "GPT-5.3 Codex", visibility: "list" },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch;
+
+    try {
+      const signedInAt = 1700000000000;
+      const providers = state.settings.providers.map((p) =>
+        p.id === CODEX_PROVIDER_ID
+          ? {
+              ...p,
+              authMode: "oauth" as const,
+              enabled: true,
+              models: [],
+              oauth: {
+                flow: "openai-codex" as const,
+                credential: { type: "oauth", access: "tok-live", refresh: "ref-live", expires: Date.now() + 3600_000 },
+                signedInAt,
+              },
+            }
+          : p,
+      );
+      setState({
+        ...state,
+        stats: { totalRequests: 0, failedRequests: 0, byProvider: {}, byGroup: {} },
+        logs: [],
+        settings: { ...state.settings, providers },
+      } as any);
+
+      // CAS 世代不匹配时绝不覆写
+      expect(await syncOAuthModelsAfterLogin(CODEX_PROVIDER_ID, signedInAt - 1)).toBe(false);
+      expect(state.settings.providers.find((p) => p.id === CODEX_PROVIDER_ID)?.models).toHaveLength(0);
+
+      // CAS 世代匹配时权威合并写回
+      expect(await syncOAuthModelsAfterLogin(CODEX_PROVIDER_ID, signedInAt)).toBe(true);
+      const updated = state.settings.providers.find((p) => p.id === CODEX_PROVIDER_ID);
+      expect(updated?.models.map((m) => m.modelId)).toEqual(["gpt-6.3-astra", "gpt-5.3-codex"]);
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 });
