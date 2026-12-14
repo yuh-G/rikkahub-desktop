@@ -19,6 +19,7 @@ import {
   textBody,
 } from "../model-providers";
 import { contextWindowFor } from "../model-providers/model-limits";
+import { setActiveModelsCatalog } from "../model-providers/model-spec";
 import { fetchClaudeMessagesWithBearerFallback } from "../model-providers/claude-auth";
 import { capturePassiveProviderUsageHeaders } from "../model-providers/usage/passive-headers";
 import { addLog } from "../api/logs";
@@ -85,6 +86,7 @@ export async function loadModelsDev(force = false): Promise<void> {
         const stat = statSync(MODELS_DEV_CACHE_PATH);
         if (Date.now() - stat.mtimeMs < MODELS_DEV_TTL_MS) {
           modelsDevCache = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8"));
+          setActiveModelsCatalog(modelsDevCache);
           modelsDevLastFailedAt = 0;
           return;
         }
@@ -107,6 +109,7 @@ export async function loadModelsDev(force = false): Promise<void> {
         try { unlinkSync(tmp); } catch { /* best-effort */ }
       }
       modelsDevCache = parsed;
+      setActiveModelsCatalog(modelsDevCache);
       modelsDevLastFailedAt = 0;
     } catch (err) {
       console.warn(
@@ -117,6 +120,7 @@ export async function loadModelsDev(force = false): Promise<void> {
       if (modelsDevCache === null) {
         try {
           modelsDevCache = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8"));
+          setActiveModelsCatalog(modelsDevCache);
         } catch {
           // 保持 null(不再锁死 `{}`):让 contextWindowFor 透明走 pi 内建离线目录保底,
           // 且冷却期满或用户调整代理后可自动重试。

@@ -27,6 +27,7 @@ import { setStartupPhase } from "../foundation/startup-gate";
 import { countConversations } from "../conversations/read-queries";
 import { GLOBAL_MEMORY_ID, memoryStore } from "../memory";
 import { DEFAULT_AUTO_MODEL_ID, NA_API_PRESET_MODELS, NA_API_PROVIDER_ID, OAUTH_PROVIDER_IDS, SUNSET_PROVIDER_IDS, TENCENT_PROVIDER_ID, builtinProviderRank, catalogEntryById, enrichModel, inferModelAbilities, isCoreProviderId, isPresetProviderConfigured, model, presetIdOfProvider } from "../model-providers";
+import { hostOfProvider, normalizeModelReasoningOverride } from "../model-providers/model-spec";
 import { isPresetOAuthProviderId } from "../model-providers/auth/flows";
 import { normalizeUserContextLength } from "../model-providers/model-limits";
 import { claudePromptCachingDefault } from "../model-providers/prompt-cache-defaults";
@@ -171,7 +172,7 @@ export function normalizeState(input: Partial<State>): State {
     ...(typeof promptCaching === "boolean" ? { promptCaching } : {}),
     ...(typeof promptCacheWarming === "boolean" ? { promptCacheWarming } : {}),
     promptCacheTtl: providerItem.promptCacheTtl === "1h" ? "1h" : "5m",
-    models: (providerItem.models ?? []).map((item) => enrichModel(item)),
+    models: (providerItem.models ?? []).map((item) => enrichModel(item, undefined, { host: hostOfProvider(providerItem) })),
   }));
   normalized.settings.assistants = mergeById(
     normalized.settings.assistants ?? [],
@@ -275,25 +276,37 @@ export function normalizeState(input: Partial<State>): State {
   // Backfill REASONING ability for previously-saved models (e.g. claude-opus-4-6) whose
   // abilities array was set before the inference regex covered them. Only adds — never removes.
   // 同时清洗非法 contextLength(null/0/负数 → 省略回落自动识别)。
-  normalized.settings.providers = normalized.settings.providers.map((providerItem) => ({
-    ...providerItem,
-    models: (providerItem.models ?? []).map((modelItem) => {
-      const inferred = inferModelAbilities(modelItem.modelId);
-      const current = Array.isArray(modelItem.abilities) ? modelItem.abilities : [];
-      const merged = uniqueStrings([...current, ...inferred]);
-      let next = merged.length === current.length ? modelItem : { ...modelItem, abilities: merged };
-      if ("contextLength" in next) {
-        const valid = normalizeUserContextLength(next.contextLength);
-        if (valid == null) {
-          const { contextLength: _drop, ...rest } = next;
-          next = rest;
-        } else if (valid !== next.contextLength) {
-          next = { ...next, contextLength: valid };
+  normalized.settings.providers = normalized.settings.providers.map((providerItem) => {
+    const providerHost = hostOfProvider(providerItem);
+    return {
+      ...providerItem,
+      models: (providerItem.models ?? []).map((modelItem) => {
+        const inferred = inferModelAbilities(modelItem.modelId, { host: providerHost });
+        const current = Array.isArray(modelItem.abilities) ? modelItem.abilities : [];
+        const merged = uniqueStrings([...current, ...inferred]);
+        let next = merged.length === current.length ? modelItem : { ...modelItem, abilities: merged };
+        if ("contextLength" in next) {
+          const valid = normalizeUserContextLength(next.contextLength);
+          if (valid == null) {
+            const { contextLength: _drop, ...rest } = next;
+            next = rest;
+          } else if (valid !== next.contextLength) {
+            next = { ...next, contextLength: valid };
+          }
         }
-      }
-      return next;
-    }),
-  }));
+        if ("reasoningOverride" in next) {
+          const validOverride = normalizeModelReasoningOverride(next.reasoningOverride);
+          if (validOverride == null) {
+            const { reasoningOverride: _drop, ...rest } = next;
+            next = rest;
+          } else {
+            next = { ...next, reasoningOverride: validOverride };
+          }
+        }
+        return next;
+      }),
+    };
+  });
   // 下架清理(见 SUNSET_PROVIDER_IDS):仅删老用户 state 里残留、且从未配置 apiKey 的。
   normalized.settings.providers = normalized.settings.providers.filter(
     (providerItem) => !SUNSET_PROVIDER_IDS.has(providerItem.id) || String(providerItem.apiKey ?? "").trim() !== "",

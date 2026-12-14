@@ -20,9 +20,7 @@
 import type { Model, Provider } from "../foundation/types";
 import { updateSettings } from "../app-config";
 import { state } from "../persistence/json-store";
-import { hostOfProvider } from "../inference-engine/message-builder";
-import type { ModelCatalog } from "./model-limits";
-import { resolveCatalogKeys } from "./model-limits";
+import { hostOfProvider, resolveCatalogKeys, type ModelCatalog } from "./model-spec";
 import { isTypographicVariant, isUnclaimedModelDisplayName } from "./model-name-heuristic";
 
 /** 官方名里的目录噪音后缀:同模型的无日期别名行标 "(latest)",与带日期行显示不同名
