@@ -523,6 +523,68 @@ function buildCitationUrlMap(
   return map;
 }
 
+function extractHostname(url: string): string {
+  try {
+    const hostname = new URL(url).hostname.replace(/^www\./, "");
+    if (hostname.length > 0) return hostname;
+  } catch {
+    /* ignore malformed URL */
+  }
+  return "";
+}
+
+/**
+ * Maps citation identifiers to a compact primitive preview payload `${hostname}\t${title}`
+ * so `useStableMap<string, string>` can preserve referential stability across streaming text
+ * deltas while `Markdown` renders a rich hover preview card on citation pills.
+ */
+export function buildCitationInfoMap(
+  parts: UIMessagePart[],
+  annotations?: UIMessageAnnotation[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+
+  annotations
+    ?.filter((annotation) => annotation.type === "url_citation")
+    .forEach((annotation, index) => {
+      const hostname = extractHostname(annotation.url);
+      const title = (annotation.title ?? "").replace(/\s+/g, " ").trim();
+      const encoded = `${hostname}\t${title}`;
+      if (!hostname && !title) return;
+      addCitationUrlAlias(map, `${index + 1}`, encoded);
+      if (title) addCitationUrlAlias(map, title, encoded);
+    });
+
+  parts.forEach((part) => {
+    if (part.type !== "tool" || part.toolName !== "search_web") return;
+    const outputText = part.output
+      .filter(
+        (outputPart): outputPart is { type: "text"; text: string } => outputPart.type === "text",
+      )
+      .map((outputPart) => outputPart.text)
+      .join("\n");
+    const parsed = parseToolOutputJson(outputText);
+    if (!parsed || typeof parsed !== "object") return;
+    const items = (parsed as { items?: unknown }).items;
+    if (!Array.isArray(items)) return;
+
+    items.forEach((item, index) => {
+      if (!item || typeof item !== "object") return;
+      const id = String((item as { id?: unknown }).id ?? "").trim();
+      const url = String((item as { url?: unknown }).url ?? "").trim();
+      const title = String((item as { title?: unknown }).title ?? "").replace(/\s+/g, " ").trim();
+      const hostname = url ? extractHostname(url) : "";
+      if (!hostname && !title) return;
+      const encoded = `${hostname}\t${title}`;
+      if (id) addCitationUrlAlias(map, id, encoded);
+      addCitationUrlAlias(map, `${index + 1}`, encoded);
+      if (title) addCitationUrlAlias(map, title, encoded);
+    });
+  });
+
+  return map;
+}
+
 /**
  * Maps citation identifiers (the value inside `[citation,domain](id)` Markdown links) to a
  * 1-based display ordinal. Both Android's search tool and PC's `search_web` tool tag each
@@ -1119,6 +1181,12 @@ export const ChatMessage = React.memo(
         [message.annotations, message.parts],
       ),
     );
+    const citationInfoMap = useStableMap(
+      React.useMemo(
+        () => buildCitationInfoMap(message.parts, message.annotations),
+        [message.annotations, message.parts],
+      ),
+    );
     const handleClickCitation = React.useCallback(
       (citationId: string) => {
         const normalized = citationId.trim();
@@ -1182,7 +1250,7 @@ export const ChatMessage = React.memo(
             <div
               data-message-bubble
               className={cn(
-                "flex flex-col gap-2 text-sm leading-6",
+                "flex flex-col gap-2 text-sm leading-[1.72]",
                 isUser
                   ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble)] px-4 py-2.5 text-[var(--ds-text-primary)]"
                   : showAssistantBubble
@@ -1202,6 +1270,7 @@ export const ChatMessage = React.memo(
                 onToolApproval={onToolApproval}
                 onClickCitation={handleClickCitation}
                 citationOrdinalMap={citationOrdinalMap}
+                citationInfoMap={citationInfoMap}
               />
             </div>
           </div>

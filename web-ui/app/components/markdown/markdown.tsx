@@ -4,6 +4,8 @@ import remend, { type RemendOptions } from "remend";
 import { cjk } from "@streamdown/cjk";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import { Globe } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useSettingsStore } from "~/stores";
 import { CodeBlock } from "./code-block";
@@ -255,6 +257,8 @@ type MarkdownProps = {
    * the message renderer from the message's annotations + search tool outputs.
    */
   citationOrdinalMap?: Map<string, number>;
+  /** Optional map of citation id → `${hostname}\t${title}` for hover preview cards. */
+  citationInfoMap?: Map<string, string>;
   isAnimating?: boolean;
   /** 实时缓释速率引用（chars/s），供尾部墨水晕开动态调节尾部窗口。 */
   streamSpeedCpsRef?: React.MutableRefObject<number>;
@@ -274,13 +278,32 @@ function getNodeText(node: React.ReactNode): string {
 
 type StreamdownComponents = NonNullable<Parameters<typeof Streamdown>[0]["components"]>;
 
+function parseCitationPreview(
+  encoded: string | undefined,
+  fallbackDomain: string,
+): { domain: string; title: string } {
+  if (!encoded) {
+    return { domain: fallbackDomain, title: "" };
+  }
+  const tabIdx = encoded.indexOf("\t");
+  if (tabIdx === -1) {
+    return { domain: encoded || fallbackDomain, title: "" };
+  }
+  return {
+    domain: encoded.slice(0, tabIdx) || fallbackDomain,
+    title: encoded.slice(tabIdx + 1),
+  };
+}
+
 function createMarkdownComponents({
   displaySetting,
   citationOrdinalMap,
+  citationInfoMap,
   onClickCitation,
 }: {
   displaySetting: { showLineNumbers?: boolean; codeBlockAutoWrap?: boolean } | undefined;
   citationOrdinalMap?: Map<string, number>;
+  citationInfoMap?: Map<string, string>;
   onClickCitation?: (id: string) => void;
 }): StreamdownComponents {
   return {
@@ -326,9 +349,30 @@ function createMarkdownComponents({
         // the raw id (e.g. Android's 6-char hex `8905cd`) if no mapping is available.
         const ordinal = citationOrdinalMap?.get(id);
         const displayId = ordinal !== undefined ? String(ordinal) : id.replace(/^s/i, "");
+        const label = displayId || domain.replace(/^s/i, "");
+        const preview = parseCitationPreview(
+          citationInfoMap?.get(id) ?? (displayId ? citationInfoMap?.get(displayId) : undefined),
+          domain.replace(/^www\./, ""),
+        );
+        const previewContent = (preview.domain || preview.title) ? (
+          <TooltipContent side="top" sideOffset={6} className="max-w-[280px] space-y-1 text-left">
+            <div className="flex items-center justify-between gap-2 text-mini font-normal text-[var(--ds-text-tertiary)]">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Globe className="size-3 shrink-0 text-[var(--ds-icon)]" />
+                <span className="truncate">{preview.domain || domain}</span>
+              </span>
+              {displayId ? <span className="shrink-0 tabular-nums">[{displayId}]</span> : null}
+            </div>
+            {preview.title ? (
+              <div className="line-clamp-2 text-xs font-medium text-[var(--ds-text-primary)]">
+                {preview.title}
+              </div>
+            ) : null}
+          </TooltipContent>
+        ) : null;
 
         if (id && onClickCitation) {
-          return (
+          const badgeButton = (
             <button
               type="button"
               className="citation-badge"
@@ -337,25 +381,39 @@ function createMarkdownComponents({
                 event.stopPropagation();
                 onClickCitation?.(id);
               }}
-              title={domain}
+              aria-label={preview.title || preview.domain || label}
             >
-              {displayId || domain.replace(/^s/i, "")}
+              {label}
             </button>
+          );
+          if (!previewContent) return badgeButton;
+          return (
+            <Tooltip>
+              <TooltipTrigger asChild>{badgeButton}</TooltipTrigger>
+              {previewContent}
+            </Tooltip>
           );
         }
 
         if (href) {
-          return (
+          const badgeLink = (
             <a
               className="citation-badge"
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              title={domain}
+              aria-label={preview.title || preview.domain || label}
               {...props}
             >
               {displayId || domain}
             </a>
+          );
+          if (!previewContent) return badgeLink;
+          return (
+            <Tooltip>
+              <TooltipTrigger asChild>{badgeLink}</TooltipTrigger>
+              {previewContent}
+            </Tooltip>
           );
         }
       }
@@ -436,6 +494,7 @@ const Markdown = React.memo(function Markdown({
   className,
   onClickCitation,
   citationOrdinalMap,
+  citationInfoMap,
   isAnimating = false,
   streamSpeedCpsRef,
   followSignal,
@@ -464,9 +523,10 @@ const Markdown = React.memo(function Markdown({
       createMarkdownComponents({
         displaySetting,
         citationOrdinalMap,
+        citationInfoMap,
         onClickCitation,
       }),
-    [displaySetting, citationOrdinalMap, onClickCitation],
+    [displaySetting, citationOrdinalMap, citationInfoMap, onClickCitation],
   );
 
   return (

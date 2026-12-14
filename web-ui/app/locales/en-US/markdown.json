@@ -15,7 +15,8 @@
     "copied": "Copied"
   },
   "table": {
-    "copy": "Copy table"
+    "copy": "Copy table (TSV)",
+    "download_csv": "Download CSV"
   },
   "mermaid": {
     "zoom_in": "Zoom in",

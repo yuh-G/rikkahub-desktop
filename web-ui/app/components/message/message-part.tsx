@@ -66,6 +66,7 @@ interface MessagePartsProps {
   ) => void | Promise<void>;
   onClickCitation?: (id: string) => void;
   citationOrdinalMap?: Map<string, number>;
+  citationInfoMap?: Map<string, string>;
 }
 
 function renderContentPart(
@@ -76,6 +77,7 @@ function renderContentPart(
   assistant?: AssistantProfile | null,
   role?: "USER" | "ASSISTANT" | "SYSTEM" | "TOOL",
   citationOrdinalMap?: Map<string, number>,
+  citationInfoMap?: Map<string, string>,
 ) {
   switch (part.type) {
     case "text":
@@ -90,6 +92,7 @@ function renderContentPart(
           isAnimating={loading}
           onClickCitation={onClickCitation}
           citationOrdinalMap={citationOrdinalMap}
+          citationInfoMap={citationInfoMap}
         />
       );
     case "image":
@@ -124,6 +127,7 @@ export const MessageParts = React.memo(
     onToolApproval,
     onClickCitation,
     citationOrdinalMap,
+    citationInfoMap,
   }: MessagePartsProps) => {
     const { t } = useTranslation("message");
     const groupedParts = React.useMemo(() => groupMessageParts(parts), [parts]);
@@ -277,6 +281,7 @@ export const MessageParts = React.memo(
                 assistant,
                 role,
                 citationOrdinalMap,
+                citationInfoMap,
               )}
             </React.Fragment>
           );

@@ -1,8 +1,8 @@
 @reference "../../app.css";
 
-/* Markdown Styles - shadcn inspired */
+/* Markdown Styles - Editorial Conversational Typography */
 .markdown {
-  @apply text-foreground leading-6;
+  @apply text-foreground leading-[1.72];
 }
 
 .markdown > * + * {
@@ -27,13 +27,15 @@
   margin-block-end: 1rem;
 }
 
-/* Headings */
+/* Headings — 对话流出版级字阶(22 / 18 / 16 / 14px),去掉文档页大字与 h2 整行粗底线 */
 .markdown h1 {
-  @apply scroll-m-20 text-3xl font-bold tracking-tight mt-8 mb-4;
+  @apply scroll-m-20 text-[1.375rem] leading-[1.35] font-semibold tracking-[-0.02em] mt-6 mb-3;
+  text-wrap: pretty;
 }
 
 .markdown h2 {
-  @apply scroll-m-20 text-2xl font-semibold tracking-tight border-b border-border pb-2 mt-8 mb-4;
+  @apply scroll-m-20 text-[1.125rem] leading-[1.4] font-semibold tracking-[-0.015em] mt-5 mb-2.5;
+  text-wrap: pretty;
 }
 
 /* 仅整篇 Markdown 真正首块的首个一级/二级标题消去顶距，避免流式分块晋升或收尾合块时发生 ±20px 跳变 */
@@ -44,24 +46,27 @@
 }
 
 .markdown h3 {
-  @apply scroll-m-20 text-xl font-semibold tracking-tight mt-6 mb-3;
+  @apply scroll-m-20 text-base leading-[1.45] font-semibold tracking-[-0.01em] mt-4 mb-2;
+  text-wrap: pretty;
 }
 
 .markdown h4 {
-  @apply scroll-m-20 text-lg font-semibold tracking-tight mt-6 mb-2;
+  @apply scroll-m-20 text-sm leading-[1.5] font-semibold mt-3.5 mb-1.5;
 }
 
 .markdown h5 {
-  @apply scroll-m-20 text-base font-semibold tracking-tight mt-4 mb-2;
+  @apply scroll-m-20 text-compact leading-[1.5] font-medium mt-3 mb-1;
 }
 
 .markdown h6 {
-  @apply scroll-m-20 text-sm font-semibold tracking-tight mt-4 mb-2 text-muted-foreground;
+  @apply scroll-m-20 text-xs leading-[1.5] font-medium mt-3 mb-1 text-muted-foreground;
 }
 
 /* Paragraphs */
 .markdown p {
-  @apply leading-6;
+  @apply leading-[1.72];
+  text-wrap: pretty;
+  line-break: strict;
 }
 
 .markdown p + p,
@@ -96,7 +101,9 @@
 }
 
 .markdown li {
-  @apply leading-6;
+  @apply leading-[1.72];
+  text-wrap: pretty;
+  line-break: strict;
 }
 
 .markdown li > ul,
@@ -117,9 +124,14 @@
   @apply mt-1.5 h-4 w-4 rounded border border-primary accent-primary;
 }
 
-/* Blockquotes */
+/* Blockquotes — 禁用中文伪斜体,采用柔和暖底色块 + 2px 品牌色细竖线 */
 .markdown blockquote {
-  @apply border-l-4 border-border pl-4 py-1 my-4 italic text-muted-foreground;
+  @apply my-3.5 rounded-r-[var(--ds-radius-sm)] border-l-2 py-2 pr-3.5 pl-3.5 not-italic;
+  border-left-color: color-mix(in srgb, var(--ds-brand-primary) 36%, transparent);
+  background-color: color-mix(in srgb, var(--ds-on-surface) 55%, transparent);
+  color: var(--ds-text-secondary);
+  text-wrap: pretty;
+  line-break: strict;
 }
 
 .markdown blockquote > p {
@@ -128,7 +140,8 @@
 
 /* Horizontal Rule */
 .markdown hr {
-  @apply my-6 border-border;
+  @apply my-5 h-px border-0;
+  background-color: var(--ds-on-surface-hover);
 }
 
 /* Code - Inline */
@@ -202,38 +215,45 @@
   @apply !m-0 !rounded-none !border-0 p-3 text-sm;
 }
 
-/* Tables (GFM) */
+/* Tables (GFM) — 去掉四面网格线框与斑马纹,采用清爽出版级 1px 水平发丝线 + 12px 表头 */
 .rk-markdown-table-wrap {
   /* 表格自动列宽布局与样式隔离在卡片内部，避免流式末段或邻近表格触发整条长消息重排 */
   contain: layout style;
 }
 
 .markdown table {
-  @apply my-4 w-full border-collapse overflow-hidden rounded-lg border border-border;
+  @apply my-4 w-full border-collapse border-0 text-compact;
 }
 
 .markdown thead {
-  @apply bg-muted;
+  border-bottom: 1px solid var(--ds-on-surface-active);
 }
 
 .markdown th {
-  @apply border border-border px-4 py-2 text-left font-semibold;
+  @apply border-0 px-3 py-2 text-left text-xs font-medium;
+  color: var(--ds-text-secondary);
 }
 
 .markdown td {
-  @apply border border-border px-4 py-2;
+  @apply border-0 px-3 py-2.5 align-top;
+  color: var(--ds-text-primary);
+  border-bottom: 1px solid var(--ds-on-surface);
 }
 
-.markdown tr:nth-child(even) {
-  @apply bg-muted/50;
+.markdown tbody tr:last-child td {
+  border-bottom-width: 0;
 }
 
-/* Images — 搜索结果配图(§3.1)与 AI 嵌入图的统一呈现。inline-block 让连续多张图按
-   阅读流横向排列、容器窄了自动折行(对话/工作区分栏、窗口拉伸均自适应,无需 JS)。
-   w-auto + max-w-full + max-h-80:宽度优先铺满,但竖长图先撞到 320px 高度上限,
-   此时宽度按比例收缩(w-auto)而非压扁——不变形、不刷屏。 */
+.markdown tbody tr:hover td {
+  background-color: color-mix(in srgb, var(--ds-on-surface) 48%, transparent);
+  transition: background-color var(--ds-motion-micro);
+}
+
+/* Images — 搜索结果配图(§3.1)与 AI 嵌入图的统一呈现。无 1px 线框，采用超椭圆圆角 + 0.5px 光学微环。 */
 .markdown img {
-  @apply my-2 inline-block rounded-lg border border-border align-middle;
+  @apply my-2 inline-block border-0 align-middle;
+  border-radius: var(--ds-radius-md);
+  box-shadow: var(--ds-tool-card-shadow);
   max-width: 100%;
   width: auto;
   height: auto;
@@ -287,7 +307,10 @@
 
 /* Keyboard Input */
 .markdown kbd {
-  @apply inline-flex items-center justify-center rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs font-medium shadow-sm;
+  @apply inline-flex items-center justify-center rounded-[6px] border-0 px-1.5 py-0.5 font-mono text-mini font-medium;
+  background-color: var(--ds-surface-elevated);
+  color: var(--ds-text-secondary);
+  box-shadow: var(--ds-elevation-100);
 }
 
 /* Abbreviations */
@@ -297,12 +320,21 @@
 
 /* Mark/Highlight */
 .markdown mark {
-  @apply bg-yellow-200 dark:bg-yellow-800 px-1 rounded;
+  @apply rounded-[4px] px-1;
+  background-color: var(--ds-selection-bg);
+  color: var(--ds-text-primary);
 }
 
-/* Citation Badge */
+/* Citation Badge — 常态克制中性微丸,悬停点亮品牌色并唤出预览浮卡 */
 .markdown .citation-badge {
-  @apply inline-flex items-center justify-center rounded-full bg-primary/15 px-1.5 py-1 text-micro leading-none font-mono text-primary no-underline cursor-pointer hover:bg-primary/25 transition-colors;
+  @apply mx-0.5 inline-flex h-[1.125rem] min-w-[1.125rem] cursor-pointer items-center justify-center rounded-full px-1.5 align-baseline font-sans text-micro leading-none font-medium tabular-nums no-underline transition-colors;
+  background-color: var(--ds-on-surface-hover);
+  color: var(--ds-text-secondary);
+}
+
+.markdown .citation-badge:hover {
+  background-color: var(--ds-pill-bg);
+  color: var(--ds-brand-primary);
 }
 
 /* Layer 3A: W3C CSS Custom Highlight API 32 档反向对数墨水阶梯 (3.5% → 97.0%)
