@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { ArrowLeft, CheckSquare, Download, ImagePlus, Loader2, Trash2, WandSparkles, X } from "lucide-react";
+import { ArrowLeft, Check, CheckSquare, Download, ImagePlus, Loader2, Monitor, Moon, Palette, Sun, Trash2, WandSparkles, X } from "lucide-react";
 import { Link } from "react-router";
 import { SettingsLink } from "~/components/settings/settings-link";
 import { useTranslation } from "react-i18next";
@@ -14,6 +14,12 @@ import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/components/ui/dropdown-menu";
 import { IconSwap } from "~/components/ui/motion";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import {
@@ -24,7 +30,14 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Skeleton } from "~/components/ui/skeleton";
+import { StatusBadge } from "~/components/ui/status-badge";
 import { Textarea } from "~/components/ui/textarea";
+import {
+  BUILTIN_COLOR_THEME_CATALOG,
+  ThemeSwatchCircle,
+  useResolvedThemeMode,
+  useTheme,
+} from "~/components/theme-provider";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
 import { getModelDisplayName } from "~/lib/display";
 import { MOTION_DURATION, MOTION_EASE, MOTION_TRANSITION, useStableDialogData } from "~/lib/motion";
@@ -100,7 +113,7 @@ function GeneratingPlaceholderCard({
   const { t } = useTranslation();
   const elapsedSeconds = useElapsedSeconds(startedAt, null);
   return (
-    <article className="overflow-hidden rounded-xl border bg-card shadow-sm">
+    <article className="overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-tool-card-shadow)]">
       <div className="relative">
         <Skeleton className="aspect-square w-full rounded-none" />
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
@@ -115,7 +128,7 @@ function GeneratingPlaceholderCard({
             variant="secondary"
             size="sm"
             onClick={onCancel}
-            className="mt-1"
+            className="mt-1 rounded-full"
           >
             <X className="size-3.5" />
             {t("image_page.cancel")}
@@ -134,6 +147,8 @@ export default function ImagesPage() {
   const { t } = useTranslation();
   const settings = useSettingsStore((state) => state.settings);
   const setSettings = useSettingsStore((state) => state.setSettings);
+  const { theme, setTheme, colorTheme, setColorTheme } = useTheme();
+  const resolvedThemeMode = useResolvedThemeMode();
   const [prompt, setPrompt] = React.useState("");
   const [numberOfImages, setNumberOfImages] = React.useState("1");
   const [aspectRatio, setAspectRatio] = React.useState("square");
@@ -363,37 +378,33 @@ export default function ImagesPage() {
       <aside
         data-sidebar-surface=""
         data-app-titlebar=""
-        className="hidden w-[340px] shrink-0 border-r bg-sidebar/80 px-4 pb-4 pt-1 md:block"
+        className="hidden w-[300px] shrink-0 flex-col bg-sidebar px-4 pb-3 pt-1 md:flex"
       >
-        {/* 问题7回访:品牌行(Logo+RikkaHub,SidebarBrandRow 三页同源)延续主界面设计,
-            pt-1 使品牌行距顶 4px——与主界面(SidebarHeader p-2 + -mt-1)同一几何;
-            下方动作行放返回键+模型设置。两行都是拖拽区(drag props 放行交互元素,
-            asChild Link 渲染的 <a> 已被放行选择器覆盖)。 */}
         <SidebarBrandRow />
         <div className="mt-2 flex items-center justify-between" {...windowDragRegionProps()}>
-          <Button asChild size="icon-sm" variant="ghost">
+          <Button asChild size="icon-sm" variant="ghost" className="rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]">
             <Link
               to="/"
               aria-label={t("image_page.back_to_chat")}
               title={t("image_page.back_to_chat")}
             >
-              <ArrowLeft className="size-4" />
+              <ArrowLeft className="size-4" strokeWidth={1.75} />
             </Link>
           </Button>
-          <Button asChild variant="outline" size="sm">
+          <Button asChild variant="tertiary" size="compact">
             <SettingsLink search="?section=models&sub=scenes">{t("image_page.model_settings")}</SettingsLink>
           </Button>
         </div>
         <div className="mt-6 space-y-1">
-          <div className="flex items-center gap-2 text-xl font-medium tracking-[-0.03em]">
-            <WandSparkles className="size-5 text-primary" />
+          <div className="flex items-center gap-2 text-xl font-medium tracking-[-0.03em] text-[var(--ds-text-primary)]">
+            <WandSparkles className="size-5 text-primary" strokeWidth={1.75} />
             {t("image_page.title")}
           </div>
-          <div className="text-sm text-muted-foreground">{t("image_page.description")}</div>
+          <div className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">{t("image_page.description")}</div>
         </div>
         <div className="mt-6 space-y-4">
-          <div className="space-y-2">
-            <div className="text-sm font-medium">{t("image_page.model")}</div>
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("image_page.model")}</div>
             <Select
               value={settings?.imageGenerationModelId || ""}
               onValueChange={(value) => void selectModel(value)}
@@ -414,19 +425,19 @@ export default function ImagesPage() {
               </SelectContent>
             </Select>
             {imageModels.length === 0 ? (
-              <div className="text-xs text-muted-foreground">
+              <div className="text-xs text-[var(--ds-text-tertiary)]">
                 {t("image_page.model_empty_hint")}
               </div>
             ) : null}
             {selectedModel && !selectedModelCanEdit ? (
-              <div className="text-xs text-muted-foreground">
+              <div className="text-xs text-[var(--ds-text-tertiary)]">
                 {t("image_page.model_edit_only_hint")}
               </div>
             ) : null}
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-2">
-              <div className="text-sm font-medium">{t("image_page.count")}</div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("image_page.count")}</div>
               <Select value={numberOfImages} onValueChange={setNumberOfImages}>
                 <SelectTrigger>
                   <SelectValue />
@@ -440,8 +451,8 @@ export default function ImagesPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-2">
-              <div className="text-sm font-medium">{t("image_page.ratio")}</div>
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("image_page.ratio")}</div>
               <Select value={aspectRatio} onValueChange={setAspectRatio}>
                 <SelectTrigger>
                   <SelectValue />
@@ -457,13 +468,77 @@ export default function ImagesPage() {
             </div>
           </div>
         </div>
+
+        <div className="mt-auto flex items-center justify-between pt-4">
+          <div className="flex items-center gap-1">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+                  aria-label={t("conversation_sidebar.theme_color")}
+                >
+                  <Palette className="size-4" strokeWidth={1.75} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="w-52">
+                {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
+                  const active = option.id === colorTheme;
+                  const swatch = option.preview[resolvedThemeMode];
+                  return (
+                    <DropdownMenuItem
+                      key={option.id}
+                      data-active={active || undefined}
+                      onSelect={() => setColorTheme(option.id)}
+                    >
+                      <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
+                      <span className="min-w-0 flex-1 truncate">{t(`conversation_sidebar.${option.labelKey}`)}</span>
+                      {active ? <Check className="size-3.5 text-[var(--ds-brand-primary)]" /> : null}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+              aria-label={t(
+                theme === "dark"
+                  ? "conversation_sidebar.theme_dark"
+                  : theme === "system"
+                    ? "conversation_sidebar.theme_system"
+                    : "conversation_sidebar.theme_light",
+              )}
+              title={t(
+                theme === "dark"
+                  ? "conversation_sidebar.theme_dark"
+                  : theme === "system"
+                    ? "conversation_sidebar.theme_system"
+                    : "conversation_sidebar.theme_light",
+              )}
+              onClick={() =>
+                setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light")
+              }
+            >
+              {theme === "dark" ? (
+                <Moon className="size-4" strokeWidth={1.75} />
+              ) : theme === "system" ? (
+                <Monitor className="size-4" strokeWidth={1.75} />
+              ) : (
+                <Sun className="size-4" strokeWidth={1.75} />
+              )}
+            </Button>
+          </div>
+          <span className="select-none text-xs text-[var(--ds-text-tertiary)]">RikkaHub</span>
+        </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* I1:无边框窗口拖拽区 + 窗控钮(仅内容列;侧栏顶部由顶行承担)。
-            mt-1.5/mr-2 对齐主界面 SidebarInset 的 pt-1.5/pr-2:窗控钮三页同一坐标。
-            data-app-titlebar:设置模态打开时窗控行豁免 body 级 pointer-events 锁(app.css)。 */}
         <WindowControlsBar className="mt-1.5 mr-2" data-app-titlebar="" />
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ds-surface-200)] md:mb-2 md:mr-2 md:rounded-[var(--ds-radius-lg)] md:shadow-[var(--ds-elevation-100)]">
         <div className="space-y-2.5 border-b px-4 py-3 md:hidden">
           <div className="flex items-center justify-between">
             <Link className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground" to="/">
@@ -521,8 +596,8 @@ export default function ImagesPage() {
           </div>
         </div>
         <ScrollArea className="rk-content-enter flex-1">
-          <div className="mx-auto max-w-6xl space-y-6 p-4 pb-8 md:pt-6">
-            <section className="rounded-xl border bg-card p-4 shadow-card">
+          <div className="mx-auto max-w-6xl space-y-6 p-4 pb-8 md:px-6 md:pt-6">
+            <section className="chat-input-box rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-surface-input)] p-3.5">
               <Textarea
                 autoFocus
                 value={prompt}
@@ -542,14 +617,14 @@ export default function ImagesPage() {
                   }
                 }}
                 placeholder={t("image_page.prompt_placeholder")}
-                className="min-h-28 resize-y border-0 bg-transparent p-0 text-base shadow-none placeholder:text-muted-foreground/60 focus-visible:ring-0"
+                className="min-h-24 resize-none border-0 bg-transparent p-1 text-sm leading-relaxed shadow-none hover:shadow-none focus-visible:shadow-none placeholder:text-muted-foreground/60 focus-visible:ring-0"
               />
               {referenceImages.length > 0 ? (
-                <div className="mt-4 flex flex-wrap gap-3">
+                <div className="mt-3 flex flex-wrap gap-2.5 px-1">
                   {referenceImages.map((image) => (
                     <div
                       key={image.id}
-                      className="group relative size-24 overflow-hidden rounded-md border bg-muted"
+                      className="group relative size-20 overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] shadow-[var(--ds-tool-card-shadow)]"
                     >
                       <img
                         src={appendWebAuthQuery(image.url)}
@@ -558,7 +633,7 @@ export default function ImagesPage() {
                       />
                       <button
                         type="button"
-                        className="absolute top-1 right-1 rounded-full bg-background/90 p-1 opacity-0 shadow transition-[opacity,scale] duration-(--ds-duration-fast) ease-(--ds-ease-swift) group-hover:opacity-100 focus-visible:opacity-100 active:scale-90 [@media(hover:none)]:opacity-100"
+                        className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-[var(--ds-surface-elevated)] text-[var(--ds-text-secondary)] opacity-0 shadow-[var(--ds-elevation-100)] transition-[opacity,scale,color] duration-(--ds-duration-fast) ease-(--ds-ease-swift) group-hover:opacity-100 hover:text-[var(--ds-danger)] focus-visible:opacity-100 active:scale-90 [@media(hover:none)]:opacity-100"
                         onClick={() =>
                           setReferenceImages((current) =>
                             current.filter((item) => item.id !== image.id),
@@ -566,14 +641,14 @@ export default function ImagesPage() {
                         }
                         aria-label={t("image_page.remove_image")}
                       >
-                        <X className="size-3.5" />
+                        <X className="size-3" />
                       </button>
                     </div>
                   ))}
                 </div>
               ) : null}
-              <div className="mt-4 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     ref={inputRef}
                     className="sr-only"
@@ -584,8 +659,9 @@ export default function ImagesPage() {
                   />
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
+                    className="h-8 rounded-full bg-[var(--ds-on-surface)] px-3 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
                     onClick={() => inputRef.current?.click()}
                     disabled={
                       referenceImages.length >= 16 ||
@@ -593,16 +669,46 @@ export default function ImagesPage() {
                       Boolean(selectedModel && !selectedModelCanEdit)
                     }
                   >
-                    <ImagePlus className="size-4" />
+                    <ImagePlus className="size-3.5 text-[var(--ds-icon)]" strokeWidth={1.75} />
                     {t("image_page.reference_image")}
                   </Button>
+                  <Select value={aspectRatio} onValueChange={setAspectRatio}>
+                    <SelectTrigger
+                      aria-label={t("image_page.ratio")}
+                      className="h-8 w-auto gap-1.5 rounded-full bg-[var(--ds-on-surface)] px-3 text-xs shadow-none hover:bg-[var(--ds-on-surface-hover)] hover:shadow-none"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {ASPECT_RATIOS.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {t(item.labelKey)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select value={numberOfImages} onValueChange={setNumberOfImages}>
+                    <SelectTrigger
+                      aria-label={t("image_page.count")}
+                      className="h-8 w-auto gap-1 rounded-full bg-[var(--ds-on-surface)] px-2.5 text-xs tabular-nums shadow-none hover:bg-[var(--ds-on-surface-hover)] hover:shadow-none"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {[1, 2, 3, 4].map((value) => (
+                        <SelectItem key={value} value={String(value)}>
+                          {value} ×
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   {referenceImages.length > 0 ? (
-                    <span className="text-xs text-muted-foreground">
+                    <span className="px-1 text-xs tabular-nums text-[var(--ds-text-tertiary)]">
                       {t("image_page.reference_kept", { count: referenceImages.length })}
                     </span>
                   ) : null}
                   {editBlocked ? (
-                    <span className="text-xs text-destructive">
+                    <span className="px-1 text-xs text-destructive">
                       {t("image_page.reference_edit_blocked")}
                     </span>
                   ) : null}
@@ -610,7 +716,8 @@ export default function ImagesPage() {
                 <Button
                   type="button"
                   onClick={() => (generating ? cancelGenerate() : void generate())}
-                  variant={generating ? "outline" : "default"}
+                  variant={generating ? "tertiary" : "default"}
+                  className="h-8 rounded-full px-4"
                   disabled={
                     !generating &&
                     (!prompt.trim() || !settings?.imageGenerationModelId || editBlocked)
@@ -620,7 +727,7 @@ export default function ImagesPage() {
                     {generating ? (
                       <X className="size-4" />
                     ) : (
-                      <WandSparkles className="size-4" />
+                      <WandSparkles className="size-4" strokeWidth={1.75} />
                     )}
                   </IconSwap>
                   {generating
@@ -634,8 +741,8 @@ export default function ImagesPage() {
 
             {images.length > 0 ? (
               selectionMode ? (
-                <div className="flex items-center gap-2 rounded-xl border bg-card px-3 py-2 shadow-card">
-                  <Button type="button" variant="ghost" size="sm" onClick={clearSelection} disabled={batchBusy}>
+                <div className="flex items-center gap-2 rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] px-3.5 py-2 shadow-[var(--ds-elevation-100)]">
+                  <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={clearSelection} disabled={batchBusy}>
                     <X className="size-4" />
                     {t("image_page.cancel")}
                   </Button>
@@ -645,8 +752,8 @@ export default function ImagesPage() {
                   <div className="ml-auto flex items-center gap-2">
                     <Button
                       type="button"
-                      variant="outline"
-                      size="sm"
+                      variant="tertiary"
+                      size="compact"
                       disabled={batchBusy || selectedIds.size === images.length}
                       onClick={() => setSelectedIds(new Set(images.map((item) => item.id)))}
                     >
@@ -655,8 +762,8 @@ export default function ImagesPage() {
                     </Button>
                     <Button
                       type="button"
-                      variant="outline"
-                      size="sm"
+                      variant="tertiary"
+                      size="compact"
                       disabled={batchBusy || selectedIds.size === 0}
                       onClick={downloadSelected}
                     >
@@ -666,7 +773,7 @@ export default function ImagesPage() {
                     <Button
                       type="button"
                       variant="destructive"
-                      size="sm"
+                      size="compact"
                       disabled={batchBusy || selectedIds.size === 0}
                       onClick={() => void deleteSelected()}
                     >
@@ -677,11 +784,11 @@ export default function ImagesPage() {
                 </div>
               ) : (
                 <div className="flex items-center justify-between">
-                  <span className="text-xs tabular-nums text-muted-foreground">
+                  <span className="text-xs tabular-nums text-[var(--ds-text-tertiary)]">
                     {t("image_page.total_count", { count: images.length })}
                   </span>
-                  <Button type="button" variant="outline" size="sm" onClick={() => setSelectionMode(true)}>
-                    <CheckSquare className="size-4" />
+                  <Button type="button" variant="tertiary" size="compact" onClick={() => setSelectionMode(true)}>
+                    <CheckSquare className="size-3.5" />
                     {t("image_page.select")}
                   </Button>
                 </div>
@@ -720,9 +827,9 @@ export default function ImagesPage() {
                   exit={{ opacity: 0, scale: 0.96, transition: MOTION_TRANSITION.exitFast }}
                   transition={{ layout: MOTION_TRANSITION.layout }}
                   className={cn(
-                    "group overflow-hidden rounded-xl border bg-card shadow-sm transition-[box-shadow,border-color] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:shadow-card",
+                    "group overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-tool-card-shadow)] transition-shadow duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:shadow-[var(--ds-elevation-200)]",
                     selectionMode && "cursor-pointer",
-                    selected && "border-primary ring-2 ring-primary/60",
+                    selected && "ring-2 ring-primary/60",
                   )}
                   onContextMenu={(event) => {
                     // 桌面端「长按」等价物:右键进入选择模式并选中该张。
@@ -733,16 +840,47 @@ export default function ImagesPage() {
                     if (selectionMode) toggleSelect(image.id);
                   }}
                 >
-                  <div className="relative block bg-muted">
+                  <div className="relative block bg-[var(--ds-surface-300)]">
                     {selectionMode ? (
                       <div className="pointer-events-none absolute inset-0 z-10">
                         <Checkbox
                           checked={selected}
-                          className="absolute right-2 top-2 size-5 bg-background/90 shadow"
+                          className="absolute right-2.5 top-2.5 size-5 bg-background/90 shadow"
                           aria-label={t("image_page.select")}
                         />
                       </div>
-                    ) : null}
+                    ) : (
+                      <div className="pointer-events-none absolute top-2 right-2 z-10 flex items-center gap-1 rounded-full bg-black/55 p-1 text-white opacity-0 backdrop-blur-md transition-opacity duration-(--ds-duration-fast) group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+                        <a
+                          href={appendWebAuthQuery(image.url)}
+                          download={image.fileName || `image-${image.id}`}
+                          rel="noreferrer"
+                          onClick={(event) => event.stopPropagation()}
+                          className="flex size-7 items-center justify-center rounded-full transition-colors hover:bg-white/20"
+                          aria-label={t("image_page.download_selected")}
+                        >
+                          <Download className="size-3.5" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={async (event) => {
+                            event.stopPropagation();
+                            if (!(await confirmDialog({ title: t("image_page.delete_confirm"), danger: true, action: "delete" }))) return;
+                            try {
+                              await api.delete(`images/${image.id}`);
+                              setImages((current) => current.filter((item) => item.id !== image.id));
+                              toast.success(t("image_page.delete_done"));
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : t("image_page.delete_failed"));
+                            }
+                          }}
+                          className="flex size-7 items-center justify-center rounded-full transition-colors hover:bg-red-500/80"
+                          aria-label={t("image_page.delete")}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
+                    )}
                     {selectionMode ? (
                       <img
                         src={appendWebAuthQuery(image.url)}
@@ -763,36 +901,15 @@ export default function ImagesPage() {
                       </button>
                     )}
                   </div>
-                  <div className="space-y-3 p-3">
-                    <div className="line-clamp-2 text-sm">{image.prompt}</div>
-                    <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                  <div className="space-y-2 p-3.5">
+                    <div className="line-clamp-2 text-compact leading-relaxed text-[var(--ds-text-primary)]">{image.prompt}</div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-[var(--ds-text-tertiary)]">
                       <span className="truncate">{image.model}</span>
-                      <span>
+                      <StatusBadge tone={image.type === "image_edit" ? "brand" : "neutral"}>
                         {image.type === "image_edit"
                           ? t("image_page.badge_edit")
                           : t("image_page.badge_generate")}
-                      </span>
-                    </div>
-                    <div className="flex justify-end">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={async (event) => {
-                          event.stopPropagation();
-                          if (!(await confirmDialog({ title: t("image_page.delete_confirm"), danger: true, action: "delete" }))) return;
-                          try {
-                            await api.delete(`images/${image.id}`);
-                            setImages((current) => current.filter((item) => item.id !== image.id));
-                            toast.success(t("image_page.delete_done"));
-                          } catch (err) {
-                            toast.error(err instanceof Error ? err.message : t("image_page.delete_failed"));
-                          }
-                        }}
-                        aria-label={t("image_page.delete")}
-                      >
-                        <Trash2 className="size-4" />
-                      </Button>
+                      </StatusBadge>
                     </div>
                   </div>
                 </motion.article>
@@ -801,7 +918,7 @@ export default function ImagesPage() {
               </AnimatePresence>
             </section>
             {images.length === 0 && !generating ? (
-              <div className="rounded-lg border border-dashed p-10 text-center text-sm text-muted-foreground">
+              <div className="rounded-[var(--ds-radius-lg)] border border-dashed border-[var(--ds-divider)] p-10 text-center text-sm text-[var(--ds-text-secondary)]">
                 {t("image_page.empty")}
               </div>
             ) : null}
