@@ -283,6 +283,8 @@ export interface ModelSpecResponse {
   source: string;
   autoContextLimit: number | null;
   autoSource: string;
+  inferredAbilities?: ModelAbility[];
+  inferredInputModalities?: ModelModality[];
   reasoning: ModelReasoningSpecInfo;
 }
 

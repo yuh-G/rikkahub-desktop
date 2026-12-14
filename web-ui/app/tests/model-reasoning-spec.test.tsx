@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   buildReasoningOverrideForSave,
+  inferLocalManualModelCapabilities,
   reasoningControlModeFor,
   toggleReasoningEffortInList,
 } from "~/components/model-edit-dialog";
@@ -130,5 +131,28 @@ describe("ModelEditDialog 思考控制高级逃生舱状态与保存序列化", 
       "high",
       "max",
     ]);
+  });
+
+  test("手动「+ 添加模型」即时能力预判: 未知中转站手敲模型 ID 时自动开启推理输出与工具调用", () => {
+    expect(inferLocalManualModelCapabilities("[VIP]moonshotai/kimi-k3-0905")).toEqual({
+      abilities: ["TOOL", "REASONING"],
+      inputModalities: ["TEXT", "IMAGE"],
+    });
+    expect(inferLocalManualModelCapabilities("deepseek-ai/DeepSeek-V4")).toEqual({
+      abilities: ["TOOL", "REASONING"],
+      inputModalities: ["TEXT", "IMAGE"],
+    });
+    expect(inferLocalManualModelCapabilities("glm-5.3")).toEqual({
+      abilities: ["TOOL", "REASONING"],
+      inputModalities: ["TEXT"],
+    });
+    expect(inferLocalManualModelCapabilities("gpt-4o-mini")).toEqual({
+      abilities: ["TOOL"],
+      inputModalities: ["TEXT", "IMAGE"],
+    });
+    expect(inferLocalManualModelCapabilities("gpt-5-chat-latest")).toEqual({
+      abilities: ["TOOL"],
+      inputModalities: ["TEXT", "IMAGE"],
+    });
   });
 });

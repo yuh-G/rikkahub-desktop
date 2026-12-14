@@ -7,11 +7,17 @@ import { customFontsDir, dataDir } from "../../foundation/paths";
 import { saveState, state } from "../../persistence/json-store";
 import { APP_VERSION } from "../../updates/index";
 import { loadModelsDev, modelsDevCache } from "../../inference-engine/providers";
-import { effectiveProviderForModel, findModel } from "../../model-providers";
+import {
+  effectiveProviderForModel,
+  findModel,
+  inferInputModalities,
+  inferModelAbilities,
+} from "../../model-providers";
 import { activeLoginEvents } from "../../model-providers/auth";
 import { resolveContextWindow } from "../../model-providers/model-limits";
 import type { ModelReasoningControlMode } from "../../foundation/types";
 import {
+  hostOfProvider,
   isBudgetWireDialect,
   resolveModelSpec,
   type ResolvedModelSpec,
@@ -286,6 +292,8 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
         source: "none",
         autoContextLimit: null,
         autoSource: "none",
+        inferredAbilities: [],
+        inferredInputModalities: ["TEXT"],
         reasoning: {
           supported: false,
           dialect: "none",
@@ -321,12 +329,23 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     const autoSpec = targetModel.reasoningOverride
       ? resolveModelSpec(modelsDevCache, effectiveProvider, { ...modelForSpec, reasoningOverride: undefined })
       : spec;
+    const providerHost = hostOfProvider(effectiveProvider);
+    const inferredAbilities = inferModelAbilities(targetModel.modelId, {
+      catalog: modelsDevCache,
+      host: providerHost,
+    });
+    const inferredInputModalities = inferInputModalities(targetModel.modelId, undefined, {
+      catalog: modelsDevCache,
+      host: providerHost,
+    });
 
     return json({
       contextLimit: resolvedCtx.value,
       source: resolvedCtx.source,
       autoContextLimit: resolvedCtx.autoValue,
       autoSource: resolvedCtx.autoSource,
+      inferredAbilities,
+      inferredInputModalities,
       reasoning: {
         supported: spec.reasoning.supported,
         dialect: spec.reasoning.dialect,

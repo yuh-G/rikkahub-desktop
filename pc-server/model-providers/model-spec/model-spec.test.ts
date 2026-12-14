@@ -449,6 +449,39 @@ describe("resolveModelSpec — 正交 (Wire Dialect × Model Capability) 合成"
     expect(normalizeModelReasoningOverride({ mode: "effort", levels: [] })).toBeUndefined();
   });
 
+  test("未知中转站回退查表：自训原厂目录严格优先于多厂商云市场(azure/vertex/bedrock)托管副本", () => {
+    const mixedCatalog: ModelCatalog = {
+      azure: {
+        api: "https://resource.openai.azure.com/openai/v1",
+        models: {
+          "fw-kimi-k3": {
+            id: "fw-kimi-k3",
+            reasoning: true,
+            reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "max"] }],
+          },
+        },
+      },
+      "moonshotai-cn": {
+        api: "https://api.moonshot.cn/v1",
+        models: {
+          "kimi-k3": {
+            id: "kimi-k3",
+            reasoning: true,
+            reasoning_options: [{ type: "effort", values: ["low", "high", "max"] }],
+          },
+        },
+      },
+    };
+    const unknownRelay = makeProvider({ baseUrl: "https://api.unknown-relay.example/v1" });
+    const spec = resolveModelSpec(mixedCatalog, unknownRelay, makeModel("[VIP]moonshotai/kimi-k3-0905"));
+    expect(spec.reasoning.selectableLevels).toEqual(["auto", "low", "high", "max"]);
+
+    // 但当用户真实直连 Azure 端点时，主梯队仍精确采信 Azure 目录事实
+    const azureDirect = makeProvider({ baseUrl: "https://my-resource.openai.azure.com/openai/v1" });
+    const azureSpec = resolveModelSpec(mixedCatalog, azureDirect, makeModel("fw-kimi-k3"));
+    expect(azureSpec.reasoning.selectableLevels).toEqual(["auto", "low", "medium", "high", "max"]);
+  });
+
   test("真实 pc-data/models-dev-cache.json 冒烟（存在时自动验证查询延迟 < 0.05ms）", () => {
     const cachePath = join(import.meta.dir, "..", "..", "..", "pc-data", "models-dev-cache.json");
     if (!existsSync(cachePath)) return;

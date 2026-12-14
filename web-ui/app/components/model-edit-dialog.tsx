@@ -106,6 +106,42 @@ export function formatContextTokensShort(value: number): string {
   return String(value);
 }
 
+/** 手动新建模型时的即时本地能力预判(在 80ms /api/model-spec 权威目录响应到达前提供 0ms 瞬时预填,确保即输即存也生效)。 */
+export function inferLocalManualModelCapabilities(modelId: string): {
+  abilities: ModelAbility[];
+  inputModalities: ModelModality[];
+} {
+  const trimmed = modelId.trim();
+  if (!trimmed) return { abilities: [], inputModalities: ["TEXT"] };
+  const lower = trimmed.toLowerCase();
+  const abilities: ModelAbility[] = [];
+  if (
+    /(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse|k3)/i.test(
+      trimmed,
+    )
+  ) {
+    abilities.push("TOOL");
+  }
+  const isExplicitNonReasoning =
+    /gpt-5(?:\.\d+)?-chat|qwen3-coder|(?<!thinking-)instruct$/i.test(lower) && !/thinking/i.test(lower);
+  if (
+    !isExplicitNonReasoning &&
+    (/(gpt-[56]|^o[134]|[/:_-]o[134]|reason|reasoning|thinking|deepseek-r1|deepseek-reasoner|deepseek-v4|deepseek.*v4|deepseek-v3[.-][12]|deepseek-flash|qwq|qvq|qwen3|glm-[45]|glm-z1|hunyuan-a13b|[/:_-]hy[3-9]|^hy[3-9]|mimo-v2|mimo-v3|minimax[-/_]?m[-._]?[234]|doubao-seed|longcat|step[-._]?3|muse|claude-3[.-]7|claude-4|claude-5|claude-(opus|sonnet|haiku)-(3[.-]7|[4-9]|\d{2,})|gemini-2[.-]5|gemini-[34]|grok-3-mini|grok-4|(?:kimi[-._/]?|^)k[-._]?(?:3|2[-._][567])(?![0-9])|kimi-for-coding)/i.test(
+      lower,
+    ))
+  ) {
+    abilities.push("REASONING");
+  }
+  const hasVision =
+    /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-3|claude-4|claude-5|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|grok-vision|llava|pixtral|(?:kimi[-._/]?|^)k[-._]?3(?![0-9]))/i.test(
+      trimmed,
+    );
+  return {
+    abilities,
+    inputModalities: hasVision ? ["TEXT", "IMAGE"] : ["TEXT"],
+  };
+}
+
 export type ReasoningControlUiMode = "auto" | ModelReasoningControlMode;
 
 export function reasoningControlModeFor(
@@ -284,9 +320,12 @@ export function ModelEditDialog({
   );
   const [tab, setTab] = React.useState<TabId>(TAB_BASIC);
   const [error, setError] = React.useState<string | null>(null);
-  // displayName 是否被用户手动编辑过(add 模式的预填跟随开关):一旦触碰永久停止跟随
-  // modelId 输入的预填,后续改 modelId 绝不覆盖用户输入的任何字符。
+  // displayName / 能力 / 输入模态是否被用户手动编辑过(add 模式的预填跟随开关):一旦用户手动触碰即停止自动覆盖。
   const [displayNameDirty, setDisplayNameDirty] = React.useState(false);
+  const [abilitiesDirty, setAbilitiesDirty] = React.useState(false);
+  const [inputModalitiesDirty, setInputModalitiesDirty] = React.useState(false);
+  const abilitiesDirtyRef = React.useRef(false);
+  const inputModalitiesDirtyRef = React.useRef(false);
 
   // Reset draft whenever the dialog opens with a new model — critical for the "click row → edit"
   // flow where the same dialog instance is reused across many different models.
@@ -318,6 +357,13 @@ export function ModelEditDialog({
       );
       setReasoningCanDisable(initialModel.reasoningOverride?.canDisable ?? true);
       setDisplayNameDirty((initialModel.displayName ?? "").trim().length > 0);
+      const initAbilitiesDirty = mode !== "add" || toArray(initialModel.abilities).length > 0;
+      const initInputDirty =
+        mode !== "add" || toArray(initialModel.inputModalities).some((m) => m !== "TEXT");
+      setAbilitiesDirty(initAbilitiesDirty);
+      setInputModalitiesDirty(initInputDirty);
+      abilitiesDirtyRef.current = initAbilitiesDirty;
+      inputModalitiesDirtyRef.current = initInputDirty;
       setTab(TAB_BASIC);
       setError(null);
     }
@@ -335,7 +381,7 @@ export function ModelEditDialog({
       return;
     }
     let cancelled = false;
-    const delayMs = mode === "add" ? 200 : 0;
+    const delayMs = mode === "add" ? 80 : 0;
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams({
         modelId: trimmedModelId,
@@ -349,6 +395,23 @@ export function ModelEditDialog({
           const detected = res.autoContextLimit !== undefined ? res.autoContextLimit : res.contextLimit;
           setAutoContextLimit(typeof detected === "number" && detected > 0 ? detected : null);
           setAutoReasoningSpec(res.reasoning ?? null);
+          if (mode === "add") {
+            setDraft((current) => {
+              if ((current.modelId ?? "").trim() !== trimmedModelId) return current;
+              const next = { ...current };
+              if (!abilitiesDirtyRef.current && Array.isArray(res.inferredAbilities)) {
+                next.abilities = ABILITY_OPTIONS.map((opt) => opt.value).filter((v) =>
+                  res.inferredAbilities!.includes(v),
+                );
+              }
+              if (!inputModalitiesDirtyRef.current && Array.isArray(res.inferredInputModalities)) {
+                next.inputModalities = MODALITY_OPTIONS.map((opt) => opt.value).filter((v) =>
+                  res.inferredInputModalities!.includes(v),
+                );
+              }
+              return next;
+            });
+          }
         })
         .catch(() => {
           if (!cancelled) {
@@ -365,11 +428,19 @@ export function ModelEditDialog({
 
   const update = <K extends keyof ProviderModel>(key: K, value: ProviderModel[K]) => {
     if (key === "displayName") setDisplayNameDirty(true);
-    // add 模式的预填跟随:用户没动过名字框时,modelId 每次输入都把启发式规整名同步进
-    // 名字框(所见即所得,保存的即规整名);用户一旦动手,跟随即永久关闭。
-    if (key === "modelId" && mode === "add" && !displayNameDirty) {
-      const suggested = prettifyModelId(String(value ?? ""));
-      setDraft((current) => ({ ...current, modelId: String(value), displayName: suggested }));
+    // add 模式的预填跟随:用户没动过名字框/能力开关时,modelId 每次输入都把规整名与识别能力即时同步;
+    // 用户一旦手动改动某项,该项跟随即永久关闭,绝不覆盖用户手动决定。
+    if (key === "modelId" && mode === "add") {
+      const rawModelId = String(value ?? "");
+      const suggested = prettifyModelId(rawModelId);
+      const localInferred = inferLocalManualModelCapabilities(rawModelId);
+      setDraft((current) => ({
+        ...current,
+        modelId: rawModelId,
+        ...(!displayNameDirty ? { displayName: suggested } : {}),
+        ...(!abilitiesDirty ? { abilities: localInferred.abilities } : {}),
+        ...(!inputModalitiesDirty ? { inputModalities: localInferred.inputModalities } : {}),
+      }));
       return;
     }
     setDraft((current) => ({ ...current, [key]: value }));
@@ -529,10 +600,16 @@ export function ModelEditDialog({
                 }}
                 onUpdate={update}
                 onSetModalities={(direction, modality, enabled) => {
+                  if (direction === "input") {
+                    setInputModalitiesDirty(true);
+                    inputModalitiesDirtyRef.current = true;
+                  }
                   const key = direction === "input" ? "inputModalities" : "outputModalities";
                   update(key, modalityToggle(toArray(draft[key]), modality, enabled));
                 }}
                 onSetAbility={(ability, enabled) => {
+                  setAbilitiesDirty(true);
+                  abilitiesDirtyRef.current = true;
                   update("abilities", abilityToggle(toArray(draft.abilities), ability, enabled));
                 }}
               />
