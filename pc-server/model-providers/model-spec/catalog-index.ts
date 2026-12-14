@@ -531,9 +531,22 @@ function bundledModelsIndex(): BundledModelsIndex {
       if (!provMap.has(stripped)) provMap.set(stripped, entry);
       if (!provMap.has(folded)) provMap.set(folded, entry);
       if (allowGlobal) {
-        if (!globalByExact.has(lower)) globalByExact.set(lower, entry);
-        if (!globalByStripped.has(stripped)) globalByStripped.set(stripped, entry);
-        if (!globalByFolded.has(folded)) globalByFolded.set(folded, entry);
+        const isQwenTokenPlan = providerKey === "qwen-token-plan-cn" || providerKey === "qwen-token-plan";
+        // qwen-token-plan* 仅代表阿里云订阅计划专属配额通道(其内还混托管了第三方 glm-5 等且带计划私有 off:null 限制):
+        // 全局索引仅借用其 qwen 原厂型号的模态与窗口基线,不跨厂污染非 qwen 型号、不导出计划私有 off:null。
+        if (!isQwenTokenPlan || /^qwen/i.test(rawId)) {
+          const globalEntry = isQwenTokenPlan && entry.thinkingLevelMap
+            ? {
+                ...entry,
+                thinkingLevelMap: Object.fromEntries(
+                  Object.entries(entry.thinkingLevelMap).filter(([k]) => k !== "off"),
+                ),
+              }
+            : entry;
+          if (!globalByExact.has(lower)) globalByExact.set(lower, globalEntry);
+          if (!globalByStripped.has(stripped)) globalByStripped.set(stripped, globalEntry);
+          if (!globalByFolded.has(folded)) globalByFolded.set(folded, globalEntry);
+        }
       }
     }
     byProvider.set(providerKey, provMap);
@@ -585,15 +598,23 @@ export function lookupBundledModelEntry(
   return null;
 }
 
-/** 从随包 PI_BUILTIN_MODELS 的 thinkingLevelMap 提取合法显式挡位与可关闭标记。 */
+/** 从随包 PI_BUILTIN_MODELS 的 thinkingLevelMap 提取合法显式挡位与可关闭标记。
+ *  注意对齐 pi getSupportedThinkingLevels 约定：在 thinkingLevelMap 中，常规三挡 (low/medium/high)
+ *  未出现键等价于默认支持同名挡位，仅显式设为 `null` 才表示不支持；而高阶挡位 (xhigh/max) 与 minimal
+ *  需显式映射为非空字符串才视为支持。 */
 export function extractBundledReasoningOptions(entry: BundledModelEntry): {
   effortLevels: ReasoningEffortLevel[];
   canDisable: boolean | undefined;
 } | null {
   const map = entry.thinkingLevelMap;
   if (!map) return null;
+  const implicitDefaults = new Set<ReasoningEffortLevel>(["low", "medium", "high"]);
   const validSet = new Set<ReasoningEffortLevel>();
   for (const level of ORDERED_REASONING_EFFORT_LEVELS) {
+    if (!(level in map)) {
+      if (implicitDefaults.has(level)) validSet.add(level);
+      continue;
+    }
     const mapped = map[level];
     if (typeof mapped === "string" && mapped.trim() !== "" && mapped !== "none") {
       if ((ORDERED_REASONING_EFFORT_LEVELS as readonly string[]).includes(mapped)) {

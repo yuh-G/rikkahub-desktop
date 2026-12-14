@@ -32,10 +32,15 @@ import {
   groupAssistantPartsByToolBoundary,
   hasBuiltInTool,
   materializeMessageParts,
-  supportsAbility,
   supportsOutputModality,
 } from "./message-builder";
-import { isThinkingLevelGeminiModel, reasoningLevelNormalized } from "../model-providers/request-dialect";
+import { isThinkingLevelGeminiModel } from "../model-providers/request-dialect";
+import {
+  applyReasoningToBody,
+  applySamplingToBody,
+  resolveModelSpec,
+  withReasoningParamFallback,
+} from "../model-providers/model-spec";
 import { readWithIdleTimeout } from "../foundation/net";
 import { STREAM_IDLE_TIMEOUT_MS, runStreamingToolLoop, type ProviderRoundAdapter } from "./tool-loop";
 import { textBody } from "../model-providers";
@@ -162,17 +167,27 @@ function finalizeInteractionsBody(
   modelItem: Model,
   assistant: Assistant,
   functionTools: any[],
+  providerItem?: Provider,
 ): Record<string, JsonValue> {
   const hasImageOutput = supportsOutputModality(modelItem, "IMAGE");
   const config: Record<string, JsonValue> = {};
   if (assistant.temperature != null) config.temperature = assistant.temperature;
   if (assistant.topP != null) config.top_p = assistant.topP;
   if (assistant.maxTokens != null) config.max_output_tokens = assistant.maxTokens;
-  if (supportsAbility(modelItem, "REASONING")) {
-    config.thinking_summaries = "auto";
-    const normalized = reasoningLevelNormalized(assistant.reasoningLevel);
-    if (normalized !== "auto") config.thinking_level = interactionsThinkingLevelFor(modelItem.modelId, normalized);
-  }
+  const effectiveProvider = {
+    id: providerItem?.id ?? "",
+    name: providerItem?.name ?? "Google",
+    type: "google" as const,
+    baseUrl: providerItem?.baseUrl || "https://generativelanguage.googleapis.com/v1beta",
+    useInteractionsApi: true,
+  };
+  const spec = resolveModelSpec(undefined, effectiveProvider, modelItem);
+  const holder: Record<string, unknown> = { generation_config: config };
+  const encoded = applyReasoningToBody(holder, spec, assistant.reasoningLevel);
+  applySamplingToBody(holder, spec, encoded.effectiveReasoningOff);
+  const finalConfig = isRecord(holder.generation_config)
+    ? (holder.generation_config as Record<string, JsonValue>)
+    : config;
 
   // tools 扁平数组:内置优先(google_search/url_context),否则函数工具(与 generateContent
   // 路的互斥语义一致);函数 schema 经 googleStripSchemaKeys 同一份 OpenAPI 子集净化。
@@ -193,7 +208,7 @@ function finalizeInteractionsBody(
     ...(systemText && !hasImageOutput ? { system_instruction: systemText } : {}),
     input,
     store: false as JsonValue,
-    ...(Object.keys(config).length ? { generation_config: config } : {}),
+    ...(Object.keys(finalConfig).length ? { generation_config: finalConfig } : {}),
     ...(tools.length ? { tools } : {}),
     ...(hasImageOutput ? { response_format: [{ type: "text" }, { type: "image" }] } : {}),
   };
@@ -209,6 +224,7 @@ export function buildInteractionsRequestBody(
   modelItem: Model,
   assistant: Assistant,
   functionTools: any[],
+  providerItem?: Provider,
 ): Record<string, JsonValue> {
   const input: Array<Record<string, JsonValue>> = [];
   for (const msg of messages) {
@@ -220,7 +236,7 @@ export function buildInteractionsRequestBody(
     const step = interactionsUserStepFromParts(msg.parts, modelItem);
     if (step) input.push(step);
   }
-  return finalizeInteractionsBody(systemText, input, modelItem, assistant, functionTools);
+  return finalizeInteractionsBody(systemText, input, modelItem, assistant, functionTools, providerItem);
 }
 
 // ── SSE 解码 ───────────────────────────────────────────────────────────────
@@ -459,13 +475,14 @@ export async function streamInteractionsChatWithTools(
   // 恒在骨架发出的请求体上。
   const url = `${baseUrl.replace(/\/+$/, "")}/interactions`;
   let input = Array.isArray(body.input) ? [...body.input] : [];
+  const interactionsFetch = withReasoningParamFallback();
 
   const adapter: ProviderRoundAdapter = {
     providerItem,
     logUrl: url,
     logHeaders: headers,
     // 这一家的流式开关要改进请求体,发出去的与骨架记进日志的那份差一个 stream 字段,只能另序列化
-    fetchRound: (requestBody, _round, sig, nonStream) => fetch(url, {
+    fetchRound: (requestBody, _round, sig, nonStream) => interactionsFetch(url, {
       method: "POST",
       headers: nonStream ? headers : { ...headers, Accept: "text/event-stream" },
       body: JSON.stringify(nonStream ? { ...requestBody, stream: false } : { ...requestBody, stream: true }),

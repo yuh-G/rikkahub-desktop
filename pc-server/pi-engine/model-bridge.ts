@@ -15,29 +15,31 @@ import { ModelRuntime } from "../../pi/packages/coding-agent/src/core/model-runt
 import type { ProviderConfigInput } from "../../pi/packages/coding-agent/src/core/provider-composer.ts";
 import type { ModelGrant, PromptCachePolicy, SubscriptionCredential } from "../engines/contract";
 import { STRICT_CONTRACT_TRANSPORT } from "../engines/loopback";
+import type { Model, Provider } from "../foundation/types";
+import { isRecord } from "../foundation/utils";
 import { OAUTH_FLOWS } from "../model-providers/auth/flows";
 import {
-  ARK_SEED2_EFFORT_BY_LEVEL,
+  applySamplingToBody,
+  encodeReasoningPayload,
+  isSamplingAllowedForSpec,
+  projectEffortLevel,
+  resolveModelSpec,
+  selectReasoningWireDialect,
+  supportsOpenAiResponsesReasoningSummary,
+  withReasoningParamFallback,
+  type ModelSpecProviderInput,
+  type ReasoningTransportKind,
+  type ResolvedModelSpec,
+} from "../model-providers/model-spec";
+import {
   budgetTokensFor,
-  DASHSCOPE_QWEN38_EFFORT_BY_LEVEL,
-  DEEPSEEK_EFFORT_BY_LEVEL,
   DEFAULT_OUTPUT_TOKENS,
-  EFFORT_LOW_HIGH_MAX_BY_LEVEL,
-  isArkSeed2Model,
-  isDashScopeEffortQwenModel,
   isKimiK3Model,
-  isSiliconFlowEffortModel,
-  isThinkingLevelGeminiModel,
-  isZhipuEffortModel,
-  isZhipuForcedThinkingModel,
   isZhipuGlm53Model,
   isZhipuOfficialHost,
-  modelIntrinsicEffortProfile,
   OPENAI_DEVELOPER_ROLE_ALLOWED,
   openAiMaxTokensField,
-  openAiThinkingSwitchProtocol,
   reasoningLevelNormalized,
-  ZHIPU_GLM53_EFFORT_BY_LEVEL,
 } from "../model-providers/request-dialect";
 
 /** 授权在 pi 侧的身份——两种形态,两种身份空间,这里是唯一的翻译点:
@@ -60,6 +62,8 @@ export type PiModelMapping =
       config: ProviderConfigInput;
       /** 应用身份 UA(授权 userAgent),经 pi 的 identity 请求选项发出(见 createPiModelRuntime)。 */
       userAgent: string;
+      /** 预解析模型事实规格(供 createPiModelRuntime onPayload 整形同源消费)。 */
+      resolvedSpec?: ResolvedModelSpec;
     }
   | {
       kind: "builtin";
@@ -74,6 +78,8 @@ export type PiModelMapping =
       template: Pick<ModelGrant, "modelId" | "displayName" | "reasoning" | "imageInput">;
       /** 用户在模型设置里显式指定的上下文窗口覆盖(缺省 = 沿用 pi 内建目录口径)。 */
       contextWindowOverride?: number;
+      /** 预解析模型事实规格(供 createPiModelRuntime onPayload 整形同源消费)。 */
+      resolvedSpec?: ResolvedModelSpec;
     };
 
 export type PiMappingResult = { ok: true; mapping: PiModelMapping } | { ok: false; reason: string };
@@ -212,159 +218,275 @@ export const PI_THINKING_BUDGETS: Readonly<Record<"minimal" | "low" | "medium" |
  *  null——off 时 pi 发 thinking:{type:"disabled"},与聊天引擎 off 分支逐字一致。
  *  已知观感差异:聊天对 DeepSeek 系 display:"raw"(原始思维链),pi 无 thinkingDisplay
  *  透传通道,恒 summarized——仅展示形态,不影响思考行为。 */
-function piAnthropicThinkingOverrides(): { compat: Record<string, unknown>; thinkingLevelMap: Record<string, string> } {
-  return {
-    compat: { forceAdaptiveThinking: true },
-    thinkingLevelMap: { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
-  };
-}
-
-/** pi 会话思考档位(pi 值域 off/minimal/low/medium/high/xhigh/max,sdk 按模型支持集
- *  就近钳制,非思考模型自动收拢 off)。档位来源=助手设置 reasoningLevel(与聊天引擎
- *  同源同归一化):
- *  - off/none→off:openai 生态不发强度字段(thinking-type 厂商发 disabled);anthropic
- *    尊重 thinkingLevelMap.off=null(K3 思考关不掉→不发字段),与聊天引擎语义一致。
- *  - 六档→同名直传:openai 生态经 thinkingLevelMap 收拢(K3/DeepSeek 三档表)或原样
- *    effort;anthropic 走 adaptive+effort 方言(见 piAnthropicThinkingOverrides);
- *    google 走预算通道,查受控 settings 注入的 PI_THINKING_BUDGETS(vendor 扩键后
- *    六档精确命中,与聊天引擎逐值一致)。
- *  - auto/未知→medium:pi 无"不发字段用厂商默认"的 auto 语义,取编码 agent 生态通行
- *    默认(与接线前的固定档位一致,未显式选档的用户零行为变化)。 */
 export type PiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 const PI_THINKING_LEVELS: readonly PiThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const ALL_PI_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export function piThinkingLevelFor(reasoningLevel: string | null | undefined): PiThinkingLevel {
   const normalized = reasoningLevelNormalized(reasoningLevel);
   return (PI_THINKING_LEVELS as readonly string[]).includes(normalized) ? (normalized as PiThinkingLevel) : "medium";
 }
 
-/** 厂商思考开关的 pi 侧翻译——方言 openAiThinkingSwitchProtocol 的消费者（全面审查 7）。
- *
- *  修复的故障面：此前工作区对智谱/DeepSeek（pi 白名单探测 zai/deepseek format）在
- *  未接档位时强制发 thinking:{type:"disabled"} 关思考（agent 推理能力被残废）；对
- *  DashScope/火山/SiliconFlow（pi 白名单外）不发任何开关字段，用户无从控制。
- *  原则同 maxTokensField：显式覆盖＝口径由方言决定，不依赖 pi 探测碰巧一致（对
- *  智谱/DeepSeek 的覆盖与 pi 探测同值，幂等锁定）。
- *
- *  已知降级（诚实记录）：DashScope thinking_budget 预算精调、K2.6 keep:"all" 保留式
- *  思考——pi 无对应旋钮，开关生效但附加参数不发；书生 thinking_mode pi 无法表达，
- *  压制思考字段走模型默认。NVIDIA：pi 白名单显式关 effort（作者实证，值域特殊），
- *  预置无此厂商，尊重探测不覆盖。 */
-function piThinkingOverridesFor(
-  host: string,
-  modelId: string,
-): { compat?: Record<string, unknown>; thinkingLevelMap?: Record<string, string | null> } | undefined {
-  if (host === "integrate.api.nvidia.com") return undefined;
-  const protocol = openAiThinkingSwitchProtocol(host, modelId);
-  if (host === "dashscope.aliyuncs.com") {
-    // qwen3.8 系(2026-10 官方:reasoning_effort 推荐控制面,与旧参数互斥):pi 原生
-    // openai format 发顶层 effort,档位查 qwen3.8 收拢表(off→none 这代思考可关)。
-    // 直供 kimi-k3:qwen format 仍发 enable_thinking 开关(pi 该 format 的固定语义),
-    // 另开 effort 档位(max/high/low);off 不标 null——off 由 qwen format 发
-    // enable_thinking:false 关思考(官方支持),与聊天引擎同义;budget 不设(官方不支持)。
-    if (isDashScopeEffortQwenModel(modelId)) {
-      return {
-        compat: { supportsReasoningEffort: true },
-        thinkingLevelMap: { ...DASHSCOPE_QWEN38_EFFORT_BY_LEVEL },
-      };
-    }
-    if (isKimiK3Model(modelId)) {
-      return {
-        compat: { thinkingFormat: "qwen", supportsReasoningEffort: true },
-        thinkingLevelMap: EFFORT_LOW_HIGH_MAX_BY_LEVEL,
-      };
-    }
-    // Qwen3~3.7/VL 混合思考系与直供 GLM:enable_thinking+thinking_budget(文档未废弃)。
-    return { compat: { thinkingFormat: "qwen", supportsReasoningEffort: false, thinkingTokenBudgetField: "thinking_budget" } };
+function transportForProtocol(protocol: ModelGrant["protocol"]): ReasoningTransportKind {
+  if (protocol === "anthropic-messages") return "anthropic-messages";
+  if (protocol === "google-generative-ai") return "google-generate-content";
+  if (protocol === "openai-responses") return "openai-responses";
+  return "openai-chat";
+}
+
+function transportForPiApi(api: Api): ReasoningTransportKind {
+  if (api === "anthropic-messages") return "anthropic-messages";
+  if (api === "google-generative-ai" || api === "google-vertex") return "google-generate-content";
+  if (api === "openai-responses" || api === "azure-openai-responses" || api === "openai-codex-responses") {
+    return "openai-responses";
   }
-  if (protocol === "enable-thinking-flag") {
-    // SiliconFlow 白名单:qwen format 发 enable_thinking+thinking_budget
-    // (聊天引擎同款两字段;budget 查受控 settings 注入的 PI_THINKING_BUDGETS,与聊天
-    // 引擎 budgetTokensFor 同源同值,pi 侧另 clamp 在答案余量内)。
-    const budgetField = { thinkingTokenBudgetField: "thinking_budget" };
-    if (host === "api.siliconflow.cn" && isSiliconFlowEffortModel(modelId)) {
-      // V4 系/GLM-5.2 托管版另发 reasoning_effort(原样透传,服务端自行收拢;xhigh/max
-      // 登记过 session clamp),与聊天引擎并发口径一致。
-      return {
-        compat: { thinkingFormat: "qwen", supportsReasoningEffort: true, ...budgetField },
-        thinkingLevelMap: { xhigh: "xhigh", max: "max" },
-      };
-    }
-    return { compat: { thinkingFormat: "qwen", supportsReasoningEffort: false, ...budgetField } };
-  }
-  if (protocol === "thinking-type-object") {
-    if (host === "api.deepseek.com") {
-      // DeepSeek 官方:pi 原生 deepseek format(thinking:{type}+reasoning_effort)幂等
-      // 锁定;effort 查 v4 官方收拢表(2026-09:xhigh→high,与 K3 表口径不同已拆分;
-      // off 不标 null:可关思考,off 时 pi 发 thinking:{type:"disabled"},与聊天引擎一致)。
-      return { compat: { thinkingFormat: "deepseek" }, thinkingLevelMap: { ...DEEPSEEK_EFFORT_BY_LEVEL } };
-    }
-    if (isZhipuOfficialHost(host)) {
-      if (isZhipuEffortModel(modelId)) {
-        // GLM-5.2+:zai format 发 thinking:{type,clear_thinking}+reasoning_effort 并发
-        // (pi zai 分支原生支持,开回 effort 探测)。5.3 系查窄表(服务端仅收 max/high/low)
-        // 且强制思考——off 标 null 隐藏(session 钳到最低思考档,不发 disabled,官方 400);
-        // 5.2 原样透传(服务端收全七档),可关思考,off 走 disabled。
-        if (isZhipuGlm53Model(modelId)) {
-          return {
-            compat: { thinkingFormat: "zai", supportsReasoningEffort: true },
-            thinkingLevelMap: { off: null, ...ZHIPU_GLM53_EFFORT_BY_LEVEL },
-          };
-        }
-        return {
-          compat: { thinkingFormat: "zai", supportsReasoningEffort: true },
-          thinkingLevelMap: { xhigh: "xhigh", max: "max" },
-        };
-      }
-      if (isZhipuForcedThinkingModel(modelId)) {
-        // GLM-4.7/4.5V:强制思考(disabled 会 400)但无 effort 能力——仅隐藏 off 档。
-        return { compat: { thinkingFormat: "zai" }, thinkingLevelMap: { off: null } };
-      }
-      // 智谱其余(GLM-4.6/5/5.1 等):pi 原生 zai format(effort 探测已关)幂等锁定。
-      return { compat: { thinkingFormat: "zai" } };
-    }
-    if (host === "ark.cn-beijing.volces.com" && isArkSeed2Model(modelId)) {
-      // Doubao Seed 2.x:deepseek format 原生支持 thinking:{type}+reasoning_effort 并发,
-      // 查 seed2 表(仅收 minimal/low/medium/high;用户 minimal 档映 low,off 才是关,
-      // 方言表同注);off 走 disabled(seed2 支持)。
-      return {
-        compat: { thinkingFormat: "deepseek", supportsReasoningEffort: true },
-        thinkingLevelMap: { ...ARK_SEED2_EFFORT_BY_LEVEL },
-      };
-    }
-    // 火山老系(Seed 2 以前)/Moonshot K2.5/K2.6:deepseek format 发 thinking:{type},
-    // 端点不认 reasoning_effort,压制。已知差异:聊天引擎对 K2.6 开思考时额外发
-    // keep:"all"(保留历史思考,安卓 #1586),pi deepseek format 无此旋钮——工作区
-    // K2.6 的历史思考由服务端默认剥离,不报错,多轮推理连贯性小损;上游若增旋钮
-    // 按维护手册跟进。
-    return { compat: { thinkingFormat: "deepseek", supportsReasoningEffort: false } };
-  }
-  if (protocol === "thinking-mode-flag" || protocol === "suppress") {
-    // 书生(pi 无 thinking_mode 旋钮)/SiliconFlow 白名单外(发 enable_thinking 会 400)/
-    // K2.7-code(始终思考,开关拒收):压制全部思考字段,模型走默认行为。
-    return { compat: { supportsReasoningEffort: false } };
-  }
-  // reasoning-effort 协议(官方/混元/阶跃/未知中转):字段与格式 pi 默认已对,但 pi 对
-  // xhigh/max 两档默认不放行(getSupportedThinkingLevels 仅 thinkingLevelMap 显式登记
-  // 才支持),MAX 档会被 clamp 到 high——与聊天引擎默认分支"档位原样透传(含 xhigh/max,
-  // 安卓对齐)"分歧(engine-request-diff 实证:chat=max/pi=high)。登记同名映射放行,
-  // 两引擎逐字收敛;其余四档 pi 天然放行且不映射,勿画蛇添足。off 亦须登记映射到
-  // "none":pi 默认 off 不发字段(吃服务端默认=思考照跑),而官方 completions 自
-  // GPT-5.1+ 起接受显式 none(安卓 40426e93 放开钳位),登记后 off 发 reasoning_effort:
-  // "none" 与聊天引擎逐字一致。
-  // 模型固有窄 effort 值域(Kimi K3 / GLM-5.3 等,Issue #69):无论走官方 reasoning-effort
-  // 端点还是第三方透传型中转,上游模型均只认窄枚举(如 low/high/max)且思考不可关。
-  // pi 的 auto 默认落 medium,不经窄表收拢会直发 medium 触发 400;对 moonshot/together 等被
-  // pi 探测关闭 supportsReasoningEffort 的 host 亦须显式开回。OpenRouter 走自身统一
-  // reasoning 对象归一化,不套模型裸枚举。
-  const intrinsic = host !== "openrouter.ai" ? modelIntrinsicEffortProfile(modelId) : null;
-  if (intrinsic) {
+  return "openai-chat";
+}
+
+function syntheticProviderFromGrant(grant: ModelGrant): ModelSpecProviderInput {
+  const type: Provider["type"] =
+    grant.protocol === "anthropic-messages"
+      ? "claude"
+      : grant.protocol === "google-generative-ai"
+        ? "google"
+        : "openai";
+  return {
+    id: grant.providerId,
+    name: grant.providerName,
+    type,
+    baseUrl: grant.baseUrl,
+    useResponseApi: grant.protocol === "openai-responses",
+    ...(grant.credential.kind === "subscription"
+      ? { authMode: "oauth" as const, ...(grant.credential.flow ? { oauthFlow: grant.credential.flow } : {}) }
+      : {}),
+  };
+}
+
+function syntheticModelFromGrant(grant: ModelGrant): Partial<Model> {
+  return {
+    modelId: grant.modelId,
+    displayName: grant.displayName,
+    abilities: grant.reasoning ? ["REASONING"] : [],
+    inputModalities: grant.imageInput ? ["TEXT", "IMAGE"] : ["TEXT"],
+    ...(grant.reasoningOverride ? { reasoningOverride: grant.reasoningOverride } : {}),
+  };
+}
+
+function resolvedSpecFromGrant(grant: ModelGrant): ResolvedModelSpec {
+  const host = hostOf(grant.baseUrl);
+  const transport = transportForProtocol(grant.protocol);
+  if (grant.resolvedSpec) {
     return {
-      compat: { supportsReasoningEffort: true },
-      thinkingLevelMap: { off: null, ...intrinsic.effortByLevel },
+      modelId: grant.modelId,
+      host,
+      transport,
+      limits: {
+        contextWindow: grant.limits.contextWindow,
+        contextSource: "none",
+        autoContextWindow: grant.limits.contextWindow,
+        autoContextSource: "none",
+        maxOutput: grant.limits.maxTokens,
+      },
+      displayName: grant.displayName || null,
+      abilities: {
+        toolCall: true,
+        reasoning: grant.reasoning,
+        structuredOutput: false,
+      },
+      modalities: {
+        input: grant.imageInput ? ["TEXT", "IMAGE"] : ["TEXT"],
+        output: ["TEXT"],
+      },
+      reasoning: grant.resolvedSpec.reasoning,
+      sampling: grant.resolvedSpec.sampling,
+      replay: grant.resolvedSpec.replay,
     };
   }
-  return { thinkingLevelMap: { off: "none", xhigh: "xhigh", max: "max" } };
+  return resolveModelSpec(null, syntheticProviderFromGrant(grant), syntheticModelFromGrant(grant));
+}
+
+function buildProjectedLevelMap(
+  spec: ResolvedModelSpec,
+  offEntry: "none" | null | "omit",
+): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  if (offEntry !== "omit") out.off = offEntry;
+  for (const lvl of ALL_PI_EFFORTS) {
+    out[lvl] = projectEffortLevel(lvl, spec.reasoning.effortLevels, spec.host);
+  }
+  return out;
+}
+
+/** 由 `ResolvedModelSpec` 单源派生 pi 的 `compat` 与 `thinkingLevelMap`（零 SKU 死名单，与聊天引擎 100% 同源）。 */
+function piThinkingOverridesForSpec(
+  spec: ResolvedModelSpec,
+  api: KnownApi,
+): { compat?: Record<string, unknown>; thinkingLevelMap?: Record<string, string | null> } | undefined {
+  const { dialect, effortLevels, canDisable, supported, passthroughUnlistedEffort, hasNativeEffort, isBudgetStyle } =
+    spec.reasoning;
+  const host = spec.host;
+  const isNarrowEffort = !passthroughUnlistedEffort && effortLevels.length > 0 && effortLevels.length < 5;
+
+  if (api === "anthropic-messages") {
+    if (dialect === "anthropic-adaptive" || dialect === "anthropic-effort") {
+      const levelMap = isNarrowEffort
+        ? buildProjectedLevelMap(spec, canDisable ? "omit" : null)
+        : {
+            ...(canDisable ? {} : { off: null }),
+            minimal: "minimal",
+            low: "low",
+            medium: "medium",
+            high: "high",
+            xhigh: "xhigh",
+            max: "max",
+          };
+      return {
+        compat: { forceAdaptiveThinking: true },
+        thinkingLevelMap: levelMap,
+      };
+    }
+    return {
+      compat: { forceAdaptiveThinking: false },
+      thinkingLevelMap:
+        supported && !canDisable
+          ? { off: null, xhigh: "xhigh", max: "max" }
+          : { xhigh: "xhigh", max: "max" },
+    };
+  }
+
+  if (api === "google-generative-ai") {
+    return {
+      thinkingLevelMap:
+        dialect === "gemini-level" || !canDisable
+          ? { off: null, xhigh: "xhigh", max: "max" }
+          : { off: "none", xhigh: "xhigh", max: "max" },
+    };
+  }
+
+  if (api === "openai-responses") {
+    if (host !== "openrouter.ai" && supported && (isNarrowEffort || !canDisable)) {
+      return {
+        thinkingLevelMap: buildProjectedLevelMap(spec, canDisable ? "none" : null),
+      };
+    }
+    return { thinkingLevelMap: { off: "none", xhigh: "xhigh", max: "max" } };
+  }
+
+  // openai-completions
+  if (host === "integrate.api.nvidia.com") return undefined;
+
+  if (!supported || dialect === "none" || dialect === "intern-thinking-mode") {
+    if (
+      dialect === "intern-thinking-mode" ||
+      host === "api.siliconflow.cn" ||
+      host === "api.moonshot.cn" ||
+      host === "api.moonshot.ai" ||
+      host === "chat.intern-ai.org.cn" ||
+      host === "api.mistral.ai"
+    ) {
+      return { compat: { supportsReasoningEffort: false } };
+    }
+    return undefined;
+  }
+
+  switch (dialect) {
+    case "dashscope-thinking": {
+      if (isKimiK3Model(spec.modelId)) {
+        return {
+          compat: { thinkingFormat: "qwen", supportsReasoningEffort: true },
+          thinkingLevelMap: buildProjectedLevelMap(spec, "omit"),
+        };
+      }
+      return {
+        compat: {
+          thinkingFormat: "qwen",
+          supportsReasoningEffort: false,
+          thinkingTokenBudgetField: "thinking_budget",
+        },
+      };
+    }
+
+    case "siliconflow-thinking": {
+      const budgetField = isBudgetStyle ? { thinkingTokenBudgetField: "thinking_budget" } : {};
+      if (hasNativeEffort) {
+        return {
+          compat: { thinkingFormat: "qwen", supportsReasoningEffort: true, ...budgetField },
+          thinkingLevelMap: isNarrowEffort
+            ? buildProjectedLevelMap(spec, canDisable ? "omit" : null)
+            : { ...(canDisable ? {} : { off: null }), xhigh: "xhigh", max: "max" },
+        };
+      }
+      return {
+        compat: { thinkingFormat: "qwen", supportsReasoningEffort: false, thinkingTokenBudgetField: "thinking_budget" },
+      };
+    }
+
+    case "openai-thinking-type": {
+      const thinkingFormat = isZhipuOfficialHost(host) ? "zai" : "deepseek";
+      if (effortLevels.length > 0) {
+        const useProjected = isNarrowEffort || host === "api.deepseek.com";
+        const thinkingLevelMap = useProjected
+          ? buildProjectedLevelMap(spec, canDisable ? "omit" : null)
+          : { ...(canDisable ? {} : { off: null }), xhigh: "xhigh", max: "max" };
+        return {
+          compat:
+            host === "api.deepseek.com"
+              ? { thinkingFormat: "deepseek" }
+              : { thinkingFormat, supportsReasoningEffort: true },
+          thinkingLevelMap,
+        };
+      }
+      if (isZhipuOfficialHost(host)) {
+        return {
+          compat: { thinkingFormat: "zai" },
+          ...(!canDisable ? { thinkingLevelMap: { off: null } } : {}),
+        };
+      }
+      return {
+        compat: { thinkingFormat: "deepseek", supportsReasoningEffort: false },
+        ...(!canDisable ? { thinkingLevelMap: { off: null } } : {}),
+      };
+    }
+
+    case "kimi-thinking": {
+      return {
+        compat: { thinkingFormat: "deepseek", supportsReasoningEffort: false },
+        ...(!canDisable ? { thinkingLevelMap: { off: null } } : {}),
+      };
+    }
+
+    case "openai-gemini-extra": {
+      return {
+        compat: { supportsReasoningEffort: false },
+        ...(!canDisable ? { thinkingLevelMap: { off: null } } : {}),
+      };
+    }
+
+    case "openrouter-reasoning": {
+      return {
+        thinkingLevelMap: { off: canDisable ? "none" : null, xhigh: "xhigh", max: "max" },
+      };
+    }
+
+    default: {
+      // openai-chat-effort
+      const needsExplicitEffortCompat =
+        host === "dashscope.aliyuncs.com" ||
+        host === "api.moonshot.cn" ||
+        host === "api.moonshot.ai" ||
+        host === "api.kimi.com" ||
+        isKimiK3Model(spec.modelId) ||
+        isZhipuGlm53Model(spec.modelId);
+      const thinkingLevelMap =
+        isNarrowEffort || !canDisable
+          ? buildProjectedLevelMap(spec, canDisable ? "none" : null)
+          : { off: "none", xhigh: "xhigh", max: "max" };
+      return {
+        ...(needsExplicitEffortCompat ? { compat: { supportsReasoningEffort: true } } : {}),
+        thinkingLevelMap,
+      };
+    }
+  }
 }
 
 /** 授权 → pi 映射。映射不到时给出原因（错误提示用，方案"诚实披露，不硬塞"）。
@@ -372,6 +494,7 @@ function piThinkingOverridesFor(
  *  带进 pi 的每轮请求。 */
 export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
   if (!grant.modelId) return { ok: false, reason: "模型缺少 modelId，无法映射到 pi 引擎" };
+  const resolvedSpec = resolvedSpecFromGrant(grant);
 
   // 订阅凭据:身份译成 pi 内建 provider id,其余交给内建定义(见 PiModelMapping 头注)。
   // 授权的 baseUrl / 协议在这条轨上不参与判定——它们只是聊天引擎那侧的形态描述,pi 侧
@@ -396,6 +519,7 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
         ...(typeof grant.limits.contextWindowOverride === "number" && grant.limits.contextWindowOverride > 0
           ? { contextWindowOverride: grant.limits.contextWindowOverride }
           : {}),
+        resolvedSpec,
       },
     };
   }
@@ -411,32 +535,7 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
   const host = hostOf(grant.baseUrl);
   const headers = { ...grant.headers };
   const compatOverrides = piCompatOverridesFor(host, api, grant.promptCache.enabled);
-  // 思考开关翻译按协议分派:openai-completions 走厂商方言矩阵(K3 判定在函数内,
-  // 模型级跨渠道);anthropic-messages 镜像聊天引擎 adaptive 方言(见函数头注);
-  // google/responses 字段与格式 pi 原生已对,但 xhigh/max 两档须同名登记放行(pi
-  // getSupportedThinkingLevels 缺映射会钳 high),聊天引擎两处均原样透传:responses
-  // 发 reasoning.effort=档位,google 折预算(vendor 扩键后 xhigh/max 精确命中注入表)。
-  // off:none 同 reasoning-effort 协议的理由(responses 的 off 兜底分支取它显式发
-  // effort:"none");google 分 X2 两态:预算系(2.x)登记 off:"none"——pi 禁用路径发
-  // thinkingBudget:0,与聊天引擎逐字一致;Gemini 3 系(thinkingLevel 控制)登记
-  // off:null——pi 的 getSupportedThinkingLevels 对未映射的常规档位默认视为支持,
-  // 省略键拦不住 off(实测仍走禁用路径发 thinkingBudget:0,而 Gemini 3 只认
-  // thinking_level,budget 字段即 400),必须显式 null 才能让 clamp 把 off 前收
-  // minimal 发 thinkingLevel——恰与聊天引擎"off 查 minimal 行取最少思考"同义。
-  const intrinsicResponses =
-    api === "openai-responses" && host !== "openrouter.ai"
-      ? modelIntrinsicEffortProfile(grant.modelId)
-      : null;
-  const thinkingOverrides =
-    api === "openai-completions"
-      ? piThinkingOverridesFor(host, grant.modelId)
-      : api === "anthropic-messages"
-        ? piAnthropicThinkingOverrides()
-        : api === "google-generative-ai" && isThinkingLevelGeminiModel(grant.modelId)
-          ? { thinkingLevelMap: { off: null, xhigh: "xhigh", max: "max" } }
-          : intrinsicResponses
-            ? { thinkingLevelMap: { off: null, ...intrinsicResponses.effortByLevel } }
-            : { thinkingLevelMap: { off: "none", xhigh: "xhigh", max: "max" } };
+  const thinkingOverrides = piThinkingOverridesForSpec(resolvedSpec, api);
 
   const cacheFacts = grant.promptCache.warming && api === "anthropic-messages" ? anthropicCatalogCacheFacts(grant.modelId) : undefined;
 
@@ -463,9 +562,9 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
         maxTokens,
         // 缓存寿命:pi 按它排预热的重发时间,没有就不预热(只在授权要预热时给)。
         ...(cacheFacts ? { promptCache: cacheFacts.promptCache } : {}),
-        // 厂商思考开关+档位收拢(方言单源,与聊天引擎同表同判定;见 piThinkingOverridesFor 头注)。
+        // 厂商思考开关+档位收拢(model-spec 单源,与聊天引擎 100% 同源)。
         ...(thinkingOverrides?.thinkingLevelMap ? { thinkingLevelMap: thinkingOverrides.thinkingLevelMap } : {}),
-        // 请求口径对齐聊天引擎(缺陷修复与依据见 piCompatOverridesFor/piThinkingOverridesFor 头注)。
+        // 请求口径对齐聊天引擎。
         ...(compatOverrides || thinkingOverrides?.compat
           ? { compat: { ...compatOverrides, ...thinkingOverrides?.compat } }
           : {}),
@@ -474,7 +573,14 @@ export function mapGrantToPi(grant: ModelGrant): PiMappingResult {
   };
   return {
     ok: true,
-    mapping: { kind: "registered", providerId: grant.providerId, modelId: grant.modelId, config, userAgent: grant.userAgent },
+    mapping: {
+      kind: "registered",
+      providerId: grant.providerId,
+      modelId: grant.modelId,
+      config,
+      userAgent: grant.userAgent,
+      resolvedSpec,
+    },
   };
 }
 
@@ -576,6 +682,242 @@ function createGrantCredentialStore(
   };
 }
 
+export interface PiRuntimeShapeOptions {
+  grant?: ModelGrant;
+  reasoningLevel?: string | null;
+}
+
+function adaptSpecToPiModel(baseSpec: ResolvedModelSpec | undefined, payloadModel: PiModel<Api>): ResolvedModelSpec {
+  const actualHost = hostOf(payloadModel.baseUrl);
+  const actualTransport = transportForPiApi(payloadModel.api);
+  if (
+    baseSpec &&
+    baseSpec.host === actualHost &&
+    baseSpec.transport === actualTransport &&
+    baseSpec.modelId === payloadModel.id
+  ) {
+    return baseSpec;
+  }
+  const syntheticProvider: ModelSpecProviderInput = {
+    id: payloadModel.provider,
+    name: payloadModel.provider,
+    type:
+      actualTransport === "anthropic-messages"
+        ? "claude"
+        : actualTransport === "google-generate-content"
+          ? "google"
+          : "openai",
+    baseUrl: payloadModel.baseUrl,
+    useResponseApi: actualTransport === "openai-responses",
+  };
+  const fresh = resolveModelSpec(null, syntheticProvider, {
+    modelId: payloadModel.id,
+    abilities: payloadModel.reasoning ? ["REASONING"] : [],
+  });
+  if (!baseSpec) return fresh;
+  // 若宿主侧已带用户覆盖或实时目录解析的努力挡位/可关闭性/采样策略,保留其模型能力事实,仅按 pi 实际协议重选线上方言。
+  if (baseSpec.reasoning.source === "user" && baseSpec.reasoning.dialect === "none" && !baseSpec.reasoning.supported) {
+    return { ...fresh, reasoning: baseSpec.reasoning, sampling: baseSpec.sampling, replay: baseSpec.replay };
+  }
+  const effectiveDialect = selectReasoningWireDialect({
+    transport: actualTransport,
+    host: actualHost,
+    modelId: payloadModel.id,
+    supportsReasoning: baseSpec.reasoning.supported,
+    hasExplicitEffortValues: Boolean(baseSpec.reasoning.hasNativeEffort || baseSpec.reasoning.effortLevels.length > 0),
+  });
+  return {
+    ...fresh,
+    sampling: baseSpec.sampling,
+    replay: baseSpec.replay,
+    reasoning: {
+      ...baseSpec.reasoning,
+      dialect: effectiveDialect,
+    },
+  };
+}
+
+/** 统一 shaping 出口：把工作区 pi 各协议适配器构建出的出站 payload 对齐到与聊天模式 100% 同源的思考与采样字节。 */
+export function shapePiOutboundPayload(
+  rawPayload: unknown,
+  payloadModel: PiModel<Api>,
+  baseSpec: ResolvedModelSpec | undefined,
+  rawReasoningLevel: string | null | undefined,
+  hasExplicitSessionLevel: boolean,
+): unknown {
+  if (!isRecord(rawPayload)) return rawPayload;
+  const spec = adaptSpecToPiModel(baseSpec, payloadModel);
+  const next: Record<string, unknown> = { ...rawPayload };
+
+  // 未显式注入会话级 reasoningLevel（如独立单测直接调 runtime.streamSimple）时：仅做第三方 Responses 私有字段与采样禁令净化。
+  if (!hasExplicitSessionLevel) {
+    if (
+      (payloadModel.api === "openai-responses" || payloadModel.api === "azure-openai-responses") &&
+      !supportsOpenAiResponsesReasoningSummary(spec.host, payloadModel.id)
+    ) {
+      if (isRecord(next.reasoning) && "summary" in next.reasoning) {
+        const cleaned = { ...next.reasoning };
+        delete cleaned.summary;
+        if (Object.keys(cleaned).length > 0) next.reasoning = cleaned;
+        else delete next.reasoning;
+      }
+      if (Array.isArray(next.include)) {
+        const filtered = next.include.filter((item) => item !== "reasoning.encrypted_content");
+        if (filtered.length > 0) next.include = filtered;
+        else delete next.include;
+      }
+    }
+    if (spec.sampling === "never") {
+      if (payloadModel.api === "google-generative-ai" || payloadModel.api === "google-vertex") {
+        if (isRecord(next.config)) {
+          const cfg = { ...next.config };
+          delete cfg.temperature;
+          delete cfg.topP;
+          delete cfg.topK;
+          next.config = cfg;
+        }
+      } else {
+        delete next.temperature;
+        delete next.top_p;
+        delete next.top_k;
+      }
+    }
+    return next;
+  }
+
+  const effectiveLevel = rawReasoningLevel || "auto";
+  const normalized = reasoningLevelNormalized(effectiveLevel);
+
+  if (payloadModel.api === "openai-codex-responses") {
+    if (normalized === "auto" && isRecord(next.reasoning) && "effort" in next.reasoning) {
+      const cleaned = { ...next.reasoning };
+      delete cleaned.effort;
+      if (Object.keys(cleaned).length > 0) next.reasoning = cleaned;
+      else delete next.reasoning;
+    }
+    if (!isSamplingAllowedForSpec(spec, effectiveLevel)) {
+      delete next.temperature;
+      delete next.top_p;
+    }
+    return next;
+  }
+
+  if (payloadModel.api === "google-generative-ai" || payloadModel.api === "google-vertex") {
+    const encoded = encodeReasoningPayload(spec, effectiveLevel);
+    const cfg: Record<string, unknown> = isRecord(next.config) ? { ...next.config } : {};
+    if (!spec.reasoning.supported || spec.reasoning.dialect === "none") {
+      delete cfg.thinkingConfig;
+    } else if (isRecord(encoded.payload.thinkingConfig)) {
+      const tc = { ...encoded.payload.thinkingConfig } as Record<string, unknown>;
+      if (typeof tc.thinkingLevel === "string") {
+        tc.thinkingLevel = tc.thinkingLevel.toUpperCase();
+      }
+      cfg.thinkingConfig = tc;
+    }
+    if (!isSamplingAllowedForSpec(spec, effectiveLevel)) {
+      delete cfg.temperature;
+      delete cfg.topP;
+      delete cfg.topK;
+    }
+    next.config = cfg;
+    return next;
+  }
+
+  if (payloadModel.api === "anthropic-messages") {
+    const maxTokens = typeof next.max_tokens === "number" ? next.max_tokens : undefined;
+    const encoded = encodeReasoningPayload(spec, effectiveLevel, { maxTokens });
+    delete next.thinking;
+    if (isRecord(next.output_config)) {
+      const cleanedOutCfg = { ...next.output_config };
+      delete cleanedOutCfg.effort;
+      if (Object.keys(cleanedOutCfg).length > 0) next.output_config = cleanedOutCfg;
+      else delete next.output_config;
+    }
+    if (encoded.payload.thinking !== undefined) {
+      next.thinking = encoded.payload.thinking;
+    }
+    if (isRecord(encoded.payload.output_config)) {
+      next.output_config = {
+        ...(isRecord(next.output_config) ? next.output_config : {}),
+        ...encoded.payload.output_config,
+      };
+    }
+    applySamplingToBody(next, spec, encoded.effectiveReasoningOff);
+    return next;
+  }
+
+  if (payloadModel.api === "openai-responses" || payloadModel.api === "azure-openai-responses") {
+    const encoded = encodeReasoningPayload(spec, effectiveLevel);
+    delete next.reasoning;
+    if (Array.isArray(next.include)) {
+      const withoutEnc = next.include.filter((item) => item !== "reasoning.encrypted_content");
+      if (withoutEnc.length > 0) next.include = withoutEnc;
+      else delete next.include;
+    }
+    if (encoded.payload.reasoning !== undefined) {
+      next.reasoning = encoded.payload.reasoning;
+    }
+    if (encoded.responsesInclude?.length) {
+      const existing = Array.isArray(next.include) ? [...(next.include as string[])] : [];
+      for (const inc of encoded.responsesInclude) {
+        if (!existing.includes(inc)) existing.push(inc);
+      }
+      next.include = existing;
+    }
+    applySamplingToBody(next, spec, encoded.effectiveReasoningOff);
+    return next;
+  }
+
+  // openai-completions
+  const encoded = encodeReasoningPayload(spec, effectiveLevel);
+  for (const key of [
+    "reasoning_effort",
+    "reasoning",
+    "thinking",
+    "enable_thinking",
+    "thinking_budget",
+    "thinking_mode",
+  ]) {
+    delete next[key];
+  }
+  if (isRecord(next.extra_body) && isRecord(next.extra_body.google) && "thinking_config" in next.extra_body.google) {
+    const nextGoogle = { ...next.extra_body.google };
+    delete nextGoogle.thinking_config;
+    const nextExtra = { ...next.extra_body };
+    if (Object.keys(nextGoogle).length > 0) nextExtra.google = nextGoogle;
+    else delete nextExtra.google;
+    if (Object.keys(nextExtra).length > 0) next.extra_body = nextExtra;
+    else delete next.extra_body;
+  }
+  Object.assign(next, encoded.payload);
+  applySamplingToBody(next, spec, encoded.effectiveReasoningOff);
+  return next;
+}
+
+function applyPiPayloadShaper(
+  runtime: Pick<ModelRuntime, "streamSimple">,
+  baseSpec: ResolvedModelSpec | undefined,
+  rawReasoningLevel: string | null | undefined,
+  hasExplicitSessionLevel: boolean,
+  installFallbackFetch: boolean,
+): void {
+  const fallbackFetch = installFallbackFetch ? withReasoningParamFallback() : undefined;
+  const streamSimple = runtime.streamSimple.bind(runtime);
+  runtime.streamSimple = (model, context, options) => {
+    const callerOnPayload = options?.onPayload;
+    const onPayload = async (payload: unknown, payloadModel: PiModel<Api>) => {
+      const afterCaller = (await callerOnPayload?.(payload, payloadModel)) ?? payload;
+      return shapePiOutboundPayload(afterCaller, payloadModel, baseSpec, rawReasoningLevel, hasExplicitSessionLevel);
+    };
+    const shouldAttachFetch = Boolean(fallbackFetch && !options?.fetch && !piApiRejectsCustomFetch(model.api));
+    return streamSimple(model, context, {
+      ...options,
+      onPayload,
+      ...(shouldAttachFetch ? { fetch: fallbackFetch } : {}),
+    });
+  };
+}
+
 /** 为一次工作区会话构造 pi 模型运行时:零落盘。
  *  - registered:内存注册单 provider 单模型(registerProvider,应用 UUID 作 providerId),
  *    密钥在注册配置里,凭据存储为空。请求以应用身份 UA 发出(withAppUserAgent)。
@@ -587,6 +929,7 @@ export async function createPiModelRuntime(
   mapping: PiModelMapping,
   credentialSource?: SubscriptionCredentialSource,
   outlets?: PiModelOutlets,
+  runtimeOptions?: PiRuntimeShapeOptions,
 ): Promise<{ runtime: ModelRuntime; model: PiModel<Api> }> {
   const runtime = await ModelRuntime.create({
     // 不传 credentials 时 pi 的文件后端会急切创建 auth.json(空 {}),破"零落盘";
@@ -594,9 +937,18 @@ export async function createPiModelRuntime(
     credentials: createGrantCredentialStore(mapping, credentialSource),
     modelsPath: null,
   });
+  const baseSpec = runtimeOptions?.grant
+    ? resolvedSpecFromGrant(runtimeOptions.grant)
+    : mapping.resolvedSpec;
+  const hasExplicitSessionLevel = runtimeOptions !== undefined && "reasoningLevel" in runtimeOptions;
+
   if (outlets) applyModelOutlet(runtime, outlets);
   if (mapping.kind === "builtin") {
-    return { runtime, model: resolveBuiltinPiModel(runtime, mapping) };
+    const model = resolveBuiltinPiModel(runtime, mapping);
+    if (runtimeOptions !== undefined) {
+      applyPiPayloadShaper(runtime, baseSpec, runtimeOptions.reasoningLevel, hasExplicitSessionLevel, !outlets);
+    }
+    return { runtime, model };
   }
   runtime.registerProvider(mapping.providerId, mapping.config);
   const model = runtime.getModel(mapping.providerId, mapping.modelId);
@@ -604,6 +956,7 @@ export async function createPiModelRuntime(
     throw new Error(`pi 运行时未返回已注册模型 ${mapping.providerId}/${mapping.modelId}`);
   }
   withAppUserAgent(runtime, mapping.userAgent);
+  applyPiPayloadShaper(runtime, baseSpec, runtimeOptions?.reasoningLevel, hasExplicitSessionLevel, !outlets);
   return { runtime, model };
 }
 

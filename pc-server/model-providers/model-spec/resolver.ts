@@ -329,10 +329,11 @@ function deriveAlgebraicFallback(modelId: string, host: string): AlgebraicFallba
     };
   }
   if (isZhipuEffortModel(lower)) {
+    const is52 = /glm[-._]?5\.2(?![0-9])/i.test(lower);
     return {
       knownFamily: true,
       supportsReasoning: true,
-      effortLevels: ["low", "medium", "high", "xhigh", "max"],
+      effortLevels: is52 ? ["high", "max"] : ["low", "medium", "high", "xhigh", "max"],
       canDisable: true,
       sampling: "always",
       interleavedField: "reasoning_content",
@@ -350,7 +351,7 @@ function deriveAlgebraicFallback(modelId: string, host: string): AlgebraicFallba
   }
 
   // DeepSeek 家族
-  if (/deepseek[-._/]?v[-._]?4|deepseek-flash/i.test(lower)) {
+  if (/deepseek[-._/]?v[-._]?4|deepseek-flash/i.test(lower) || (host === "api.deepseek.com" && /deepseek-reasoner/i.test(lower))) {
     return {
       knownFamily: true,
       supportsReasoning: true,
@@ -530,6 +531,8 @@ function inferModelObjectHasTool(modelOrId: string | Partial<Model>): boolean | 
   return modelOrId.abilities.some((a) => String(a).toUpperCase() === "TOOL");
 }
 
+export type ModelSpecProviderInput = Pick<Provider, "type" | "baseUrl"> & Partial<Provider>;
+
 /**
  * 通用模型事实引擎唯一解析入口：
  * 输入 `(catalog, provider, modelOrId)`，O(1) Memo 查表合成上下文窗口、输出上限、能力、细粒度模态、
@@ -537,9 +540,10 @@ function inferModelObjectHasTool(modelOrId: string | Partial<Model>): boolean | 
  */
 export function resolveModelSpec(
   catalogInput: ModelCatalog | null | undefined,
-  provider: Provider,
+  providerInput: ModelSpecProviderInput,
   modelOrId: string | Partial<Model>,
 ): ResolvedModelSpec {
+  const provider = providerInput as Provider;
   const catalog = catalogInput === undefined ? getActiveModelsCatalog() : catalogInput;
   const modelId = (typeof modelOrId === "string" ? modelOrId : String(modelOrId.modelId ?? "")).trim();
   const host = hostOfProvider(provider);
@@ -682,6 +686,12 @@ export function resolveModelSpec(
     canDisable = false;
   }
   if (/claude-sonnet-5[.-]5/i.test(modelId)) {
+    canDisable = true;
+  }
+  if (host === "dashscope.aliyuncs.com" && isDashScopeEffortQwenModel(modelId)) {
+    canDisable = true;
+  }
+  if (host === "openrouter.ai" || host === "ark.cn-beijing.volces.com") {
     canDisable = true;
   }
   if (isThinkingLevelGeminiModel(modelId) || /gemini-2[.-]5.*pro/i.test(modelId)) {

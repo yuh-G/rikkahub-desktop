@@ -220,11 +220,18 @@ describe("mapProviderModelToPi", () => {
     expect(sfUnlisted.compat?.thinkingFormat).toBeUndefined();
     expect(sfUnlisted.compat?.supportsReasoningEffort).toBe(false);
 
-    // SiliconFlow V4 系托管版:effort 原样透传(服务端收拢)+budget 并发,xhigh/max 登记过 clamp。
+    // SiliconFlow V4-Pro 托管版:按 models.dev 与随包目录真实挡位 [high, max] 收拢。
     const sfV4 = compatOf("https://api.siliconflow.cn/v1", "Pro/deepseek-ai/DeepSeek-V4-Pro");
     expect(sfV4.compat?.thinkingFormat).toBe("qwen");
     expect(sfV4.compat?.supportsReasoningEffort).toBe(true);
-    expect(sfV4.thinkingLevelMap).toEqual({ xhigh: "xhigh", max: "max" });
+    expect(sfV4.thinkingLevelMap).toEqual({
+      minimal: "high",
+      low: "high",
+      medium: "high",
+      high: "high",
+      xhigh: "max",
+      max: "max",
+    });
 
     // 火山方舟 Doubao Seed 2.x:deepseek format+effort 并发,查 seed2 表(minimal 档映 low,
     // xhigh/max 收 high)。
@@ -250,11 +257,18 @@ describe("mapProviderModelToPi", () => {
     expect(zhipu.compat?.thinkingFormat).toBe("zai");
     expect(zhipu.compat?.supportsReasoningEffort).toBeUndefined();
 
-    // 智谱 GLM-5.2:effort 开回原样透传(服务端收全七档),可关思考(off 不标 null)。
+    // 智谱 GLM-5.2:按官方文档与 models.dev [high, max] 收拢,可关思考(off 不标 null)。
     const zhipu52 = compatOf("https://open.bigmodel.cn/api/paas/v4", "glm-5.2");
     expect(zhipu52.compat?.thinkingFormat).toBe("zai");
     expect(zhipu52.compat?.supportsReasoningEffort).toBe(true);
-    expect(zhipu52.thinkingLevelMap).toEqual({ xhigh: "xhigh", max: "max" });
+    expect(zhipu52.thinkingLevelMap).toEqual({
+      minimal: "high",
+      low: "high",
+      medium: "high",
+      high: "high",
+      xhigh: "max",
+      max: "max",
+    });
 
     // 智谱 GLM-5.3:强制思考(off 标 null,不发 disabled——官方 400)+窄表收拢。
     const zhipu53 = compatOf("https://open.bigmodel.cn/api/paas/v4", "glm-5.3-flash");
@@ -377,15 +391,27 @@ describe("mapProviderModelToPi", () => {
       )),
     ).toEqual({ supportsDeveloperRole: false });
 
-    // claude 协议:镜像聊天引擎 adaptive 方言(claudeThinkingPayload——thinking:adaptive
-    // + output_config.effort 档位原样;pi 默认预算方言会把 xhigh/max 钳 high 且形状分歧)。
-    const claudeMapping = mapProviderModelToPi(
+    // claude 协议分代:≤ 4.5 走 budget_tokens(forceAdaptiveThinking:false,防老模型收 adaptive 400);
+    // ≥ 4.6 走 adaptive + output_config.effort(4.6 四档 xhigh→max,4.7+/5.x 五档全开)。
+    const claude45Mapping = mapProviderModelToPi(
       makeProvider({ id: "p5", name: "C", baseUrl: "https://api.anthropic.com/v1", type: "claude" }),
       model("claude-sonnet-4-5"),
     );
-    if (!claudeMapping.ok) throw new Error(claudeMapping.reason);
-    expect(chatModelOf(claudeMapping.mapping)?.compat).toEqual({ forceAdaptiveThinking: true });
-    expect(chatModelOf(claudeMapping.mapping)?.thinkingLevelMap).toEqual({
+    if (!claude45Mapping.ok) throw new Error(claude45Mapping.reason);
+    expect(chatModelOf(claude45Mapping.mapping)?.compat).toEqual({ forceAdaptiveThinking: false });
+    expect(chatModelOf(claude45Mapping.mapping)?.thinkingLevelMap).toEqual({
+      xhigh: "xhigh",
+      max: "max",
+    });
+
+    const claude5Mapping = mapProviderModelToPi(
+      makeProvider({ id: "p5b", name: "C", baseUrl: "https://api.anthropic.com/v1", type: "claude" }),
+      model("claude-opus-5"),
+    );
+    if (!claude5Mapping.ok) throw new Error(claude5Mapping.reason);
+    expect(chatModelOf(claude5Mapping.mapping)?.compat).toEqual({ forceAdaptiveThinking: true });
+    expect(chatModelOf(claude5Mapping.mapping)?.thinkingLevelMap).toEqual({
+      off: null,
       minimal: "minimal",
       low: "low",
       medium: "medium",
@@ -659,15 +685,32 @@ describe("xhigh/max 档位放行(与聊天引擎原样透传收敛)", () => {
     expect(chatModelOf(mapped.mapping)?.thinkingLevelMap).toEqual({ off: null, xhigh: "xhigh", max: "max" });
   });
 
-  it("openai-responses 协议登记 xhigh/max(聊天引擎 reasoning.effort 原样透传,pi 侧同步放行;off:none 供 responses 的 off 兜底分支取值)", () => {
-    const rm = model("gpt-5.2", "G5");
-    rm.abilities.push("REASONING");
-    const responses = mapProviderModelToPi(
-      makeProvider({ id: "p-r", name: "R", baseUrl: "https://api.openai.com/v1", useResponseApi: true }),
-      rm,
+  it("openai-responses 协议按模型真实挡位收拢:gpt-5.2 四档(max→xhigh),gpt-5.6+ 五档放行 xhigh/max,off:none", () => {
+    const rm52 = model("gpt-5.2", "G5.2");
+    rm52.abilities.push("REASONING");
+    const responses52 = mapProviderModelToPi(
+      makeProvider({ id: "p-r52", name: "R", baseUrl: "https://api.openai.com/v1", useResponseApi: true }),
+      rm52,
     );
-    if (!responses.ok) throw new Error(responses.reason);
-    expect(chatModelOf(responses.mapping)?.thinkingLevelMap).toEqual({ off: "none", xhigh: "xhigh", max: "max" });
+    if (!responses52.ok) throw new Error(responses52.reason);
+    expect(chatModelOf(responses52.mapping)?.thinkingLevelMap).toEqual({
+      off: "none",
+      minimal: "low",
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: "xhigh",
+      max: "xhigh",
+    });
+
+    const rm56 = model("gpt-5.6", "G5.6");
+    rm56.abilities.push("REASONING");
+    const responses56 = mapProviderModelToPi(
+      makeProvider({ id: "p-r56", name: "R", baseUrl: "https://api.openai.com/v1", useResponseApi: true }),
+      rm56,
+    );
+    if (!responses56.ok) throw new Error(responses56.reason);
+    expect(chatModelOf(responses56.mapping)?.thinkingLevelMap).toEqual({ off: "none", xhigh: "xhigh", max: "max" });
   });
 });
 

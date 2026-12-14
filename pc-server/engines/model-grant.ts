@@ -16,6 +16,7 @@ import { modelsDevCache } from "../inference-engine/providers";
 import { applyModelRequestHeaders } from "../model-providers";
 import { isOAuthProvider, oauthFlowFor } from "../model-providers/auth";
 import { contextWindowFor, normalizeUserContextLength, requiredOutputCap } from "../model-providers/model-limits";
+import { resolveModelSpec } from "../model-providers/model-spec";
 import { claudePromptCacheWarmingEnabled, claudePromptCachingEnabled } from "../model-providers/prompt-cache-defaults";
 import type { ModelGrant, ModelProtocol, PromptCachePolicy } from "./contract";
 
@@ -68,6 +69,7 @@ export function modelGrantFor(
   const headers: Record<string, string> = {};
   applyModelRequestHeaders(headers, provider, model, conversationId);
   const contextWindowOverride = normalizeUserContextLength(model.contextLength);
+  const spec = resolveModelSpec(modelsDevCache, provider, model);
   return {
     providerId: provider.id,
     providerName: provider.name,
@@ -89,5 +91,11 @@ export function modelGrantFor(
       : { kind: "api-key", apiKey: provider.apiKey },
     promptCache: promptCachePolicyFor(provider),
     userAgent: userAgent ?? getDefaultUserAgent(),
+    ...(model.reasoningOverride ? { reasoningOverride: model.reasoningOverride } : {}),
+    resolvedSpec: {
+      reasoning: spec.reasoning,
+      sampling: spec.sampling,
+      replay: spec.replay,
+    },
   };
 }

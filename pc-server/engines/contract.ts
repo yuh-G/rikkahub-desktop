@@ -34,7 +34,12 @@
 //   引擎自带指令),经 runCommand 执行。指令不是一轮生成:没有用户输入、不开回答节点;处理函数要模型再答一轮时
 //   走 host.turn.request。与应用通用指令的重名、显示与调用写法由应用决定,引擎只给原始清单。
 
-import type { JsonValue, Message, OAuthFlowId, ToolOutputEntry } from "../foundation/types";
+import type { JsonValue, Message, ModelReasoningOverride, OAuthFlowId, ToolOutputEntry } from "../foundation/types";
+import type {
+  ReasoningReplayPolicy,
+  ResolvedReasoningSpec,
+  SamplingPolicy,
+} from "../model-providers/model-spec";
 import type { AppErrorDomain, AppErrorSeverity } from "../foundation/types/dto";
 import type { EnginePluginInspectionDto } from "../foundation/types/plugins";
 export type { EnginePluginInspectionDto };
@@ -222,6 +227,14 @@ export interface ModelGrant {
    *  订阅通道的客户端身份若由引擎内建的供应商定义维护(部分通道只对特定客户端开放),
    *  引擎保留通道身份。headers 里显式的 User-Agent 优先于它。 */
   userAgent: string;
+  /** 用户在模型高级设置里配置的显式思考控制覆盖(可选,纯 JSON)。 */
+  reasoningOverride?: ModelReasoningOverride;
+  /** 应用侧基于 models.dev + 实时动态元数据预解析出的思考/采样/回放事实快照(纯 JSON,供子进程引擎零目录损耗直读)。 */
+  resolvedSpec?: {
+    reasoning: ResolvedReasoningSpec;
+    sampling: SamplingPolicy;
+    replay: ReasoningReplayPolicy;
+  };
 }
 
 export interface CredentialRequest {

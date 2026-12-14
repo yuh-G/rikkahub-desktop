@@ -199,14 +199,17 @@ function applyPromptCachePolicy(agent: { streamFunction: StreamFn }, runtime: Mo
  *  llm-request-log 头注)。 */
 function createModelRuntimeFor(
   mapping: PiModelMapping,
-  ctx: Pick<PiGenerationContext, "grant" | "credentialSource" | "requestLog">,
+  ctx: Pick<PiGenerationContext, "grant" | "credentialSource" | "requestLog" | "reasoningLevel">,
 ) {
   const { requestLog } = ctx;
   const identity = { providerId: ctx.grant.providerId, providerName: ctx.grant.providerName };
   const outlets = requestLog
     ? { session: createModelOutlet(identity, requestLog), cacheWarm: createModelOutlet(identity, requestLog, "cache_warm") }
     : undefined;
-  return createPiModelRuntime(mapping, ctx.credentialSource, outlets);
+  return createPiModelRuntime(mapping, ctx.credentialSource, outlets, {
+    grant: ctx.grant,
+    reasoningLevel: ctx.reasoningLevel,
+  });
 }
 
 /** 会话装载完成后建对账器(不传 appendEntries = 不写)。送达失败报一次 warn。pending = 接着用的会话
@@ -264,6 +267,7 @@ async function buildLiveSession(
   if (!mapped.ok) throw new Error(`该模型无法在工作区引擎使用：${mapped.reason}`);
   const { runtime, model } = await createModelRuntimeFor(mapped.mapping, {
     grant: ctx.grant,
+    reasoningLevel: ctx.reasoningLevel,
     ...(ctx.credentialSource ? { credentialSource: () => routes.credentialSource?.() ?? unwired("订阅凭据") } : {}),
     ...(ctx.requestLog ? { requestLog: (record) => routes.requestLog?.(record) } : {}),
   });

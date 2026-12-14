@@ -19,8 +19,17 @@ import {
   textBody,
 } from "../model-providers";
 import { contextWindowFor } from "../model-providers/model-limits";
-import { setActiveModelsCatalog } from "../model-providers/model-spec";
+import {
+  resolveModelSpec,
+  setActiveModelsCatalog,
+  withReasoningParamFallback,
+} from "../model-providers/model-spec";
 import { fetchClaudeMessagesWithBearerFallback } from "../model-providers/claude-auth";
+
+const llmFetch = withReasoningParamFallback();
+const llmFetchWithTimeout = withReasoningParamFallback((input, init) =>
+  fetchWithTimeout(String(input), init as Parameters<typeof fetchWithTimeout>[1]),
+) as unknown as typeof fetchWithTimeout;
 import { capturePassiveProviderUsageHeaders } from "../model-providers/usage/passive-headers";
 import { addLog } from "../api/logs";
 import { touchStream } from "../api/sse";
@@ -195,9 +204,9 @@ export async function fetchText(
   const { response, usedHeaders } =
     providerItem.type === "claude"
       ? await fetchClaudeMessagesWithBearerFallback(providerItem, headers, (effectiveHeaders) =>
-          fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+          llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
         )
-      : { response: await fetch(url, { method: "POST", headers, body: requestText, signal }), usedHeaders: headers };
+      : { response: await llmFetch(url, { method: "POST", headers, body: requestText, signal }), usedHeaders: headers };
   const rawText = await response.text();
   let raw: any = {};
   try {
@@ -543,7 +552,7 @@ export async function streamClaudeChatWithTools(
         providerItem,
         nonStream ? headers : { ...headers, Accept: "text/event-stream" },
         (effectiveHeaders) =>
-          fetch(url, {
+          llmFetch(url, {
             method: "POST",
             headers: effectiveHeaders,
             body: bodyText,
@@ -668,7 +677,7 @@ export async function fetchClaudeTextWithTools(
     const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
       providerItem,
       headers,
-      (effectiveHeaders) => fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+      (effectiveHeaders) => llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
     );
     const rawText = await response.text();
     let raw: any = {};
@@ -970,7 +979,7 @@ export async function streamGoogleChatWithTools(
     providerItem,
     logUrl: streamUrl,
     logHeaders: headers,
-    fetchRound: (_requestBody, _round, sig, nonStream, bodyText) => fetch(nonStream ? jsonUrl : streamUrl, {
+    fetchRound: (_requestBody, _round, sig, nonStream, bodyText) => llmFetch(nonStream ? jsonUrl : streamUrl, {
       method: "POST",
       headers: nonStream ? headers : { ...headers, Accept: "text/event-stream" },
       body: bodyText,
@@ -1058,7 +1067,7 @@ export async function fetchOpenAiText(
     const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
       providerItem,
       headers,
-      (effectiveHeaders) => fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+      (effectiveHeaders) => llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
     );
     const rawText = await response.text();
     let raw: any = {};
@@ -1151,12 +1160,19 @@ export async function fetchOpenAiText(
     if (hasPendingInBatch) {
       return allContent.trim() || "";
     }
+    const replaySpec = resolveModelSpec(modelsDevCache, providerItem, String(body.model ?? ""));
+    const requireEmptyReasoning =
+      replaySpec.replay.requireEmptyReasoningOnToolCall &&
+      !(isRecord(body.thinking) && body.thinking.type === "disabled") &&
+      body.reasoning_effort !== "none" &&
+      body.enable_thinking !== false;
     messages = [
       ...messages,
       compactAssistantToolMessage(
         content,
         toolCalls,
         String(assistantMessage.reasoning_content ?? assistantMessage.reasoning ?? ""),
+        requireEmptyReasoning,
       ),
       ...toolMessages,
     ];
@@ -1511,7 +1527,7 @@ export async function fetchOpenAiAuxiliaryStream(
 ) {
   const started = Date.now();
   const requestText = JSON.stringify(body);
-  const response = await fetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
+  const response = await llmFetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
   let text = "";
   if (response.ok) {
     text = await readOpenAiStream(response, (delta) => {
@@ -1555,7 +1571,7 @@ export async function fetchClaudeAuxiliaryStream(
     providerItem,
     { ...headers, Accept: "text/event-stream" },
     (effectiveHeaders) =>
-      fetchWithTimeout(url, {
+      llmFetchWithTimeout(url, {
         method: "POST",
         headers: effectiveHeaders,
         body: requestText,
@@ -1669,7 +1685,7 @@ export async function fetchGoogleAuxiliaryStream(
 ) {
   const started = Date.now();
   const requestText = JSON.stringify(body);
-  const response = await fetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
+  const response = await llmFetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
   const rawText = await response.text();
   addLog({
     providerId: providerItem.id,
@@ -1731,7 +1747,12 @@ export function readOpenAiSseTextIntoMessage(rawText: string, hooks: StreamHooks
   return { content, reasoning };
 }
 
-export function compactAssistantToolMessage(content: string, toolCalls: any[], reasoningContent = "") {
+export function compactAssistantToolMessage(
+  content: string,
+  toolCalls: any[],
+  reasoningContent = "",
+  requireEmptyReasoning = false,
+) {
   const payload: ApiMessage = {
     role: "assistant",
     content: content || "",
@@ -1739,7 +1760,10 @@ export function compactAssistantToolMessage(content: string, toolCalls: any[], r
     // "array too short" 拒收。
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
   };
-  if (reasoningContent.trim()) payload.reasoning_content = reasoningContent.trim();
+  const trimmedReasoning = reasoningContent.trim();
+  if (trimmedReasoning || (requireEmptyReasoning && toolCalls.length > 0)) {
+    payload.reasoning_content = trimmedReasoning;
+  }
   return payload;
 }
 
@@ -1920,7 +1944,7 @@ export async function fetchOpenAiTextStreaming(
     providerItem,
     logUrl: url,
     logHeaders: headers,
-    fetchRound: (requestBody, _round, sig, _nonStream, bodyText) => fetch(url, {
+    fetchRound: (requestBody, _round, sig, _nonStream, bodyText) => llmFetch(url, {
       method: "POST",
       headers: requestBody.stream === false ? headers : { ...headers, Accept: "text/event-stream" },
       body: bodyText,
@@ -1980,11 +2004,22 @@ export async function fetchOpenAiTextStreaming(
         messages = [...messages, ...assistantItems, ...responseApiToolCallItems(result.toolCalls), ...toolMessages];
         return { ...body, input: messages, stream: true };
       }
+      const replaySpec = resolveModelSpec(modelsDevCache, providerItem, String(body.model ?? ""));
+      const requireEmptyReasoning =
+        replaySpec.replay.requireEmptyReasoningOnToolCall &&
+        !(isRecord(body.thinking) && body.thinking.type === "disabled") &&
+        body.reasoning_effort !== "none" &&
+        body.enable_thinking !== false;
       messages = [
         ...messages,
         // 同 responses 分支纪律:用归一化密集数组(见回放纪律节注),不规范中转跳号
         // 建槽的洞不得进 tool_calls。
-        compactAssistantToolMessage(r.content, chatToolCallsFromNormalized(result.toolCalls), r.reasoning || reasoningFromParts(hooks.message?.parts ?? [])),
+        compactAssistantToolMessage(
+          r.content,
+          chatToolCallsFromNormalized(result.toolCalls),
+          r.reasoning || reasoningFromParts(hooks.message?.parts ?? []),
+          requireEmptyReasoning,
+        ),
         ...toolMessages,
       ];
       return { ...body, messages, stream: true };

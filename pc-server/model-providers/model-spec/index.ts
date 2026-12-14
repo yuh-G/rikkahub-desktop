@@ -60,4 +60,11 @@ export {
   type SamplingPolicy,
 } from "./wire-dialects";
 
-export { resolveModelSpec } from "./resolver";
+export { resolveModelSpec, type ModelSpecProviderInput } from "./resolver";
+
+export {
+  stripRejectedReasoningParamsFromBody,
+  withReasoningParamFallback,
+  type FetchLike,
+} from "./fallback-fetch";
+

@@ -142,14 +142,34 @@ export function inferTransportForProvider(provider: Pick<Provider, "type" | "use
   return provider.useResponseApi ? "openai-responses" : "openai-chat";
 }
 
-/** 判定 Responses 端点是否原生支持 OpenAI 私有的 `reasoning.summary` 与 `reasoning.encrypted_content`。 */
-export function supportsOpenAiResponsesReasoningSummary(host: string): boolean {
-  return (
-    isOfficialOpenAiHost(host) ||
-    host === "chatgpt.com" ||
-    host === "api.githubcopilot.com" ||
-    host.endsWith(".githubcopilot.com")
-  );
+const NON_OPENAI_RESPONSES_HOST_RE =
+  /(?:^|\.)(?:volces\.com|x\.ai|aliyuncs\.com|bigmodel\.cn|z\.ai|deepseek\.com|moonshot\.(?:cn|ai)|kimi\.com|minimax\.io|minimaxi\.com|xiaomimimo\.com|hunyuan\.cloud\.tencent\.com|tencentmaas\.com|stepfun\.com|mistral\.ai)$/i;
+
+const NON_OPENAI_MODEL_FAMILY_RE =
+  /(?:^|[/:_-])(?:glm|kimi|deepseek|qwen|qwq|qvq|doubao|minimax|mimo|grok|claude|gemini|hunyuan|hy\d|step|ernie|yi|baichuan|intern)(?:$|[-._0-9a-z])/i;
+
+/** 判定 Responses 端点是否支持 OpenAI `reasoning.summary:"auto"` 与 `reasoning.encrypted_content`：
+ *  - 官方 OpenAI / Azure / ChatGPT / Copilot 恒支持；
+ *  - 火山方舟、xAI、百炼等自研非 OpenAI Responses 端点恒不支持（发即 400）；
+ *  - 第三方中转站：转发 OpenAI 原厂模型（GPT-5/6、o3/o4 等）时必须发 `summary:"auto"` 才能拿到思维摘要流；
+ *    转发国产/非 OpenAI 模型（如 GLM-5.3、Kimi K3、DeepSeek 等）时省略该 OpenAI 私有字段防适配器 400。 */
+export function supportsOpenAiResponsesReasoningSummary(host: string, modelId = ""): boolean {
+  const lowerHost = host.trim().toLowerCase();
+  if (
+    isOfficialOpenAiHost(lowerHost) ||
+    lowerHost === "chatgpt.com" ||
+    lowerHost === "api.githubcopilot.com" ||
+    lowerHost.endsWith(".githubcopilot.com")
+  ) {
+    return true;
+  }
+  if (NON_OPENAI_RESPONSES_HOST_RE.test(lowerHost)) {
+    return false;
+  }
+  if (modelId && NON_OPENAI_MODEL_FAMILY_RE.test(modelId.trim())) {
+    return false;
+  }
+  return true;
 }
 
 /** Claude ≥ 4.6 判定（4.6 / 4.7 / 4.8 / 5.x / fable / mythos 支持 adaptive + output_config.effort；≤ 4.5 走 budget_tokens）。 */
@@ -372,7 +392,7 @@ export function encodeReasoningPayload(
     }
 
     case "openai-responses-effort": {
-      const withSummary = supportsOpenAiResponsesReasoningSummary(host);
+      const withSummary = supportsOpenAiResponsesReasoningSummary(host, spec.modelId);
       const responsesInclude = withSummary ? ["reasoning.encrypted_content"] : undefined;
       const reasoningObj: Record<string, JsonValue> = {};
       if (withSummary) reasoningObj.summary = "auto";

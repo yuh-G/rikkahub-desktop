@@ -9,20 +9,22 @@ import { state } from "../persistence/json-store";
 import { applyCustomBody, applyRequestHeaders, findModel } from "../model-providers";
 import { resolveProviderAuthForProvider, applyShaping } from "../model-providers/auth";
 import { endpointFor } from "../model-providers/checks";
-import { openAiMaxTokensField, reasoningLevelNormalized } from "../model-providers/request-dialect";
+import { openAiMaxTokensField } from "../model-providers/request-dialect";
 import { requiredOutputCap } from "../model-providers/model-limits";
+import {
+  encodeReasoningPayload,
+  isSamplingAllowedForSpec,
+  resolveModelSpec,
+} from "../model-providers/model-spec";
 import { claudePromptCachingEnabled } from "../model-providers/prompt-cache-defaults";
 import {
   claudeCacheControlEphemeral,
   claudeMessagesFromUiMessages,
   claudeSystemContent,
-  claudeThinkingPayload,
   claudeToolsFromOpenAiTools,
   hostOfProvider,
-  isModelAllowTemperature,
   openAiChatCompletionsModalities,
   openAiChatMessagesFromUiMessages,
-  reasoningPayloadForProvider,
   responseApiBuiltInTools,
   responseApiFunctionTool,
   responseApiIncludeForProvider,
@@ -105,10 +107,11 @@ export async function callProvider(
         picked.model,
         assistant,
         functionTools,
+        providerItem,
       );
       return streamInteractionsChatWithTools(baseUrl, headers, selectedModel, applyCustomBody(shaped(body), assistant, picked.model), providerItem, assistant, signal, hooks);
     }
-    body = buildGoogleRequestBody(prepared.systemText, prepared.messages, picked.model, assistant);
+    body = buildGoogleRequestBody(prepared.systemText, prepared.messages, picked.model, assistant, providerItem);
     const finalBody = applyCustomBody(shaped(body), assistant, picked.model);
     // 有 hooks（来自会话）时走 SSE 流式 + 工具循环；辅助调用无 hooks 时退回非流式。
     if (hooks?.message != null) {
@@ -127,8 +130,11 @@ export async function callProvider(
       ? conversationFunctionTools(assistant, picked.model)
       : [];
     const claudeTools = claudeToolsFromOpenAiTools(functionTools, providerItem);
-    const normalizedReasoning = reasoningLevelNormalized(assistant.reasoningLevel);
-    const reasoningActive = supportsAbility(picked.model, "REASONING") && normalizedReasoning !== "off";
+    const claudeSpec = resolveModelSpec(modelsDevCache, providerItem, picked.model);
+    const maxTokensCap = requiredOutputCap(modelsDevCache, providerItem, picked.model.modelId, assistant.maxTokens);
+    const encodedReasoning = encodeReasoningPayload(claudeSpec, assistant.reasoningLevel, { maxTokens: maxTokensCap });
+    const reasoningActive = !encodedReasoning.effectiveReasoningOff;
+    const allowClaudeSampling = isSamplingAllowedForSpec(claudeSpec, assistant.reasoningLevel);
     // Always stream when invoked from a conversation (hooks present). The streaming path handles
     // text + thinking + tool_use deltas live, matching Android (ClaudeProvider.streamText). The
     // non-streaming fallback only runs for auxiliary calls without hooks (title/translate, etc.).
@@ -137,10 +143,7 @@ export async function callProvider(
       model: selectedModel,
       // 上限四级(requiredOutputCap 单源,与工作区引擎同一函数):助手设置 > 目录真实
       // 输出上限(按端点身份查,拒 output≥context 的占位行)> 方言兜底,再收进窗口。
-      // Anthropic 协议 max_tokens 必填,所以这条路必须给数——但绝不能给"名字撞来的"数:
-      // 2026-09-09 智谱 GLM-5.3 的 1210 报障就是旧查表在 213 个目录里撞到某转售商的
-      // {context:1048576, output:1048576} 占位行,把窗口尺寸当输出上限发了出去。
-      max_tokens: requiredOutputCap(modelsDevCache, providerItem, picked.model.modelId, assistant.maxTokens),
+      max_tokens: maxTokensCap,
       stream: canStream,
       system: claudeSystemContent(prepared.systemText, providerItem),
       messages: claudeMessagesFromUiMessages(prepared.messages, providerItem, picked.model, reasoningActive),
@@ -149,10 +152,9 @@ export async function callProvider(
       ...(claudePromptCachingEnabled(providerItem)
         ? { cache_control: claudeCacheControlEphemeral(providerItem) }
         : {}),
-      ...(assistant.temperature != null && !reasoningActive ? { temperature: assistant.temperature } : {}),
-      ...(assistant.topP != null ? { top_p: assistant.topP } : {}),
-      // thinking + output_config：DeepSeek 走 Claude 格式时用 display:"raw" 展示原始思维链
-      ...claudeThinkingPayload(picked.model, assistant.reasoningLevel),
+      ...(assistant.temperature != null && allowClaudeSampling ? { temperature: assistant.temperature } : {}),
+      ...(assistant.topP != null && allowClaudeSampling ? { top_p: assistant.topP } : {}),
+      ...encodedReasoning.payload,
       ...(claudeTools.length ? { tools: claudeTools } : {}),
     };
     if (canStream) {
@@ -167,19 +169,21 @@ export async function callProvider(
   // 有此事;responses 形态安卓无对应。conversation.id 即会话身份(与 prompt_cache_key 同物)。
   const openRouterSessionId =
     hostOfProvider(providerItem) === "openrouter.ai" ? conversation.id : undefined;
+  const openAiSpec = resolveModelSpec(modelsDevCache, providerItem, picked.model);
+  const allowOpenAiSampling = isSamplingAllowedForSpec(openAiSpec, assistant.reasoningLevel);
   if (providerItem.useResponseApi) {
     const functionTools = supportsAbility(picked.model, "TOOL") ? conversationFunctionTools(assistant, picked.model) : [];
     const builtInTools = responseApiBuiltInTools(picked.model);
     const reasoning = responseApiReasoningForProvider(providerItem, picked.model, assistant.reasoningLevel);
-    const include = responseApiIncludeForProvider(providerItem, picked.model);
+    const include = responseApiIncludeForProvider(providerItem, picked.model, assistant.reasoningLevel);
     body = {
       model: selectedModel,
       stream: false,
       store: false,
       ...(prepared.systemText ? { instructions: prepared.systemText } : {}),
       input: conversationResponseApiInputFromPrepared(prepared),
-      ...(isModelAllowTemperature(picked.model) ? { temperature: assistant.temperature ?? undefined } : {}),
-      ...(isModelAllowTemperature(picked.model) ? { top_p: assistant.topP ?? undefined } : {}),
+      ...(allowOpenAiSampling ? { temperature: assistant.temperature ?? undefined } : {}),
+      ...(allowOpenAiSampling ? { top_p: assistant.topP ?? undefined } : {}),
       ...(assistant.maxTokens != null ? { max_output_tokens: assistant.maxTokens } : {}),
       ...(reasoning ? { reasoning } : {}),
       ...(include ? { include } : {}),
@@ -195,6 +199,9 @@ export async function callProvider(
   }
   const tools = supportsAbility(picked.model, "TOOL") ? conversationFunctionTools(assistant, picked.model) : [];
   const includeHistoryReasoning = providerItem.includeHistoryReasoning !== false;
+  const encodedChatReasoning = encodeReasoningPayload(openAiSpec, assistant.reasoningLevel);
+  const requireEmptyReasoning =
+    openAiSpec.replay.requireEmptyReasoningOnToolCall && !encodedChatReasoning.effectiveReasoningOff;
   body = {
     model: selectedModel,
     messages: openAiChatMessagesFromUiMessages(
@@ -202,14 +209,15 @@ export async function callProvider(
       prepared.messages,
       picked.model,
       includeHistoryReasoning,
+      requireEmptyReasoning,
     ),
-    temperature: isModelAllowTemperature(picked.model) ? assistant.temperature ?? undefined : undefined,
-    top_p: isModelAllowTemperature(picked.model) ? assistant.topP ?? undefined : undefined,
+    temperature: allowOpenAiSampling ? assistant.temperature ?? undefined : undefined,
+    top_p: allowOpenAiSampling ? assistant.topP ?? undefined : undefined,
     // 上限字段名走统一请求方言（model-providers/request-dialect）：官方 OpenAI 口
     // max_completion_tokens（o 系硬要求），其余 max_tokens（第三方对未知字段静默忽略）。
     ...(assistant.maxTokens != null ? { [openAiMaxTokensField(hostOfProvider(providerItem))]: assistant.maxTokens } : {}),
     ...(providerItem.type === "openai" ? { modalities: openAiChatCompletionsModalities(picked.model, providerItem) } : {}),
-    ...reasoningPayloadForProvider(providerItem, picked.model, assistant.reasoningLevel),
+    ...encodedChatReasoning.payload,
     tools: tools.length ? tools : undefined,
     tool_choice: tools.length ? "auto" : undefined,
     ...(providerItem.promptCacheKey === true ? { prompt_cache_key: conversation.id } : {}),
@@ -274,21 +282,24 @@ export async function callProviderStreaming(
     return draft;
   };
 
+  const streamSpec = resolveModelSpec(modelsDevCache, providerItem, picked.model);
+  const allowStreamSampling = isSamplingAllowedForSpec(streamSpec, assistant.reasoningLevel);
+
   if (providerItem.useResponseApi) {
     const responseTools = [
       ...tools.map(responseApiFunctionTool),
       ...responseApiBuiltInTools(picked.model),
     ];
     const reasoning = responseApiReasoningForProvider(providerItem, picked.model, assistant.reasoningLevel);
-    const include = responseApiIncludeForProvider(providerItem, picked.model);
+    const include = responseApiIncludeForProvider(providerItem, picked.model, assistant.reasoningLevel);
     const body = applyCustomBody(shaped({
       model: selectedModel,
       stream: true,
       store: false,
       ...(prepared.systemText ? { instructions: prepared.systemText } : {}),
       input: conversationResponseApiInputFromPrepared(prepared),
-      ...(isModelAllowTemperature(picked.model) ? { temperature: assistant.temperature ?? undefined } : {}),
-      ...(isModelAllowTemperature(picked.model) ? { top_p: assistant.topP ?? undefined } : {}),
+      ...(allowStreamSampling ? { temperature: assistant.temperature ?? undefined } : {}),
+      ...(allowStreamSampling ? { top_p: assistant.topP ?? undefined } : {}),
       ...(assistant.maxTokens != null ? { max_output_tokens: assistant.maxTokens } : {}),
       ...(reasoning ? { reasoning } : {}),
       ...(include ? { include } : {}),
@@ -299,6 +310,9 @@ export async function callProviderStreaming(
     return fetchOpenAiTextStreaming(url, headers, body, providerItem, assistant, hooks, ctx.signal);
   }
   const includeHistoryReasoning = providerItem.includeHistoryReasoning !== false;
+  const encodedStreamReasoning = encodeReasoningPayload(streamSpec, assistant.reasoningLevel);
+  const requireEmptyStreamReasoning =
+    streamSpec.replay.requireEmptyReasoningOnToolCall && !encodedStreamReasoning.effectiveReasoningOff;
   const body = applyCustomBody(shaped({
     model: selectedModel,
     messages: openAiChatMessagesFromUiMessages(
@@ -306,13 +320,14 @@ export async function callProviderStreaming(
       prepared.messages,
       picked.model,
       includeHistoryReasoning,
+      requireEmptyStreamReasoning,
     ),
-    temperature: isModelAllowTemperature(picked.model) ? assistant.temperature ?? undefined : undefined,
-    top_p: isModelAllowTemperature(picked.model) ? assistant.topP ?? undefined : undefined,
+    temperature: allowStreamSampling ? assistant.temperature ?? undefined : undefined,
+    top_p: allowStreamSampling ? assistant.topP ?? undefined : undefined,
     // 上限字段名走统一请求方言（与非流式路径同一行注释所指）。
     ...(assistant.maxTokens != null ? { [openAiMaxTokensField(hostOfProvider(providerItem))]: assistant.maxTokens } : {}),
     ...(providerItem.type === "openai" ? { modalities: openAiChatCompletionsModalities(picked.model, providerItem) } : {}),
-    ...reasoningPayloadForProvider(providerItem, picked.model, assistant.reasoningLevel),
+    ...encodedStreamReasoning.payload,
     tools: tools.length ? tools : undefined,
     tool_choice: tools.length ? "auto" : undefined,
     ...(providerItem.promptCacheKey === true ? { prompt_cache_key: conversation.id } : {}),

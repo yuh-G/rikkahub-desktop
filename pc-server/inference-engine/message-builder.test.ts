@@ -406,16 +406,27 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
     expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "xhigh")).toEqual({ reasoning_effort: "max" });
     expect(reasoningPayloadForProvider(relay, model("GLM-5.3-Flash"), "max")).toEqual({ reasoning_effort: "max" });
 
-    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "auto")).toEqual({ summary: "auto" });
-    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "medium")).toEqual({ summary: "auto", effort: "high" });
-    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "off")).toEqual({ summary: "auto", effort: "low" });
-    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "xhigh")).toEqual({ summary: "auto", effort: "max" });
+    // 第三方 Responses 端点不发 OpenAI 私有 summary:"auto"(防第三方网关 400);官方端点仍发 summary:"auto"。
+    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "auto")).toBeUndefined();
+    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "medium")).toEqual({ effort: "high" });
+    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "off")).toEqual({ effort: "low" });
+    expect(responseApiReasoningForProvider(relay, model("GLM-5.3-Flash"), "xhigh")).toEqual({ effort: "max" });
+    const officialOpenAi = mk("https://api.openai.com/v1");
+    expect(responseApiReasoningForProvider(officialOpenAi, model("GLM-5.3-Flash"), "auto")).toEqual({ summary: "auto" });
+    expect(responseApiReasoningForProvider(officialOpenAi, model("GLM-5.3-Flash"), "medium")).toEqual({
+      summary: "auto",
+      effort: "high",
+    });
   });
 
-  test("智谱 GLM-5.2:effort 原样透传(服务端收全七档);可关思考", () => {
+  test("智谱 GLM-5.2:effort 收拢至官方 [high, max](docs.z.ai / models.dev 核实);可关思考", () => {
     expect(reasoningPayloadForProvider(zhipu, model("glm-5.2"), "xhigh")).toEqual({
       thinking: { type: "enabled" },
-      reasoning_effort: "xhigh",
+      reasoning_effort: "max",
+    });
+    expect(reasoningPayloadForProvider(zhipu, model("glm-5.2"), "high")).toEqual({
+      thinking: { type: "enabled" },
+      reasoning_effort: "high",
     });
     expect(reasoningPayloadForProvider(zhipu, model("glm-5.2"), "off")).toEqual({
       thinking: { type: "disabled" },
@@ -456,12 +467,16 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
     });
   });
 
-  test("SiliconFlow V4 系:enable_thinking+effort 原样并发;白名单一般模型不发 effort", () => {
+  test("SiliconFlow:原生 effort 型号收拢并发 enable_thinking+reasoning_effort;预算型号发 enable_thinking+thinking_budget(零 SKU 死名单)", () => {
     expect(reasoningPayloadForProvider(siliconflow, model("Pro/deepseek-ai/DeepSeek-V4-Pro"), "xhigh")).toEqual({
       enable_thinking: true,
-      reasoning_effort: "xhigh",
+      reasoning_effort: "max",
     });
     expect(reasoningPayloadForProvider(siliconflow, model("Qwen/Qwen3.5-397B-A17B"), "high")).toEqual({
+      enable_thinking: true,
+      thinking_budget: 8000,
+    });
+    expect(reasoningPayloadForProvider(siliconflow, model("Qwen/Qwen3.5-397B-A17B"), "auto")).toEqual({
       enable_thinking: true,
     });
   });

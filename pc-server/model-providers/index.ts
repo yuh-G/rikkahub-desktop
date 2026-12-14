@@ -133,13 +133,12 @@ export function inferInputModalities(modelId: string, raw?: any, options?: Model
   const host = options?.host ?? "";
   const useBundled = options?.useBundled ?? (options?.catalog !== null);
   const catalogEntry = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false })?.entry : null;
-  if (Array.isArray(catalogEntry?.modalities?.input) && catalogEntry.modalities.input.length > 0) {
-    const hasImage = catalogEntry.modalities.input.some((m) => String(m).toLowerCase() === "image");
-    return hasImage ? ["TEXT", "IMAGE"] : ["TEXT"];
+  if (Array.isArray(catalogEntry?.modalities?.input) && catalogEntry.modalities.input.some((m) => String(m).toLowerCase() === "image")) {
+    return ["TEXT", "IMAGE"];
   }
   const bundledEntry = useBundled ? lookupBundledModelEntry(null, modelId) : null;
-  if (Array.isArray(bundledEntry?.input) && bundledEntry.input.length > 0) {
-    return bundledEntry.input.some((m) => String(m).toLowerCase() === "image") ? ["TEXT", "IMAGE"] : ["TEXT"];
+  if (Array.isArray(bundledEntry?.input) && bundledEntry.input.some((m) => String(m).toLowerCase() === "image")) {
+    return ["TEXT", "IMAGE"];
   }
 
   return /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-3|claude-4|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|grok-vision|llava|pixtral)/i.test(

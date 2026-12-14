@@ -57,6 +57,7 @@ export function buildGoogleRequestBody(
   messages: Message[],
   modelItem: Model,
   assistant: Assistant,
+  providerItem?: Provider,
 ) {
   const hasImageOutput = supportsOutputModality(modelItem, "IMAGE");
   const functionTools = supportsAbility(modelItem, "TOOL")
@@ -80,7 +81,7 @@ export function buildGoogleRequestBody(
     ...(systemText && !hasImageOutput
       ? { systemInstruction: { parts: [{ text: systemText }] } }
       : {}),
-    generationConfig: googleGenerationConfig(modelItem, assistant),
+    generationConfig: googleGenerationConfig(modelItem, assistant, providerItem),
     contents: googleContentsFromUiMessages(messages, modelItem),
     ...(tools ? { tools } : {}),
     safetySettings: GOOGLE_SAFETY_SETTINGS,
