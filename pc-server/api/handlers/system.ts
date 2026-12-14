@@ -7,9 +7,15 @@ import { customFontsDir, dataDir } from "../../foundation/paths";
 import { saveState, state } from "../../persistence/json-store";
 import { APP_VERSION } from "../../updates/index";
 import { loadModelsDev, modelsDevCache } from "../../inference-engine/providers";
-import { findModel } from "../../model-providers";
+import { effectiveProviderForModel, findModel } from "../../model-providers";
 import { activeLoginEvents } from "../../model-providers/auth";
 import { resolveContextWindow } from "../../model-providers/model-limits";
+import type { ModelReasoningControlMode } from "../../foundation/types";
+import {
+  isBudgetWireDialect,
+  resolveModelSpec,
+  type ResolvedModelSpec,
+} from "../../model-providers/model-spec";
 import { error, json, readJson } from "../request";
 import { isLoopbackRequest } from "../net-context";
 import { stripAuthSecrets } from "../auth";
@@ -25,6 +31,42 @@ import { conversationModelIdFor, fetchAuxiliaryText, modelExists } from "../../c
 import { readGlobalAgentsFile, writeGlobalAgentsFile } from "../../agents/global-agents";
 import { serveAIIcon } from "../../assets/icons";
 import { FONT_EXTENSIONS_SET, FONT_MIME, MAX_FONT_BYTES, fontCssName, fontExtension, isBareFileName, isFontFile, listBuiltinFonts, listCustomFonts, listSystemFonts, makeBundledFontEntry, resolveFontFile } from "../../assets/fonts";
+
+function resolveTargetProviderAndModel(mid: string, pid?: string | null) {
+  let effectiveProvider = null;
+  let targetModel: {
+    modelId: string;
+    contextLength?: number;
+    abilities?: string[];
+    reasoningOverride?: import("../../foundation/types").ModelReasoningOverride;
+  } = { modelId: mid };
+
+  if (pid) {
+    const parentProvider = state.settings.providers.find((item) => item.id === pid) ?? null;
+    if (parentProvider) {
+      const existing = parentProvider.models.find((item) => item.id === mid || item.modelId === mid);
+      if (existing) {
+        targetModel = existing;
+        effectiveProvider = effectiveProviderForModel(parentProvider, existing);
+      } else {
+        effectiveProvider = parentProvider;
+      }
+    }
+  }
+  if (!effectiveProvider) {
+    const found = findModel(mid);
+    effectiveProvider = found.provider;
+    targetModel = found.model.modelId === "auto" && mid !== "auto" ? { modelId: mid } : found.model;
+  }
+  return { effectiveProvider, targetModel };
+}
+
+function autoControlModeOfSpec(spec: ResolvedModelSpec): ModelReasoningControlMode {
+  if (!spec.reasoning.supported || spec.reasoning.dialect === "none") return "none";
+  if (isBudgetWireDialect(spec.reasoning.dialect)) return "budget";
+  if (spec.reasoning.effortLevels.length === 0) return "toggle";
+  return "effort";
+}
 
 export async function handleSystemRoutes(request: Request, url: URL, path: string): Promise<Response | null> {
   // 4-6:不回显绝对 dataDir 路径(未鉴权即可见的轻微信息泄露;无消费方读它)。
@@ -223,28 +265,7 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     if (!mid) return json({ contextLimit: null, source: "none", autoContextLimit: null, autoSource: "none" });
     await loadModelsDev();
 
-    let effectiveProvider = null;
-    let targetModel: { modelId: string; contextLength?: number } = { modelId: mid };
-    if (pid) {
-      const parentProvider = state.settings.providers.find((item) => item.id === pid) ?? null;
-      if (parentProvider) {
-        const existing = parentProvider.models.find((item) => item.id === mid || item.modelId === mid);
-        if (existing) {
-          targetModel = existing;
-          const overwrite = existing.providerOverwrite;
-          effectiveProvider = overwrite && typeof overwrite === "object" && overwrite.type
-            ? ({ ...parentProvider, ...overwrite, id: parentProvider.id, models: [] } as typeof parentProvider)
-            : parentProvider;
-        } else {
-          effectiveProvider = parentProvider;
-        }
-      }
-    }
-    if (!effectiveProvider) {
-      const found = findModel(mid);
-      effectiveProvider = found.provider;
-      targetModel = found.model.modelId === "auto" && mid !== "auto" ? { modelId: mid } : found.model;
-    }
+    const { effectiveProvider, targetModel } = resolveTargetProviderAndModel(mid, pid);
     if (!effectiveProvider) {
       return json({ contextLimit: null, source: "none", autoContextLimit: null, autoSource: "none" });
     }
@@ -254,6 +275,73 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
       source: resolved.source,
       autoContextLimit: resolved.autoValue,
       autoSource: resolved.autoSource,
+    });
+  }
+  if (path === "model-spec" && request.method === "GET") {
+    const mid = url.searchParams.get("modelId")?.trim();
+    const pid = url.searchParams.get("providerId")?.trim();
+    const emptyResponse = () =>
+      json({
+        contextLimit: null,
+        source: "none",
+        autoContextLimit: null,
+        autoSource: "none",
+        reasoning: {
+          supported: false,
+          dialect: "none",
+          selectableLevels: [],
+          effortLevels: [],
+          canDisable: true,
+          isBudgetStyle: false,
+          source: "fallback",
+          host: "",
+          autoMode: "none",
+          autoEffortLevels: [],
+          autoCanDisable: true,
+          autoSelectableLevels: [],
+          autoSource: "fallback",
+        },
+      });
+    if (!mid) return emptyResponse();
+    await loadModelsDev();
+
+    const { effectiveProvider, targetModel } = resolveTargetProviderAndModel(mid, pid);
+    if (!effectiveProvider) return emptyResponse();
+
+    const resolvedCtx = resolveContextWindow(modelsDevCache, effectiveProvider, targetModel);
+    // 模型编辑弹窗在「未保存/新建」状态下也可能开启了 REASONING 开关查询自动识别预览:
+    // allowAbilityParam=1 时把未落盘模型按具备推理意图做自动规格探测。
+    const forceReasoningPreview = url.searchParams.get("assumeReasoning") === "1";
+    const modelForSpec =
+      forceReasoningPreview && (!targetModel.abilities || !targetModel.abilities.includes("REASONING"))
+        ? { ...targetModel, abilities: [...(targetModel.abilities ?? []), "REASONING"] }
+        : targetModel;
+
+    const spec = resolveModelSpec(modelsDevCache, effectiveProvider, modelForSpec);
+    const autoSpec = targetModel.reasoningOverride
+      ? resolveModelSpec(modelsDevCache, effectiveProvider, { ...modelForSpec, reasoningOverride: undefined })
+      : spec;
+
+    return json({
+      contextLimit: resolvedCtx.value,
+      source: resolvedCtx.source,
+      autoContextLimit: resolvedCtx.autoValue,
+      autoSource: resolvedCtx.autoSource,
+      reasoning: {
+        supported: spec.reasoning.supported,
+        dialect: spec.reasoning.dialect,
+        selectableLevels: spec.reasoning.selectableLevels,
+        effortLevels: spec.reasoning.effortLevels,
+        canDisable: spec.reasoning.canDisable,
+        isBudgetStyle: isBudgetWireDialect(spec.reasoning.dialect),
+        source: spec.reasoning.source,
+        host: spec.host,
+        autoMode: autoControlModeOfSpec(autoSpec),
+        autoEffortLevels: autoSpec.reasoning.effortLevels,
+        autoCanDisable: autoSpec.reasoning.canDisable,
+        autoSelectableLevels: autoSpec.reasoning.selectableLevels,
+        autoSource: autoSpec.reasoning.source,
+      },
     });
   }
   if (path === "prompt/optimize" && request.method === "POST") {

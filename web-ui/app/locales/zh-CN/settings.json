@@ -1371,7 +1371,22 @@
     "json_parse_error": "无法解析为 JSON，保留为字符串。如需对象/数组，请检查格式。",
     "body_key_placeholder": "key（支持 a.b.c 嵌套）",
     "body_value_placeholder": "JSON 值。例如：true、42、\"hello\"、{\"foo\":1}",
-    "tools_chat_only": "内置工具只对 CHAT 模型生效。"
+    "tools_chat_only": "内置工具只对 CHAT 模型生效。",
+    "reasoning_control": "思考控制",
+    "reasoning_control_auto": "自动",
+    "reasoning_control_effort": "挡位枚举",
+    "reasoning_control_budget": "Token 预算",
+    "reasoning_control_toggle": "仅开关",
+    "reasoning_control_none": "不发送参数",
+    "reasoning_control_hint_loading": "正在识别该模型的思考控制协议与挡位…",
+    "reasoning_control_hint_fallback": "自动识别：按协议与模型目录自动适配思考参数。",
+    "reasoning_control_hint_auto_effort": "自动识别：挡位枚举（{{levels}}），将随模型目录自动更新。",
+    "reasoning_control_hint_auto_budget": "自动识别：Token 预算模式，将随模型目录自动更新。",
+    "reasoning_control_hint_auto_toggle": "自动识别：仅开关（自动 / 关闭），将随模型目录自动更新。",
+    "reasoning_control_hint_auto_none": "自动识别：固定思考或不发送思考控制参数。",
+    "reasoning_control_hint_manual": "已手动指定，将优先覆盖自动识别的思考挡位与参数发送策略。",
+    "reasoning_effort_levels": "可用强度挡位",
+    "reasoning_can_disable": "允许关闭思考（提供「关闭」选项）"
   },
   "font_picker": {
     "follow_system": "跟随系统",

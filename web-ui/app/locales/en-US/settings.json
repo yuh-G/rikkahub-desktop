@@ -1371,7 +1371,22 @@
     "json_parse_error": "Not valid JSON; kept as a string. For objects/arrays, check the syntax.",
     "body_key_placeholder": "key (a.b.c nesting supported)",
     "body_value_placeholder": "JSON value, e.g. true, 42, \"hello\", {\"foo\":1}",
-    "tools_chat_only": "Built-in tools only apply to CHAT models."
+    "tools_chat_only": "Built-in tools only apply to CHAT models.",
+    "reasoning_control": "Reasoning control",
+    "reasoning_control_auto": "Auto",
+    "reasoning_control_effort": "Effort levels",
+    "reasoning_control_budget": "Token budget",
+    "reasoning_control_toggle": "Toggle only",
+    "reasoning_control_none": "Omit params",
+    "reasoning_control_hint_loading": "Detecting reasoning protocol and supported levels…",
+    "reasoning_control_hint_fallback": "Auto-detected: adapts reasoning parameters from protocol and model catalog.",
+    "reasoning_control_hint_auto_effort": "Auto-detected: Effort levels ({{levels}}). Follows catalog updates automatically.",
+    "reasoning_control_hint_auto_budget": "Auto-detected: Token budget mode. Follows catalog updates automatically.",
+    "reasoning_control_hint_auto_toggle": "Auto-detected: Toggle only (Auto / Off). Follows catalog updates automatically.",
+    "reasoning_control_hint_auto_none": "Auto-detected: Fixed reasoning or omits reasoning control parameters.",
+    "reasoning_control_hint_manual": "Manually overridden. Takes precedence over auto-detected reasoning levels and parameters.",
+    "reasoning_effort_levels": "Supported effort levels",
+    "reasoning_can_disable": "Allow turning off thinking (show \"Off\" option)"
   },
   "font_picker": {
     "follow_system": "System default",

@@ -7,6 +7,10 @@
 import type {
   AsrProvider,
   Model as ServerModel,
+  ModelReasoningControlMode,
+  ModelReasoningOverride,
+  ReasoningEffortLevel,
+  ReasoningSelectionLevel,
   TtsProvider,
 } from "@server/foundation/types";
 import type { Settings as ServerSettings } from "@server/foundation/types/settings";
@@ -17,9 +21,13 @@ export type {
   MemoryEntry,
   MemorySettings,
   MemorySnapshot,
+  ModelReasoningControlMode,
+  ModelReasoningOverride,
   PendingEntry,
   ProxyConfig,
   ProxyMode,
+  ReasoningEffortLevel,
+  ReasoningSelectionLevel,
   S3Config,
   WebDavConfig,
   WriteStrategy,
@@ -249,7 +257,33 @@ export interface ProviderModel {
    * Matches Android `Model.contextLength`.
    */
   contextLength?: number;
+  /** PC-only: 用户手动覆盖的思考控制方式与合法挡位子集(undefined = 自动识别)。 */
+  reasoningOverride?: ModelReasoningOverride;
   [key: string]: unknown;
+}
+
+export interface ModelReasoningSpecInfo {
+  supported: boolean;
+  dialect: string;
+  selectableLevels: ReasoningSelectionLevel[];
+  effortLevels: ReasoningEffortLevel[];
+  canDisable: boolean;
+  isBudgetStyle: boolean;
+  source: string;
+  host?: string;
+  autoMode: ModelReasoningControlMode;
+  autoEffortLevels: ReasoningEffortLevel[];
+  autoCanDisable: boolean;
+  autoSelectableLevels: ReasoningSelectionLevel[];
+  autoSource: string;
+}
+
+export interface ModelSpecResponse {
+  contextLimit: number | null;
+  source: string;
+  autoContextLimit: number | null;
+  autoSource: string;
+  reasoning: ModelReasoningSpecInfo;
 }
 
 export interface ProviderProfile {
