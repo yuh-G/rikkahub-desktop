@@ -33,12 +33,26 @@ export const DOCUMENT_UPLOAD_ACCEPT = [
   "application/epub+zip",
 ].join(",");
 
-function toMessagePart(file: UploadFilesResponseDto["files"][number]): UIMessagePart {
+type PartMetadata = NonNullable<UIMessagePart["metadata"]>;
+
+function toMessagePart(
+  file: UploadFilesResponseDto["files"][number],
+  byteSize?: number,
+  extraMetadata?: PartMetadata,
+): UIMessagePart {
+  const baseMeta: PartMetadata = {
+    fileId: file.id,
+    ...(typeof byteSize === "number" && Number.isFinite(byteSize) && byteSize >= 0
+      ? { fileSize: byteSize }
+      : {}),
+    ...extraMetadata,
+  };
+
   if (file.mime.startsWith("image/")) {
     return {
       type: "image",
       url: file.url,
-      metadata: { fileId: file.id },
+      metadata: { ...baseMeta, fileName: file.fileName },
     };
   }
 
@@ -46,7 +60,7 @@ function toMessagePart(file: UploadFilesResponseDto["files"][number]): UIMessage
     return {
       type: "video",
       url: file.url,
-      metadata: { fileId: file.id },
+      metadata: { ...baseMeta, fileName: file.fileName },
     };
   }
 
@@ -54,7 +68,7 @@ function toMessagePart(file: UploadFilesResponseDto["files"][number]): UIMessage
     return {
       type: "audio",
       url: file.url,
-      metadata: { fileId: file.id },
+      metadata: { ...baseMeta, fileName: file.fileName },
     };
   }
 
@@ -63,7 +77,7 @@ function toMessagePart(file: UploadFilesResponseDto["files"][number]): UIMessage
     url: file.url,
     fileName: file.fileName,
     mime: file.mime,
-    metadata: { fileId: file.id },
+    metadata: baseMeta,
   };
 }
 
@@ -85,6 +99,7 @@ export function hasFilesInDataTransfer(dataTransfer: DataTransfer | null): boole
 export async function uploadFilesToDraft(
   files: FileList | globalThis.File[] | null,
   onAddParts: (parts: UIMessagePart[]) => void,
+  extraMetadata?: PartMetadata,
 ): Promise<{ error: string | null }> {
   if (!files || files.length === 0) return { error: null };
 
@@ -154,7 +169,9 @@ export async function uploadFilesToDraft(
       formData,
       (percent) => useAppStore.getState().setUploadProgress(percent),
     );
-    const parts = response.files.map(toMessagePart);
+    const parts = response.files.map((uploaded, idx) =>
+      toMessagePart(uploaded, safeFiles[idx]?.size, extraMetadata),
+    );
     onAddParts(parts);
     return { error: null };
   } catch (uploadError) {

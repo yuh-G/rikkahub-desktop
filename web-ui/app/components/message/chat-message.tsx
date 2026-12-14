@@ -260,7 +260,7 @@ function ensureContextLimit(modelKey: string, providers: ProviderProfile[] | und
     }
   });
 }
-function useCurrentContextLimit(): number | null | undefined {
+export function useCurrentContextLimit(): number | null | undefined {
   const { currentModelId } = useCurrentModel();
   const providers = useSettingsStore((state) => state.settings?.providers);
   const modelKey = currentModelId ?? "";
@@ -379,7 +379,7 @@ function getNerdStats(
 }
 
 /** token 数简写:36k / 1M(参考项目悬停卡口径,整数位去掉 .0)。 */
-function formatTokenCount(value: number): string {
+export function formatTokenCount(value: number): string {
   const trim = (s: string) => s.replace(/\.0$/, "");
   if (value >= 1_000_000) return `${trim((value / 1_000_000).toFixed(1))}M`;
   if (value >= 1000) return `${trim((value / 1000).toFixed(1))}k`;

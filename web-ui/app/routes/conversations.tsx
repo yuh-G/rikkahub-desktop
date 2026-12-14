@@ -586,6 +586,7 @@ const ChatInputArea = React.memo(function ChatInputArea({
 }: ChatInputAreaProps) {
   const setText = useChatInputStore((state) => state.setText);
   const addParts = useChatInputStore((state) => state.addParts);
+  const replacePartAt = useChatInputStore((state) => state.replacePartAt);
   const removePartAt = useChatInputStore((state) => state.removePartAt);
   const draft = useChatInputStore(
     React.useCallback((state) => (draftKey ? state.drafts[draftKey] : undefined), [draftKey]),
@@ -606,6 +607,13 @@ const ChatInputArea = React.memo(function ChatInputArea({
       addParts(draftKey, parts);
     },
     [addParts, draftKey],
+  );
+  const handleReplacePart = React.useCallback(
+    (index: number, part: UIMessagePart) => {
+      if (!draftKey) return;
+      replacePartAt(draftKey, index, part);
+    },
+    [draftKey, replacePartAt],
   );
   const handleRemovePart = React.useCallback(
     (index: number) => {
@@ -629,6 +637,7 @@ const ChatInputArea = React.memo(function ChatInputArea({
       onSuggestionClick={onSuggestionClick}
       onCancelEdit={onCancelEdit}
       shouldDeleteFileOnRemove={shouldDeleteFileOnRemove}
+      onReplacePart={handleReplacePart}
       onRemovePart={handleRemovePart}
       onSend={onSend}
       onStop={onStop}

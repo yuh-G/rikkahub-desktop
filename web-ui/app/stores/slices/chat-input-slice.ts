@@ -74,6 +74,23 @@ export const createChatInputSlice: StateCreator<AppStoreState, [], [], ChatInput
       };
     });
   },
+  replacePartAt: (conversationId, index, part) => {
+    set((state) => {
+      const draft = state.drafts[conversationId];
+      if (!draft || index < 0 || index >= draft.parts.length) return state;
+      const nextParts = draft.parts.slice();
+      nextParts[index] = part;
+      return {
+        drafts: {
+          ...state.drafts,
+          [conversationId]: {
+            ...draft,
+            parts: nextParts,
+          },
+        },
+      };
+    });
+  },
   removePartAt: (conversationId, index) => {
     set((state) => {
       const draft = state.drafts[conversationId];

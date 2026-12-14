@@ -33,6 +33,7 @@ export interface ChatInputSlice {
   setPartParsing: (fileId: number, parsing: boolean) => void;
   setText: (conversationId: string, text: string) => void;
   addParts: (conversationId: string, parts: UIMessagePart[]) => void;
+  replacePartAt: (conversationId: string, index: number, part: UIMessagePart) => void;
   removePartAt: (conversationId: string, index: number) => void;
   clearDraft: (conversationId: string) => void;
   isEmpty: (conversationId: string) => boolean;

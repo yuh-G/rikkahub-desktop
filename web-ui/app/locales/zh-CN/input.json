@@ -128,6 +128,10 @@
     "send_hint_enter": "按 Enter 发送，Shift + Enter 换行",
     "send_hint_newline": "按 Shift + Enter 发送，Enter 换行",
     "long_text_as_file": "长文本已转为文件附件",
+    "pasted_text_edit_hint": "长文本 · 点击编辑",
+    "pasted_text_dialog_title": "编辑粘贴长文本",
+    "pasted_text_save": "保存修改",
+    "pasted_text_loading": "正在读取文本…",
     "uploading_progress": "上传中 {{percent}}%",
     "parsing_progress": "解析中 {{done}}/{{total}} 页",
     "parsing": "解析中",
@@ -209,5 +213,13 @@
     "description": "这里的开关只作用于当前会话；新会话默认开哪些，在助手的「拓展管理」里设。",
     "update_failed": "更新会话的拓展选择失败",
     "manage": "去设置"
+  },
+  "context_pill": {
+    "title": "上下文窗口",
+    "used_label": "当前占用",
+    "turn_io_label": "输入 / 输出",
+    "cached_label": "缓存命中",
+    "unknown_limit": "未配置上限",
+    "compact_action": "压缩上下文 (/compact)"
   }
 }
