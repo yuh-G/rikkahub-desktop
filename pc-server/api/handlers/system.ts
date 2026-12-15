@@ -204,7 +204,9 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
   if (path === "ai-icon" && request.method === "GET") {
     const name = url.searchParams.get("name")?.trim();
     if (!name) return error("Missing name", 400);
-    return serveAIIcon(name);
+    const rawRole = url.searchParams.get("role");
+    const role = rawRole === "provider" || rawRole === "search" ? rawRole : "model";
+    return serveAIIcon(name, role);
   }
   // 字体目录:三层来源一起返回,前端拼下拉框 + 注入 @font-face。
   // 系统/自定义字体去重:与 builtin 同名(cssName)的系统字体不返回,避免重复显示。

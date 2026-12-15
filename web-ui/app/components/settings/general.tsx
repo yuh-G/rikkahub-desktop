@@ -80,6 +80,7 @@ export function ProfileSection({ settings }: PageProps) {
       <SettingsGroup title={t("settings:general.avatar")}>
         <div className="flex items-center gap-4 pt-1">
           <AvatarCropper
+            role="user"
             value={display.userAvatar ?? { type: "dummy" }}
             fallbackName={nickname || t("settings:general.nickname")}
             onChange={(avatar: AssistantAvatar) => saveDisplayPatch({ userAvatar: avatar })}

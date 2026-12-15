@@ -892,6 +892,7 @@ export const ConversationSidebar = React.memo(
                 className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors hover:bg-sidebar-accent active:opacity-70 active:duration-0"
               >
                 <UIAvatar
+                  role="user"
                   size="default"
                   name={localProfile.name}
                   avatar={localProfile.avatar}
@@ -915,6 +916,7 @@ export const ConversationSidebar = React.memo(
               <div className="space-y-4">
                 <div className="flex items-center gap-3">
                   <AvatarCropper
+                    role="user"
                     hint={false}
                     fallbackName={profileName || userName}
                     value={profileAvatar}
@@ -1145,6 +1147,8 @@ export const ConversationSidebar = React.memo(
                   <>
                     <UIAvatar
                       key={currentAssistant.id}
+                      role="assistant"
+                      assistantId={currentAssistant.id}
                       size="sm"
                       name={getAssistantDisplayName(currentAssistant.name)}
                       avatar={currentAssistant.avatar}
@@ -1209,7 +1213,13 @@ export const ConversationSidebar = React.memo(
                           onClick={() => void handleAssistantSelect(assistant.id)}
                           disabled={switchingAssistantId !== null}
                         >
-                          <UIAvatar size="sm" name={displayName} avatar={assistant.avatar} />
+                          <UIAvatar
+                            role="assistant"
+                            assistantId={assistant.id}
+                            size="sm"
+                            name={displayName}
+                            avatar={assistant.avatar}
+                          />
                           <span className="min-w-0 flex-1 truncate">{displayName}</span>
                           {switching ? (
                             <LoaderCircle className="size-3.5 shrink-0 animate-spin text-[var(--ds-icon)]" />

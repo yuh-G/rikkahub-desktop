@@ -1,36 +1,35 @@
 import * as React from "react";
 
+import { type AIIconRole, iconForName } from "@server/assets/icon-rules";
+
+import { RoleDefaultAvatar } from "~/components/ui/role-default-avatar";
 import { cn } from "~/lib/utils";
 
 export interface AIIconProps {
   name: string;
+  role?: AIIconRole;
   size?: number;
   loading?: boolean;
   className?: string;
   imageClassName?: string;
 }
 
-function toFallbackText(name: string): string {
-  const trimmed = name.trim();
-  if (trimmed.length === 0) {
-    return "A";
-  }
-
-  return trimmed.slice(0, 1).toUpperCase();
-}
-
 export function AIIcon({
   name,
+  role = "model",
   size = 24,
   loading = false,
   className,
   imageClassName,
 }: AIIconProps) {
   const normalizedName = name.trim() || "auto";
-  const fallbackText = toFallbackText(normalizedName);
-  const src = React.useMemo(
-    () => `/api/ai-icon?name=${encodeURIComponent(normalizedName)}&v=3`,
+  const hasPresetBrandIcon = React.useMemo(
+    () => iconForName(normalizedName) !== null,
     [normalizedName],
+  );
+  const src = React.useMemo(
+    () => `/api/ai-icon?name=${encodeURIComponent(normalizedName)}&role=${role}&v=4`,
+    [normalizedName, role],
   );
   const [loadFailed, setLoadFailed] = React.useState(false);
 
@@ -38,19 +37,23 @@ export function AIIcon({
     setLoadFailed(false);
   }, [src]);
 
+  const useRoleDefault = !hasPresetBrandIcon || loadFailed;
+
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-ai-icon-bg",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full",
+        !useRoleDefault && "bg-ai-icon-bg",
         loading && "animate-pulse",
         className,
+        useRoleDefault && "rounded-full bg-transparent",
       )}
       style={{ width: size, height: size }}
       aria-label={normalizedName}
       title={normalizedName}
     >
-      {loadFailed ? (
-        <span className="text-micro font-medium text-muted-foreground">{fallbackText}</span>
+      {useRoleDefault ? (
+        <RoleDefaultAvatar role={role} />
       ) : (
         <img
           src={src}

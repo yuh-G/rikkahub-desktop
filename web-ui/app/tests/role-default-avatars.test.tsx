@@ -1,0 +1,73 @@
+import { describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { AIIcon } from "~/components/ui/ai-icon";
+import { RoleDefaultAvatar } from "~/components/ui/role-default-avatar";
+import { UIAvatar } from "~/components/ui/ui-avatar";
+
+describe("包豪斯全出血角色默认头像体系", () => {
+  test("五类角色(user / assistant / model / provider / search)全部为正圆 viewBox 48x48 且造型各自独立", () => {
+    const userHtml = renderToStaticMarkup(<RoleDefaultAvatar role="user" />);
+    const assistantHtml = renderToStaticMarkup(<RoleDefaultAvatar role="assistant" assistantPreset={0} />);
+    const modelHtml = renderToStaticMarkup(<RoleDefaultAvatar role="model" />);
+    const providerHtml = renderToStaticMarkup(<RoleDefaultAvatar role="provider" />);
+    const searchHtml = renderToStaticMarkup(<RoleDefaultAvatar role="search" />);
+
+    const all = [userHtml, assistantHtml, modelHtml, providerHtml, searchHtml];
+    for (const html of all) {
+      expect(html).toContain('viewBox="0 0 48 48"');
+      expect(html).toContain("rounded-full");
+    }
+    expect(new Set(all).size).toBe(5);
+  });
+
+  test("助手 6 款包豪斯灵眸预设(0..5)造型与三色令牌完全互异", () => {
+    const presets = [0, 1, 2, 3, 4, 5].map((index) =>
+      renderToStaticMarkup(<RoleDefaultAvatar role="assistant" assistantPreset={index} />),
+    );
+    expect(new Set(presets).size).toBe(6);
+    presets.forEach((html, index) => {
+      expect(html).toContain(`var(--ds-persona-${index}-bg)`);
+      expect(html).toContain(`var(--ds-persona-${index}-main)`);
+      expect(html).toContain(`var(--ds-persona-${index}-sub)`);
+    });
+  });
+
+  test("UIAvatar: 未设置头像或 dummy 时渲染对应角色包豪斯图形而非生硬单字符; emoji 原样保留", () => {
+    const userDummy = renderToStaticMarkup(
+      <UIAvatar role="user" name="Mirsky" avatar={{ type: "dummy" }} />,
+    );
+    expect(userDummy).toContain('data-role-avatar="user"');
+    expect(userDummy).not.toContain(">M<");
+
+    const assistantDummy = renderToStaticMarkup(
+      <UIAvatar role="assistant" assistantId="ast-123" name="默认助手" avatar={{ type: "dummy" }} />,
+    );
+    expect(assistantDummy).toContain('data-role-avatar="assistant"');
+    expect(assistantDummy).not.toContain(">默<");
+
+    const emojiAvatar = renderToStaticMarkup(
+      <UIAvatar role="assistant" name="Emoji Bot" avatar={{ type: "emoji", content: "🦊" }} />,
+    );
+    expect(emojiAvatar).toContain("🦊");
+  });
+
+  test("AIIcon: 未命中预置品牌标时同步直出角色包豪斯 SVG(零双层 bg-ai-icon-bg 同心圆); 命中品牌标时正常走 img", () => {
+    const unknownModel = renderToStaticMarkup(<AIIcon name="my-private-finetune-70b" role="model" size={36} />);
+    expect(unknownModel).toContain('data-role-avatar="model"');
+    expect(unknownModel).not.toContain("<img");
+    expect(unknownModel).not.toContain("bg-ai-icon-bg");
+
+    const unknownProvider = renderToStaticMarkup(<AIIcon name="企业内网总网关" role="provider" size={24} />);
+    expect(unknownProvider).toContain('data-role-avatar="provider"');
+    expect(unknownProvider).not.toContain("<img");
+
+    const unknownSearch = renderToStaticMarkup(<AIIcon name="自建内网检索源" role="search" size={16} />);
+    expect(unknownSearch).toContain('data-role-avatar="search"');
+    expect(unknownSearch).not.toContain("<img");
+
+    const knownBrand = renderToStaticMarkup(<AIIcon name="claude-sonnet-4-5" role="model" size={24} />);
+    expect(knownBrand).toContain("<img");
+    expect(knownBrand).toContain("/api/ai-icon?");
+  });
+});

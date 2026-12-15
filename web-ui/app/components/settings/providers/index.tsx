@@ -619,7 +619,7 @@ export function ProvidersSection({
               }
             >
               <span className="grid min-w-0 grid-cols-[28px_10px_minmax(0,1fr)] items-center gap-2 text-left">
-                <AIIcon name={provider.name} size={24} className="justify-self-start" />
+                <AIIcon name={provider.name} role="provider" size={24} className="justify-self-start" />
                 <span
                   className={`size-2 rounded-full ${provider.enabled ? "bg-success" : "bg-muted-foreground/40"}`}
                   title={provider.enabled ? t("settings:data.enabled") : t("settings:data.disabled")}

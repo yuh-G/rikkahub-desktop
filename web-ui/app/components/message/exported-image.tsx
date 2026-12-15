@@ -61,6 +61,30 @@ const THEME_VAR_NAMES = [
   "--ring",
   "--destructive",
   "--destructive-foreground",
+  "--ds-avatar-paper-1",
+  "--ds-avatar-paper-2",
+  "--ds-avatar-ink",
+  "--ds-avatar-accent",
+  "--ds-avatar-rim",
+  "--ds-persona-eye",
+  "--ds-persona-0-bg",
+  "--ds-persona-0-main",
+  "--ds-persona-0-sub",
+  "--ds-persona-1-bg",
+  "--ds-persona-1-main",
+  "--ds-persona-1-sub",
+  "--ds-persona-2-bg",
+  "--ds-persona-2-main",
+  "--ds-persona-2-sub",
+  "--ds-persona-3-bg",
+  "--ds-persona-3-main",
+  "--ds-persona-3-sub",
+  "--ds-persona-4-bg",
+  "--ds-persona-4-main",
+  "--ds-persona-4-sub",
+  "--ds-persona-5-bg",
+  "--ds-persona-5-main",
+  "--ds-persona-5-sub",
 ] as const;
 
 function readThemeVars(): Record<string, string> {
@@ -364,11 +388,11 @@ function ExportedMessage({
           <span style={{ fontSize: 14, fontWeight: 600, color: "var(--foreground)" }}>
             {userName}
           </span>
-          <UIAvatar name={userName} avatar={userAvatar} size="sm" />
+          <UIAvatar role="user" name={userName} avatar={userAvatar} size="sm" />
         </div>
       ) : showModelHeader ? (
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <AIIcon name={model?.modelId || "AI"} size={32} />
+          <AIIcon name={model?.modelId || "AI"} role="model" size={32} />
           <span style={{ fontSize: 14, fontWeight: 600, color: "var(--foreground)" }}>
             {modelName}
           </span>

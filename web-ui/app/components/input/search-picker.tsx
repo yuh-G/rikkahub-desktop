@@ -254,6 +254,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
             ) : searchEnabled && currentService ? (
               <AIIcon
                 name={getServiceLabel(currentService, t)}
+                role="search"
                 size={16}
                 className="bg-transparent"
                 imageClassName="h-full w-full"
@@ -344,6 +345,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                         >
                           <AIIcon
                             name={serviceLabel}
+                            role="search"
                             size={16}
                             className="shrink-0 bg-transparent"
                             imageClassName="h-full w-full"

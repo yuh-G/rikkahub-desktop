@@ -23,6 +23,7 @@ import {
 } from "../../foundation/net";
 import { state } from "../../persistence/json-store";
 import { defaultAssistant } from "../../assistants/index";
+import { pickNonRepeatingAssistantId, resolveAssistantBauhausPresets } from "../../assets/icon-rules";
 import { selectionOf, withMcpServerSelected, withMcpToolOverride, type McpSelection } from "../../assistants/extension-selection";
 import { effectiveProviderForModel, firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, normalizeDisabledAbilities, presetIdOfProvider, providerTestModel } from "../../model-providers/index";
 import { oauthFlowFor } from "../../model-providers/auth/flows";
@@ -162,7 +163,14 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
   }
   if (path === "settings/assistant/detail" && request.method === "POST") {
     const body = await readJson<Assistant>(request);
-    const assistant = { ...defaultAssistant(), ...body, id: body.id || id() };
+    let nextId = body.id;
+    if (!nextId) {
+      const presetMap = resolveAssistantBauhausPresets(state.settings.assistants.map((item) => item.id));
+      const lastId = state.settings.assistants[state.settings.assistants.length - 1]?.id;
+      const lastPreset = lastId ? presetMap.get(lastId) : undefined;
+      nextId = pickNonRepeatingAssistantId(lastPreset, id);
+    }
+    const assistant = { ...defaultAssistant(), ...body, id: nextId };
     const defaultAssistantIds = [DEFAULT_ASSISTANT_ID, "3d47790c-c415-4b90-9388-751128adb0a0"];
     const { items: assistants } = upsertOrderedById(state.settings.assistants, assistant, {
       getId: (item) => item.id,
@@ -186,15 +194,21 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
   // (对齐 APP copyAssistant:引用同一图片文件的两份助手,删一份会连带删掉另一份的头像)。
   if (path === "settings/assistant/copy" && request.method === "POST") {
     const body = await readJson<{ id?: string; name?: string; copyMemories?: boolean }>(request);
-    const source = state.settings.assistants.find((item) => item.id === body.id);
+    const sourceIndex = state.settings.assistants.findIndex((item) => item.id === body.id);
+    const source = sourceIndex >= 0 ? state.settings.assistants[sourceIndex] : undefined;
     if (!source) return error("Assistant not found", 404);
+    const presetMap = resolveAssistantBauhausPresets(state.settings.assistants.map((item) => item.id));
+    const avoidPresets = [
+      presetMap.get(source.id),
+      state.settings.assistants[sourceIndex + 1] ? presetMap.get(state.settings.assistants[sourceIndex + 1]!.id) : undefined,
+    ].filter((value): value is number => typeof value === "number");
     const copied: Assistant = {
       ...source,
-      id: id(),
+      id: pickNonRepeatingAssistantId(avoidPresets, id),
       name: String(body.name ?? "").trim() || source.name,
-      // 头像 Image→Dummy:头像图片是文件系统实体,两份助手引用同一文件,删一份连带
+      // 头像 Image/Url→Dummy:头像图片是文件系统实体,两份助手引用同一文件,删一份连带
       // 删文件会让另一份头像裂图(对齐 APP copyAssistant 同款处理)。
-      avatar: source.avatar?.type === "image" ? { type: "dummy" } : source.avatar,
+      avatar: source.avatar?.type === "image" || source.avatar?.type === "url" ? { type: "dummy" } : source.avatar,
     };
     const assistants = insertListItem(state.settings.assistants, copied, {
       getId: (item) => item.id,

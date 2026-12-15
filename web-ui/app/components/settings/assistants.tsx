@@ -25,6 +25,10 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { createId } from "~/lib/id";
+import {
+  pickNonRepeatingAssistantId,
+  resolveAssistantBauhausPresets,
+} from "@server/assets/icon-rules";
 import { getModelDisplayName } from "~/lib/display";
 import { copyItemName } from "~/lib/copy-name";
 import { patchSettingsLocal } from "~/lib/settings-patch";
@@ -206,9 +210,12 @@ export function AssistantsSection({
     // 把"新建助手"这条自愈路径堵死。模板缺省给最小合法体(tags 是唯一未被下方显式覆盖的
     // 必填字段):后端 detail 接口以 defaultAssistant() 展开兜底,其余缺省由服务端补全。
     const template = settings.assistants[0] as AssistantProfile | undefined;
+    const presetMap = resolveAssistantBauhausPresets(settings.assistants.map((item) => item.id));
+    const lastAssistantId = settings.assistants[settings.assistants.length - 1]?.id;
+    const lastPreset = lastAssistantId ? presetMap.get(lastAssistantId) : undefined;
     const created = {
       ...(template ? clone(template) : { tags: [] }),
-      id: createId(),
+      id: pickNonRepeatingAssistantId(lastPreset, createId),
       name: t("settings:assistants.new_assistant_name"),
       avatar: { type: "dummy" },
       useAssistantAvatar: true,
@@ -356,7 +363,13 @@ export function AssistantsSection({
           ]}
         >
           <span className="flex items-center gap-2">
-            <UIAvatar size="sm" name={item.name || t("settings:assistants.default_name")} avatar={item.avatar} />
+            <UIAvatar
+              role="assistant"
+              assistantId={item.id}
+              size="sm"
+              name={item.name || t("settings:assistants.default_name")}
+              avatar={item.avatar}
+            />
             <span className="truncate">{item.name || t("settings:assistants.default_name")}</span>
           </span>
         </SettingsListRow>
@@ -634,6 +647,8 @@ function AssistantEditor({
           leading={
             <AvatarCropper
               bare
+              role="assistant"
+              assistantId={draft.id}
               value={draft.avatar}
               avatarClassName="size-12"
               fallbackName={draft.name || t("settings:assistants.default_name")}

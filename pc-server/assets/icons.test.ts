@@ -4,7 +4,13 @@ import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { rootDir } from "../foundation/paths";
-import { iconForName } from "./icons";
+import {
+  ASSISTANT_BAUHAUS_PRESET_COUNT,
+  assistantBauhausPresetFromSeed,
+  pickNonRepeatingAssistantId,
+  resolveAssistantBauhausPresets,
+} from "./icon-rules";
+import { fallbackRoleSvg, iconForName } from "./icons";
 
 describe("iconForName", () => {
   test("Kimi 家族:官方 id 与裸 K 系列短名都命中", () => {
@@ -119,5 +125,59 @@ describe("iconForName", () => {
     expect(iconForName("muse-spark")).toBe("meta-color.svg");
     expect(iconForName("muse-glimmer")).toBe("meta-color.svg");
     expect(iconForName("meta-llama-3")).toBe("meta-color.svg");
+  });
+
+  test("角色兜底 SVG:模型(棱镜C)、供应商(几何云A)、搜索引擎(星轨C)各具独立包豪斯造型且不含旧 #E9EAEE 单字母", () => {
+    const modelSvg = fallbackRoleSvg("model");
+    const providerSvg = fallbackRoleSvg("provider");
+    const searchSvg = fallbackRoleSvg("search");
+
+    expect(modelSvg).not.toBe(providerSvg);
+    expect(modelSvg).not.toBe(searchSvg);
+    expect(providerSvg).not.toBe(searchSvg);
+
+    for (const svg of [modelSvg, providerSvg, searchSvg]) {
+      expect(svg).toContain('viewBox="0 0 48 48"');
+      expect(svg).not.toContain("#E9EAEE");
+      expect(svg).not.toContain("<text");
+    }
+  });
+
+  test("助手包豪斯随机种子:连续新建 30 次均分布在 0..5 且绝不与上一个重复", () => {
+    let seq = 0;
+    const fakeUuid = () => `ast-${++seq}-${Math.random().toString(36).slice(2, 10)}`;
+    const createdIds: string[] = [];
+    let prevPreset: number | undefined;
+
+    for (let i = 0; i < 30; i++) {
+      const nextId = pickNonRepeatingAssistantId(prevPreset, fakeUuid);
+      const nextPreset = assistantBauhausPresetFromSeed(nextId);
+      expect(nextPreset).toBeGreaterThanOrEqual(0);
+      expect(nextPreset).toBeLessThan(ASSISTANT_BAUHAUS_PRESET_COUNT);
+      if (prevPreset !== undefined) {
+        expect(nextPreset).not.toBe(prevPreset);
+      }
+      createdIds.push(nextId);
+      prevPreset = nextPreset;
+    }
+
+    // 存量碰撞消解:即便两个存量 ID 原始哈希相同,相邻项也会顺延错开
+    const resolved = resolveAssistantBauhausPresets(["same-seed", "same-seed", "same-seed"]);
+    // Map 同 key 合并,测不同 ID 但同哈希对
+    let collidingPair: [string, string] | null = null;
+    const seenByPreset = new Map<number, string>();
+    for (let i = 0; i < 100; i++) {
+      const candidate = `legacy-${i}`;
+      const p = assistantBauhausPresetFromSeed(candidate);
+      if (seenByPreset.has(p)) {
+        collidingPair = [seenByPreset.get(p)!, candidate];
+        break;
+      }
+      seenByPreset.set(p, candidate);
+    }
+    expect(collidingPair).not.toBeNull();
+    const pairMap = resolveAssistantBauhausPresets(collidingPair!);
+    expect(pairMap.get(collidingPair![0])).not.toBe(pairMap.get(collidingPair![1]));
+    expect(resolved.size).toBe(1);
   });
 });
