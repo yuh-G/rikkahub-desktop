@@ -2944,7 +2944,9 @@ dependencies = [
 name = "rikkahub"
 version = "2.0.0-preview-v7"
 dependencies = [
+ "gtk",
  "image",
+ "libc",
  "serde",
  "serde_json",
  "sys-locale",
@@ -2958,6 +2960,7 @@ dependencies = [
  "tauri-plugin-shell",
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
+ "webkit2gtk",
  "windows 0.62.2",
 ]
 

@@ -42,12 +42,12 @@
     "homepage": "https://github.com/yuh-G/rikkahub-desktop",
     "category": "Productivity",
     "copyright": "© 2026 yuh-G. Based on RikkaHub by @re-ovo.",
-    "shortDescription": "Native Windows LLM chat client.",
-    "longDescription": "Rikkahub is a native Windows LLM chat client that supports multiple AI providers (OpenAI, Anthropic, Google), MCP tools, web search across 17 services, image generation, and local model support via Ollama / LM Studio.",
+    "shortDescription": "Native desktop LLM chat & agent client.",
+    "longDescription": "Rikkahub is a native desktop LLM chat & agent client that supports multiple AI providers (OpenAI, Anthropic, Google), MCP tools, web search across 17 services, image generation, and local model support via Ollama / LM Studio.",
     "icon": [
-      "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
+      "icons/32x32.png",
       "icons/icon.ico"
     ],
     "resources": {

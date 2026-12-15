@@ -1,7 +1,7 @@
 [package]
 name = "rikkahub"
 version = "2.0.0-preview-v7"
-description = "Rikkahub — a native Windows LLM chat client."
+description = "Rikkahub — a native desktop LLM chat & agent client."
 authors = ["yuh-G"]
 edition = "2021"
 rust-version = "1.82"
@@ -42,8 +42,14 @@ windows = { version = "0.62", features = [
   "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+webkit2gtk = { version = "2.0.2", features = ["v2_16"] }
+libc = "0.2"
+
 [profile.release]
-panic = "abort"
+# 不设 panic = "abort":Linux 下 libappindicator-sys 在系统缺失托盘动态库时可能直接 panic,
+# build_tray 外层的 catch_unwind 依赖默认 unwind 策略兜底防崩。
 codegen-units = 1
 lto = true
 opt-level = "s"

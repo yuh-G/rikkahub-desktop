@@ -1,11 +1,13 @@
-//! Rikkahub PC — Tauri shell.
+//! Rikkahub Desktop — Tauri shell (Windows & Linux).
 //!
-//! The Bun-compiled `rikkahub-server.exe` is spawned as a sidecar so the existing HTTP +
+//! The Bun-compiled `rikkahub-server` is spawned as a sidecar so the existing HTTP +
 //! SSE backend keeps working unchanged. The webview points at the sidecar's loopback
 //! address. The shell adds:
 //!   - Window lifecycle (custom titlebar commands, drag region)
 //!   - Custom data directory (persisted in user-config.json, exported to sidecar via env)
 //!   - Sidecar startup wait + graceful shutdown on app exit
+
+mod linux_desktop;
 
 use std::{
     fs,
@@ -13,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU16, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -22,7 +24,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, RunEvent, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -30,6 +32,33 @@ use tauri_plugin_shell::{
     process::{CommandChild, CommandEvent},
     ShellExt,
 };
+
+/// 启动期固化的本进程可执行文件路径（已剥离 Linux 热替换后的 `" (deleted)"` 后缀）。
+/// Linux 原地自更新 `rename` 覆盖 `rikkahub` 后，内核会将 `/proc/self/exe` 改为 `.../rikkahub (deleted)`，
+/// 固化启动路径可保证热更新后 `restart_app` 仍能精准拉起落盘的新版本可执行文件。
+static STARTUP_EXE_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// 记录当前桌面会话是否成功初始化了系统托盘。
+/// Linux 未安装 `libayatana-appindicator3` 等环境时置 `false`，此时关闭窗口会自动退化为直接退出应用，
+/// 绝不把窗口藏进不存在的托盘造成无法找回或退出的死锁。
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+fn startup_exe_path() -> PathBuf {
+    STARTUP_EXE_PATH
+        .get_or_init(|| {
+            std::env::current_exe()
+                .map(linux_desktop::sanitize_executable_path)
+                .unwrap_or_else(|_| PathBuf::from("rikkahub"))
+        })
+        .clone()
+}
+
+/// 在 GTK / Tauri 初始化之前执行平台级环境预备（由 `main.rs` 首行调用）。
+pub fn prepare_platform_environment() {
+    let _ = startup_exe_path();
+    #[cfg(target_os = "linux")]
+    linux_desktop::configure_environment();
+}
 
 /// 界面地址的启动标记包:sidecar 按固定顺序打出 RIKKAHUB_UI_ORIGIN(最终 origin)、
 /// RIKKAHUB_UI_ENTRY(首跳;origin 接力生效时先去旧 origin 的接力页)、RIKKAHUB_PORT。
@@ -258,9 +287,9 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
 }
 
 fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
+    startup_exe_path()
+        .parent()
+        .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -334,7 +363,10 @@ fn spawn_sidecar(
         // (界面 origin 变化时在旧 origin 挂临时接力页搬界面状态)只在有界面消费者时
         // 启用——否则无头实例会在可能是生产端口的旧端口上挂监听。
         .args(["--no-open", "--ui-shell"])
-        .env("RIKKAHUB_PC_DATA_DIR", &data_dir);
+        .env("RIKKAHUB_PC_DATA_DIR", &data_dir)
+        // Unix/Linux 没有跨进程自动连带回收的 Windows Job Object:向主服务注入父壳 PID,
+        // 壳崩溃或被 SIGKILL 时 sidecar 探测到父壳消失即可自行触发优雅停机刷盘链退出。
+        .env("RIKKAHUB_PARENT_PID", std::process::id().to_string());
         // NOTE: we deliberately do NOT pass PORT here. The sidecar now picks its own port
         // (8080 by default, walking up on conflict) and reports the actual value via the
         // `RIKKAHUB_PORT:<n>` stdout marker parsed below. Hardcoding 8080 would make the
@@ -556,13 +588,21 @@ fn minimize_to_tray_enabled(app: &AppHandle) -> bool {
     load_user_config(app).minimize_to_tray.unwrap_or(true)
 }
 
+fn present_main_window(window: &tauri::WebviewWindow, focus: bool) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    if focus {
+        let _ = window.set_focus();
+    }
+    #[cfg(target_os = "linux")]
+    linux_desktop::nudge_window(window);
+}
+
 /// Restore the main window from taskbar / tray: unminimize + show + focus.
 /// Each call is a no-op when the window is already in that state.
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        present_main_window(&window, true);
     }
 }
 
@@ -582,49 +622,114 @@ fn tray_icon_for_scale(scale: f64) -> Option<tauri::image::Image<'static>> {
 
 /// Builds the system tray icon + menu. Failure is non-fatal: we log and move on
 /// so the app still launches if the tray can't be created for some reason.
+///
+/// Linux safety net: `tray-icon` loads `libayatana-appindicator3` / `libappindicator3`
+/// dynamically via `libappindicator-sys`, which `panic!`s when the shared library is missing.
+/// We pre-probe the library via `dlopen` first (zero panic noise on minimal setups) and still
+/// wrap construction in `catch_unwind` against partial/broken ABI symbols.
 fn build_tray(app: &AppHandle) -> Result<(), String> {
-    let strings = tray_strings();
-    let show_item = MenuItem::with_id(app, "tray_show", strings.show, true, None::<&str>)
-        .map_err(|e| format!("tray show item: {e}"))?;
-    let quit_item = MenuItem::with_id(app, "tray_quit", strings.quit, true, None::<&str>)
-        .map_err(|e| format!("tray quit item: {e}"))?;
-    let menu = Menu::with_items(app, &[&show_item, &quit_item])
-        .map_err(|e| format!("tray menu: {e}"))?;
-    let scale = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor())
-        .unwrap_or(1.0);
-    let icon = tray_icon_for_scale(scale)
-        .or_else(|| app.default_window_icon().cloned())
-        .ok_or_else(|| "tray icon unavailable".to_string())?;
-    let _ = TrayIconBuilder::with_id("main-tray")
-        .icon(icon)
-        .tooltip(strings.tooltip)
-        .menu(&menu)
-        // Left-click is reserved for restoring the window (see on_tray_icon_event).
-        // Without this, the default behavior would pop the menu on left-click and
-        // our restore handler would never fire.
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "tray_show" => show_main_window(app),
-            "tray_quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main_window(tray.app_handle());
-            }
-        })
-        .build(app)
-        .map_err(|e| format!("tray build: {e}"))?;
-    Ok(())
+    #[cfg(target_os = "linux")]
+    if !linux_desktop::has_appindicator_library() {
+        TRAY_AVAILABLE.store(false, Ordering::Relaxed);
+        return Err(
+            "libayatana-appindicator3 / libappindicator3 not found; tray disabled".to_string(),
+        );
+    }
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+        let strings = tray_strings();
+        let show_item = MenuItem::with_id(app, "tray_show", strings.show, true, None::<&str>)
+            .map_err(|e| format!("tray show item: {e}"))?;
+        let quit_item = MenuItem::with_id(app, "tray_quit", strings.quit, true, None::<&str>)
+            .map_err(|e| format!("tray quit item: {e}"))?;
+        let menu = Menu::with_items(app, &[&show_item, &quit_item])
+            .map_err(|e| format!("tray menu: {e}"))?;
+        let scale = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.scale_factor())
+            .unwrap_or(1.0);
+        let icon = tray_icon_for_scale(scale)
+            .or_else(|| app.default_window_icon().cloned())
+            .ok_or_else(|| "tray icon unavailable".to_string())?;
+
+        let builder = TrayIconBuilder::with_id("main-tray")
+            .icon(icon)
+            .tooltip(strings.tooltip)
+            .menu(&menu)
+            .on_menu_event(|app, event| match event.id.as_ref() {
+                "tray_show" => show_main_window(app),
+                "tray_quit" => app.exit(0),
+                _ => {}
+            });
+
+        // Windows/macOS: 保留左键单击直接唤醒主窗口、右键弹菜单的桌面习惯;
+        // Linux: AppIndicator (StatusNotifierItem + DBusMenu) 协议不向客户端派发左键 Click 事件,
+        // 若禁掉左键菜单会导致点击托盘图标无响应,因此保持原生点击弹出菜单。
+        #[cfg(not(target_os = "linux"))]
+        let builder = {
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+            builder
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                })
+        };
+        #[cfg(target_os = "linux")]
+        let builder = builder.show_menu_on_left_click(true);
+
+        let _ = builder.build(app).map_err(|e| format!("tray build: {e}"))?;
+        Ok(())
+    }));
+
+    match result {
+        Ok(Ok(())) => {
+            TRAY_AVAILABLE.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        Ok(Err(err)) => {
+            TRAY_AVAILABLE.store(false, Ordering::Relaxed);
+            Err(err)
+        }
+        Err(_) => {
+            TRAY_AVAILABLE.store(false, Ordering::Relaxed);
+            Err("tray initialization panicked (AppIndicator runtime unavailable)".to_string())
+        }
+    }
+}
+
+#[tauri::command]
+fn is_tray_available() -> bool {
+    TRAY_AVAILABLE.load(Ordering::Relaxed)
+}
+
+/// 统一无损重启命令（供 Linux 原地更新后重启、跨平台修改端口/数据目录后「立即重启」共用）：
+///   1. 先走 HTTP `/api/app/shutdown` 优雅停掉 sidecar，确保 SQLite WAL / state.json 刷盘并释放实例锁与端口；
+///   2. 显式调用 `tauri_plugin_single_instance::destroy(&app)` 同步释放 D-Bus 会话名(Linux) / Win32 互斥体(Windows)，
+///      根治标准 `relaunch()`“先拉新进程、后退旧进程”导致新实例撞上单实例锁立即自退变成“点重启变闪退”的竞态；
+///   3. 使用启动期固化的干净路径 `startup_exe_path()` 拉起新进程（免疫 Linux 原地更新后 `/proc/self/exe` 变成 `"... (deleted)"` 导致的 `ENOENT`）。
+#[tauri::command]
+fn restart_app(app: AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<SidecarState>() {
+        shutdown_sidecar(&state);
+    }
+    tauri_plugin_single_instance::destroy(&app);
+
+    let exe = startup_exe_path();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    std::process::Command::new(&exe)
+        .args(&args)
+        .spawn()
+        .map_err(|e| format!("Failed to relaunch {}: {e}", exe.display()))?;
+    std::process::exit(0);
 }
 
 #[tauri::command]
@@ -710,18 +815,29 @@ fn show_startup_error(app: &AppHandle, message: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        // Single-instance plugin: clicking the desktop shortcut while Rikkahub is already
-        // running just focuses the existing window instead of spawning a second shell whose
-        // sidecar would EADDRINUSE-die and leave the user with a broken titlebar (see the
-        // port-conflict scenario fixed in v1.0.1).
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }))
+    let _ = startup_exe_path();
+
+    let mut builder = tauri::Builder::default();
+
+    // Single-instance plugin: clicking the desktop shortcut while Rikkahub is already
+    // running just focuses the existing window instead of spawning a second shell whose
+    // sidecar would EADDRINUSE-die and leave the user with a broken titlebar.
+    // On minimal Linux X11/VNC sessions without a D-Bus session daemon, skip registration
+    // so `zbus::blocking::Connection::session().unwrap()` inside the plugin doesn't panic.
+    #[cfg(target_os = "linux")]
+    let register_single_instance = linux_desktop::has_session_dbus();
+    #[cfg(not(target_os = "linux"))]
+    let register_single_instance = true;
+
+    if register_single_instance {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main_window(app);
+        }));
+    } else {
+        eprintln!("[startup] D-Bus session bus unavailable; skipping single-instance plugin");
+    }
+
+    builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
@@ -752,6 +868,8 @@ pub fn run() {
             launch_installer,
             get_minimize_to_tray,
             set_minimize_to_tray,
+            is_tray_available,
+            restart_app,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -761,7 +879,7 @@ pub fn run() {
             // 恢复到隐藏窗口上,此刻再显示——首帧即上次几何,消除"默认大小闪现→跳到
             // 记忆大小"的割裂。放在 setup 最前,保持"启动即见窗"的原有体验。
             if let Some(window) = handle.get_webview_window("main") {
-                let _ = window.show();
+                present_main_window(&window, false);
             }
 
             // 安装器数据目录交接必须先于 spawn_sidecar(内部 resolve_data_dir 决定
@@ -842,7 +960,9 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 let app = window.app_handle();
-                if minimize_to_tray_enabled(app) {
+                // 仅在用户开启「最小化到托盘」且当前桌面会话确实成功挂载了托盘图标时才隐藏窗口;
+                // 若 Linux 系统未安装 AppIndicator 导致无托盘运行,则自动退化为直接关停退出,避免无处找回。
+                if minimize_to_tray_enabled(app) && TRAY_AVAILABLE.load(Ordering::Relaxed) {
                     // Hide to tray instead of closing. The sidecar keeps running so
                     // SSE streams / tool calls survive. Real teardown happens via the
                     // tray "Quit" entry → app.exit(0) → ExitRequested below.
