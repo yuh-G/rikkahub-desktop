@@ -240,27 +240,38 @@ Each release also has `Rikkahub_<version>_portable.zip`. Unzip it and run `rikka
 
 ### Linux
 
-Each release has `Rikkahub_<version>_linux_x64.tar.gz`, a self-contained binary plus the web UI:
+Each release has `Rikkahub_<version>_linux_x64.tar.gz`, a self-contained portable folder (`rikkahub-app/`) that ships both the native Tauri v2 desktop client and the standalone zero-GUI headless server:
 
 ```bash
 tar xzf Rikkahub_<version>_linux_x64.tar.gz
-cd rikkahub-pc
-./rikkahub-pc            # serves http://localhost:17455 and opens it; data goes to ./pc-data/
+cd rikkahub-app
+
+# Mode A — Native desktop GUI (Tauri v2 window + system tray; data goes to ./pc-data/)
+./rikkahub
+./install-desktop.sh     # optional: register an application-menu launcher icon (--uninstall to remove)
+
+# Mode B — Headless server / NAS (no GUI libraries needed; serves http://localhost:17455)
+./rikkahub-server --no-open
 ```
 
-On a headless server, add `--no-open`. For LAN access, use `--host 0.0.0.0` and set `--password` (see [Command-line options](#command-line-options)). The Linux build updates itself in place: the new version replaces the files in the same folder and takes effect after a restart.
+For LAN access in headless mode, add `--host 0.0.0.0` and set `--password` (see [Command-line options](#command-line-options)). The Linux build updates itself in place: the new version atomically replaces both binaries and the frontend assets in the same folder, and automatically restarts when triggered from the desktop window.
 
-A few features call system tools. Missing ones are listed at startup, and the rest of the app works without them.
+Runtime system packages:
 
 | Package | Used for |
 | :-- | :-- |
-| `espeak-ng` | System text to speech |
-| `xclip` (X11) or `wl-clipboard` (Wayland) | The clipboard tool |
-| `unzip`, `zip` | Backup export and restore, skill import from ZIP |
+| `libwebkit2gtk-4.1` & `libgtk-3` | Native desktop GUI window (`./rikkahub`; not needed for `./rikkahub-server`) |
+| `libayatana-appindicator3` (optional) | System tray icon (without it, the app still runs and closes cleanly on window exit) |
+| `espeak-ng` (optional) | System text to speech |
+| `xclip` (X11) or `wl-clipboard` (Wayland) (optional) | The clipboard tool |
+| `unzip`, `zip` (optional) | Backup export and restore, skill import from ZIP |
 
 ```bash
-sudo apt install espeak-ng xclip unzip zip    # Debian / Ubuntu
-sudo dnf install espeak-ng xclip unzip zip    # Fedora / RHEL
+# Debian / Ubuntu
+sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 espeak-ng xclip unzip zip
+
+# Fedora / RHEL
+sudo dnf install webkit2gtk4.1 libayatana-appindicator-gtk3 espeak-ng xclip unzip zip
 ```
 
 ### Docker
@@ -524,7 +535,7 @@ Workspace sessions run in an engine host process that the main program starts on
 
 ### Checks and tests
 
-The tests need `pc-server/assets/bash-bundle.tar.gz`, the Windows bash archive, which is not checked in. On Windows, build it from your Git for Windows install with `cd pc-server && bun run build:bash-bundle` (`bun run compile` does this too). On Linux and macOS a placeholder is enough: `echo dummy > pc-server/assets/bash-bundle.tar.gz`.
+The tests need `pc-server/assets/bash-bundle.tar.gz`, the Windows bash archive, which is not checked in. On Windows, build it from your Git for Windows install with `cd pc-server && bun run build:bash-bundle` (`bun run compile` does this too). On Linux and macOS, run `cd pc-server && bun run scripts/ensure-bash-bundle-stub.ts` to create a placeholder (`compile:linux` runs this automatically).
 
 ```bash
 (cd pc-server && bun run typecheck && bun test)
@@ -569,7 +580,10 @@ If the build cannot find MSVC's `link.exe` (Git Bash ships its own `link`) or fa
 cd web-ui && bun run build                  # builds the UI and copies it to dist/web-ui/
 cd ../pc-server && bun run compile          # → dist/rikkahub-pc.exe, and syncs icons/ and fonts/
 
-# Linux binary
+# Linux native desktop + headless server archive (requires Rust + libwebkit2gtk-4.1-dev + libgtk-3-dev + libayatana-appindicator3-dev + librsvg2-dev)
+bash web-ui/src-tauri/build-linux.sh        # → dist/rikkahub-app/ and dist/Rikkahub_<version>_linux_x64.tar.gz
+
+# Linux standalone headless server binary only (no Rust/GTK toolchain required)
 cd web-ui && bun run build
 cd ../pc-server && bun run compile:linux    # → dist/rikkahub-pc
 
@@ -639,7 +653,7 @@ so we can agree on the approach.
 
 - [RikkaHub][rikkahub] by [RE][re-ovo], the Android app whose product design and brand this project is built on.
 - [Pi][pi] by Mario Zechner, the coding agent behind workspace sessions.
-- [@karuboniru](https://github.com/karuboniru) for the Linux port and Docker support, and every contributor and
+- [@karuboniru](https://github.com/karuboniru) for the Linux port and Docker support, [@DeepslateQAQ](https://github.com/DeepslateQAQ) for the initial Linux Tauri desktop contribution, and every contributor and
   community packager listed above.
 - [LobeHub Icons](https://github.com/lobehub/lobe-icons) for the provider and model logos.
 

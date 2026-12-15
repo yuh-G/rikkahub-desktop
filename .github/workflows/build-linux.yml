@@ -1,11 +1,12 @@
-name: Build Linux Binary
+name: Build Linux Desktop & Server Archive
 
-# 产出 Linux x64 可直接运行的 tar.gz 包(二进制 + 前端资源 + mupdf wasm 嵌入)。
-# 前端资源由 routeStatic 在运行时从 exe 同目录的 web-ui/build/client 读取,
-# 不是嵌入二进制的,所以发布包必须把两者一起打包,否则用户解压单文件二进制后
-# 打开页面只会看到 "web-ui is not built"。
+# 产出 Linux x64 自包含双形态 tar.gz 包(rikkahub-app/):
+#   - rikkahub          : Tauri v2 原生桌面 GUI 客户端
+#   - rikkahub-server   : 零 GUI 依赖的独立后端服务 / sidecar (无头模式: ./rikkahub-server --no-open)
+#   - install-desktop.sh: 免 root 注册 XDG 桌面启动器图标
+#   - web-ui/build/client/ + icons/ + fonts/ (由 routeStatic 在运行时同级目录读取,支持免 root 原地热更新)
 #
-# 后端 update/check 按 *_linux_x64.tar.gz 命名约定匹配这个 asset,文件名不能改。
+# 后端 update/check 按 *_linux_x64.tar.gz 命名约定匹配 Release asset,文件名不能改。
 #
 # 两种触发:
 #   - tag 推送(v*.*.*):打包并自动附加到对应版本的 Release
@@ -14,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号(用于产物文件名,例如 1.1.0)'
+        description: '版本号(用于产物文件名,例如 2.0.0)'
         required: true
-        default: '1.1.0'
+        default: '2.0.0'
   push:
     tags: ['v*.*.*']
 
@@ -30,6 +31,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: web-ui/src-tauri
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -37,16 +56,7 @@ jobs:
 
       # pi/ 是 gitignore 的本地浅克隆(vendored 源码),不进仓库。pc-server 直接
       # import 其 TS 源码,缺它 bun build --compile 第一步解析 import 即失败。
-      # 按 README.md「Maintaining Pi」重建:浅克隆上游基线 + 应用 pi-patches/*.patch。
-      # 装 pi 自己的依赖(proper-lockfile/typebox/openai 等,bun build 会把它们
-      # 一并打包;缺了 bun build 报 Could not resolve)。pi 的 bun.lock 是
-      # lockfileVersion 1,Bun 1.4.0 会迁移它,故不能用 --frozen-lockfile。
-      # packages/ai/src/providers/data/ 是构建期生成物、git 不跟踪。模型数据走
-      # pi-model-data/ 快照(host 仓库 tracked,43 个分片,与下方 pin 的基线严格
-      # 配对)——不跑 generate-models:它按 models.dev 当天实时状态生成,不可复现
-      # (2026-09-21 kimi-for-coding 被摘除当日发版构建失败)。快照在升级时按 nix
-      # pin 离线 hydrate 生成,流程见 README.md「Maintaining Pi」第 3 步。check-model-data
-      # 守卫:分片/manifest 不一致会让内建目录静默变空,粘贴后立即校验。
+      # 按 README.md「Maintaining Pi」重建:浅克隆上游基线 + 应用 pi-patches/*.patch + 离线模型快照。
       - name: Restore pi vendor
         run: |
           git clone --filter=blob:none --no-checkout https://github.com/earendil-works/pi.git pi
@@ -65,50 +75,25 @@ jobs:
           if [ -n "${{ github.event.inputs.version }}" ]; then
             echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
           else
-            # tag 触发:从 v1.1.0 这样的 ref name 去掉前导 v
+            # tag 触发:从 v2.0.0 这样的 ref name 去掉前导 v
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
-      # ── 构建前端 SPA ──────────────────────────────────────────────────────
-      # Bun 1.4.0 起 react-dom 的 bun 条件导出不再阻断 React Router 的 SSR build
-      # 步骤(缺 renderToPipeableStream 的旧软链 workaround 已删,实测两种形态全绿)。
-      - name: Build web-ui
-        working-directory: web-ui
+      - name: Install workspace dependencies
         run: |
-          bun install --frozen-lockfile
-          bun run build
+          (cd pc-server && bun install --frozen-lockfile)
+          (cd web-ui && bun install --frozen-lockfile)
 
-      # ── 编译后端二进制 ────────────────────────────────────────────────────
-      # mupdf 的 wasm 必须先存在于 node_modules,bun --compile 才能把它作为 asset 嵌入单文件二进制。
-      - name: Compile Linux x64 binary
-        working-directory: pc-server
-        run: |
-          bun install --frozen-lockfile
-          mkdir -p /tmp/pkg/rikkahub-pc/web-ui/build
-          bun build --compile --splitting --target=bun-linux-x64 server.ts --outfile /tmp/pkg/rikkahub-pc/rikkahub-pc
-          chmod +x /tmp/pkg/rikkahub-pc/rikkahub-pc
-
-      # ── 组装可运行目录并打包 tar.gz ──────────────────────────────────────
-      # 解压后得到一个自包含的 rikkahub-pc/ 目录:二进制 + 前端。
-      # 用户解压后直接 ./rikkahub-pc 即可运行(tar 保留了 +x 权限位)。
-      - name: Assemble package
-        run: |
-          cp -r web-ui/build/client /tmp/pkg/rikkahub-pc/web-ui/build/client
-          # 内置字体(若有)随包分发;目录可能只有 README,空拷贝无副作用。
-          cp -r fonts /tmp/pkg/rikkahub-pc/fonts
-          # 8-5:品牌图标随包分发,否则全部降级为灰底首字母
-          cp -r icons /tmp/pkg/rikkahub-pc/icons
-          # sanity:确认 index.html 在位,否则 routeStatic 会回退到 "not built" 提示
-          test -f /tmp/pkg/rikkahub-pc/web-ui/build/client/index.html
-          cd /tmp/pkg
-          tar czf "/tmp/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz" rikkahub-pc/
-          ls -lh "/tmp/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz"
+      - name: Build and package Linux x64 archive
+        env:
+          RIKKAHUB_RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: bash web-ui/src-tauri/build-linux.sh --skip-install
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: Rikkahub_${{ steps.ver.outputs.version }}_linux_x64
-          path: /tmp/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz
+          path: dist/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz
           retention-days: 30
 
       # tag 触发时自动附加到对应版本的 GitHub Release;手动触发只产出 artifact 供下载。
@@ -116,4 +101,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: /tmp/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz
+          files: dist/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz

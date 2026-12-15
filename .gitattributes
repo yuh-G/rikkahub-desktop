@@ -1,0 +1,3 @@
+# Ensure Linux shell scripts and upstream git patches always keep LF line endings even on Windows checkouts.
+*.sh text eol=lf
+pi-patches/*.patch text eol=lf

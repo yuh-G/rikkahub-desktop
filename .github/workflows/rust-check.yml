@@ -43,6 +43,8 @@ jobs:
           touch web-ui/src-tauri/binaries/rikkahub-server-x86_64-unknown-linux-gnu
           chmod +x web-ui/src-tauri/binaries/rikkahub-server-x86_64-unknown-linux-gnu
 
-      - name: cargo check
+      - name: cargo check and unit tests
         working-directory: web-ui/src-tauri
-        run: cargo check --locked
+        run: |
+          cargo check --locked
+          cargo test --lib --locked

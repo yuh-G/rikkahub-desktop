@@ -239,27 +239,38 @@ Rikkahub Desktop 是一款桌面用戶端，基於 RikkaHub Android 重構。它
 
 ### Linux
 
-每個版本都提供 `Rikkahub_<版本號>_linux_x64.tar.gz`，內含自帶相依套件的二進位檔與網頁介面：
+每個版本都提供 `Rikkahub_<版本號>_linux_x64.tar.gz`，解壓縮即為自包含的 `rikkahub-app/` 目錄，同時包含原生 Tauri v2 桌面用戶端與零圖形相依的獨立伺服器：
 
 ```bash
 tar xzf Rikkahub_<版本號>_linux_x64.tar.gz
-cd rikkahub-pc
-./rikkahub-pc            # 在 http://localhost:17455 提供服務並自動開啟；資料儲存在 ./pc-data/
+cd rikkahub-app
+
+# 方式一：原生桌面 GUI 用戶端（Tauri v2 視窗 + 系統匣；資料儲存在 ./pc-data/）
+./rikkahub
+./install-desktop.sh     # 選用：免 root 向系統應用程式選單註冊啟動器圖示（--uninstall 可移除）
+
+# 方式二：無頭伺服器 / NAS（不需安裝圖形函式庫；在 http://localhost:17455 提供網頁服務）
+./rikkahub-server --no-open
 ```
 
-在無頭伺服器上執行時加上 `--no-open`；需要從區域網路存取時，使用 `--host 0.0.0.0` 並設定 `--password`（見[命令列參數](#命令列參數)）。Linux 版支援應用程式內更新：新版本會在原目錄中替換，重新啟動後生效。
+無頭模式下若需要從區域網路存取，加上 `--host 0.0.0.0` 並設定 `--password`（見[命令列參數](#命令列參數)）。Linux 版支援應用程式內原地更新：新版本會在原目錄中原子替換兩個執行檔與前端資源，桌面視窗點擊「套用並重新啟動」即可自動重啟生效。
 
-部分功能會呼叫系統工具。缺少的工具會在啟動時列出，其餘功能不受影響。
+執行階段系統套件：
 
 | 套件 | 用途 |
 | :-- | :-- |
-| `espeak-ng` | 系統文字轉語音 |
-| `xclip`（X11）或 `wl-clipboard`（Wayland） | 剪貼簿工具 |
-| `unzip`、`zip` | 備份匯出與還原、從 ZIP 匯入技能 |
+| `libwebkit2gtk-4.1` 與 `libgtk-3` | 原生桌面 GUI 視窗（僅 `./rikkahub` 需要；無頭執行 `./rikkahub-server` 不需安裝） |
+| `libayatana-appindicator3`（選用） | 系統匣圖示（未安裝時仍可正常執行，關閉視窗會自動退化為直接結束） |
+| `espeak-ng`（選用） | 系統文字轉語音 |
+| `xclip`（X11）或 `wl-clipboard`（Wayland）（選用） | 剪貼簿工具 |
+| `unzip`、`zip`（選用） | 備份匯出與還原、從 ZIP 匯入技能 |
 
 ```bash
-sudo apt install espeak-ng xclip unzip zip    # Debian / Ubuntu
-sudo dnf install espeak-ng xclip unzip zip    # Fedora / RHEL
+# Debian / Ubuntu
+sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 espeak-ng xclip unzip zip
+
+# Fedora / RHEL
+sudo dnf install webkit2gtk4.1 libayatana-appindicator-gtk3 espeak-ng xclip unzip zip
 ```
 
 ### Docker
@@ -502,7 +513,7 @@ cd web-ui && bun install && bun run dev       # Vite 在 http://localhost:5173�
 
 ### 檢查與測試
 
-測試需要 `pc-server/assets/bash-bundle.tar.gz`，即 Windows 內建 bash 的壓縮檔，它不在儲存庫中。Windows 上用 `cd pc-server && bun run build:bash-bundle` 從本機的 Git for Windows 打包（`bun run compile` 也會執行這一步）；Linux 與 macOS 上放一個佔位檔案即可：`echo dummy > pc-server/assets/bash-bundle.tar.gz`。
+測試需要 `pc-server/assets/bash-bundle.tar.gz`，即 Windows 內建 bash 的壓縮檔，它不在儲存庫中。Windows 上用 `cd pc-server && bun run build:bash-bundle` 從本機的 Git for Windows 打包（`bun run compile` 也會執行這一步）；Linux 與 macOS 上執行 `cd pc-server && bun run scripts/ensure-bash-bundle-stub.ts` 產生佔位檔案即可（`compile:linux` 會自動執行）。
 
 ```bash
 (cd pc-server && bun run typecheck && bun test)
@@ -547,7 +558,10 @@ bun run tauri:build
 cd web-ui && bun run build                  # 建置介面並複製到 dist/web-ui/
 cd ../pc-server && bun run compile          # → dist/rikkahub-pc.exe，同時同步 icons/ 與 fonts/
 
-# Linux 二進位檔
+# Linux 原生桌面 + 無頭服務完整發布包（需安裝 Rust 與 libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev）
+bash web-ui/src-tauri/build-linux.sh        # → dist/rikkahub-app/ 與 dist/Rikkahub_<版本號>_linux_x64.tar.gz
+
+# 僅編譯 Linux 獨立無頭伺服器二進位檔（不需 Rust / GTK 工具鏈）
 cd web-ui && bun run build
 cd ../pc-server && bun run compile:linux    # → dist/rikkahub-pc
 
@@ -614,7 +628,7 @@ Pi 以原始碼形式固定在一個上游提交上，本專案的改動以修�
 
 - [RE][re-ovo] 的 [RikkaHub][rikkahub]：本專案的產品設計與品牌以這款安卓應用程式為基礎。
 - Mario Zechner 的 [Pi][pi]：工作區會話背後的程式設計 Agent。
-- [@karuboniru](https://github.com/karuboniru) 完成了 Linux 移植與 Docker 支援；也感謝每一位貢獻者，以及上文列出的社群打包者。
+- [@karuboniru](https://github.com/karuboniru) 完成了 Linux 移植與 Docker 支援，[@DeepslateQAQ](https://github.com/DeepslateQAQ) 貢獻了早期 Linux Tauri 桌面端原型；也感謝每一位貢獻者，以及上文列出的社群打包者。
 - [LobeHub Icons](https://github.com/lobehub/lobe-icons) 提供供應商與模型圖示。
 
 ## ⭐ Star 歷史
