@@ -58,7 +58,7 @@ export function celebrateStarConfetti(originSelector = "[data-github-star-toast]
     width: `${vw}px`,
     height: `${vh}px`,
     pointerEvents: "none",
-    zIndex: "9999",
+    zIndex: "1000000000",
   });
 
   const ctx = canvas.getContext("2d");

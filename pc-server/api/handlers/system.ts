@@ -433,7 +433,8 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
   if (path === "sponsors" && request.method === "GET") return json([]);
   // GitHub 星标状态预检与一键原地 Star(借本机 GH_TOKEN / gh CLI 凭据直调 REST API,无凭据或失败静默返 false)
   if (path === "github-star/status" && request.method === "GET") {
-    return json({ starred: await checkGitHubRepositoryStarred() });
+    const forceRefresh = url.searchParams.get("fresh") === "1";
+    return json({ starred: await checkGitHubRepositoryStarred({ forceRefresh }) });
   }
   if (path === "github-star" && request.method === "POST") {
     return json({ starred: await starGitHubRepository() });

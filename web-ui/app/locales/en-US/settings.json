@@ -177,6 +177,8 @@
     "website": "Website",
     "check_update": "Check for updates",
     "check_failed": "Failed to check for updates",
+    "star": "Star",
+    "starred": "Starred",
     "license": "License"
   },
   "common": {

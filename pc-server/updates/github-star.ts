@@ -96,7 +96,7 @@ export async function probeLocalGhCliToken(timeoutMs = GH_CLI_TIMEOUT_MS): Promi
 }
 
 export interface GitHubStarService {
-  readonly checkStarred: (repository?: string) => Promise<boolean>;
+  readonly checkStarred: (repository?: string, options?: { forceRefresh?: boolean }) => Promise<boolean>;
   readonly starRepository: (repository?: string) => Promise<boolean>;
   readonly resetCache: () => void;
 }
@@ -157,13 +157,18 @@ export function createGitHubStarService(deps: GitHubStarDeps = {}): GitHubStarSe
     return tokens;
   }
 
-  async function checkStarred(repository = RIKKAHUB_GITHUB_REPO): Promise<boolean> {
+  async function checkStarred(
+    repository = RIKKAHUB_GITHUB_REPO,
+    options?: { forceRefresh?: boolean },
+  ): Promise<boolean> {
     const path = buildStarredPath(repository);
     if (!path) return false;
 
-    const cached = starCache.get(path);
-    if (cached && cached.expiresAt > now()) {
-      return cached.value;
+    if (!options?.forceRefresh) {
+      const cached = starCache.get(path);
+      if (cached && cached.expiresAt > now()) {
+        return cached.value;
+      }
     }
 
     const existing = inFlightChecks.get(path);
@@ -269,8 +274,8 @@ export function createGitHubStarService(deps: GitHubStarDeps = {}): GitHubStarSe
 
 const defaultGitHubStarService = createGitHubStarService();
 
-export function checkGitHubRepositoryStarred(): Promise<boolean> {
-  return defaultGitHubStarService.checkStarred(RIKKAHUB_GITHUB_REPO);
+export function checkGitHubRepositoryStarred(options?: { forceRefresh?: boolean }): Promise<boolean> {
+  return defaultGitHubStarService.checkStarred(RIKKAHUB_GITHUB_REPO, options);
 }
 
 export function starGitHubRepository(): Promise<boolean> {

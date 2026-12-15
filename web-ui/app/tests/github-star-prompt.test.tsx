@@ -406,6 +406,29 @@ describe("GitHubStarPrompt 低打扰与一键原地 Star 状态机", () => {
     expect(web.store.get(GITHUB_STAR_DISMISSED_KEY)).toBe("true");
   });
 
+  test("关于页直达触发 triggerDirectStar 与 5 连击预览 previewPrompt 均正确闭环", async () => {
+    const h = createHarness({ starWorks: true });
+    const session = h.makeSession();
+    session.startSync();
+
+    // 1. 关于页点 [☆ Star]：零中间询问卡，直接一步点亮 + 弹致谢卡 + 礼花 + 写永久关闭
+    expect(await session.triggerDirectStar()).toBe("starred");
+    expect(h.renderedToasts).toHaveLength(1);
+    expect(h.renderedToasts[0]?.phase).toBe("thanks");
+    expect(h.celebrateCalls).toBe(1);
+    expect(h.store.get(GITHUB_STAR_DISMISSED_KEY)).toBe("true");
+
+    // 2. 即使已标记 dismissed，关于页 5 连击 Logo 仍可随时呼出完整 ask 询问卡供预览自测
+    session.previewPrompt();
+    expect(h.renderedToasts).toHaveLength(2);
+    expect(h.renderedToasts[1]?.phase).toBe("ask");
+
+    // 3. 无凭据环境下关于页点 [☆ Star]：直接打开浏览器仓库页
+    h.setStarWorks(false);
+    expect(await session.triggerDirectStar()).toBe("opened_browser");
+    expect(h.openedUrls).toEqual([RIKKAHUB_GITHUB_URL]);
+  });
+
   test("GitHubStarToastCard 四态静态渲染符合无框浮层与字重规范", () => {
     for (const phase of ["ask", "starring", "open_github", "thanks"] as const) {
       const html = renderToStaticMarkup(

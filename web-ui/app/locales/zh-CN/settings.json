@@ -177,6 +177,8 @@
     "website": "官网",
     "check_update": "检查更新",
     "check_failed": "检查更新失败",
+    "star": "Star",
+    "starred": "已 Star",
     "license": "许可证"
   },
   "common": {

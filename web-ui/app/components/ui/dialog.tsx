@@ -47,12 +47,21 @@ function DialogOverlay({
   )
 }
 
+function isSonnerToastTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    Boolean(target.closest("[data-sonner-toast], [data-sonner-toaster]"))
+  )
+}
+
 function DialogContent({
   className,
   children,
   showCloseButton = true,
   overlayClassName,
   overlayProps,
+  onPointerDownOutside,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -65,6 +74,21 @@ function DialogContent({
       <DialogOverlay className={overlayClassName} {...overlayProps} />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        onPointerDownOutside={(event) => {
+          if (isSonnerToastTarget(event.detail.originalEvent.target) || isSonnerToastTarget(event.target)) {
+            event.preventDefault()
+            return
+          }
+          onPointerDownOutside?.(event)
+        }}
+        onInteractOutside={(event) => {
+          const origTarget = "originalEvent" in event.detail ? event.detail.originalEvent.target : null
+          if (isSonnerToastTarget(origTarget) || isSonnerToastTarget(event.target)) {
+            event.preventDefault()
+            return
+          }
+          onInteractOutside?.(event)
+        }}
         className={cn(
           // 对齐 DsDialog:surface-200 暖画布 + elevation-300 多层投影 + 0.5px 白内衬微环,无硬边框,默认 420px 宽。
           // 用 w-[calc(100%-2rem)] + 无断点前缀 max-w-[420px] 确保调用方传入 max-w-lg / max-w-2xl / max-w-[92vw] 时

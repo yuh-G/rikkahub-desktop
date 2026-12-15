@@ -11,8 +11,14 @@ import {
   RefreshCw,
   Settings2,
   Smartphone,
+  Star,
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  fetchGitHubStarStatus,
+  previewGitHubStarPrompt,
+  triggerDirectGitHubStar,
+} from "~/components/github-star-prompt";
 import { Button } from "~/components/ui/button";
 import { UpdateDialog, type UpdateInfo } from "~/components/update-dialog";
 import api from "~/services/api";
@@ -85,12 +91,51 @@ export function AboutSection() {
   const [checking, setChecking] = React.useState(false);
   const [updateInfo, setUpdateInfo] = React.useState<UpdateInfo | null>(null);
   const [updateOpen, setUpdateOpen] = React.useState(false);
+  const [isStarred, setIsStarred] = React.useState(false);
+  const [starring, setStarring] = React.useState(false);
+  const logoClickRef = React.useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
   // 真实系统版本(走 Tauri OS 插件),优先读已预热的同步缓存避免切页文字跳变。
   const [systemSummary, setSystemSummary] = React.useState(() => getCachedSystemSummary());
 
   React.useEffect(() => {
     void getSystemInfo().then((info) => setSystemSummary(info.summary));
   }, []);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void fetchGitHubStarStatus({ fresh: true }).then((result) => {
+      if (!cancelled && result === true) {
+        setIsStarred(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleStarClick = async () => {
+    if (starring) return;
+    setStarring(true);
+    try {
+      const outcome = await triggerDirectGitHubStar();
+      if (outcome === "starred") {
+        setIsStarred(true);
+      }
+    } finally {
+      setStarring(false);
+    }
+  };
+
+  const handleLogoPreviewClick = () => {
+    const now = Date.now();
+    const prev = logoClickRef.current;
+    const count = now - prev.lastAt <= 2_000 ? prev.count + 1 : 1;
+    logoClickRef.current = { count, lastAt: now };
+    if (count >= 5) {
+      logoClickRef.current = { count: 0, lastAt: 0 };
+      previewGitHubStarPrompt();
+    }
+  };
 
   const checkForUpdate = async () => {
     setChecking(true);
@@ -141,7 +186,7 @@ export function AboutSection() {
       value: "https://github.com/yuh-G/rikkahub-desktop",
       icon: Github,
       onClick: () => void openExternal("https://github.com/yuh-G/rikkahub-desktop/"),
-      action: undefined,
+      action: "star" as const,
     },
     {
       key: "license",
@@ -157,7 +202,12 @@ export function AboutSection() {
     <>
       <SettingsStack>
         <div className="flex flex-col items-center gap-3 py-4 text-center">
-          <img src="/app-icon.png" alt="RikkaHub" className="size-24 rounded-full shadow-sm" />
+          <img
+            src="/app-icon.png"
+            alt="RikkaHub"
+            onClick={handleLogoPreviewClick}
+            className="size-24 select-none rounded-full shadow-sm"
+          />
           <div className="text-xl font-medium tracking-[-0.03em]">RikkaHub</div>
         </div>
         <SettingsRows>
@@ -190,12 +240,66 @@ export function AboutSection() {
                       )}
                       {t("settings:about.check_update")}
                     </Button>
+                  ) : row.action === "star" ? (
+                    <>
+                      {isStarred ? (
+                        <span
+                          role="status"
+                          aria-live="polite"
+                          className="ml-2 inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--ds-warning-bg)] px-2.5 text-xs font-medium text-warning"
+                        >
+                          <Star className="size-3.5 fill-current" aria-hidden="true" />
+                          {t("settings:about.starred")}
+                        </span>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="tertiary"
+                          size="compact"
+                          className="ml-2 shrink-0"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleStarClick();
+                          }}
+                          disabled={starring}
+                        >
+                          {starring ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Star className="size-3.5" />
+                          )}
+                          {t("settings:about.star")}
+                        </Button>
+                      )}
+                      <ExternalLink className="size-3.5 shrink-0" />
+                    </>
                   ) : row.onClick ? (
                     <ExternalLink className="size-3.5 shrink-0" />
                   ) : null}
                 </div>
               </>
             );
+            if (row.onClick && row.action === "star") {
+              const activateRow = row.onClick;
+              return (
+                <div
+                  key={row.key}
+                  role="link"
+                  tabIndex={0}
+                  data-settings-item=""
+                  className={cn(LINK_ROW, "cursor-pointer justify-between gap-4 outline-none focus-visible:ring-2 focus-visible:ring-ring/40")}
+                  onClick={activateRow}
+                  onKeyDown={(event) => {
+                    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                      event.preventDefault();
+                      activateRow();
+                    }
+                  }}
+                >
+                  {content}
+                </div>
+              );
+            }
             return (
               row.onClick ? (
                 <button

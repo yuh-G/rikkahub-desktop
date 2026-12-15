@@ -67,6 +67,11 @@ describe("updates/github-star", () => {
     clock += 61_000;
     statusToReturn = 204;
     expect(await service.checkStarred()).toBe(true);
+
+    // forceRefresh=true(关于页打开时实时对账)跳过 TTL 缓存立即反映用户在终端/网页取消 Star 的新状态
+    statusToReturn = 404;
+    expect(await service.checkStarred()).toBe(true);
+    expect(await service.checkStarred(RIKKAHUB_GITHUB_REPO, { forceRefresh: true })).toBe(false);
   });
 
   test("环境变量 Token 权限不足时自动回退本机 gh CLI 凭据，且 PUT 携带 Content-Length: 0", async () => {

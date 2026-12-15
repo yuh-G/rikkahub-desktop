@@ -57,7 +57,7 @@ export function GitHubStarToastCard({
     <div
       data-github-star-toast=""
       data-phase={phase}
-      className="relative flex w-[340px] max-w-[calc(100vw-2rem)] flex-col gap-2.5 rounded-2xl bg-[var(--ds-surface-200)] p-3.5 text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-300)] ds-inset-overlay"
+      className="pointer-events-auto relative flex w-[340px] max-w-[calc(100vw-2rem)] flex-col gap-2.5 rounded-2xl bg-[var(--ds-surface-200)] p-3.5 text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-300)] ds-inset-overlay"
     >
       <button
         type="button"
@@ -159,6 +159,8 @@ export interface GitHubStarPromptDeps {
 export interface GitHubStarPromptController {
   readonly startSync: () => () => void;
   readonly recordPromptSent: () => Promise<void>;
+  readonly triggerDirectStar: () => Promise<"starred" | "opened_browser">;
+  readonly previewPrompt: () => void;
   readonly isDismissed: () => boolean;
 }
 
@@ -379,9 +381,39 @@ export function createGitHubStarPromptController(
     }
   }
 
+  async function triggerDirectStar(): Promise<"starred" | "opened_browser"> {
+    const ok = await deps.starRepository().catch(() => false);
+    if (ok) {
+      toastActive = false;
+      dismiss();
+      deps.renderToast({
+        phase: "thanks",
+        duration: STAR_THANKS_TIMEOUT_MS,
+        onPrimaryAction: () => {},
+        onClose: () => {
+          dismiss();
+        },
+      });
+      deps.celebrate();
+      return "starred";
+    }
+
+    toastActive = false;
+    deps.closeToast();
+    dismiss();
+    deps.openGitHubPage(RIKKAHUB_GITHUB_URL);
+    return "opened_browser";
+  }
+
+  function previewPrompt(): void {
+    showStarPrompt();
+  }
+
   return {
     startSync,
     recordPromptSent,
+    triggerDirectStar,
+    previewPrompt,
     isDismissed: isDismissedAnywhere,
   };
 }
@@ -521,7 +553,7 @@ const defaultController = createGitHubStarPromptController({
         duration,
         unstyled: true,
         classNames: {
-          toast: "!bg-transparent !border-0 !shadow-none !p-0",
+          toast: "pointer-events-auto !bg-transparent !border-0 !shadow-none !p-0",
         },
         onDismiss: () => {
           onClose();
@@ -547,4 +579,26 @@ export function startGitHubStarPromptSync(): () => void {
 export function recordPromptSent(): Promise<void> {
   if (typeof window === "undefined") return Promise.resolve();
   return defaultController.recordPromptSent();
+}
+
+export async function fetchGitHubStarStatus(options?: {
+  fresh?: boolean;
+}): Promise<boolean | undefined> {
+  try {
+    const endpoint = options?.fresh ? "github-star/status?fresh=1" : "github-star/status";
+    const res = await api.get<{ starred?: boolean }>(endpoint);
+    return typeof res?.starred === "boolean" ? res.starred : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function triggerDirectGitHubStar(): Promise<"starred" | "opened_browser"> {
+  if (typeof window === "undefined") return Promise.resolve("opened_browser");
+  return defaultController.triggerDirectStar();
+}
+
+export function previewGitHubStarPrompt(): void {
+  if (typeof window === "undefined") return;
+  defaultController.previewPrompt();
 }
