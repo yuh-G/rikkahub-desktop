@@ -29,6 +29,10 @@ import { getStreamFrameCoordinator, type FrameTask } from "~/lib/stream-frame-co
 import { registerStreamFollowSource, type StreamFollowSignal } from "~/lib/stream-follow-signal";
 import { useStreamLogarithmicFade } from "~/lib/stream-logarithmic-fade";
 import { stabilizeStreamingLatexTail } from "./latex-guard";
+import {
+  MARKDOWN_WHITESPACE_ALLOWED_TAGS,
+  remarkPreserveWhitespace,
+} from "./remark-preserve-whitespace";
 import "katex/dist/katex.min.css";
 import "./markdown.css";
 import "streamdown/styles.css";
@@ -45,7 +49,10 @@ import "streamdown/styles.css";
 // 对象须为模块级常量:Streamdown 的 memo 按引用比较 plugins,内联字面量会让流式渲染
 // 每个 token delta 都重建整棵 Markdown 树。
 const STREAMDOWN_PLUGINS: PluginConfig = {
-  cjk,
+  cjk: {
+    ...cjk,
+    remarkPluginsAfter: [...cjk.remarkPluginsAfter, remarkPreserveWhitespace],
+  },
   math: { name: "katex", type: "math", remarkPlugin: remarkMath, rehypePlugin: rehypeKatex },
 };
 
@@ -315,6 +322,14 @@ function createMarkdownComponents({
 }): StreamdownComponents {
   return {
     pre: ({ children }) => <>{children}</>,
+    span: ({ children, node: _node, ...props }) => {
+      const rawSpaces = (props as Record<string, unknown>)["data-md-spaces"];
+      const cols = rawSpaces !== undefined ? Number(rawSpaces) : 0;
+      if (Number.isInteger(cols) && cols > 0) {
+        return <span className="whitespace-pre-wrap">{" ".repeat(cols)}</span>;
+      }
+      return <span {...props}>{children}</span>;
+    },
     // 表格覆盖(issue #58):替换 Streamdown 内置表格(其复制走 navigator.clipboard.write,
     // 非安全上下文不可用且无回退)。thead/tbody/tr/th/td 不覆盖,沿用 markdown.css 样式。
     table: ({ children, className }) => <MarkdownTable className={className}>{children}</MarkdownTable>,
@@ -452,6 +467,7 @@ const FrozenMarkdownChunk = React.memo(function FrozenMarkdownChunk({
       parseMarkdownIntoBlocksFn={parseStaticStreamdownBlocks}
       controls={STREAMDOWN_CONTROLS}
       linkSafety={STREAMDOWN_LINK_SAFETY}
+      allowedTags={MARKDOWN_WHITESPACE_ALLOWED_TAGS}
       components={components}
     >
       {content}
@@ -513,6 +529,7 @@ const LiveTailBlock = React.memo(function LiveTailBlock({
         parseMarkdownIntoBlocksFn={parseStaticStreamdownBlocks}
         controls={STREAMDOWN_CONTROLS}
         linkSafety={STREAMDOWN_LINK_SAFETY}
+      allowedTags={MARKDOWN_WHITESPACE_ALLOWED_TAGS}
         components={components}
       >
         {renderedBlock}
@@ -617,6 +634,7 @@ const Markdown = React.memo(function Markdown({
             parseMarkdownIntoBlocksFn={parseStaticStreamdownBlocks}
             controls={STREAMDOWN_CONTROLS}
             linkSafety={STREAMDOWN_LINK_SAFETY}
+      allowedTags={MARKDOWN_WHITESPACE_ALLOWED_TAGS}
             components={markdownComponents}
           >
             {renderedStatic}
