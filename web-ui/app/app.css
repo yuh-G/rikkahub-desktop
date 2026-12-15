@@ -685,6 +685,13 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+  /* Sonner 默认样式表在 [data-sonner-toaster] 上硬编码了 system-ui / Segoe UI 字体栈，
+     会覆盖 body 的 --rikkahub-ui-font（含中英分设覆盖链），此处统一收口继承应用界面字体。 */
+  [data-sonner-toaster] {
+    font-family: var(--rikkahub-ui-font, var(--font-sans)) !important;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 
   ::selection {
     background-color: var(--ds-selection-bg);

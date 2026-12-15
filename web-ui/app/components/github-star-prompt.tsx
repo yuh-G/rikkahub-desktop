@@ -53,43 +53,66 @@ export function GitHubStarToastCard({
     ? i18n.t("common:github_star_prompt.thanks_description")
     : i18n.t("common:github_star_prompt.description");
 
+  const ambientGlow = isThanks
+    ? "radial-gradient(160px circle at 26px 24px, color-mix(in srgb, var(--ds-success) 13%, transparent), transparent 74%)"
+    : "radial-gradient(150px circle at 26px 24px, color-mix(in srgb, var(--ds-warning) 12%, transparent), transparent 72%)";
+
   return (
     <div
       data-github-star-toast=""
       data-phase={phase}
-      className="pointer-events-auto relative flex w-[340px] max-w-[calc(100vw-2rem)] flex-col gap-2.5 rounded-2xl bg-[var(--ds-surface-200)] p-3.5 text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-300)] ds-inset-overlay"
+      style={{ fontFamily: "var(--rikkahub-ui-font, var(--font-sans))" }}
+      className="ds-menu ds-inset-overlay pointer-events-auto relative flex w-[356px] max-w-[calc(100vw-2rem)] flex-col gap-3.5 overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-menu-bg)] p-4 text-[var(--ds-text-primary)] shadow-[var(--ds-menu-shadow)]"
     >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0"
+        style={{ backgroundImage: ambientGlow }}
+      />
+
       <button
         type="button"
         aria-label={i18n.t("common:github_star_prompt.close")}
         onClick={onDismiss}
-        className="absolute top-2.5 right-2.5 inline-flex size-6 items-center justify-center rounded-full text-[var(--ds-text-tertiary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] focus-visible:ring-2 focus-visible:ring-ring/40 outline-none"
+        className="absolute top-3 right-3 z-10 inline-flex size-6 items-center justify-center rounded-full text-[var(--ds-text-tertiary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] focus-visible:ring-2 focus-visible:ring-ring/40 outline-none"
       >
         <XIcon className="size-3.5" />
       </button>
 
-      <div className="flex min-w-0 flex-col gap-1 pr-6">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="relative z-[1] flex min-w-0 items-start gap-3 pr-6">
+        <div
+          aria-hidden="true"
+          className={
+            isThanks
+              ? "flex size-9 shrink-0 items-center justify-center rounded-xl bg-[var(--ds-success-bg)] text-success shadow-[inset_0_0.5px_0_rgba(255,255,255,0.24)]"
+              : "flex size-9 shrink-0 items-center justify-center rounded-xl bg-[var(--ds-warning-bg)] text-warning shadow-[inset_0_0.5px_0_rgba(255,255,255,0.24)]"
+          }
+        >
           {isThanks ? (
-            <CircleCheckIcon aria-hidden className="size-4 shrink-0 text-success" />
+            <CircleCheckIcon className="size-4" />
           ) : (
-            <StarIcon aria-hidden className="size-4 shrink-0 fill-warning text-warning" />
+            <StarIcon className="size-4 fill-current" />
           )}
-          <div className="min-w-0 truncate text-sm font-medium">{title}</div>
         </div>
-        <p className="text-compact leading-relaxed text-[var(--ds-text-secondary)]">
-          {description}
-        </p>
+
+        <div className="flex min-w-0 flex-1 flex-col gap-1 pt-0.5">
+          <div className="min-w-0 truncate text-sm leading-snug font-medium tracking-[-0.01em] text-[var(--ds-text-primary)]">
+            {title}
+          </div>
+          <p className="text-xs leading-[1.58] text-[var(--ds-text-secondary)]">
+            {description}
+          </p>
+        </div>
       </div>
 
       {!isThanks && (
-        <div className="flex items-center justify-end gap-1.5 pt-0.5">
+        <div className="relative z-[1] flex items-center justify-end gap-1.5">
           <Button
             type="button"
             variant="ghost"
             size="compact"
             onClick={onDismiss}
-            className="text-[var(--ds-text-secondary)]"
+            className="px-3 text-[var(--ds-text-tertiary)] hover:text-[var(--ds-text-primary)]"
           >
             {i18n.t("common:github_star_prompt.dismiss")}
           </Button>
@@ -99,6 +122,7 @@ export function GitHubStarToastCard({
             size="compact"
             disabled={isStarring}
             onClick={onPrimaryAction}
+            className="px-3.5 shadow-xs"
           >
             {isStarring ? (
               <>
@@ -112,7 +136,7 @@ export function GitHubStarToastCard({
               </>
             ) : (
               <>
-                <StarIcon className="size-3.5" />
+                <StarIcon className="size-3 fill-current" />
                 {i18n.t("common:github_star_prompt.star")}
               </>
             )}
