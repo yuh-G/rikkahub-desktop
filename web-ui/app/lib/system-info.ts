@@ -57,6 +57,12 @@ export function isWindowsPlatform(): boolean {
   return (cached ?? fallbackInfo()).summary.startsWith("Windows");
 }
 
+/** 是否 Linux 平台(无边框窗口 8 方向缩放边缘等 Linux 桌面特化的渲染开关)。
+ *  同步快照:summary 以 Linux 开头即视为 Linux;异步首判经 getSystemInfo 预热缓存。 */
+export function isLinuxPlatform(): boolean {
+  return (cached ?? fallbackInfo()).summary.startsWith("Linux");
+}
+
 export async function getSystemInfo(): Promise<SystemInfo> {
   if (cached) return cached;
   if (!isTauriEnvironment()) {

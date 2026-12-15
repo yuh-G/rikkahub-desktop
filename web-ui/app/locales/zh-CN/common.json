@@ -267,6 +267,7 @@
     "updating_percent": "正在更新 · {{percent}}%",
     "updating": "正在更新…",
     "linux_ready": "新版本已下载就绪（含二进制与前端）。点击下方按钮应用更新，应用后需手动重启 RikkaHub 生效。数据目录与配置不受影响。",
+    "linux_ready_desktop": "新版本已下载就绪。点击下方按钮将自动替换程序并重启进入新版本，数据目录与配置不受影响。",
     "installer_cached": "更新包已就绪：",
     "installer_downloaded": "更新包已下载完成，点击下方按钮重启并更新：",
     "installer_keep_data": "安装过程会自动保留你的数据目录和配置。",
@@ -278,6 +279,7 @@
     "update_now": "立即更新",
     "restart_later": "稍后重启",
     "apply_restart": "应用并重启",
+    "apply_update": "应用更新",
     "update_later": "稍后再更新",
     "restart_update": "重启并更新",
     "skip_success": "已忽略 {{version}} 的更新提醒",
@@ -289,6 +291,7 @@
     "installer_launch_failed": "启动安装程序失败",
     "installer_launch_failed_msg": "启动安装程序失败：{{message}}",
     "applied_restart": "更新已应用，请重启 RikkaHub 生效",
+    "applied_restarting": "更新已应用，正在重启 RikkaHub…",
     "apply_failed": "应用更新失败"
   },
   "errors": {

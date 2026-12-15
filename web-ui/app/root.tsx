@@ -37,6 +37,7 @@ import { toast } from "sonner";
 import { GlobalConfirmDialog } from "./components/global-confirm-dialog";
 import { SettingsDialog } from "./components/settings/settings-dialog";
 import { TitleBarOverlay } from "./components/titlebar-overlay";
+import { LinuxWindowResizeHandles } from "./components/window-controls";
 import { useAppErrorsStore } from "./stores/app-errors-store";
 import { startUsageActivityBeacon } from "./services/usage-activity";
 import { useApprovalNotifications } from "./lib/approval-notification";
@@ -423,6 +424,7 @@ function AppContent() {
           品牌行与 [-口×] 保持清晰可点(见 titlebar-overlay.tsx 头注)。挂在 SettingsDialog
           之后,portal 同层后挂载者居上。 */}
       <TitleBarOverlay />
+      <LinuxWindowResizeHandles />
       <ExposedBanner />
       <WebAuthGate />
       <StartupGate />

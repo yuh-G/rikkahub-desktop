@@ -219,6 +219,7 @@
     "tray_desc": "关闭主窗口时的行为。",
     "minimize_to_tray": "关闭时最小化到托盘",
     "minimize_to_tray_hint": "关闭窗口时隐藏到系统托盘，后台任务继续运行；点击托盘图标恢复窗口。可从托盘菜单完全退出。",
+    "tray_unavailable_hint": "当前 Linux 桌面环境未检测到系统托盘支持（缺少 libayatana-appindicator），关闭窗口将直接退出应用。",
     "shell_title": "终端（Bash）",
     "shell_path": "自定义 bash 路径",
     "shell_path_placeholder": "留空则自动探测(系统 Git Bash 或内置终端)",

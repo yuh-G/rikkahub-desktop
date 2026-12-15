@@ -2,7 +2,18 @@ import * as React from "react";
 import { Copy, Minus, Square, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { getSystemInfo, isLinuxPlatform } from "~/lib/system-info";
 import { cn } from "~/lib/utils";
+
+export type ResizeDirection =
+  | "East"
+  | "North"
+  | "NorthEast"
+  | "NorthWest"
+  | "South"
+  | "SouthEast"
+  | "SouthWest"
+  | "West";
 
 // I1(无边框窗口回归,按参考项目框架结构):顶部与侧边栏同色的窗控条,文档流内布局
 // (不是 fixed 覆盖层——G 轮教训:fixed 拖拽层 + isolate 层叠上下文会盖住标签行)。
@@ -17,6 +28,7 @@ type WindowApi = {
   toggleMaximize: () => Promise<void>;
   close: () => Promise<void>;
   startDragging: () => Promise<void>;
+  startResizeDragging: (direction: ResizeDirection) => Promise<void>;
   isMaximized: () => Promise<boolean>;
   onResized: (handler: () => void) => Promise<() => void>;
 };
@@ -31,6 +43,7 @@ async function loadWindowApi(): Promise<WindowApi | null> {
       toggleMaximize: () => win.toggleMaximize(),
       close: () => win.close(),
       startDragging: () => win.startDragging(),
+      startResizeDragging: (direction) => win.startResizeDragging(direction),
       isMaximized: () => win.isMaximized(),
       onResized: (handler) => win.onResized(handler).then((unlisten) => () => unlisten()),
     };
@@ -212,5 +225,81 @@ function WindowControlButton({
     >
       {children}
     </button>
+  );
+}
+
+// Linux GTK3 无边框窗口(decorations: false)在 Wayland 下缺少系统 CSD 缩放边缘(Windows 由 WS_THICKFRAME 原生提供)。
+// 仅在 Linux Tauri 非最大化态挂载极薄透明 8 方向边缘热区,按下主键即交由 Tauri/tao 原生 startResizeDragging 驱动合成器缩放。
+export const LINUX_RESIZE_HANDLES: ReadonlyArray<{
+  direction: ResizeDirection;
+  className: string;
+}> = [
+  { direction: "North", className: "top-0 left-1.5 right-1.5 h-[3px] cursor-ns-resize" },
+  { direction: "South", className: "bottom-0 left-1.5 right-1.5 h-[3px] cursor-ns-resize" },
+  { direction: "West", className: "left-0 top-1.5 bottom-1.5 w-[3px] cursor-ew-resize" },
+  { direction: "East", className: "right-0 top-1.5 bottom-1.5 w-[3px] cursor-ew-resize" },
+  { direction: "NorthWest", className: "top-0 left-0 size-1.5 cursor-nwse-resize" },
+  { direction: "NorthEast", className: "top-0 right-0 size-1.5 cursor-nesw-resize" },
+  { direction: "SouthWest", className: "bottom-0 left-0 size-1.5 cursor-nesw-resize" },
+  { direction: "SouthEast", className: "bottom-0 right-0 size-1.5 cursor-nwse-resize" },
+];
+
+export function LinuxWindowResizeHandles() {
+  const [tauri, setTauri] = React.useState(false);
+  const [isLinux, setIsLinux] = React.useState(() => isLinuxPlatform());
+  const [maximized, setMaximized] = React.useState(false);
+
+  React.useEffect(() => {
+    let dispose: (() => void) | null = null;
+    let cancelled = false;
+    void (async () => {
+      const [api] = await Promise.all([windowApi(), getSystemInfo()]);
+      if (cancelled) return;
+      const linux = isLinuxPlatform();
+      setIsLinux(linux);
+      setTauri(api != null);
+      if (!api || !linux) return;
+      try {
+        setMaximized(await api.isMaximized());
+      } catch {
+        // 初始态获取失败按非最大化处理
+      }
+      try {
+        dispose = await api.onResized(async () => {
+          try {
+            setMaximized(await api.isMaximized());
+          } catch {
+            // ignore
+          }
+        });
+      } catch {
+        // 监听注册尽力而为
+      }
+    })();
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, []);
+
+  if (!tauri || !isLinux || maximized) return null;
+
+  return (
+    <>
+      {LINUX_RESIZE_HANDLES.map(({ direction, className }) => (
+        <div
+          key={direction}
+          aria-hidden="true"
+          data-linux-resize-handle={direction}
+          onMouseDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            runWindowAction((api) => api.startResizeDragging(direction));
+          }}
+          className={cn("fixed z-[9999] select-none", className)}
+        />
+      ))}
+    </>
   );
 }

@@ -10,7 +10,9 @@ import {
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
 import { Progress } from "~/components/ui/progress";
+import { restartDesktopApp } from "~/lib/desktop-restart";
 import { openExternal } from "~/lib/external-link";
+import { isTauriEnvironment } from "~/lib/system-info";
 import { Download, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -43,6 +45,7 @@ interface UpdateDialogProps {
 
 export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
   const { t } = useTranslation("common");
+  const isTauri = isTauriEnvironment();
   const [downloading, setDownloading] = React.useState(false);
   const [downloadProgress, setDownloadProgress] = React.useState(0);
   const [downloadedBytes, setDownloadedBytes] = React.useState(0);
@@ -155,13 +158,20 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
   };
 
   // Linux: the binary was downloaded + chmod'd by the backend. Ask it to atomically swap
-  // process.execPath for the new file. The running process keeps serving on the old inode
-  // until it exits, so the call returns cleanly; the user then restarts to run the new version.
+  // process.execPath (plus companion `rikkahub` shell) for the new files. The running process
+  // keeps serving on the old inode until it exits; inside the Tauri desktop shell we then
+  // invoke `restart_app` to cleanly release the single-instance lock and relaunch the new binary.
   const applyUpdate = async () => {
     if (!installerPath) return;
     setInstallerLaunching(true);
     try {
       await api.post("update/apply", { path: installerPath });
+      if (isTauri) {
+        toast.success(t("update.applied_restarting"));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await restartDesktopApp();
+        return;
+      }
       toast.success(t("update.applied_restart"));
       handleClose();
     } catch (err) {
@@ -235,7 +245,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
         <Collapse open={Boolean(installerPath)}>
           <div className="rounded-md border border-success/30 bg-success/5 p-3 text-xs text-success">
             {info.platform === "linux" ? (
-              <>{t("update.linux_ready")}</>
+              <>{t(isTauri ? "update.linux_ready_desktop" : "update.linux_ready")}</>
             ) : (
               <>
                 {installerCached ? t("update.installer_cached") : t("update.installer_downloaded")}
@@ -327,7 +337,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
                 disabled={installerLaunching}
               >
                 {installerLaunching ? <Loader2 className="size-4 animate-spin" /> : null}
-                {t("update.apply_restart")}
+                {t(isTauri ? "update.apply_restart" : "update.apply_update")}
               </Button>
             </>
           ) : (

@@ -104,12 +104,18 @@ export function ProfileSection({ settings }: PageProps) {
 }
 
 let cachedMinimizeToTray: boolean | null = null;
+let cachedTrayAvailable: boolean | null = null;
 
 export async function prefetchMinimizeToTray(): Promise<void> {
-  if (!isTauriEnvironment() || cachedMinimizeToTray !== null) return;
+  if (!isTauriEnvironment() || (cachedMinimizeToTray !== null && cachedTrayAvailable !== null)) return;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    cachedMinimizeToTray = await invoke<boolean>("get_minimize_to_tray");
+    const [minimized, available] = await Promise.all([
+      invoke<boolean>("get_minimize_to_tray"),
+      invoke<boolean>("is_tray_available").catch(() => true),
+    ]);
+    cachedMinimizeToTray = minimized;
+    cachedTrayAvailable = available;
   } catch {
     // 桌面壳外的单元测试或早期未就绪环境静默忽略
   }
@@ -130,15 +136,23 @@ export function AppSection({ settings }: PageProps) {
   // (否则关过托盘的用户会先看到 ON 再跳 OFF)。
   const tauri = isTauriEnvironment();
   const [minimizeToTray, setMinimizeToTray] = React.useState<boolean | null>(cachedMinimizeToTray);
+  const [trayAvailable, setTrayAvailable] = React.useState<boolean>(cachedTrayAvailable ?? true);
   React.useEffect(() => {
     if (!tauri) return;
     let cancelled = false;
     void (async () => {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        const value = await invoke<boolean>("get_minimize_to_tray");
+        const [value, available] = await Promise.all([
+          invoke<boolean>("get_minimize_to_tray"),
+          invoke<boolean>("is_tray_available").catch(() => true),
+        ]);
         cachedMinimizeToTray = value;
-        if (!cancelled) setMinimizeToTray(value);
+        cachedTrayAvailable = available;
+        if (!cancelled) {
+          setMinimizeToTray(value);
+          setTrayAvailable(available);
+        }
       } catch (err) {
         console.warn("[tray] get_minimize_to_tray failed", err);
       }
@@ -258,9 +272,13 @@ export function AppSection({ settings }: PageProps) {
           <SettingsRows>
             <SettingsSwitchRow
               label={t("settings:general.minimize_to_tray")}
-              description={t("settings:general.minimize_to_tray_hint")}
-              checked={minimizeToTray === true}
-              disabled={minimizeToTray === null}
+              description={
+                trayAvailable
+                  ? t("settings:general.minimize_to_tray_hint")
+                  : t("settings:general.tray_unavailable_hint")
+              }
+              checked={trayAvailable && minimizeToTray === true}
+              disabled={!trayAvailable || minimizeToTray === null}
               onCheckedChange={async (checked) => {
                 // 乐观更新:先改 UI,失败回滚。invoke 走 Tauri command 写 user-config.json。
                 const prev = minimizeToTray;

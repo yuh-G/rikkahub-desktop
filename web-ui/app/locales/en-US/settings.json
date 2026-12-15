@@ -219,6 +219,7 @@
     "tray_desc": "What happens when you close the main window.",
     "minimize_to_tray": "Minimize to tray on close",
     "minimize_to_tray_hint": "Hides the window to the system tray on close; background tasks keep running. Click the tray icon to restore. Quit completely from the tray menu.",
+    "tray_unavailable_hint": "System tray support was not detected in this Linux desktop environment (libayatana-appindicator missing). Closing the window will quit the app directly.",
     "shell_title": "Terminal (Bash)",
     "shell_path": "Custom bash path",
     "shell_path_placeholder": "Leave empty to auto-detect (system Git Bash or built-in terminal)",

@@ -12,6 +12,7 @@ import { Notice } from "~/components/ui/notice";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { useAutosaveDraft } from "~/hooks/use-autosave-draft";
 import { patchSettingsLocal } from "~/lib/settings-patch";
+import { restartDesktopApp } from "~/lib/desktop-restart";
 import { isTauriEnvironment } from "~/lib/system-info";
 import api from "~/services/api";
 import { cn } from "~/lib/utils";
@@ -514,18 +515,13 @@ export function PortRequestSection({ settings }: { settings: Settings; onSetting
   };
 
   // ── 专题10-⑤:立即重启(仅 Tauri 桌面壳渲染按钮) ────────────────────
-  // 端口是启动期配置,此前改完只能手动退出再启动。顺序至关重要:
-  // 1) 先拿到 relaunch 再停机——若插件不可用,绝不能先把后端停掉造成死页面;
-  // 2) 冲刷未到期的端口草稿(600ms 防抖),否则重启丢本次修改;
-  // 3) POST app/shutdown 让后端体面停机(全部状态落盘,200 后 ~100ms 自退,
-  //    释放端口与数据目录实例锁)——直接 relaunch 会让新旧 sidecar 竞争锁与端口;
-  // 4) 短暂等待后 relaunch,旧壳退出钩子发现 sidecar 已退,kill 是空操作。
+  // 端口是启动期配置:先冲刷未到期的端口草稿(600ms 防抖),再统一调用 restartDesktopApp()
+  // (由 Rust `restart_app` 顺序执行优雅停掉 sidecar、释放单实例锁、拉起新壳进程)。
   const isTauri = isTauriEnvironment();
   const [restarting, setRestarting] = React.useState(false);
   const restartApp = async () => {
     setRestarting(true);
     try {
-      const { relaunch } = await import("@tauri-apps/plugin-process");
       if (portAutosave.isDirty()) {
         // 重启前预检草稿合法性:非法端口下保存会失败,若继续重启用户会错过提示且白重启一次。
         if (parsePort(portDraft) === "invalid") {
@@ -535,13 +531,7 @@ export function PortRequestSection({ settings }: { settings: Settings; onSetting
         }
         await portAutosave.saveNow({ force: true });
       }
-      try {
-        await api.post("app/shutdown", {});
-      } catch {
-        // 停机请求可能因服务端立即退出而断开——属预期,继续重启。
-      }
-      await new Promise((resolve) => window.setTimeout(resolve, 600));
-      await relaunch();
+      await restartDesktopApp();
     } catch (err) {
       setRestarting(false);
       toast.error(t("settings:proxy.restart_failed"));
