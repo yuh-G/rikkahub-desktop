@@ -1,6 +1,6 @@
 [package]
 name = "rikkahub"
-version = "2.0.0-preview-s11-logos-hero"
+version = "2.0.0-preview-s12-wallpaper"
 description = "Rikkahub — a native desktop LLM chat & agent client."
 authors = ["yuh-G"]
 edition = "2021"
