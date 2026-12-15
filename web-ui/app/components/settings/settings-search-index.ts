@@ -228,6 +228,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("personalization/appearance", "general.theme_title", { keywords: "appearance" }),
   row("personalization/appearance", "general.theme_mode", { keywords: "appearance" }),
   row("personalization/appearance", "general.theme_color", { keywords: "appearance" }),
+  row("personalization/appearance", "general.wallpaper_label", { keywords: "appearance" }),
   row("personalization/appearance", "general.font_title"),
   row("personalization/appearance", "general.ui_font"),
   row("personalization/appearance", "general.chat_font"),

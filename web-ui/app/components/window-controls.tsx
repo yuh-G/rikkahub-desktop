@@ -217,8 +217,9 @@ function WindowControlButton({
       aria-label={ariaLabel}
       onClick={onClick}
       className={cn(
-        "flex h-5 w-10 items-center justify-center rounded-md text-muted-foreground transition-[color,background-color,opacity] active:opacity-70 active:duration-0",
-        variant === "default" && "hover:bg-[var(--ds-on-surface)] hover:text-foreground active:bg-[var(--ds-on-surface-active)]",
+        "flex h-5 w-10 items-center justify-center rounded-md text-[color:color-mix(in_srgb,var(--ds-titlebar-text)_68%,transparent)] transition-[color,background-color,opacity] active:opacity-70 active:duration-0",
+        variant === "default" &&
+          "hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-titlebar-text)] active:bg-[var(--ds-on-surface-active)]",
         variant === "danger" &&
           "hover:bg-destructive hover:text-destructive-foreground active:bg-destructive/80",
       )}

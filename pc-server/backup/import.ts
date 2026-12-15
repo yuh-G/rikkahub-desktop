@@ -573,6 +573,7 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
     // 旧备份携带的 pi-sessions/ 目录静默忽略(无消费方),启动卫生会清掉本机残留目录。
     importSkills((body as { skills?: unknown }).skills);
     importFontsDirIfPresent(extractDir);
+    importWallpapersDirIfPresent(extractDir);
     importGlobalAgentsIfPresent(extractDir);
     // 批5:re-link 改为元数据驱动。旧实现按目录字母序重编号且不改写引用(id>9 时
     // '10.png'<'2.png',字母序≠id 序),恢复后消息附件/头像/画廊全面错位。现在:每条元数据
@@ -1125,6 +1126,28 @@ function importFontsDirIfPresent(extractDir: string): void {
     console.log(`[import] fonts/ 透传 ${copied} 个文件`);
   } catch (err) {
     console.warn("[import] fonts/ 透传失败(不影响其他数据)", err);
+  }
+}
+
+/** 桌面端自定义背景壁纸资源恢复(PC→PC 备份携带 wallpapers/,仅拷贝合法图像文件名防路径穿越)。 */
+function importWallpapersDirIfPresent(extractDir: string): void {
+  const src = join(extractDir, "wallpapers");
+  if (!existsSync(src)) return;
+  const safeNameRe = /^([a-z0-9_-]+\.(?:webp|jpg|jpeg|png))$/i;
+  try {
+    const dest = join(filesDir, "wallpapers");
+    mkdirSync(dest, { recursive: true });
+    let copied = 0;
+    for (const entry of readdirSync(src)) {
+      if (!safeNameRe.test(entry)) continue;
+      const srcFile = join(src, entry);
+      if (!statSync(srcFile).isFile()) continue;
+      copyFileSync(srcFile, join(dest, entry));
+      copied += 1;
+    }
+    if (copied > 0) console.log(`[import] wallpapers/ 恢复 ${copied} 个文件`);
+  } catch (err) {
+    console.warn("[import] wallpapers/ 恢复失败(不影响其他数据)", err);
   }
 }
 

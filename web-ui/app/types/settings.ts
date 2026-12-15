@@ -84,10 +84,38 @@ export interface DisplaySetting {
   colorTheme?: string;
   userThemes?: { id: string; name: string; css: { light: string; dark: string } }[];
   language?: string;
+  /** PC-only:离线预烘焙背景壁纸配置(仅存轻量文件名与 OKLCH 色彩基因,位图存 files/wallpapers/)。 */
+  wallpaper?: WallpaperSetting | null;
   /** PC-only:GitHub Star 邀请 Toast 的永久已处理标记(关闭/已点亮/预检已 Star 均写 true),
    *  已在 pcOnlyDisplayFields 剥离清单,导出安卓不可见。 */
   githubStarPromptDismissed?: boolean;
   [key: string]: unknown;
+}
+
+export type WallpaperMode = "glass" | "pane";
+
+export interface WallpaperPalette {
+  avgRgb: [number, number, number];
+  hue: number;
+  chroma: number;
+  accentHue: number;
+  accentChroma: number;
+  globalLuminance: number;
+  centerLuminance: number;
+  centerStd: number;
+}
+
+export interface WallpaperSetting {
+  id: string;
+  name: string;
+  enabled: boolean;
+  mode: WallpaperMode;
+  sharpFile: string;
+  blurFile: string;
+  tintStrength: number;
+  cardOpacity: number;
+  autoThemeSync: boolean;
+  palette: WallpaperPalette;
 }
 
 export interface AssistantTag {

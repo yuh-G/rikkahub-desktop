@@ -26,6 +26,7 @@ import { useTranslation } from "react-i18next";
 import { InfiniteScrollArea } from "~/components/extended/infinite-scroll-area";
 import { AvatarCropper } from "~/components/avatar-cropper";
 import { RenameConversationDialog } from "~/components/rename-conversation-dialog";
+import { WallpaperSettingsDialog } from "~/components/wallpaper-settings";
 import {
   ChecklistSelectIcon,
   ChromaticLensIcon,
@@ -82,6 +83,7 @@ import { UIAvatar } from "~/components/ui/ui-avatar";
 import {
   BUILTIN_COLOR_THEME_CATALOG,
   ThemeSwatchCircle,
+  useActiveWallpaperMode,
   useResolvedThemeMode,
   useTheme,
   type CustomThemeCss,
@@ -689,6 +691,8 @@ export const ConversationSidebar = React.memo(
 
     const [pickerOpen, setPickerOpen] = React.useState(false);
     const [themeMenuOpen, setThemeMenuOpen] = React.useState(false);
+    const [wallpaperDialogOpen, setWallpaperDialogOpen] = React.useState(false);
+    const activeWallpaperMode = useActiveWallpaperMode();
     const [themeEditor, setThemeEditor] = React.useState<{
       open: boolean;
       mode: "create" | "edit";
@@ -1337,6 +1341,11 @@ export const ConversationSidebar = React.memo(
             onSave={handleThemeEditorSave}
           />
 
+          <WallpaperSettingsDialog
+            open={wallpaperDialogOpen}
+            onOpenChange={setWallpaperDialogOpen}
+          />
+
           <div className="flex flex-wrap items-center gap-1">
             {webAuthEnabled && (
               <Button
@@ -1470,6 +1479,13 @@ export const ConversationSidebar = React.memo(
                 <DropdownMenuItem onClick={openCreateTheme}>
                   <HairlinePlusIcon className="size-4" />
                   <span>{t("conversation_sidebar.new_custom_theme")}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
+                  <ImageCanvasIcon className="size-4" />
+                  <span className="flex-1 truncate">{t("conversation_sidebar.custom_wallpaper")}</span>
+                  {activeWallpaperMode ? (
+                    <span className="size-1.5 shrink-0 rounded-full bg-[var(--ds-brand-primary)]" />
+                  ) : null}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

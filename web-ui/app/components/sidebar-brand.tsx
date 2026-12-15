@@ -13,7 +13,7 @@ export function SidebarBrandRow({ className }: { className?: string }) {
     <div data-titlebar-chrome="" className={cn("flex h-7 items-center", className)} {...windowDragRegionProps()}>
       <div className="flex min-w-0 items-center gap-2">
         <Logo className="size-5 shrink-0 text-primary" />
-        <span className="truncate text-sm font-medium text-[var(--ds-text-primary)]">RikkaHub</span>
+        <span className="truncate text-sm font-medium text-[var(--ds-titlebar-text)]">RikkaHub</span>
       </div>
     </div>
   );

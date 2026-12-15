@@ -110,6 +110,12 @@
   --ds-hero-text: var(--ds-text-primary);
   --ds-hero-subtext: var(--ds-text-secondary);
   --ds-hero-text-shadow: none;
+  --ds-titlebar-text: var(--ds-text-primary);
+  --ds-wallpaper-underlay-image: none;
+  --ds-wallpaper-underlay-wash: transparent;
+  --ds-wallpaper-pane-image: none;
+  --ds-wallpaper-hero-cushion: transparent;
+  --ds-wallpaper-reading-scrim: transparent;
   --ds-code-bg: var(--ds-surface-300);
   --ds-code-header-bg: color-mix(in srgb, var(--ds-text-primary) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: rgba(45, 71, 57, 0.055);
@@ -1514,6 +1520,9 @@
   width: 24px;
   background-color: var(--ds-workbench-right-surface);
   pointer-events: none;
+}
+:root[data-wallpaper-mode="glass"] .rk-workbench-sheet::before {
+  display: none;
 }
 
 /* ── 语音模式(Siri 风)────────────────────────────────────────────── */

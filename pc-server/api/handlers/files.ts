@@ -2,7 +2,7 @@
 // 纪律：纯搬迁自 server.ts routeApi()。
 
 import type { ExtractionStatusDto, UploadFilesResponseDto, UploadedFileDto } from "../../foundation/types";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { safeDataFilePath } from "../../files";
 import { extname, join } from "node:path";
 import type { StoredFile } from "../../foundation/types";
@@ -12,7 +12,95 @@ import { extractedTextPath, isExtractableDocument } from "../../files/index";
 import { ensureExtractedTextAsync, getExtractionStatus } from "../../files/extraction";
 import { error, json, mime } from "../request";
 
+const WALLPAPERS_SUBDIR = "wallpapers";
+const WALLPAPER_FILE_RE = /^([a-z0-9_-]+\.(?:webp|jpg|jpeg|png))$/i;
+const WALLPAPER_SHARP_MAX_BYTES = 16 * 1024 * 1024;
+const WALLPAPER_BLUR_MAX_BYTES = 2 * 1024 * 1024;
+
+function resolveWallpapersDir(): string {
+  return join(filesDir, WALLPAPERS_SUBDIR);
+}
+
+function resolveSafeImageExt(file: File): string | null {
+  const type = (file.type || "").toLowerCase();
+  if (type === "image/webp") return "webp";
+  if (type === "image/jpeg" || type === "image/jpg") return "jpg";
+  if (type === "image/png") return "png";
+  const ext = extname(file.name).toLowerCase().replace(/^\./, "");
+  if (ext === "webp" || ext === "png") return ext;
+  if (ext === "jpg" || ext === "jpeg") return "jpg";
+  return null;
+}
+
+function purgeWallpapersExcept(keepPrefix: string | null): void {
+  const dir = resolveWallpapersDir();
+  if (!existsSync(dir)) return;
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (keepPrefix && entry.startsWith(keepPrefix)) continue;
+      try {
+        unlinkSync(join(dir, entry));
+      } catch {
+        /* 单文件占用或已删除:静默跳过 */
+      }
+    }
+  } catch {
+    /* 目录不可读:忽略 */
+  }
+}
+
 export async function handleFileRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
+  // 桌面端独立背景壁纸资源通道(与聊天附件账本 state.files 完全隔离,不污染 APP 端备份):
+  // 上传时保存离线预烘焙的 sharp 高清图 + 480p 预模糊底图,自动回收旧壁纸文件零磁盘泄漏。
+  if (path === "wallpapers" && request.method === "POST") {
+    const form = await request.formData();
+    const sharp = form.get("sharp");
+    const blurred = form.get("blurred");
+    if (!(sharp instanceof File) || !(blurred instanceof File)) {
+      return error("Missing sharp or blurred wallpaper image", 400);
+    }
+    if (sharp.size <= 0 || sharp.size > WALLPAPER_SHARP_MAX_BYTES) {
+      return error("Wallpaper image exceeds 16MB limit", 413);
+    }
+    if (blurred.size <= 0 || blurred.size > WALLPAPER_BLUR_MAX_BYTES) {
+      return error("Blurred wallpaper underlay exceeds 2MB limit", 413);
+    }
+    const sharpExt = resolveSafeImageExt(sharp);
+    const blurExt = resolveSafeImageExt(blurred);
+    if (!sharpExt || !blurExt) {
+      return error("Unsupported wallpaper image format", 400);
+    }
+    const dir = resolveWallpapersDir();
+    mkdirSync(dir, { recursive: true });
+    const wpId = `wp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const sharpFile = `${wpId}-sharp.${sharpExt}`;
+    const blurFile = `${wpId}-blur.${blurExt}`;
+    await Bun.write(join(dir, sharpFile), sharp);
+    await Bun.write(join(dir, blurFile), blurred);
+    purgeWallpapersExcept(`${wpId}-`);
+    return json({ id: wpId, sharpFile, blurFile });
+  }
+
+  if (path === "wallpapers" && request.method === "DELETE") {
+    purgeWallpapersExcept(null);
+    return json({ status: "cleared" });
+  }
+
+  const wallpaperAsset = path.match(/^wallpapers\/([^/]+)$/);
+  if (wallpaperAsset && request.method === "GET") {
+    const fileName = wallpaperAsset[1] ?? "";
+    if (!WALLPAPER_FILE_RE.test(fileName)) return error("Invalid wallpaper asset name", 400);
+    const target = join(resolveWallpapersDir(), fileName);
+    if (!existsSync(target)) return error("Wallpaper not found", 404);
+    return new Response(Bun.file(target), {
+      headers: {
+        "Content-Type": mime(target),
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "ETag": `"${fileName}"`,
+      },
+    });
+  }
+
   if (path === "files/upload" && request.method === "POST") {
     const form = await request.formData();
     const uploaded: UploadedFileDto[] = await Promise.all(

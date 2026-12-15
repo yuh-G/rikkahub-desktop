@@ -82,6 +82,7 @@ import { WorkspaceFilesButton } from "~/components/input/workspace-files-button"
 import { ContainerPlusMenu } from "~/components/workspace/container-plus-menu";
 import { ContainerTabBar } from "~/components/workspace/container-tab-bar";
 import { SidebarBrandRow } from "~/components/sidebar-brand";
+import { useActiveWallpaperMode } from "~/components/theme-provider";
 import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
 import { ConversationTabStrip } from "~/components/workspace/conversation-tab-strip";
 import { EngineStatusBar } from "~/components/workspace/engine-status-bar";
@@ -1719,6 +1720,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   onFocusPane,
 }: ConversationPaneViewProps) {
   const { t } = useTranslation("page");
+  const activeWallpaperMode = useActiveWallpaperMode();
   const activeId = conversationId;
   // 非聚焦列永远有会话(多窗格不变量:空窗格即收起),"新对话"态只属于聚焦列。
   const paneIsHome = focused && isHomeRoute;
@@ -2467,7 +2469,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   return (
     <PaneContainerProvider container={container}>
     <div
-      className="relative flex h-full min-h-0 flex-1 flex-col"
+      className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden"
       // 点击非焦点列任意处 → 聚焦并把路由切到它的激活会话。会话标签自己会导航到它指定
       // 的会话(data-tab-nav),不能让这里先抢一次焦点切换,否则先跳本列旧会话、
       // 再跳目标会话,中间闪一帧。
@@ -2480,6 +2482,34 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             }
       }
     >
+      {activeWallpaperMode === "pane" ? (
+        <div
+          aria-hidden="true"
+          data-wallpaper-underlay="pane"
+          className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
+        >
+          <div
+            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+            style={{ backgroundImage: "var(--ds-wallpaper-pane-image)" }}
+          />
+          <div
+            className="absolute inset-0 transition-[background] duration-300"
+            style={{
+              background: isNewChat
+                ? "var(--ds-wallpaper-hero-cushion)"
+                : "var(--ds-wallpaper-reading-scrim)",
+            }}
+          />
+          <div
+            className="absolute inset-x-0 top-0"
+            style={{
+              height: hasTabStrip ? "46px" : "14px",
+              background: "linear-gradient(to bottom, var(--ds-primary-pane-surface) 0%, transparent 100%)",
+            }}
+          />
+        </div>
+      ) : null}
+      <div className="relative z-[1] shrink-0">
       <ConversationTabStrip
         container={container}
         paneIndex={paneIndex}
@@ -2516,10 +2546,11 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           </div>
         }
       />
+      </div>
 
       <div
         className={cn(
-          "relative flex flex-1 flex-col min-h-0 overflow-hidden",
+          "relative z-[1] flex flex-1 flex-col min-h-0 overflow-hidden",
           isNewChat && "justify-center",
         )}
       >
@@ -2860,6 +2891,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
 
 function ConversationsPageInner() {
   const { t } = useTranslation("page");
+  const activeWallpaperMode = useActiveWallpaperMode();
   const navigate = useNavigate();
   const { id: routeId } = useParams();
   const isHomeRoute = !routeId;
@@ -3243,6 +3275,22 @@ function ConversationsPageInner() {
 
   return (
     <div data-app-shell="" className="relative flex h-svh flex-col overflow-hidden bg-[var(--ds-app-shell-surface)]">
+      {activeWallpaperMode === "glass" ? (
+        <div
+          aria-hidden="true"
+          data-wallpaper-underlay="glass"
+          className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
+        >
+          <div
+            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+            style={{ backgroundImage: "var(--ds-wallpaper-underlay-image)" }}
+          />
+          <div
+            className="absolute inset-0"
+            style={{ background: "var(--ds-wallpaper-underlay-wash)" }}
+          />
+        </div>
+      ) : null}
       {/* 顶带(用户产品决策):Logo 品牌行 + 窗口控制钮直接坐在画布上,不属于任何卡片;
           侧栏卡片自其下方(头像行)起。整带即窗口拖拽区,双击最大化行为不变。
           data-app-titlebar:窗口 chrome 的标记——设置模态遮罩从带下缘起算,模态打开时
@@ -3250,7 +3298,7 @@ function ConversationsPageInner() {
       <div
         data-app-titlebar=""
         {...windowDragRegionProps()}
-        className="flex h-[var(--app-band-h)] shrink-0 select-none items-start"
+        className="relative z-[1] flex h-[var(--app-band-h)] shrink-0 select-none items-start"
       >
         {/* 三页同源坐标:品牌行左 16px/距顶 4px(= 设置/图像页的 px-4 pt-1),窗控
             mt-1.5/mr-2 与两页逐字相同(距顶 6px/右 8px)——顶带只是换了宿主,Logo 与
@@ -3258,7 +3306,7 @@ function ConversationsPageInner() {
         <SidebarBrandRow className="ml-4 mt-1" />
         <WindowControlsBar className="ml-auto mt-1.5 mr-2" />
       </div>
-      <SidebarProvider defaultOpen className="relative min-h-0 flex-1 overflow-hidden">
+      <SidebarProvider defaultOpen className="relative z-[1] min-h-0 flex-1 overflow-hidden">
         <GlobalDropZone
           draftKey={focusedDraftKey}
           disabled={focusedDetailLoading || Boolean(focusedDetailError)}
@@ -3335,9 +3383,11 @@ function ConversationsPageInner() {
                 data-primary-pane-frame=""
                 className={cn(
                   "relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
-                  hasWorkbenchPanel && !isMobile
-                    ? "bg-[var(--ds-workbench-right-surface)]"
-                    : "bg-[var(--ds-primary-pane-surface)]",
+                  isMobile
+                    ? "bg-[var(--ds-primary-pane-surface)]"
+                    : hasWorkbenchPanel && activeWallpaperMode !== "glass"
+                      ? "bg-[var(--ds-workbench-right-surface)]"
+                      : "bg-transparent",
                 )}
               >
                 {!isMobile ? (

@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { AvatarCropper } from "~/components/avatar-cropper";
 import { CustomThemeDialog } from "~/components/custom-theme-dialog";
 import { FontPickerPair } from "~/components/font-picker";
+import { WallpaperSettingsPanel } from "~/components/wallpaper-settings";
 import { CHAT_CJK_OVERRIDE_FAMILY, UI_CJK_OVERRIDE_FAMILY } from "~/lib/font-chain";
 import { KeybindingSettings } from "~/components/keybinding-settings";
 import {
@@ -537,6 +538,10 @@ export function AppearanceSection({ settings }: PageProps) {
               );
             })}
           </div>
+        </SettingsField>
+
+        <SettingsField label={t("settings:general.wallpaper_label")}>
+          <WallpaperSettingsPanel />
         </SettingsField>
       </SettingsGroup>
 
