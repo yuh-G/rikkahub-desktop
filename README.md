@@ -240,17 +240,7 @@ Each release also has `Rikkahub_<version>_portable.zip`. Unzip it and run `rikka
 
 ### Linux
 
-**Arch Linux / Manjaro / EndeavourOS (AUR):**
-
-```bash
-yay -S rikkahub-desktop-bin    # or: paru -S rikkahub-desktop-bin
-```
-
-Installs the native Tauri v2 desktop client (`rikkahub`), the standalone headless server (`rikkahub-server`), and the desktop launcher entry; user data is stored in `~/.local/share/rikkahub-desktop/`.
-
-**All Linux distributions (portable archive):**
-
-Each release also has `Rikkahub_<version>_linux_x64.tar.gz`, a self-contained portable folder (`rikkahub-app/`) that ships both the native Tauri v2 desktop client and the standalone zero-GUI headless server:
+Each release has `Rikkahub_<version>_linux_x64.tar.gz`, a self-contained portable folder (`rikkahub-app/`) that ships both the native Tauri v2 desktop client and the standalone zero-GUI headless server:
 
 ```bash
 tar xzf Rikkahub_<version>_linux_x64.tar.gz
