@@ -111,8 +111,26 @@ const resolvedHighlighters = new Map<
   BundledLanguage,
   HighlighterGeneric<BundledLanguage, BundledTheme>
 >();
+interface HotStreamingSession {
+  language: BundledLanguage;
+  grammarEpoch: number;
+  lastCode: string;
+  tokenizer: StreamingTokenizer;
+  result: TokenizedCode;
+}
+
 const tokensCache = new Map<string, TokenizedCode>();
+/**
+ * 流式在途分词会话热池（每个挂载中的流式代码块独占 1 个实例槽，上限 16 兜底）：
+ * 不仅覆盖精确相等命中，还能在末块收官（StreamRevealEngine 末帧补齐最后数字符并同时切 phase="done"）
+ * 或 >=4KB 自适应节流块跨 1800 字直接晋升时，以最长前缀匹配接管既有 StreamingTokenizer 仅增量补算末尾数字符（~0.02ms），
+ * 100% 根除收官/晋升时的缓存 miss、1 帧退灰与全量 span 重建，且零污染 200 条 LRU 主缓存。
+ */
+const hotStreamingSessions = new Map<object, HotStreamingSession>();
+const HOT_STREAMING_LIMIT = 16;
 const subscribers = new Map<string, Set<(result: TokenizedCode) => void>>();
+/** 每次共享底座动态装载新语言后递增：使持有旧 GrammarState（如 md/mdx embeddedLangsLazy）的增量器无感刷新。 */
+let shikiGrammarEpoch = 0;
 
 function resolveShikiLanguage(language: string): BundledLanguage | null {
   const normalized = language.trim().toLowerCase();
@@ -146,6 +164,52 @@ function readTokensFromCache(cacheKey: string): TokenizedCode | null {
   return cached;
 }
 
+function recordHotStreamingSession(slot: object, session: HotStreamingSession): void {
+  if (!hotStreamingSessions.has(slot) && hotStreamingSessions.size >= HOT_STREAMING_LIMIT) {
+    const oldest = hotStreamingSessions.keys().next().value;
+    if (oldest) {
+      hotStreamingSessions.delete(oldest);
+    }
+  }
+  hotStreamingSessions.set(slot, session);
+}
+
+/**
+ * 从在途热池接力恢复或增量补齐最后一段流式尾差（仅允许 <=8KB 尾差同步补齐，耗时 ~0.02ms）：
+ * 命中后立即提升进 tokensCache 主缓存，并消费掉对应热槽防止跨块误复用已突变的增量器状态。
+ */
+function claimHotStreamingTokens(
+  code: string,
+  language: BundledLanguage,
+  cacheKey: string,
+): TokenizedCode | null {
+  let bestSlot: object | null = null;
+  let bestSession: HotStreamingSession | null = null;
+  for (const [slot, session] of hotStreamingSessions) {
+    if (session.language !== language) continue;
+    if (session.lastCode === code) {
+      hotStreamingSessions.delete(slot);
+      writeTokensToCache(cacheKey, session.result);
+      return session.result;
+    }
+    if (
+      session.grammarEpoch === shikiGrammarEpoch &&
+      session.lastCode.length > 0 &&
+      code.startsWith(session.lastCode) &&
+      code.length - session.lastCode.length <= HIGHLIGHT_CHUNK_CHARS &&
+      (bestSession === null || session.lastCode.length > bestSession.lastCode.length)
+    ) {
+      bestSlot = slot;
+      bestSession = session;
+    }
+  }
+  if (!bestSlot || !bestSession) return null;
+  hotStreamingSessions.delete(bestSlot);
+  const { result } = bestSession.tokenizer.tokenize(code);
+  writeTokensToCache(cacheKey, result);
+  return result;
+}
+
 function writeTokensToCache(cacheKey: string, tokenized: TokenizedCode): void {
   if (tokensCache.size >= SHIKI_CACHE_LIMIT) {
     const oldest = tokensCache.keys().next().value;
@@ -161,16 +225,32 @@ function writeTokensToCache(cacheKey: string, tokenized: TokenizedCode): void {
 // Shiki(oniguruma wasm)串成一个数百毫秒的主线程长任务,压在首开关键路径上
 // (性能探针实测 ~180-230ms)。改为空闲期逐块执行:一个空闲片只处理一个代码块,
 // 高亮完成前按原文渲染(行数/等宽字体不变 → 高度不变,无布局跳动)。
-const pendingHighlightJobs: Array<() => void> = [];
+interface HighlightIdleJob {
+  cancelled: boolean;
+  run: () => void;
+}
+
+const pendingHighlightJobs: HighlightIdleJob[] = [];
 let highlightDrainScheduled = false;
 
+function discardLeadingCancelledJobs(): void {
+  while (pendingHighlightJobs.length > 0 && pendingHighlightJobs[0]!.cancelled) {
+    pendingHighlightJobs.shift();
+  }
+}
+
 function drainOneHighlightJob(): void {
+  discardLeadingCancelledJobs();
   const job = pendingHighlightJobs.shift();
   // B1(专题1/2复查):job 抛错也必须重调度/复位,否则 highlightDrainScheduled 永久卡 true,
-  // 后续所有代码块只入队不消费,全局高亮静默失效。单个坏任务不得拖垮队列。
+  // 后续所有代码块只入队不消费,全局高亮静默失效。已取消的中间流式帧在单次空闲片内 O(1) 批量掠过，
+  // 杜绝平衡电源模式下逐帧排队消费空任务造成的语法高亮饥饿与块后拖尾。
   try {
-    job?.();
+    if (job && !job.cancelled) {
+      job.run();
+    }
   } finally {
+    discardLeadingCancelledJobs();
     if (pendingHighlightJobs.length > 0) {
       scheduleHighlightDrain();
     } else {
@@ -187,11 +267,63 @@ function scheduleHighlightDrain(): void {
   }
 }
 
-function scheduleIdleHighlight(job: () => void): void {
-  pendingHighlightJobs.push(job);
-  if (highlightDrainScheduled) return;
-  highlightDrainScheduled = true;
-  scheduleHighlightDrain();
+function scheduleIdleHighlight(run: () => void): () => void {
+  const entry: HighlightIdleJob = { cancelled: false, run };
+  pendingHighlightJobs.push(entry);
+  if (!highlightDrainScheduled) {
+    highlightDrainScheduled = true;
+    scheduleHighlightDrain();
+  }
+  return () => {
+    entry.cancelled = true;
+  };
+}
+
+let sharedBaseHighlighterPromise: Promise<
+  HighlighterGeneric<BundledLanguage, BundledTheme>
+> | null = null;
+let idlePrewarmScheduled = false;
+
+function getSharedBaseHighlighter(): Promise<
+  HighlighterGeneric<BundledLanguage, BundledTheme>
+> {
+  if (sharedBaseHighlighterPromise) {
+    return sharedBaseHighlighterPromise;
+  }
+  sharedBaseHighlighterPromise = createHighlighter({
+    langs: [],
+    themes: [SHIKI_THEME_LIGHT, SHIKI_THEME_DARK],
+  }).catch((error) => {
+    sharedBaseHighlighterPromise = null;
+    throw error;
+  });
+  return sharedBaseHighlighterPromise;
+}
+
+/**
+ * 在流式散文起笔的空闲间隙提前预热 Shiki Oniguruma WASM 与双主题共享底座（零语言包开销）：
+ * 首个代码块到达时仅需增量装载对应语言语法（~2.8ms），消除中途创建完整高亮器实例的 ~45-120ms 主线程尖峰。
+ */
+export function warmShikiBaseHighlighterOnIdle(): void {
+  if (
+    idlePrewarmScheduled ||
+    sharedBaseHighlighterPromise !== null ||
+    typeof window === "undefined" ||
+    typeof document === "undefined"
+  ) {
+    return;
+  }
+  idlePrewarmScheduled = true;
+  const start = () => {
+    void getSharedBaseHighlighter().catch(() => {
+      idlePrewarmScheduled = false;
+    });
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(start, { timeout: 1200 });
+  } else {
+    window.setTimeout(start, 320);
+  }
 }
 
 function getHighlighter(
@@ -202,10 +334,17 @@ function getHighlighter(
     return cached;
   }
 
-  const highlighterPromise = createHighlighter({
-    langs: [language],
-    themes: [SHIKI_THEME_LIGHT, SHIKI_THEME_DARK],
-  });
+  const highlighterPromise = getSharedBaseHighlighter()
+    .then(async (highlighter) => {
+      await highlighter.loadLanguage(language);
+      shikiGrammarEpoch += 1;
+      resolvedHighlighters.set(language, highlighter);
+      return highlighter;
+    })
+    .catch((error) => {
+      highlighterCache.delete(language);
+      throw error;
+    });
   highlighterCache.set(language, highlighterPromise);
   return highlighterPromise;
 }
@@ -345,7 +484,7 @@ const LINE_NUMBER_CLASSES = cn(
 function TokenSpan({ token }: { token: ThemedToken }) {
   return (
     <span
-      className="dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)]"
+      className="rk-shiki-token"
       style={
         {
           backgroundColor: token.bgColor,
@@ -377,7 +516,7 @@ const CodeLine = React.memo(function CodeLine({
   showLineNumbers: boolean;
 }) {
   return (
-    <span className={showLineNumbers ? LINE_NUMBER_CLASSES : "block"}>
+    <span className={showLineNumbers ? cn("rk-code-line", LINE_NUMBER_CLASSES) : "rk-code-line block"}>
       {line.length === 0
         ? "\n"
         : line.map((token, tokenIndex) => <TokenSpan key={tokenIndex} token={token} />)}
@@ -463,6 +602,7 @@ function CodeBlockContent({
   isAnimating = false,
   showLineNumbers = false,
   wrapLines = false,
+  scrollable = true,
   className,
   preClassName,
 }: {
@@ -471,6 +611,8 @@ function CodeBlockContent({
   isAnimating?: boolean;
   showLineNumbers?: boolean;
   wrapLines?: boolean;
+  /** 外层已包裹专用滚动容器（如 CodeBlock 的 .code-block-body）时传 false，消除嵌套双 overflow-auto 布局开销。 */
+  scrollable?: boolean;
   className?: string;
   preClassName?: string;
 }) {
@@ -482,11 +624,13 @@ function CodeBlockContent({
   // 超掉 33ms 帧预算)。增量器只重算未完成的尾行(实测 ~0.02ms),已完成行只分词一次。
   const tokenizerRef = React.useRef<{
     language: BundledLanguage;
+    grammarEpoch: number;
     tokenizer: StreamingTokenizer;
     fromStreaming: boolean;
     lastCode: string;
   } | null>(null);
   const lastResultRef = React.useRef<{ cacheKey: string; result: TokenizedCode } | null>(null);
+  const hotSlotRef = React.useRef<object>({});
 
   // 同步高亮入口:同帧命中 → 全文缓存 → 增量分词器 → null(该语言高亮器尚未装载,走异步订阅)。
   const highlightSync = React.useCallback(
@@ -505,9 +649,10 @@ function CodeBlockContent({
       const resolved = resolvedHighlighters.get(lang);
       if (!resolved) return null;
       let entry = tokenizerRef.current;
-      if (!entry || entry.language !== lang) {
+      if (!entry || entry.language !== lang || entry.grammarEpoch !== shikiGrammarEpoch) {
         entry = {
           language: lang,
+          grammarEpoch: shikiGrammarEpoch,
           tokenizer: createStreamingTokenizer(resolved, lang, {
             light: SHIKI_THEME_LIGHT,
             dark: SHIKI_THEME_DARK,
@@ -521,9 +666,16 @@ function CodeBlockContent({
       }
       const { result, wasFullTokenize } = entry.tokenizer.tokenize(codeText);
       entry.lastCode = codeText;
-      // 只在"从零全量"时写全文缓存(静态块行为与旧实现一致)。增量帧不写——旧实现
-      // 每帧写一条中间态条目,一次流式就把 200 条缓存全部挤掉(缓存污染)。
       if (wasFullTokenize) writeTokensToCache(key, result);
+      if (fromStreaming) {
+        recordHotStreamingSession(hotSlotRef.current, {
+          language: lang,
+          grammarEpoch: entry.grammarEpoch,
+          lastCode: codeText,
+          tokenizer: entry.tokenizer,
+          result,
+        });
+      }
       lastResultRef.current = { cacheKey: key, result };
       return result;
     },
@@ -552,7 +704,15 @@ function CodeBlockContent({
         syncTokenized = cached;
       } else if ((isAnimating || isStreamingContinuation) && resolvedHighlighters.has(language)) {
         syncTokenized = highlightSync(code, language, isAnimating || isStreamingContinuation);
+      } else if (!isAnimating && resolvedHighlighters.has(language)) {
+        syncTokenized = claimHotStreamingTokens(code, language, cacheKey);
       }
+    }
+    // 块封口（isLast: true → false）或流结束当帧立即将最终增量分词结果固化进全文缓存：
+    // 确保后续 frozenPrefix 晋升新挂载 FrozenMarkdownChunk 或完成态合块时渲染期 100% 同步命中，
+    // 根除“新块先挂载 miss 退灰 → 旧块卸载才回写 → 空闲回调二次重建全块 span”的块后卡顿与闪烁。
+    if (!isAnimating && syncTokenized !== null && !tokensCache.has(cacheKey)) {
+      writeTokensToCache(cacheKey, syncTokenized);
     }
   }
 
@@ -606,7 +766,14 @@ function CodeBlockContent({
     // (行边界对齐,~8KB)给增量分词器,已上色行立即可见、未处理尾部保持原文行。
     // 主线程不再出现整块分词长任务,任意长度代码都能最终全彩(取代旧的 12K 一刀
     // 切放弃高亮,也消灭了流式中途"彩色突然消失"的降级闪烁)。
+    // 语言高亮器尚未装载时立即触发一次共享底座语法加载（内部幂等去重），
+    // 不让首次语法加载被流式逐帧取消的 requestIdleCallback 闭包饿死。
+    if (!resolvedHighlighters.has(language)) {
+      void getHighlighter(language).catch(() => {});
+    }
+
     let cancelled = false;
+    let cancelIdleJob: (() => void) | undefined;
     const onHighlighted = (result: TokenizedCode) => {
       if (!cancelled) {
         setAsyncTokenized({ cacheKey, result });
@@ -614,7 +781,7 @@ function CodeBlockContent({
     };
 
     const feedChunk = (from: number) => {
-      scheduleIdleHighlight(() => {
+      cancelIdleJob = scheduleIdleHighlight(() => {
         if (cancelled) return;
         if (!resolvedHighlighters.get(language)) {
           // 高亮器未装载:走装载+订阅路径(装载完成后的分词依旧在空闲片里执行)。
@@ -654,6 +821,7 @@ function CodeBlockContent({
 
     return () => {
       cancelled = true;
+      cancelIdleJob?.();
       const subs = subscribers.get(cacheKey);
       subs?.delete(onHighlighted);
       if (subs && subs.size === 0) {
@@ -662,13 +830,14 @@ function CodeBlockContent({
     };
   }, [cacheKey, code, highlightSync, language, rawTokens, shouldHighlight, syncTokenized]);
 
-  // 卸载时把最终 token 写回全文缓存:Virtuoso 滚动导致的卸载/重挂载零成本恢复高亮。
+  // 卸载时把最终 token 写回全文缓存并回收热槽:Virtuoso 滚动或完成态合块零成本恢复高亮。
   React.useEffect(
     () => () => {
       const last = lastResultRef.current;
       if (last && tokenizerRef.current) {
         writeTokensToCache(last.cacheKey, last.result);
       }
+      hotStreamingSessions.delete(hotSlotRef.current);
     },
     [],
   );
@@ -683,12 +852,12 @@ function CodeBlockContent({
     <div
       className={cn(
         "code-block-content relative",
-        wrapLines ? "overflow-y-auto overflow-x-hidden" : "overflow-auto",
+        scrollable && (wrapLines ? "overflow-y-auto overflow-x-hidden" : "overflow-auto"),
         className,
       )}
     >
       <CodeBlockBody
-        className={cn("dark:!text-[var(--shiki-dark)]", preClassName)}
+        className={cn("rk-shiki-pre", preClassName)}
         showLineNumbers={showLineNumbers}
         tokenized={displayedTokenized}
         wrapLines={wrapLines}
@@ -965,6 +1134,8 @@ const LazyMarkdown = React.lazy(() => import("./markdown"));
 // 两个字面量必须保持一致:body 是上限,iframe 撑满它。
 const CODE_BLOCK_BODY_MAX_HEIGHT_CLASS = "max-h-[420px]";
 const CODE_BLOCK_PREVIEW_IFRAME_HEIGHT_CLASS = "h-[420px]";
+const CODE_BLOCK_INNER_FOLLOW_MIN_NEWLINES = 15;
+const CODE_BLOCK_INNER_FOLLOW_WRAP_CHARS = 360;
 const CODE_BLOCK_TRAJECTORY_CONFIG = {
   runwayPx: 28,
   runwayGuardPx: 4,
@@ -972,6 +1143,23 @@ const CODE_BLOCK_TRAJECTORY_CONFIG = {
   seedCharsPerLine: 68,
   seedLineHeightPx: 21,
 } as const;
+
+/** O(1) 有界探测代码块是否接近 420px 内层滚动上限：短中代码块（<=15 行）完全免挂内层滚动跟随器与双 Observer。 */
+function canCodeBlockApproachVerticalOverflow(code: string, wrapLines: boolean): boolean {
+  if (wrapLines && code.length >= CODE_BLOCK_INNER_FOLLOW_WRAP_CHARS) {
+    return true;
+  }
+  let newlines = 0;
+  let idx = code.indexOf("\n");
+  while (idx !== -1) {
+    newlines += 1;
+    if (newlines >= CODE_BLOCK_INNER_FOLLOW_MIN_NEWLINES) {
+      return true;
+    }
+    idx = code.indexOf("\n", idx + 1);
+  }
+  return false;
+}
 
 /** 高亮代码体(无头部/按钮/卡片外壳),供正文之外的紧凑场景(工具卡/抽屉)复用:
  *  字体与配色与正文代码块同源。布局双轨:className→包裹容器(限高/滚动),
@@ -1044,16 +1232,19 @@ export const CodeBlock = React.memo(function CodeBlock({
   const [collapsed, setCollapsed] = React.useState(false);
   const showPreview = mode === "preview" && canPreview;
 
-  // 流式代码窗丝滑跟底：仅经历过流式生成的活动代码块挂载通用过阻尼跟随引擎（历史静态消息零监听开销），
-  // 内层滚轮回看自动 0 帧解钉，overscroll-contain 防止误解钉外层主对话。
-  const hadStreamingRef = React.useRef(isAnimating);
-  if (isAnimating) hadStreamingRef.current = true;
+  // 流式代码窗丝滑跟底：仅当流式代码块接近 420px 内层滚动上限（>=16 行）时才按需激活内层跟随器，
+  // 常规短中代码块与历史静态消息保持零额外 commit、零 Observer、零 FrameTask 与零 320ms 块后收尾占用。
+  const needsInnerFollowRef = React.useRef(false);
+  if (isAnimating && canCodeBlockApproachVerticalOverflow(code, wrapLines)) {
+    needsInnerFollowRef.current = true;
+  }
+  const enableInnerFollow = needsInnerFollowRef.current && !showPreview;
   const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
   useSmoothContainerFollow({
-    scrollerEl: hadStreamingRef.current && !showPreview ? bodyEl : null,
+    scrollerEl: enableInnerFollow ? bodyEl : null,
     active: !collapsed,
-    streaming: isAnimating && !showPreview,
-    enabled: hadStreamingRef.current && !showPreview,
+    streaming: isAnimating && enableInnerFollow,
+    enabled: enableInnerFollow,
     seedAtBottomOnMount: true,
     repinTolerancePx: 48,
     settleQuietMs: 320,
@@ -1100,7 +1291,7 @@ export const CodeBlock = React.memo(function CodeBlock({
         {/* 折叠走高度过渡;内容常驻(keepMounted),滚动位置与高亮结果不丢。 */}
         <Collapse open={!collapsed} keepMounted>
         <div
-          ref={hadStreamingRef.current ? setBodyEl : undefined}
+          ref={enableInnerFollow ? setBodyEl : undefined}
           className={cn(
             "code-block-body overflow-auto overscroll-contain",
             CODE_BLOCK_BODY_MAX_HEIGHT_CLASS,
@@ -1139,6 +1330,7 @@ export const CodeBlock = React.memo(function CodeBlock({
               isAnimating={isAnimating}
               showLineNumbers={showLineNumbers}
               wrapLines={wrapLines}
+              scrollable={false}
             />
           )}
         </div>

@@ -161,9 +161,17 @@ export function useSmoothContainerFollow({
   const onPinChangeRef = React.useRef(onPinChange);
   onPinChangeRef.current = onPinChange;
 
-  // 在 streaming: true → false 当次渲染同步衔接静默窗，彻底消除 1 帧退订重建与尾速归零
+  // 在 streaming: true → false 当次渲染同步衔接静默窗，彻底消除 1 帧退订重建与尾速归零；
+  // 仅在 true → false 下降沿惰性判定溢出（优先读 Phase 1 已采样的 floorRef），杜绝流式渲染期每帧同步读 scrollHeight 引发强制布局。
   const enteringSettleQuiet =
-    prevStreamingRef.current && !streaming && active && enabled && pinned;
+    prevStreamingRef.current &&
+    !streaming &&
+    active &&
+    enabled &&
+    pinned &&
+    (runwayEl !== null ||
+      floorRef.current > 1 ||
+      (scrollerEl !== null && scrollerEl.scrollHeight > scrollerEl.clientHeight + 1));
   const effectiveSettleQuiet = inSettleQuiet || enteringSettleQuiet;
   inSettleQuietRef.current = effectiveSettleQuiet;
 
@@ -231,7 +239,15 @@ export function useSmoothContainerFollow({
       setInSettleQuiet(false);
       return;
     }
-    if (wasStreaming && active && enabled && pinnedRef.current) {
+    if (
+      wasStreaming &&
+      active &&
+      enabled &&
+      pinnedRef.current &&
+      (runwayEl !== null ||
+        floorRef.current > 1 ||
+        (scrollerEl !== null && scrollerEl.scrollHeight > scrollerEl.clientHeight + 1))
+    ) {
       setInSettleQuiet(true);
       const timer = window.setTimeout(() => {
         setInSettleQuiet(false);
@@ -483,6 +499,7 @@ export function useSmoothContainerFollow({
           terminal,
           reducedMotion,
           columnWidthPx: clientWidth,
+          inNonProseBlock: Boolean(source?.inNonProseBlock),
         });
         let desired = out.scrollTopPx;
         if (runway && terminal && runwayPx > baseRestPx) {

@@ -848,4 +848,84 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
     }
     expect(flr - top).toBeLessThanOrEqual(52 + 1e-6);
   });
+
+  test("代码块（短硬换行与 420px 内滚封顶）衔接 h2 标题与散文：不污染列宽模型，不误触发 0.55x 吐字降速", () => {
+    const tracker = new FollowRevealPhaseTracker({ seedCharsPerLine: 48, seedLineHeightPx: 24 });
+    // 代码块内重锚 + 紧跟 12 字 h2 标题跳变 +68px：散文列宽模型保持 48 不被拖垮至 10
+    tracker.anchorNonProse(1000, 500);
+    tracker.advance(1068, 512);
+    expect(tracker.currentCharsPerLine).toBe(48);
+
+    const ctrl = new FollowTrajectoryController();
+    const dtMs = 16.67;
+    const speedCps = 110;
+    let floor = 800;
+    let top = 800;
+    let units = 0;
+    ctrl.reset(top, floor);
+
+    const runChars = (
+      totalChars: number,
+      wrapEvery: number,
+      lineHeight: number,
+      mountJumpPx: number,
+      inNonProseBlock: boolean,
+    ) => {
+      floor += mountJumpPx;
+      let lineAcc = 0;
+      let rem = totalChars;
+      let carry = 0;
+      const deltas: number[] = [];
+      const scales: number[] = [];
+      while (rem > 0) {
+        carry += (speedCps * dtMs) / 1000;
+        const adv = Math.min(rem, Math.floor(carry));
+        carry -= adv;
+        rem -= adv;
+        units += adv;
+        lineAcc += adv;
+        while (wrapEvery > 0 && lineAcc >= wrapEvery) {
+          floor += lineHeight;
+          lineAcc -= wrapEvery;
+        }
+        const prev = top;
+        const out = ctrl.step({
+          dtMs,
+          floorPx: floor,
+          scrollTopPx: top,
+          revealedUnits: units,
+          speedCps,
+          terminal: false,
+          reducedMotion: false,
+          inNonProseBlock,
+        });
+        top = out.scrollTopPx;
+        deltas.push(top - prev);
+        scales.push(out.revealScale);
+      }
+      return { deltas, scales };
+    };
+
+    // 阶段 1：块前散文稳定巡航
+    runChars(360, 48, 24, 0, false);
+
+    // 阶段 2：16 行短硬换行代码块 + 触顶 420px 后继续追加 600 字内滚代码
+    const codeLines = [18, 21, 52, 4, 1, 36, 30, 12, 4, 1, 28, 42, 3];
+    for (let i = 0; i < codeLines.length; i += 1) {
+      const r = runChars(codeLines[i]!, 0, 0, i === 0 ? 78 : 22.75, true);
+      expect(Math.min(...r.scales)).toBeGreaterThanOrEqual(0.99);
+    }
+    const capped = runChars(600, 0, 0, 0, true);
+    expect(Math.min(...capped.scales)).toBeGreaterThanOrEqual(0.99);
+
+    // 阶段 3：模拟闭合空行过渡帧（0px 增长、残余滞后 ~14px）后再挂载普通段落 <p> (+36px) 及 <h2> (+64px)：
+    // 衔接宽限窗内不提前自清零，后续首段与标题全程保持 revealScale >= 0.99 且零停顿帧
+    const blankTransition = runChars(6, 0, 0, 0, false);
+    expect(Math.min(...blankTransition.scales)).toBeGreaterThanOrEqual(0.99);
+    const firstPara = runChars(60, 48, 24, 36, false);
+    expect(Math.min(...firstPara.scales)).toBeGreaterThanOrEqual(0.99);
+    const post = runChars(260, 48, 24, 64, false);
+    expect(Math.min(...post.scales)).toBeGreaterThanOrEqual(0.99);
+    expect(post.deltas.filter((d) => d < 0.1).length).toBe(0);
+  });
 });

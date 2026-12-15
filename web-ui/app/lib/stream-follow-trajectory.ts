@@ -108,6 +108,18 @@ export class FollowRevealPhaseTracker {
     }
   }
 
+  /**
+   * 非散文块（围栏代码/表格）生长期间同步重锚底线与字符游标：
+   * 代码硬换行（短行 `}` / 空行）与 420px 内滚封顶期绝不写入散文列宽字数或行高模型，
+   * 保证块结束后散文首行立刻沿用块前的精准列宽模型丝滑巡航。
+   */
+  anchorNonProse(floorPx: number, revealedUnits: number): void {
+    this.floorPx = Math.max(0, floorPx);
+    const safeUnits = Math.max(0, revealedUnits);
+    this.wrapRevealCount = safeUnits;
+    this.lastRevealCount = safeUnits;
+  }
+
   advance(floorPx: number, revealedUnits: number): FollowRevealPhase {
     const nextFloor = Math.max(0, floorPx);
     const nextRevealCount = Math.max(0, revealedUnits);
@@ -130,11 +142,17 @@ export class FollowRevealPhaseTracker {
     if (floorDelta >= lineStepThreshold) {
       const rawLines = floorDelta / this.lineHeightPx;
       const revealedSinceWrap = nextRevealCount - this.wrapRevealCount;
+      const wrappedLines = Math.max(1, Math.round(rawLines));
+      // 多倍行高突增（如代码块后紧跟 h2 标题上下边距 +64px，仅约 10 字）必须满足对应行数的字数下限，
+      // 防止将标题/块外边距误采样为“10 字/行”把散文列宽模型拖垮。
+      const minCharsForSample =
+        wrappedLines === 1
+          ? Math.min(8, this.charsPerLine * 0.35)
+          : wrappedLines * Math.max(10, Math.min(20, this.charsPerLine * 0.45));
       if (
         rawLines <= MAX_WRAP_LINES_FOR_SAMPLE &&
-        revealedSinceWrap >= Math.min(8, this.charsPerLine * 0.35)
+        revealedSinceWrap >= minCharsForSample
       ) {
-        const wrappedLines = Math.max(1, Math.round(rawLines));
         const sampledLineHeight = clamp(
           floorDelta / wrappedLines,
           MIN_SAMPLED_LINE_HEIGHT_PX,
@@ -382,6 +400,8 @@ export interface FollowFrameInput {
   readonly reducedMotion: boolean;
   /** 可选容器列宽（px）：工作区分栏/工作台开合导致横向重排时即时缩放列宽模型并隔离虚假折行速度尖峰。 */
   readonly columnWidthPx?: number;
+  /** 当前生长末尾是否为围栏代码块/表格等离散行高组件（走过阻尼弹簧跟随，保护散文列宽模型与吐字流速）。 */
+  readonly inNonProseBlock?: boolean;
 }
 
 export interface FollowFrameOutput {
@@ -414,6 +434,9 @@ export class FollowTrajectoryController {
   private msSinceLastGrowth = 0;
   private growthSamples = 0;
   private validWrapCount = 0;
+  private wasInNonProseBlock = false;
+  private postNonProseGraceMs = 0;
+  private structuralJumpRelief = false;
   private mode: FollowTrajectoryMode = "trajectory";
   private revealScale = 1;
   private tracker: FollowRevealPhaseTracker;
@@ -473,6 +496,9 @@ export class FollowTrajectoryController {
     this.msSinceLastGrowth = 0;
     this.growthSamples = 0;
     this.validWrapCount = 0;
+    this.wasInNonProseBlock = false;
+    this.postNonProseGraceMs = 0;
+    this.structuralJumpRelief = false;
     this.mode = "trajectory";
     this.revealScale = 1;
     this.tracker = this.createTracker();
@@ -557,8 +583,46 @@ export class FollowTrajectoryController {
     }
 
     const feedForwardVel = this.computeFeedForwardVelocity(input.speedCps, hasRevealSource);
+    const inNonProse = !input.terminal && Boolean(input.inNonProseBlock);
+    const exitingNonProse = !inNonProse && this.wasInNonProseBlock;
+    this.wasInNonProseBlock = inNonProse;
+    const prevFloorBeforeStep = this.lastFloorPx;
+    const floorJumpDelta = floorPx - prevFloorBeforeStep;
+    if (inNonProse) {
+      this.postNonProseGraceMs = 0;
+      this.structuralJumpRelief = false;
+    } else if (exitingNonProse) {
+      // 代码块/表格刚封口切回散文后的短衔接窗（480ms）：后续首段 <p> (+36px) 或 <h2> (+64px) 挂载时
+      // 均走柔和弹簧吸收，绝不在闭合空行帧提前自清零而使下一段首帧误触发 0.55x 吐字降速。
+      this.postNonProseGraceMs = 480;
+    } else if (this.postNonProseGraceMs > 0) {
+      this.postNonProseGraceMs = Math.max(0, this.postNonProseGraceMs - dtMs);
+    }
 
-    if (columnWidthChanged) {
+    if (input.speedCps >= 360) {
+      this.postNonProseGraceMs = 0;
+      this.structuralJumpRelief = false;
+    } else if (
+      !inNonProse &&
+      ((this.postNonProseGraceMs > 0 && floorJumpDelta > 0.5) ||
+        (floorJumpDelta > this.tracker.currentLineHeightPx * 1.8 && input.speedCps < 260))
+    ) {
+      this.structuralJumpRelief = true;
+    }
+
+    if (inNonProse || exitingNonProse) {
+      if (floorPx < this.positionPx) {
+        this.positionPx = floorPx;
+      }
+      this.msSinceLastGrowth = 0;
+      this.growthSamples = 0;
+      this.validWrapCount = 0;
+      this.wrapVelocityEma = feedForwardVel;
+      this.targetVelocityPxPerMs = feedForwardVel;
+      if (input.revealedUnits !== null) {
+        this.tracker.anchorNonProse(floorPx, input.revealedUnits);
+      }
+    } else if (columnWidthChanged) {
       // 横向开合工作台/分栏造成的高度重排不是流式吐字折行：清空折行间隔样本，防止重排高度差污染 wrapVelocityEma
       if (floorPx < this.positionPx) {
         this.positionPx = floorPx;
@@ -629,7 +693,7 @@ export class FollowTrajectoryController {
     const lagBefore = Math.max(0, floorPx - this.positionPx);
     const maxLagPx = this.maxLagPx;
     const phaseInfo =
-      !input.terminal && input.revealedUnits !== null
+      !input.terminal && !inNonProse && input.revealedUnits !== null
         ? this.tracker.advance(floorPx, input.revealedUnits)
         : null;
     const minLagPx = phaseInfo
@@ -637,7 +701,7 @@ export class FollowTrajectoryController {
           maxLagPx * 0.72,
           computeFollowMinLag(phaseInfo.lineHeightPx, this.minLagFloorPx),
         )
-      : hasRevealSource
+      : hasRevealSource && !inNonProse
         ? Math.min(
             maxLagPx * 0.72,
             computeFollowMinLag(this.tracker.currentLineHeightPx, this.minLagFloorPx),
@@ -646,7 +710,7 @@ export class FollowTrajectoryController {
     const centerLagPx = (minLagPx + maxLagPx) / 2;
 
     const prevPositionPx = this.positionPx;
-    if (input.terminal || !hasRevealSource) {
+    if (input.terminal || !hasRevealSource || inNonProse) {
       // 流结束收尾，或无字符相位信源的离散行增长（如终端 <pre>）：统一由 4 子步过阻尼二阶弹簧平滑吸收，
       // 既消除离散 +20px 行突增被轨迹下界硬夹紧成 1 帧跳变，又保证零过冲自然贴底。
       // 从轨迹模式刚切入弹簧时以上一帧真实位移速度封顶，防止轨迹已贴停 minLagPx 后仍把虚高残余速度带入弹簧产生前冲。
@@ -700,8 +764,15 @@ export class FollowTrajectoryController {
       this.mode = lagAfter <= maxLagPx ? "trajectory" : "spring";
       const phaseTarget = phaseInfo ? phaseInfo.targetPx : floorPx;
       const pressureLag = Math.max(0, phaseTarget - this.positionPx - centerLagPx);
-      const capacity = Math.max(1, maxLagPx - centerLagPx);
-      this.updateRevealScale(computeFollowRevealScale(pressureLag, capacity), dtMs);
+      if (pressureLag <= 2 && this.postNonProseGraceMs <= 0) {
+        this.structuralJumpRelief = false;
+      }
+      if (this.structuralJumpRelief || this.postNonProseGraceMs > 0) {
+        this.updateRevealScale(1, dtMs);
+      } else {
+        const capacity = Math.max(1, maxLagPx - centerLagPx);
+        this.updateRevealScale(computeFollowRevealScale(pressureLag, capacity), dtMs);
+      }
     } else {
       const phaseTarget = phaseInfo ? phaseInfo.targetPx : floorPx;
       const step = computeFollowTrajectoryStep(dtMs, {
@@ -718,9 +789,16 @@ export class FollowTrajectoryController {
       this.mode = "trajectory";
 
       const pressureLag = Math.max(0, phaseTarget - this.positionPx - centerLagPx);
-      const capacity = Math.max(1, maxLagPx - centerLagPx);
-      const targetScale = computeFollowRevealScale(pressureLag, capacity);
-      this.updateRevealScale(targetScale, dtMs);
+      if (pressureLag <= 2 && this.postNonProseGraceMs <= 0) {
+        this.structuralJumpRelief = false;
+      }
+      if (this.structuralJumpRelief || this.postNonProseGraceMs > 0) {
+        this.updateRevealScale(1, dtMs);
+      } else {
+        const capacity = Math.max(1, maxLagPx - centerLagPx);
+        const targetScale = computeFollowRevealScale(pressureLag, capacity);
+        this.updateRevealScale(targetScale, dtMs);
+      }
     }
 
     const elapsedForActual = Math.min(FOLLOW_MAX_FRAME_MS, dtMs);

@@ -84,21 +84,42 @@ export function createStreamingTokenizer(
 
     let tail = code.slice(committedText.length);
     const lastNewline = tail.lastIndexOf("\n");
-    if (lastNewline >= 0) {
-      // 提交路径:tail 里所有已完成的行(不含结尾 \n)分词一次并推进状态链。
-      const chunk = tail.slice(0, lastNewline);
-      const chunkTokens = segmentTokens(chunk);
-      state = highlighter.getLastGrammarState(chunkTokens);
-      committedTokens = committedTokens.concat(chunkTokens);
-      committedText += tail.slice(0, lastNewline + 1);
-      tail = tail.slice(lastNewline + 1);
+    try {
+      if (lastNewline >= 0) {
+        // 提交路径:tail 里所有已完成的行(不含结尾 \n)分词一次并推进状态链。
+        const chunk = tail.slice(0, lastNewline);
+        const chunkTokens = segmentTokens(chunk);
+        state = highlighter.getLastGrammarState(chunkTokens);
+        committedTokens = committedTokens.concat(chunkTokens);
+        committedText += tail.slice(0, lastNewline + 1);
+        tail = tail.slice(lastNewline + 1);
+      }
+      // 未完成的尾行:带着已提交状态重算,不推进状态(下一帧重算)。
+      const tailTokens = segmentTokens(tail);
+      return {
+        result: { bg, fg, tokens: committedTokens.concat(tailTokens) },
+        wasFullTokenize,
+      };
+    } catch {
+      // 防御兜底:共享高亮器动态 loadLanguage 重建 embeddedLangsLazy (md/markdown/mdx) 时
+      // 旧 GrammarState 引用的扫描器可能失效,自动归零从头重算一次,绝不在渲染期抛未捕获异常。
+      reset();
+      const retryLastNl = code.lastIndexOf("\n");
+      let retryTail = code;
+      if (retryLastNl >= 0) {
+        const chunk = code.slice(0, retryLastNl);
+        const chunkTokens = segmentTokens(chunk);
+        state = highlighter.getLastGrammarState(chunkTokens);
+        committedTokens = chunkTokens;
+        committedText = code.slice(0, retryLastNl + 1);
+        retryTail = code.slice(retryLastNl + 1);
+      }
+      const tailTokens = segmentTokens(retryTail);
+      return {
+        result: { bg, fg, tokens: committedTokens.concat(tailTokens) },
+        wasFullTokenize: true,
+      };
     }
-    // 未完成的尾行:带着已提交状态重算,不推进状态(下一帧重算)。
-    const tailTokens = segmentTokens(tail);
-    return {
-      result: { bg, fg, tokens: committedTokens.concat(tailTokens) },
-      wasFullTokenize,
-    };
   };
 
   return { tokenize };

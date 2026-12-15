@@ -254,13 +254,15 @@ describe("stream-motion-physics (32 档反向对数跨行舒缓墨水显影)", (
 
     dom.setText(header + repeatedLongRow.repeat(4));
     controller.update(true, true, 300);
-    // 推进 500ms 让前 4 行重复长行全部完成 420ms 落墨（100% 实墨退出高亮）
+    // 推进 500ms 让前 4 行重复长行全部完成 420ms 落墨（100% 实墨退出高亮，且自动卸下 fade scope 类免除代码块流式期伪元素样式开销）
     controller.paint(dom.advanceTime(500));
     expect(dom.bucketEntries().length).toBe(0);
+    expect(dom.root.classList.contains("rk-stream-fade-scope")).toBe(false);
 
     // 触发头部晋升截去 header，同时末尾仅追加 1 个新字 "末"
     dom.setText(repeatedLongRow.repeat(4) + "末");
     controller.update(true, true, 300);
+    expect(dom.root.classList.contains("rk-stream-fade-scope")).toBe(true);
 
     // 右向最大重叠匹配必须识别出前 4 行全部为已落墨旧文，仅有最后 1 个新字 "末" 进入淡入
     const entries = dom.bucketEntries();
