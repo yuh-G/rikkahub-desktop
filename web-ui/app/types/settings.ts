@@ -84,6 +84,9 @@ export interface DisplaySetting {
   colorTheme?: string;
   userThemes?: { id: string; name: string; css: { light: string; dark: string } }[];
   language?: string;
+  /** PC-only:GitHub Star 邀请 Toast 的永久已处理标记(关闭/已点亮/预检已 Star 均写 true),
+   *  已在 pcOnlyDisplayFields 剥离清单,导出安卓不可见。 */
+  githubStarPromptDismissed?: boolean;
   [key: string]: unknown;
 }
 

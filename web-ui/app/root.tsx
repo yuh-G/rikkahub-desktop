@@ -17,6 +17,7 @@ import { useHotkeys } from "~/hooks/use-hotkeys";
 import "./app.css";
 import "./i18n";
 import { Toaster } from "./components/ui/sonner";
+import { startGitHubStarPromptSync } from "./components/github-star-prompt";
 import { ThemeProvider } from "./components/theme-provider";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { UpdateDialog, type UpdateInfo } from "./components/update-dialog";
@@ -251,6 +252,7 @@ function AppContent() {
     return () => window.clearTimeout(t);
   }, []);
   useSettingsSubscription();
+  React.useEffect(() => startGitHubStarPromptSync(), []);
   useMemorySubscription();
   useAppErrorsSubscription();
   useMcpHealthSubscription();

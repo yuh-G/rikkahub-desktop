@@ -320,5 +320,16 @@
     "upload_failed": "头像上传失败",
     "process_failed": "头像处理失败"
   },
+  "github_star_prompt": {
+    "title": "喜欢 RikkaHub 吗？",
+    "description": "在 GitHub 上给我们点亮一颗 Star，让更多人发现它吧！",
+    "star": "在 GitHub 点亮 Star",
+    "starring": "正在点亮…",
+    "open_github": "前往 GitHub",
+    "dismiss": "不再提示",
+    "close": "关闭",
+    "thanks_title": "感谢你的 Star！",
+    "thanks_description": "你的支持会让 RikkaHub 持续成长。"
+  },
   "undo": "撤销"
 }

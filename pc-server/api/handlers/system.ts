@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { customFontsDir, dataDir } from "../../foundation/paths";
 import { saveState, state } from "../../persistence/json-store";
 import { APP_VERSION } from "../../updates/index";
+import { checkGitHubRepositoryStarred, starGitHubRepository } from "../../updates/github-star";
 import { loadModelsDev, modelsDevCache } from "../../inference-engine/providers";
 import {
   effectiveProviderForModel,
@@ -430,5 +431,12 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
   // token 必须保密(放 Actions Secret,切勿入库)。返回结构须与前端 Sponsor 类型一致:
   //   { userName: string, avatar: string, amount?: string }
   if (path === "sponsors" && request.method === "GET") return json([]);
+  // GitHub 星标状态预检与一键原地 Star(借本机 GH_TOKEN / gh CLI 凭据直调 REST API,无凭据或失败静默返 false)
+  if (path === "github-star/status" && request.method === "GET") {
+    return json({ starred: await checkGitHubRepositoryStarred() });
+  }
+  if (path === "github-star" && request.method === "POST") {
+    return json({ starred: await starGitHubRepository() });
+  }
   return null;
 }

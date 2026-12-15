@@ -320,5 +320,16 @@
     "upload_failed": "Failed to upload avatar",
     "process_failed": "Failed to process avatar"
   },
+  "github_star_prompt": {
+    "title": "Enjoying RikkaHub?",
+    "description": "Give us a star on GitHub to help RikkaHub grow!",
+    "star": "Star on GitHub",
+    "starring": "Starring…",
+    "open_github": "Open GitHub",
+    "dismiss": "Dismiss",
+    "close": "Close",
+    "thanks_title": "Thanks for the star!",
+    "thanks_description": "It really helps RikkaHub grow."
+  },
   "undo": "Undo"
 }

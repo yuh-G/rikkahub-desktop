@@ -133,6 +133,7 @@ import { EmptyGreeting } from "~/components/empty-greeting";
 import type { GroupImperativeHandle, PanelImperativeHandle } from "react-resizable-panels";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { recordPromptSent } from "~/components/github-star-prompt";
 import { v4 as uuidv4 } from "uuid";
 import i18n from "~/i18n";
 import { PresenceSurface } from "~/components/ui/motion";
@@ -448,6 +449,7 @@ function useDraftInputController({
       // 时那会误判空闲、掐掉自己刚点火的生成。
       await api.post<{ status: string }>(`conversations/${activeId}/messages`, { parts });
       clearDraft(draftKey);
+      void recordPromptSent();
       return;
     }
 
@@ -467,6 +469,7 @@ function useDraftInputController({
       ...(container !== CHAT_CONTAINER ? { workspaceId: container } : {}),
       ...(extensionSelection ? { extensionSelection } : {}),
     });
+    void recordPromptSent();
     // 换新草稿键放在请求成功之后:失败时(网络断开、工作区已删)输入框里的内容还在原地。
     // 请求途中接着打的字不跟着发出去的那份一起清掉,带到新会话的输入框里。
     const draftNow = useChatInputStore.getState().drafts[draftKey];
