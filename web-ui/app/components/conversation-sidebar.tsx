@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import {
   Check,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Images,
   LoaderCircle,
   Moon,
@@ -27,6 +29,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router";
 import { SettingsLink } from "~/components/settings/settings-link";
+import { useIsDesktop } from "~/hooks/use-mobile";
 import { useTranslation } from "react-i18next";
 
 import { InfiniteScrollArea } from "~/components/extended/infinite-scroll-area";
@@ -252,12 +255,16 @@ const ConversationListRow = React.memo(
       },
       [t],
     );
+    const isDesktop = useIsDesktop();
+    const [moveDrilled, setMoveDrilled] = React.useState(false);
+
     return (
       <SidebarMenuItem>
         <DropdownMenu
           open={menuOpen}
           onOpenChange={(open) => {
             setMenuOpen(open);
+            if (!open) setMoveDrilled(false);
             // 菜单关闭时 Radix 把焦点还给「⋯」钮:鼠标点按留下的 :focus 会让 focus-within
             // 常显类滞留(菜单已关「⋯」仍常显)。收回鼠标焦点,键盘焦点(:focus-visible)不动。
             if (!open && actionRef.current?.matches(":focus:not(:focus-visible)")) {
@@ -327,7 +334,60 @@ const ConversationListRow = React.memo(
                   <MoreHorizontal className="size-4" />
                 </SidebarMenuAction>
               </DropdownMenuTrigger>
-              <DropdownMenuContent side="right" align="start" className="w-48">
+              <DropdownMenuContent
+                side={isDesktop ? "right" : "bottom"}
+                align={isDesktop ? "start" : "end"}
+                className={isDesktop ? "w-48" : "w-52"}
+              >
+                {!isDesktop && moveDrilled && onMoveToAssistant ? (
+                  <>
+                    <DropdownMenuItem
+                      onSelect={(event) => {
+                        event.preventDefault();
+                        setMoveDrilled(false);
+                      }}
+                      className="font-medium text-[var(--ds-text-secondary)]"
+                    >
+                      <ChevronLeft className="size-4" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {t("conversation_sidebar.move_to_assistant")}
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    {moveTargets.length === 0 ? (
+                      <DropdownMenuItem disabled>
+                        {t("conversation_sidebar.no_available_assistants")}
+                      </DropdownMenuItem>
+                    ) : (
+                      moveTargets.map((assistant) => (
+                        <DropdownMenuItem
+                          key={assistant.id}
+                          disabled={pendingAction !== null}
+                          onSelect={(event) => {
+                            event.preventDefault();
+                            void runAction(
+                              `move:${assistant.id}`,
+                              async () => {
+                                await onMoveToAssistant(conversation.id, assistant.id);
+                              },
+                              {
+                                success: t("conversation_sidebar.moved_to_assistant", {
+                                  assistant: getAssistantDisplayName(assistant.name),
+                                }),
+                                error: t("conversation_sidebar.move_conversation_failed"),
+                              },
+                            );
+                          }}
+                        >
+                          <span className="min-w-0 flex-1 truncate">
+                            {getAssistantDisplayName(assistant.name)}
+                          </span>
+                        </DropdownMenuItem>
+                      ))
+                    )}
+                  </>
+                ) : (
+                  <>
                 {onPin && (
                   <DropdownMenuItem
                     disabled={pendingAction !== null}
@@ -403,47 +463,62 @@ const ConversationListRow = React.memo(
                   </DropdownMenuItem>
                 )}
 
-                {onMoveToAssistant && (
-                  <DropdownMenuSub>
-                    <DropdownMenuSubTrigger
+                {onMoveToAssistant &&
+                  (isDesktop ? (
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger
+                        disabled={pendingAction !== null || moveTargets.length === 0}
+                      >
+                        <MoveRight className="size-4" />
+                        <span>{t("conversation_sidebar.move_to_assistant")}</span>
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent>
+                        {moveTargets.length === 0 ? (
+                          <DropdownMenuItem disabled>
+                            {t("conversation_sidebar.no_available_assistants")}
+                          </DropdownMenuItem>
+                        ) : (
+                          moveTargets.map((assistant) => (
+                            <DropdownMenuItem
+                              key={assistant.id}
+                              disabled={pendingAction !== null}
+                              onSelect={(event) => {
+                                event.preventDefault();
+                                void runAction(
+                                  `move:${assistant.id}`,
+                                  async () => {
+                                    await onMoveToAssistant(conversation.id, assistant.id);
+                                  },
+                                  {
+                                    success: t("conversation_sidebar.moved_to_assistant", {
+                                      assistant: getAssistantDisplayName(assistant.name),
+                                    }),
+                                    error: t("conversation_sidebar.move_conversation_failed"),
+                                  },
+                                );
+                              }}
+                            >
+                              {getAssistantDisplayName(assistant.name)}
+                            </DropdownMenuItem>
+                          ))
+                        )}
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
+                  ) : (
+                    <DropdownMenuItem
                       disabled={pendingAction !== null || moveTargets.length === 0}
+                      onSelect={(event) => {
+                        event.preventDefault();
+                        setMoveDrilled(true);
+                      }}
                     >
                       <MoveRight className="size-4" />
-                      <span>{t("conversation_sidebar.move_to_assistant")}</span>
-                    </DropdownMenuSubTrigger>
-                    <DropdownMenuSubContent>
-                      {moveTargets.length === 0 ? (
-                        <DropdownMenuItem disabled>
-                          {t("conversation_sidebar.no_available_assistants")}
-                        </DropdownMenuItem>
-                      ) : (
-                        moveTargets.map((assistant) => (
-                          <DropdownMenuItem
-                            key={assistant.id}
-                            disabled={pendingAction !== null}
-                            onSelect={(event) => {
-                              event.preventDefault();
-                              void runAction(
-                                `move:${assistant.id}`,
-                                async () => {
-                                  await onMoveToAssistant(conversation.id, assistant.id);
-                                },
-                                {
-                                  success: t("conversation_sidebar.moved_to_assistant", {
-                                    assistant: getAssistantDisplayName(assistant.name),
-                                  }),
-                                  error: t("conversation_sidebar.move_conversation_failed"),
-                                },
-                              );
-                            }}
-                          >
-                            {getAssistantDisplayName(assistant.name)}
-                          </DropdownMenuItem>
-                        ))
-                      )}
-                    </DropdownMenuSubContent>
-                  </DropdownMenuSub>
-                )}
+                      <span className="min-w-0 flex-1 truncate">
+                        {t("conversation_sidebar.move_to_assistant")}
+                      </span>
+                      <ChevronRight className="ml-auto size-3.5 shrink-0 opacity-60" />
+                    </DropdownMenuItem>
+                  ))}
 
                 {onDelete && (
                   <>
@@ -466,6 +541,8 @@ const ConversationListRow = React.memo(
                         );
                       }}
                     />
+                  </>
+                )}
                   </>
                 )}
               </DropdownMenuContent>

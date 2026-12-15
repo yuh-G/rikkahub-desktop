@@ -1,10 +1,11 @@
 import * as React from "react";
 
-import { Check, ChevronDown, ExternalLink, Heart, LoaderCircle } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Heart, LoaderCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
+import { useIsDesktop } from "~/hooks/use-mobile";
 import { ReasoningSubmenu, useCurrentReasoningLabel } from "~/components/input/reasoning-picker";
 import { usePaneContainer } from "~/components/workspace/pane-container-context";
 import { CHAT_CONTAINER } from "~/stores/container-tabs-store";
@@ -21,6 +22,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -123,9 +125,13 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
   // 模型胶囊尾缀展示当前思考强度(参考项目形态);菜单末尾是思考强度子菜单。
   const reasoningLabel = useCurrentReasoningLabel();
 
+  const isDesktop = useIsDesktop();
   const [updatingModelId, setUpdatingModelId] = React.useState<string | null>(null);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [reasoningOpen, setReasoningOpen] = React.useState(false);
+  // 窄视口(<768px,竖屏网页/移动端/窄分屏窗口)下水平并排二级子菜单宽度总和(>468px)必溢出屏幕边界(Issue #67),
+  // 自动切换为单面板内原位钻取(drilledSectionKey: "__favorites__" | providerId)。
+  const [drilledSectionKey, setDrilledSectionKey] = React.useState<string | null>(null);
   // 只认新来的请求:挂载时已有的请求视为处理过,重挂载不会把菜单再弹一次。
   const handledRequest = React.useRef(openRequest?.seq ?? 0);
   React.useEffect(() => {
@@ -138,7 +144,10 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
   }, [currentAssistant, disabled, openRequest]);
   const handleMenuOpenChange = React.useCallback((open: boolean) => {
     setMenuOpen(open);
-    if (!open) setReasoningOpen(false);
+    if (!open) {
+      setReasoningOpen(false);
+      setDrilledSectionKey(null);
+    }
   }, []);
 
   const currentModelId = currentAssistant?.chatModelId ?? settings?.chatModelId ?? null;
@@ -269,6 +278,17 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
       );
     });
 
+  const drilledGroup = React.useMemo(() => {
+    if (isDesktop || !drilledSectionKey) return null;
+    if (drilledSectionKey === "__favorites__") {
+      return favoriteModels.length > 0
+        ? { title: t("model_list.favorites"), models: favoriteModels }
+        : null;
+    }
+    const found = sections.find((section) => section.providerId === drilledSectionKey);
+    return found ? { title: found.providerName, models: found.models } : null;
+  }, [drilledSectionKey, favoriteModels, isDesktop, sections, t]);
+
   const triggerTooltip = reasoningLabel
     ? `${currentModelLabel} · ${reasoningLabel}`
     : currentModelLabel;
@@ -314,7 +334,15 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
         </Button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent side="top" align="end" sideOffset={8} className="min-w-[224px]">
+      <DropdownMenuContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        className={cn(
+          "min-w-[224px]",
+          !isDesktop && "w-[min(calc(100vw-1rem),300px)]",
+        )}
+      >
         {sections.length === 0 ? (
           <div className="space-y-2 px-[10px] py-2">
             <div className="text-compact text-[var(--ds-text-tertiary)]">{t("model_list.empty")}</div>
@@ -331,6 +359,52 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
         ) : sections.length === 1 && favoriteModels.length === 0 ? (
           // 仅有一个供应商且无收藏时直接展开模型列表,省去一层无意义的二级菜单。
           renderModelItems(sections[0]!.models)
+        ) : !isDesktop ? (
+          drilledGroup ? (
+            <>
+              <DropdownMenuItem
+                onSelect={(event) => {
+                  event.preventDefault();
+                  setDrilledSectionKey(null);
+                }}
+                className="font-medium text-[var(--ds-text-secondary)]"
+              >
+                <ChevronLeft className="size-4" />
+                <span className="min-w-0 flex-1 truncate">{drilledGroup.title}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {renderModelItems(drilledGroup.models)}
+            </>
+          ) : (
+            <>
+              {favoriteModels.length > 0 ? (
+                <DropdownMenuItem
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    setDrilledSectionKey("__favorites__");
+                  }}
+                >
+                  <Heart className="size-4" />
+                  <span className="min-w-0 flex-1 truncate">{t("model_list.favorites")}</span>
+                  <ChevronRight className="ml-auto size-3.5 shrink-0 opacity-60" />
+                </DropdownMenuItem>
+              ) : null}
+              {sections.map((section) => (
+                <DropdownMenuItem
+                  key={section.providerId}
+                  data-active={section.providerId === currentProviderId || undefined}
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    setDrilledSectionKey(section.providerId);
+                  }}
+                >
+                  <CheckSlot active={section.providerId === currentProviderId} />
+                  <span className="min-w-0 flex-1 truncate">{section.providerName}</span>
+                  <ChevronRight className="ml-auto size-3.5 shrink-0 opacity-60" />
+                </DropdownMenuItem>
+              ))}
+            </>
+          )
         ) : (
           <>
             {favoriteModels.length > 0 ? (
@@ -339,7 +413,7 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
                   <Heart className="size-4" />
                   <span className="flex-1">{t("model_list.favorites")}</span>
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="min-w-[240px] max-w-[420px]">
+                <DropdownMenuSubContent className="min-w-[240px] max-w-[min(420px,var(--radix-dropdown-menu-content-available-width,calc(100vw-1rem)))]">
                   {renderModelItems(favoriteModels)}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
@@ -350,14 +424,16 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
                   <CheckSlot active={section.providerId === currentProviderId} />
                   <span className="min-w-0 flex-1 truncate">{section.providerName}</span>
                 </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="min-w-[240px] max-w-[420px]">
+                <DropdownMenuSubContent className="min-w-[240px] max-w-[min(420px,var(--radix-dropdown-menu-content-available-width,calc(100vw-1rem)))]">
                   {renderModelItems(section.models)}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
             ))}
           </>
         )}
-        <ReasoningSubmenu disabled={disabled} open={reasoningOpen} onOpenChange={setReasoningOpen} />
+        {(!drilledGroup || isDesktop) && (
+          <ReasoningSubmenu disabled={disabled} open={reasoningOpen} onOpenChange={setReasoningOpen} />
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
