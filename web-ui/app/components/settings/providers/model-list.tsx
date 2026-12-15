@@ -381,7 +381,6 @@ export function ProviderModelList({
               size="compact"
               onClick={() => setModelsEnabled(visibleModels, !allFilteredEnabled)}
               disabled={visibleModels.length === 0}
-              title={selectAllLabel}
             >
               {selectAllLabel}
             </Button>

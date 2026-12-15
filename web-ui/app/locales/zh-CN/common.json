@@ -134,6 +134,8 @@
   "workbench": {
     "preview": "预览",
     "source_code": "源码",
+    "copy": "复制",
+    "copied": "已复制",
     "empty_content": "(空内容)",
     "type_label": "类型：{{type}}",
     "close_panel": "关闭面板",

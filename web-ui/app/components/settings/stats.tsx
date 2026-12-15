@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
+import { canonicalizeModelIdForMatch } from "@server/model-providers/model-spec/normalize";
 import { SettingsGroup, SettingsRows, SettingsStack } from "~/components/settings/shared";
 import { getModelDisplayName } from "~/lib/display";
 import { useSettingsStore } from "~/stores/app-store";
@@ -16,9 +17,9 @@ export function resolveStatsModelLabel(
   deletedLabel: (shortId: string) => string,
 ): string {
   let resolvedProvider = item.providerName?.trim() || "";
-  let resolvedModel = item.name?.trim() || "";
+  let resolvedModel = "";
 
-  if ((!resolvedModel || UUID_LIKE_RE.test(resolvedModel)) && providers) {
+  if (providers) {
     for (const provider of providers) {
       const matched = provider.models?.find(
         (m) => m.id === item.id || m.modelId === item.id,
@@ -32,11 +33,18 @@ export function resolveStatsModelLabel(
   }
 
   if (!resolvedModel) {
-    resolvedModel = UUID_LIKE_RE.test(item.id)
-      ? deletedLabel(item.id.slice(-6))
-      : item.id;
-  } else if (UUID_LIKE_RE.test(resolvedModel)) {
-    resolvedModel = deletedLabel(resolvedModel.slice(-6));
+    const rawCandidate = item.name?.trim() || item.id;
+    if (!rawCandidate || UUID_LIKE_RE.test(rawCandidate)) {
+      const uuidSource = UUID_LIKE_RE.test(rawCandidate) ? rawCandidate : item.id;
+      resolvedModel = UUID_LIKE_RE.test(uuidSource)
+        ? deletedLabel(uuidSource.slice(-6))
+        : rawCandidate;
+    } else if (item.name?.trim() && item.name.trim() !== item.id && !item.name.includes("/")) {
+      resolvedModel = item.name.trim();
+    } else {
+      const canonical = canonicalizeModelIdForMatch(rawCandidate) || rawCandidate;
+      resolvedModel = getModelDisplayName(undefined, canonical) || rawCandidate;
+    }
   }
 
   return [resolvedProvider, resolvedModel].filter(Boolean).join(" / ");

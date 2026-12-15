@@ -8,6 +8,7 @@ import Markdown from "~/components/markdown/markdown";
 import { MermaidDiagram } from "~/components/markdown/mermaid-diagram";
 import { Button } from "~/components/ui/button";
 import { SegmentedTabs, type SegmentedItem } from "~/components/ui/segmented-tabs";
+import { copyTextToClipboard } from "~/lib/clipboard";
 import { cn } from "~/lib/utils";
 
 import { getCodePreviewLanguage } from "./code-preview-language";
@@ -51,9 +52,9 @@ export function WorkbenchHeaderBar({
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {leading}
         {icon ? <span className="inline-flex shrink-0 text-[var(--ds-icon)]">{icon}</span> : null}
-        <span className="truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">{title}</span>
+        <span className="truncate text-compact font-medium text-[var(--ds-text-primary)]">{title}</span>
         {subtitle ? (
-          <span className="shrink-0 text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">{subtitle}</span>
+          <span className="shrink-0 text-mini tabular-nums text-[var(--ds-text-tertiary)]">{subtitle}</span>
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1">
@@ -78,6 +79,14 @@ function CodePreviewPanel({ panel, onClose }: { panel: WorkbenchPanel; onClose: 
   const { t } = useTranslation();
   const [mode, setMode] = React.useState<"preview" | "source">("preview");
   const [copied, setCopied] = React.useState(false);
+  const copyTimerRef = React.useRef<number>(0);
+
+  React.useEffect(
+    () => () => {
+      window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
 
   const language = readStringField(panel.payload, "language");
   const normalizedLanguage = getCodePreviewLanguage(language);
@@ -103,9 +112,10 @@ function CodePreviewPanel({ panel, onClose }: { panel: WorkbenchPanel; onClose: 
 
   const handleCopy = React.useCallback(() => {
     if (!code) return;
-    void navigator.clipboard?.writeText(code).then(() => {
+    void copyTextToClipboard(code).then(() => {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
     });
   }, [code]);
 
@@ -143,7 +153,8 @@ function CodePreviewPanel({ panel, onClose }: { panel: WorkbenchPanel; onClose: 
                 variant="ghost"
                 className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
                 onClick={handleCopy}
-                aria-label="Copy"
+                aria-label={t(copied ? "workbench.copied" : "workbench.copy")}
+                title={t(copied ? "workbench.copied" : "workbench.copy")}
               >
                 {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
               </Button>

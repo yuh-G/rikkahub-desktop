@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { ArrowLeft, Check, CheckSquare, Download, ImagePlus, Loader2, Monitor, Moon, Palette, Sun, Trash2, WandSparkles, X } from "lucide-react";
+import { ArrowLeft, Check, CheckSquare, Download, ImagePlus, Loader2, Palette, Trash2, WandSparkles, X } from "lucide-react";
 import { Link } from "react-router";
 import { SettingsLink } from "~/components/settings/settings-link";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
 import { SidebarBrandRow } from "~/components/sidebar-brand";
+import { ThemeModeToggle } from "~/components/conversation-sidebar";
 import { AnimatePresence, motion } from "motion/react";
 
 import { AIIcon } from "~/components/ui/ai-icon";
@@ -18,6 +19,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { IconSwap } from "~/components/ui/motion";
@@ -147,7 +150,7 @@ export default function ImagesPage() {
   const { t } = useTranslation();
   const settings = useSettingsStore((state) => state.settings);
   const setSettings = useSettingsStore((state) => state.setSettings);
-  const { theme, setTheme, colorTheme, setColorTheme } = useTheme();
+  const { colorTheme, setColorTheme, userThemes } = useTheme();
   const resolvedThemeMode = useResolvedThemeMode();
   const [prompt, setPrompt] = React.useState("");
   const [numberOfImages, setNumberOfImages] = React.useState("1");
@@ -499,39 +502,28 @@ export default function ImagesPage() {
                     </DropdownMenuItem>
                   );
                 })}
+                {userThemes.length > 0 ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel>{t("conversation_sidebar.user_themes")}</DropdownMenuLabel>
+                    {userThemes.map((ut) => {
+                      const active = ut.id === colorTheme;
+                      return (
+                        <DropdownMenuItem
+                          key={ut.id}
+                          data-active={active || undefined}
+                          onSelect={() => setColorTheme(ut.id)}
+                        >
+                          <span className="min-w-0 flex-1 truncate">{ut.name}</span>
+                          {active ? <Check className="size-3.5 text-[var(--ds-brand-primary)]" /> : null}
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </>
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-              aria-label={t(
-                theme === "dark"
-                  ? "conversation_sidebar.theme_dark"
-                  : theme === "system"
-                    ? "conversation_sidebar.theme_system"
-                    : "conversation_sidebar.theme_light",
-              )}
-              title={t(
-                theme === "dark"
-                  ? "conversation_sidebar.theme_dark"
-                  : theme === "system"
-                    ? "conversation_sidebar.theme_system"
-                    : "conversation_sidebar.theme_light",
-              )}
-              onClick={() =>
-                setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light")
-              }
-            >
-              {theme === "dark" ? (
-                <Moon className="size-4" strokeWidth={1.75} />
-              ) : theme === "system" ? (
-                <Monitor className="size-4" strokeWidth={1.75} />
-              ) : (
-                <Sun className="size-4" strokeWidth={1.75} />
-              )}
-            </Button>
+            <ThemeModeToggle />
           </div>
           <span className="select-none text-xs text-[var(--ds-text-tertiary)]">RikkaHub</span>
         </div>
@@ -539,7 +531,7 @@ export default function ImagesPage() {
       <div className="flex min-w-0 flex-1 flex-col">
         <WindowControlsBar className="mt-1.5 mr-2" data-app-titlebar="" />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ds-surface-200)] md:mb-2 md:mr-2 md:rounded-[var(--ds-radius-lg)] md:shadow-[var(--ds-elevation-100)]">
-        <div className="space-y-2.5 border-b px-4 py-3 md:hidden">
+        <div className="space-y-2.5 border-b border-[var(--ds-divider)] px-4 py-3 md:hidden">
           <div className="flex items-center justify-between">
             <Link className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground" to="/">
               <ArrowLeft className="size-4" />
@@ -655,7 +647,11 @@ export default function ImagesPage() {
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
                     multiple
-                    onChange={(event) => void uploadReferenceImages(event.target.files)}
+                    onChange={(event) => {
+                      const files = event.target.files;
+                      void uploadReferenceImages(files);
+                      event.currentTarget.value = "";
+                    }}
                   />
                   <Button
                     type="button"
@@ -956,7 +952,7 @@ export default function ImagesPage() {
               <img
                 src={appendWebAuthQuery(activePreview.url)}
                 alt={activePreview.prompt}
-                className="max-h-[82vh] max-w-[88vw] rounded-lg object-contain shadow-dialog"
+                className="max-h-[82vh] max-w-[88vw] rounded-lg object-contain shadow-[var(--ds-elevation-300)]"
               />
               {activePreview.prompt ? (
                 <div className="mt-2 max-w-2xl rounded-lg bg-black/65 px-3 py-1.5 text-center text-xs text-white/90 backdrop-blur-sm">

@@ -143,4 +143,71 @@ describe("专题六 Composer 工具栏、双行附件卡与上下文水位环契
     const parsed = parseEncodedUsage("28400:1600:14200:200000");
     expect(parsed).toEqual(latest);
   });
+
+  test("extractLatestContextUsage 在 /compact 压缩分界消息处截断旧窗口体积，压缩后新轮次恢复实时计量", () => {
+    const preCompactNodes: MessageNodeDto[] = [
+      {
+        id: "summary-1",
+        selectIndex: 0,
+        messages: [
+          {
+            id: "m-summary",
+            role: "USER",
+            createdAt: "2026-12-15T00:00:00Z",
+            parts: [{ type: "text", text: "Compacted summary" }],
+          },
+        ],
+      },
+      {
+        id: "kept-tail",
+        selectIndex: 0,
+        messages: [
+          {
+            id: "m-kept",
+            role: "ASSISTANT",
+            createdAt: "2026-12-15T00:00:01Z",
+            parts: [{ type: "text", text: "last message before compact" }],
+            annotations: [{ type: "compaction_boundary" }],
+            usage: {
+              promptTokens: 118000,
+              completionTokens: 2000,
+              cachedTokens: 0,
+              totalTokens: 120000,
+              contextLimit: 128000,
+            },
+          },
+        ],
+      },
+    ];
+    expect(extractLatestContextUsage(preCompactNodes)).toBeNull();
+
+    const postCompactTurnNodes: MessageNodeDto[] = [
+      ...preCompactNodes,
+      {
+        id: "post-compact-reply",
+        selectIndex: 0,
+        messages: [
+          {
+            id: "m-fresh",
+            role: "ASSISTANT",
+            createdAt: "2026-12-15T00:01:00Z",
+            parts: [{ type: "text", text: "fresh reply after compact" }],
+            usage: {
+              promptTokens: 6400,
+              completionTokens: 420,
+              cachedTokens: 3200,
+              totalTokens: 6820,
+              contextLimit: 128000,
+            },
+          },
+        ],
+      },
+    ];
+    expect(extractLatestContextUsage(postCompactTurnNodes)).toEqual({
+      promptTokens: 6400,
+      completionTokens: 420,
+      cachedTokens: 3200,
+      snapLimit: 128000,
+    });
+  });
 });

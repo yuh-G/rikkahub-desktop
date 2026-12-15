@@ -250,10 +250,3 @@ export function reorderByIds<T extends JsonValue>(items: T[], ids: string[]) {
   const rest = items.filter((item) => !isRecord(item) || !ids.includes(String((item as Record<string, JsonValue>)["id"])));
   return [...ordered, ...rest];
 }
-
-
-/**
- * 首次升级到 SQLite 版:① 备份 .bak → ② 灌库 → ③ 写瘦 state.json。
- * @returns true=已迁移/迁移成功(从活库读);false=灌库失败(本次用 parsed.conversations 兜底,
- *          state.json 保持原样,下次启动重试)。
- */

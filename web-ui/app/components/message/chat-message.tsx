@@ -18,8 +18,8 @@ import { IconSwap } from "~/components/ui/motion";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
-import api from "~/services/api";
 import { useCurrentModel } from "~/hooks/use-current-model";
+import { clearSharedModelSpecCache, fetchModelSpecShared } from "~/hooks/use-model-reasoning-spec";
 import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
@@ -200,10 +200,7 @@ function formatNumber(value: number): string {
 // 原实现每条消息各自 useState + useEffect,切模型时 N 条消息 = N 个 effect 重跑 + 2N 次
 // setState(undefined→v)抖动。改为单一 module 状态 + 订阅:切模型只在第一个消费者触发时
 // 算一次,结果广播给所有 NerdLineRow,避免 N 条消息各自抖动。
-// 传的是模型的**本地 UUID**(不是上游 modelId):后端按 findModel 解析出生效 provider,
-// 再按其 baseUrl 主机查目录 —— 同一个上游模型名在不同服务商下窗口不同,必须能区分,
-// 且 providerOverwrite(按模型改服务商)也只有走 findModel 才展开得到。
-const contextLimitCache = new Map<string, Promise<number | null>>();
+// 远程查询直接复用 fetchModelSpecShared(/api/model-spec 单源缓存),消除并行请求 /api/context-limit 的冗余往返。
 type ContextLimitState = {
   modelKey: string;
   limit: number | null | undefined;
@@ -218,16 +215,18 @@ function ensureContextLimit(modelKey: string, providers: ProviderProfile[] | und
   const providersChanged = providers !== lastProvidersRef;
   if (providersChanged) {
     lastProvidersRef = providers;
-    contextLimitCache.clear();
+    clearSharedModelSpecCache();
   }
   if (!providersChanged && sharedContextLimit.modelKey === modelKey) {
     return;
   }
+  let matchedProviderId: string | undefined;
   // 若当前模型有用户显式配置的 contextLength，0ms 直接采用（免往返请求）。
   if (modelKey && Array.isArray(providers)) {
     for (const p of providers) {
       const m = p.models?.find((item) => item.id === modelKey || item.modelId === modelKey);
       if (m) {
+        matchedProviderId = p.id;
         if (typeof m.contextLength === "number" && Number.isFinite(m.contextLength) && Math.round(m.contextLength) > 0) {
           sharedContextLimit = { modelKey, limit: Math.round(m.contextLength) };
           notifyContextLimit();
@@ -238,27 +237,20 @@ function ensureContextLimit(modelKey: string, providers: ProviderProfile[] | und
     }
   }
   // 切到新模型:分母先回退到 undefined(getNerdStats 回退到 usage.contextLimit 快照),避免
-  // 短暂显示上一个模型的 live 值。然后异步取新模型的 limit。
+  // 短暂显示上一个模型的 live 值。然后经共享 model-spec Promise 异步取新模型的 limit。
   sharedContextLimit = { modelKey, limit: undefined };
   notifyContextLimit();
   if (!modelKey) return;
-  // 首次查才发请求,后续(含同 tick 其他消息)复用同一 Promise。settings.providers 变更时
-  // 已清空缓存(用户编辑 contextLength / baseUrl / providerOverwrite 后立即生效)。
-  let p = contextLimitCache.get(modelKey);
-  if (!p) {
-    p = api
-      .get<{ contextLimit: number | null }>(`context-limit?modelId=${encodeURIComponent(modelKey)}`)
-      .then((res) => res.contextLimit ?? null)
-      .catch(() => null);
-    contextLimitCache.set(modelKey, p);
-  }
-  void p.then((v) => {
-    // 结果到达时仍要确认没再切模型,否则会覆盖更新的查询。
-    if (sharedContextLimit.modelKey === modelKey) {
-      sharedContextLimit = { ...sharedContextLimit, limit: v };
-      notifyContextLimit();
-    }
-  });
+  void fetchModelSpecShared(modelKey, matchedProviderId)
+    .then((res) => res.contextLimit ?? null)
+    .catch(() => null)
+    .then((v) => {
+      // 结果到达时仍要确认没再切模型,否则会覆盖更新的查询。
+      if (sharedContextLimit.modelKey === modelKey) {
+        sharedContextLimit = { ...sharedContextLimit, limit: v };
+        notifyContextLimit();
+      }
+    });
 }
 export function useCurrentContextLimit(): number | null | undefined {
   const { currentModelId } = useCurrentModel();

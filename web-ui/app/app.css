@@ -6,7 +6,7 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  /* ===== 默认主题（松林暖纸 · 对齐 NewMax 1.1.26 光学与表面体系） =====
+  /* ===== 默认主题（松林暖纸 · 温润光学与层级表面体系） =====
      暖石底壳(#f0ece3) + 柔和侧栏(#f5f2eb) + 暖象牙主画布(#faf9f5) + 纯白浮起控件(#ffffff)
      + 墨绿品牌色(#2d4739)，预置(data-theme)与用户自定义主题照旧覆写同名变量。 */
   /* 斜杠指令染色(拍板 2026-09-05):编辑器代码蓝,深浅主题共用同一档——只在
@@ -224,7 +224,6 @@
   --ds-workbench-right-surface: color-mix(in srgb, var(--ds-surface-300), var(--ds-surface-200) 55%);
   --ds-popover: var(--popover);
   --ds-menu-bg: color-mix(in oklch, var(--popover) 96%, white);
-  --ds-menu-shadow-plate: none;
   --ds-divider: var(--divider);
   --ds-overlay: rgba(15, 18, 16, 0.32);
 }
@@ -313,7 +312,7 @@
 }
 
 :root.dark {
-  /* ===== 默认暗色主题（松烟墨炭 · 对齐 NewMax 1.1.26 鼠尾草绿 #78ba98） =====
+  /* ===== 默认暗色主题（松烟墨炭 · 鼠尾草绿 #78ba98） =====
      深墨底壳(#141615) → 静谧侧栏(#191c1b) → 主阅读画布(#1e211f) → 控件与输入卡(#272b29)
      → 浮层菜单(#2f3331)，单调递增零倒挂，彻底告别刺眼荧光绿。 */
   --background: #141615;
@@ -517,8 +516,8 @@
   --ds-menu-shadow-inset: none;
 }
 
-/* ===== 侧栏表面令牌作用域(花色主题侧栏适配) ===== */
-:root[data-theme]:not([data-theme="default"]) [data-sidebar-surface] {
+/* ===== 侧栏表面令牌作用域(仅用户自定义主题侧栏适配;9 套内置双模主题已在 color-themes.css 精调 --ds-surface-elevated) ===== */
+:root[data-theme^="user-"] [data-sidebar-surface] {
   --background: var(--sidebar);
   --foreground: var(--sidebar-foreground);
   --secondary-foreground: var(--sidebar-foreground);
@@ -1276,8 +1275,7 @@
    这些类是视觉还原的通用基座:菜单/弹层容器、工具条按钮、胶囊、语音发送钮等。
    组件侧(shadcn/Radix)通过挂这些类获得 DS 的材质与动效。 */
 
-/* 菜单容器:所有下拉/右键/弹出面板共用。三层结构由 ::before(垫板)与
-   ::after(白内衬)完成,与参考项目的三 div 结构等效。 */
+/* 菜单容器:所有下拉/右键/弹出面板共用。浮层主体 + ::after 0.5px 光学白内衬微环。 */
 .ds-menu {
   position: relative;
   border-radius: var(--ds-radius-lg);

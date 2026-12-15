@@ -122,6 +122,41 @@ export interface UseModelReasoningSpecResult {
   spec: ModelReasoningSpecInfo | null;
 }
 
+const sharedModelSpecCache = new Map<string, Promise<ModelSpecResponse>>();
+const SHARED_MODEL_SPEC_CACHE_LIMIT = 128;
+
+export function clearSharedModelSpecCache(): void {
+  sharedModelSpecCache.clear();
+}
+
+/**
+ * 进程内共享的 /api/model-spec 单源查询缓存:
+ * 让推理挡位滑杆(useModelReasoningSpec)与上下文水位环/消息底栏统计(useCurrentContextLimit)
+ * 切换模型时共享同一个 in-flight / settled Promise,消除并行请求 /api/context-limit 的冗余往返。
+ */
+export function fetchModelSpecShared(
+  modelKey: string,
+  providerId?: string | null,
+): Promise<ModelSpecResponse> {
+  const pid = providerId?.trim() ?? "";
+  const cacheKey = `${pid}\0${modelKey}`;
+  const cached = sharedModelSpecCache.get(cacheKey);
+  if (cached) return cached;
+
+  const params = new URLSearchParams({ modelId: modelKey });
+  if (pid) params.set("providerId", pid);
+  const promise = api.get<ModelSpecResponse>(`model-spec?${params.toString()}`).catch((err) => {
+    sharedModelSpecCache.delete(cacheKey);
+    throw err;
+  });
+  if (sharedModelSpecCache.size >= SHARED_MODEL_SPEC_CACHE_LIMIT) {
+    const oldest = sharedModelSpecCache.keys().next().value;
+    if (typeof oldest === "string") sharedModelSpecCache.delete(oldest);
+  }
+  sharedModelSpecCache.set(cacheKey, promise);
+  return promise;
+}
+
 export function useModelReasoningSpec(
   model: ProviderModel | null | undefined,
   provider?: Pick<ProviderProfile, "id"> | null,
@@ -143,11 +178,7 @@ export function useModelReasoningSpec(
     ],
     enabled: Boolean(isReasoning && model?.modelId),
     staleTime: 5 * 60_000,
-    queryFn: async () => {
-      const params = new URLSearchParams({ modelId: model!.id || model!.modelId });
-      if (provider?.id) params.set("providerId", provider.id);
-      return await api.get<ModelSpecResponse>(`model-spec?${params.toString()}`);
-    },
+    queryFn: async () => fetchModelSpecShared(model!.id || model!.modelId, provider?.id),
   });
 
   const spec = query.data?.reasoning ?? null;

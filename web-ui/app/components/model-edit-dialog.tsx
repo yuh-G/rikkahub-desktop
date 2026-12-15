@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
 import { SegmentedTabs } from "~/components/ui/segmented-tabs";
+import { PasswordInput } from "~/components/settings/shared";
 import {
   Dialog,
   DialogContent,
@@ -677,7 +678,7 @@ export function ModelEditDialog({
         </ScrollArea>
 
         {error ? (
-          <div className="rikkahub-animate-fade-in rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          <div className="rikkahub-animate-fade-in rounded-[var(--ds-radius-md)] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger)]">
             {error}
           </div>
         ) : null}
@@ -686,8 +687,7 @@ export function ModelEditDialog({
           {mode === "edit" && onDelete ? (
             <Button
               type="button"
-              variant="outline"
-              className="text-destructive hover:bg-destructive/10"
+              variant="danger"
               onClick={async () => {
                 if (await confirmDialog({ title: t("model_edit.delete_confirm", { name: getModelDisplayName(draft.displayName, draft.modelId) }), danger: true, action: "delete" })) {
                   onDelete();
@@ -702,7 +702,7 @@ export function ModelEditDialog({
             <span />
           )}
           <div className="flex gap-2">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
               {t("model_edit.cancel")}
             </Button>
             <Button type="button" onClick={handleSave}>
@@ -836,11 +836,11 @@ function BasicTab({
               {ABILITY_OPTIONS.map((option) => (
                 <div
                   key={option.value}
-                  className="flex items-start justify-between gap-3 rounded-md border px-3 py-2"
+                  className="flex items-start justify-between gap-3 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-3 py-2.5"
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-medium">{t(option.labelKey)}</div>
-                    <div className="text-xs text-muted-foreground">{t(option.hintKey)}</div>
+                    <div className="text-sm font-medium text-[var(--ds-text-primary)]">{t(option.labelKey)}</div>
+                    <div className="text-xs text-[var(--ds-text-secondary)]">{t(option.hintKey)}</div>
                   </div>
                   <Switch
                     checked={abilities.includes(option.value)}
@@ -879,7 +879,7 @@ function BasicTab({
           </Field>
         </>
       ) : (
-        <div className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+        <div className="rounded-[var(--ds-radius-md)] border border-dashed border-[var(--ds-divider)] p-3 text-xs text-[var(--ds-text-secondary)]">
           {draft.type === "IMAGE"
             ? t("model_edit.not_chat_image")
             : t("model_edit.not_chat_embedding")}
@@ -1000,9 +1000,9 @@ function AdvancedTab({
               singleSelect
             />
             <Collapse open={reasoningMode === "effort"}>
-              <div className="space-y-2 rounded-md border p-3">
+              <div className="space-y-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3">
                 <div className="space-y-1">
-                  <div className="text-xs font-medium">
+                  <div className="text-xs font-medium text-[var(--ds-text-primary)]">
                     {t("settings:model_edit.reasoning_effort_levels")}
                   </div>
                   <SegmentedRow
@@ -1012,7 +1012,7 @@ function AdvancedTab({
                   />
                 </div>
                 <div className="flex items-center justify-between gap-3 pt-1">
-                  <div className="text-xs text-muted-foreground">
+                  <div className="text-xs text-[var(--ds-text-secondary)]">
                     {t("settings:model_edit.reasoning_can_disable")}
                   </div>
                   <Switch
@@ -1023,8 +1023,8 @@ function AdvancedTab({
               </div>
             </Collapse>
             <Collapse open={reasoningMode === "budget"}>
-              <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
-                <div className="text-xs text-muted-foreground">
+              <div className="flex items-center justify-between gap-3 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-3 py-2.5">
+                <div className="text-xs text-[var(--ds-text-secondary)]">
                   {t("settings:model_edit.reasoning_can_disable")}
                 </div>
                 <Switch
@@ -1049,13 +1049,13 @@ function AdvancedTab({
               {t("model_edit.custom_headers_hint")}
             </div>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={addHeader}>
-            <Plus className="size-4" />
+          <Button type="button" variant="tertiary" size="compact" onClick={addHeader}>
+            <Plus className="size-3.5" />
             {t("model_edit.add")}
           </Button>
         </div>
         {headers.length === 0 ? (
-          <div className="rounded-md border border-dashed p-3 text-center text-xs text-muted-foreground">
+          <div className="rounded-[var(--ds-radius-md)] border border-dashed border-[var(--ds-divider)] p-3 text-center text-xs text-[var(--ds-text-secondary)]">
             {t("model_edit.no_custom_headers")}
           </div>
         ) : (
@@ -1097,13 +1097,13 @@ function AdvancedTab({
               {t("model_edit.custom_bodies_hint")}
             </div>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={onAddBodyRow}>
-            <Plus className="size-4" />
+          <Button type="button" variant="tertiary" size="compact" onClick={onAddBodyRow}>
+            <Plus className="size-3.5" />
             {t("model_edit.add")}
           </Button>
         </div>
         {bodyRows.length === 0 ? (
-          <div className="rounded-md border border-dashed p-3 text-center text-xs text-muted-foreground">
+          <div className="rounded-[var(--ds-radius-md)] border border-dashed border-[var(--ds-divider)] p-3 text-center text-xs text-[var(--ds-text-secondary)]">
             {t("model_edit.no_custom_bodies")}
           </div>
         ) : (
@@ -1178,19 +1178,19 @@ function ProviderOverwriteSection({
           </div>
         </div>
         {overwrite ? (
-          <Button type="button" variant="outline" size="sm" onClick={clear}>
-            <Trash2 className="size-4" />
+          <Button type="button" variant="danger" size="compact" onClick={clear}>
+            <Trash2 className="size-3.5" />
             {t("model_edit.clear_overwrite")}
           </Button>
         ) : (
-          <Button type="button" variant="outline" size="sm" onClick={enable}>
-            <Plus className="size-4" />
+          <Button type="button" variant="tertiary" size="compact" onClick={enable}>
+            <Plus className="size-3.5" />
             {t("model_edit.configure_overwrite")}
           </Button>
         )}
       </div>
       {overwrite ? (
-        <div className="space-y-3 rounded-md border p-3">
+        <div className="space-y-3 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <div className="text-xs font-medium">{t("model_edit.protocol_type")}</div>
@@ -1240,12 +1240,10 @@ function ProviderOverwriteSection({
           </div>
           <div className="space-y-1">
             <div className="text-xs font-medium">API Key</div>
-            <Input
-              type="password"
+            <PasswordInput
               value={overwrite.apiKey}
-              onChange={(event) => update({ apiKey: event.target.value })}
+              onChange={(value) => update({ apiKey: value })}
               placeholder="sk-..."
-              autoComplete="off"
             />
           </div>
         </div>
@@ -1318,7 +1316,7 @@ function CustomBodyRow({
   const { invalidJson } = parseCustomBodyRawValue(row.rawValue);
 
   return (
-    <div className="space-y-1 rounded-md border p-2">
+    <div className="space-y-1.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-2.5">
       <div className="flex items-start gap-2">
         <Input
           placeholder={t("model_edit.body_key_placeholder")}
@@ -1354,7 +1352,7 @@ function ToolsTab({ tools, isChat, onToolToggle }: ToolsTabProps) {
   const { t } = useTranslation("settings");
   if (!isChat) {
     return (
-      <div className="rounded-md border border-dashed p-3 text-xs text-muted-foreground my-3">
+      <div className="my-3 rounded-[var(--ds-radius-md)] border border-dashed border-[var(--ds-divider)] p-3 text-xs text-[var(--ds-text-secondary)]">
         {t("model_edit.tools_chat_only")}
       </div>
     );
@@ -1364,11 +1362,11 @@ function ToolsTab({ tools, isChat, onToolToggle }: ToolsTabProps) {
       {BUILTIN_TOOL_OPTIONS.map((option) => (
         <div
           key={option.value}
-          className="flex items-start justify-between gap-3 rounded-md border px-3 py-2"
+          className="flex items-start justify-between gap-3 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-3 py-2.5"
         >
           <div className="min-w-0">
-            <div className="text-sm font-medium">{t(option.labelKey)}</div>
-            <div className="text-xs text-muted-foreground">{t(option.hintKey)}</div>
+            <div className="text-sm font-medium text-[var(--ds-text-primary)]">{t(option.labelKey)}</div>
+            <div className="text-xs text-[var(--ds-text-secondary)]">{t(option.hintKey)}</div>
           </div>
           <Switch
             checked={isToolActive(tools, option.value)}
@@ -1412,7 +1410,7 @@ function SegmentedRow<T extends string>({
   singleSelect,
 }: SegmentedRowProps<T>) {
   return (
-    <div className="inline-flex flex-wrap gap-1 rounded-md border p-0.5">
+    <div className="inline-flex flex-wrap gap-1 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-0.5">
       {options.map((option) => {
         const active = value.includes(option.value);
         const disabled = option.disabled === true;
@@ -1427,12 +1425,12 @@ function SegmentedRow<T extends string>({
               else onToggle(option.value, !active);
             }}
             className={cn(
-              "rounded px-3 py-1 text-xs transition",
+              "rounded-[calc(var(--ds-radius-md)-2px)] px-3 py-1 text-xs font-medium transition-colors",
               disabled
-                ? "cursor-not-allowed text-muted-foreground/40"
+                ? "cursor-not-allowed text-[var(--ds-text-tertiary)]/45"
                 : active
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:bg-muted",
+                  ? "bg-[var(--ds-surface-elevated)] text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-100)]"
+                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
             )}
           >
             {option.label}

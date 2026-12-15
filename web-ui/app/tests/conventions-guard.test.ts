@@ -294,5 +294,17 @@ describe("前端约定门禁", () => {
         (s) => `Deleted (…${s})`,
       ),
     ).toBe("OpenAI / Deleted (…174999)");
+
+    expect(
+      resolveStatsModelLabel(
+        {
+          id: "deepseek-ai/DeepSeek-V4-0324",
+          name: "deepseek-ai/DeepSeek-V4-0324",
+          providerName: "SiliconFlow",
+        },
+        providers,
+        (s) => `Deleted (…${s})`,
+      ),
+    ).toBe("SiliconFlow / DeepSeek V4 0324");
   });
 });

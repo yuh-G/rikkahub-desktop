@@ -7,7 +7,10 @@
 //    dateTrimmed（剥合法月日校验的日期快照）→ versionFolded（4.5 ↔ 4-5 双向版本折叠）。
 
 import type { ModelReasoningControlMode, ModelReasoningOverride, Provider, ReasoningEffortLevel } from "../../foundation/types";
-import { isRecord } from "../../foundation/utils";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
 
 export const ORDERED_REASONING_EFFORT_LEVELS: readonly ReasoningEffortLevel[] = [
   "low",

@@ -134,6 +134,8 @@
   "workbench": {
     "preview": "Preview",
     "source_code": "Source",
+    "copy": "Copy",
+    "copied": "Copied",
     "empty_content": "(empty)",
     "type_label": "Type: {{type}}",
     "close_panel": "Close panel",

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { formatTokenCount, useCurrentContextLimit } from "~/components/message/chat-message";
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
+import { isCompactionBoundaryMessage } from "~/lib/compaction";
 import { cn } from "~/lib/utils";
 import { useConversationStore } from "~/stores/conversation-store";
 import type { MessageNodeDto } from "~/types";
@@ -16,7 +17,11 @@ export interface LatestContextUsage {
   snapLimit: number | null;
 }
 
-/** 从会话消息节点树逆序提取最新一条有效回复的上下文 Token 快照。 */
+/**
+ * 从会话消息节点树逆序提取最新一条有效回复的上下文 Token 快照。
+ * 若先触达压缩分界消息(compaction_boundary,分割线画在该消息下方,其自身及更早消息携带的均是压缩前旧窗口体积),
+ * 说明压缩后尚未产生新回复,立即返回 null 清零旧高水位告警。
+ */
 export function extractLatestContextUsage(
   nodes: MessageNodeDto[] | undefined,
 ): LatestContextUsage | null {
@@ -24,7 +29,9 @@ export function extractLatestContextUsage(
   for (let i = nodes.length - 1; i >= 0; i--) {
     const node = nodes[i]!;
     const message = node.messages[node.selectIndex] ?? node.messages[0];
-    const usage = message?.usage;
+    if (!message) continue;
+    if (isCompactionBoundaryMessage(message)) return null;
+    const usage = message.usage;
     if (!usage) continue;
     const promptTokens = Number(usage.promptTokens ?? 0) || 0;
     const completionTokens = Number(usage.completionTokens ?? 0) || 0;

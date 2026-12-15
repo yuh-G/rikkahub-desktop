@@ -13,9 +13,11 @@ import { Dialog, DialogDescription, DialogHeader, DialogTitle } from "~/componen
 const LONG_WEBDAV_NAME = "backup_20260916_224956_1759552245123.zip";
 
 describe("Issue #70: 弹窗与远端备份列表超长无空格文件名固有宽度约束", () => {
-  test("DialogContent 声明 grid-cols-[minmax(0,1fr)],Header/Title/Description 声明 min-w-0 与 [overflow-wrap:anywhere]", () => {
+  test("DialogContent 声明 grid-cols-[minmax(0,1fr)] 且不带 sm:max-w-* 锁死宽弹窗,Header/Title/Description 声明 min-w-0 与 [overflow-wrap:anywhere]", () => {
     const dialogSource = readFileSync(join(import.meta.dir, "..", "components", "ui", "dialog.tsx"), "utf8");
     expect(dialogSource).toContain("grid-cols-[minmax(0,1fr)]");
+    expect(dialogSource).not.toContain("sm:max-w-[420px]");
+    expect(dialogSource).not.toContain("sm:max-w-lg");
 
     const html = renderToStaticMarkup(
       <Dialog open>

@@ -44,6 +44,7 @@ import {
 import { Input } from "~/components/ui/input";
 import { SegmentedTabs, type SegmentedItem } from "~/components/ui/segmented-tabs";
 import { Textarea } from "~/components/ui/textarea";
+import { copyTextToClipboard } from "~/lib/clipboard";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
@@ -170,6 +171,14 @@ export function WorkspaceFilesPanel({
   const [preview, setPreview] = React.useState<{ path: string; data: FilePreview | null } | null>(null);
   const [previewMode, setPreviewMode] = React.useState<"preview" | "source">("preview");
   const [copied, setCopied] = React.useState(false);
+  const copyTimerRef = React.useRef<number>(0);
+
+  React.useEffect(
+    () => () => {
+      window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
   const [renameTarget, setRenameTarget] = React.useState<{ path: string; name: string } | null>(null);
   const [agentsDialog, setAgentsDialog] = React.useState<{ data: AgentsFileState | null } | null>(null);
   const [agentsDraft, setAgentsDraft] = React.useState("");
@@ -373,7 +382,7 @@ export function WorkspaceFilesPanel({
                 }}
                 onClick={() => (entry.type === "dir" ? toggleDir(entryPath) : void openPreview(entryPath))}
                 className={cn(
-                  "group/file flex h-7 w-[calc(100%-12px)] mx-1.5 items-center gap-1.5 rounded-[8px] pr-2.5 text-left text-[0.8125rem] text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-on-surface)] active:opacity-75",
+                  "group/file flex h-7 w-[calc(100%-12px)] mx-1.5 items-center gap-1.5 rounded-[8px] pr-2.5 text-left text-compact text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-on-surface)] active:opacity-75",
                 )}
                 style={{ paddingLeft: depth * 12 + 8 }}
               >
@@ -398,7 +407,7 @@ export function WorkspaceFilesPanel({
                 )}
                 <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                 {entry.type === "file" ? (
-                  <span className="shrink-0 text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
+                  <span className="shrink-0 text-mini tabular-nums text-[var(--ds-text-tertiary)]">
                     {formatSize(entry.size)}
                   </span>
                 ) : null}
@@ -486,12 +495,14 @@ export function WorkspaceFilesPanel({
                   size="icon-xs"
                   variant="ghost"
                   className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
-                  aria-label="Copy"
+                  aria-label={t(copied ? "workbench.copied" : "workbench.copy")}
+                  title={t(copied ? "workbench.copied" : "workbench.copy")}
                   onClick={() => {
                     if (preview.data?.kind !== "text") return;
-                    void navigator.clipboard?.writeText(preview.data.text).then(() => {
+                    void copyTextToClipboard(preview.data.text).then(() => {
                       setCopied(true);
-                      window.setTimeout(() => setCopied(false), 1800);
+                      window.clearTimeout(copyTimerRef.current);
+                      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
                     });
                   }}
                 >
@@ -514,7 +525,7 @@ export function WorkspaceFilesPanel({
         />
 
         {parentSegments.length > 0 ? (
-          <div className="flex items-center gap-1 overflow-x-auto px-3 pt-1.5 pb-0.5 text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+          <div className="flex items-center gap-1 overflow-x-auto px-3 pt-1.5 pb-0.5 text-mini text-[var(--ds-text-tertiary)]">
             <button
               type="button"
               onClick={() => setPreview(null)}

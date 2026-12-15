@@ -498,7 +498,7 @@ const ConversationListRow = React.memo(
 );
 
 // 明暗切换(前端重构A1):自主副标题卡迁入侧栏底部,与主题色入口相邻。
-function ThemeModeToggle() {
+export function ThemeModeToggle() {
   const { theme, setTheme } = useTheme();
   const { t } = useTranslation("page");
   // "system" 先落成具体明暗,保证点击总是切到相反模式。
