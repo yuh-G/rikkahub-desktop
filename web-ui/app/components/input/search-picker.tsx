@@ -226,7 +226,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
         <Button
           type="button"
           variant="ghost"
-          size={checked ? "compact" : "icon-sm"}
+          size={checked ? "sm" : "icon-sm"}
           disabled={!canUse || loading}
           aria-label={
             checked && currentService && !builtInSearchEnabled
@@ -234,19 +234,15 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
               : t("search.title")
           }
           className={cn(
-            "group/search rounded-full",
-            checked
-              ? "h-7 gap-1 bg-[var(--ds-toggle-pill-bg)] pl-1 pr-1.5 text-[var(--ds-text-primary)] shadow-[inset_0_0_0_1px_var(--ds-toggle-pill-ring)] hover:bg-[var(--ds-toggle-pill-bg-hover)] hover:text-[var(--ds-text-primary)]"
-              : "toolbar-btn size-8 gap-0 px-0 text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+            "group/search toolbar-btn rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+            checked ? "h-8 gap-1 px-1.5" : "size-8 gap-0 px-0",
             className,
           )}
         >
           <IconSwap
             activeKey={
               toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending
-                ? checked
-                  ? "loading-on"
-                  : "loading-off"
+                ? "loading"
                 : builtInSearchEnabled
                   ? "builtin"
                   : searchEnabled && currentService
@@ -257,17 +253,9 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
             }
           >
             {toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending ? (
-              checked ? (
-                <span className="inline-flex size-5 items-center justify-center">
-                  <LoaderCircle className="size-3.5 animate-spin text-[var(--ds-brand-primary)]" />
-                </span>
-              ) : (
-                <LoaderCircle className="size-4 animate-spin" />
-              )
+              <LoaderCircle className="size-4 animate-spin" />
             ) : builtInSearchEnabled ? (
-              <span className="inline-flex size-5 items-center justify-center">
-                <Sparkles className="size-3.5 text-[var(--ds-brand-primary)]" strokeWidth={1.75} />
-              </span>
+              <Sparkles className="size-4 text-[var(--ds-brand-primary)]" strokeWidth={1.75} />
             ) : searchEnabled && currentService ? (
               <AIIcon
                 name={getServiceLabel(currentService, t)}
@@ -277,9 +265,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                 imageClassName="h-[80%] w-[80%]"
               />
             ) : searchEnabled ? (
-              <span className="inline-flex size-5 items-center justify-center">
-                <Earth className="size-3.5 text-[var(--ds-brand-primary)]" strokeWidth={1.75} />
-              </span>
+              <Earth className="size-4 text-[var(--ds-brand-primary)]" strokeWidth={1.75} />
             ) : (
               <Earth className="size-4" strokeWidth={1.75} />
             )}

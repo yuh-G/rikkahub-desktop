@@ -83,15 +83,15 @@ describe("包豪斯全出血角色默认头像体系", () => {
     expect(standardSearch).toContain('stroke-width="0.75"');
   });
 
-  test("SearchPicker 触发钮: 开启态采用 28px 窄版无名胶囊(20px 徽章 + 常驻箭头 + 细微描边),去大灰圈假阴影", () => {
+  test("SearchPicker 触发钮: 开启态采用无底色无阴影纯净触发器(20px 徽章 + 常驻箭头),零外圈灰底干扰", () => {
     const pickerSource = readFileSync(
       join(import.meta.dir, "..", "components", "input", "search-picker.tsx"),
       "utf8",
     );
-    expect(pickerSource).toContain("var(--ds-toggle-pill-bg)");
-    expect(pickerSource).toContain("var(--ds-toggle-pill-ring)");
-    expect(pickerSource).toContain("pl-1 pr-1.5");
+    expect(pickerSource).toContain("toolbar-btn");
+    expect(pickerSource).toContain("checked ? \"h-8 gap-1 px-1.5\" : \"size-8 gap-0 px-0\"");
     expect(pickerSource).toContain("size={20}");
     expect(pickerSource).not.toContain("@max-2xl/composer:hidden");
+    expect(pickerSource).not.toContain("shadow-[inset");
   });
 });
