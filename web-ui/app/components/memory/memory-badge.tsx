@@ -168,13 +168,13 @@ export function MemoryBadge() {
           <TooltipTrigger asChild>
             <Badge
               variant="default"
-              className="h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-medium transition-[background-color,opacity] hover:bg-primary/90 active:opacity-70 active:duration-0"
+              className="h-6 cursor-pointer items-center gap-1 rounded-full border-0 bg-[var(--ds-action-primary)] px-2.5 text-xs font-medium text-[var(--ds-action-primary-text)] shadow-[var(--ds-elevation-200)] transition-[background-color,opacity] hover:opacity-88 active:opacity-72 active:duration-0"
               onClick={() => setIsOpen(true)}
             >
               <Brain className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">{stablePendingCount}</span>
-              <span className="w-px h-3 bg-primary-foreground/30" />
-              <span className="font-normal opacity-90 whitespace-nowrap">
+              <span className="h-3 w-px bg-current opacity-25" />
+              <span className="whitespace-nowrap font-normal opacity-92">
                 {t("memory.pending_inline")}
               </span>
             </Badge>

@@ -191,7 +191,7 @@ export function AndroidCompatCard({
               <li>{t("settings:data.step2")}</li>
               <li>{t("settings:data.step3")}</li>
             </ol>
-            <div className="mt-2 font-semibold">
+            <div className="mt-2 font-medium">
               {t("settings:data.register_note")}
             </div>
             <Button

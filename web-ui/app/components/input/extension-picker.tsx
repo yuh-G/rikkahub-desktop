@@ -18,9 +18,6 @@ import { Button } from "~/components/ui/button";
 import {
   Popover,
   PopoverContent,
-  PopoverDescription,
-  PopoverHeader,
-  PopoverTitle,
   PopoverTrigger,
 } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
@@ -116,55 +113,69 @@ function ExtensionPickerButtonImpl({
           disabled={!canUse}
           aria-label={t("integrations.title")}
           className={cn(
-            "h-8 rounded-full px-2 text-muted-foreground hover:text-foreground",
-            selectedCount > 0 && "text-primary hover:bg-primary/10",
+            "h-8 gap-1 rounded-full px-2 text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+            selectedCount > 0 &&
+              "bg-[color-mix(in_srgb,var(--ds-brand-primary)_10%,transparent)] text-[var(--ds-brand-primary)] hover:bg-[color-mix(in_srgb,var(--ds-brand-primary)_15%,transparent)] hover:text-[var(--ds-brand-primary)]",
             className,
           )}
         >
-          <PackageIcon className="size-4" />
+          <PackageIcon className="size-4" strokeWidth={1.75} />
           {selectedCount > 0 ? (
-            <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-micro text-primary">{selectedCount}</span>
+            <span className="text-micro font-medium tabular-nums">{selectedCount}</span>
           ) : null}
         </Button>
       </PopoverTrigger>
 
-      <PopoverContent align="start" className="w-[min(92vw,28rem)] gap-0 p-0">
-        <PopoverHeader className="px-5 pt-4 pb-2">
-          <PopoverTitle>{t("integrations.title")}</PopoverTitle>
-          <PopoverDescription>{t("integrations.description")}</PopoverDescription>
-        </PopoverHeader>
+      <PopoverContent side="top" align="start" sideOffset={8} className="w-[min(92vw,23.5rem)] p-1.5">
+        <div className="flex flex-col gap-1.5">
+          <div
+            role="tablist"
+            aria-label={t("integrations.title")}
+            className="flex gap-0.5 overflow-x-auto rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-0.5"
+          >
+            {EXTENSION_CATEGORIES.map((item) => {
+              const count = SELECTION_COUNTS[item.id]({ settings, skills, selection, chatConversation });
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setTab(item.id)}
+                  className={cn(
+                    "flex h-7 shrink-0 items-center gap-1 rounded-[10px] px-2.5 text-xs whitespace-nowrap transition-[color,background-color,box-shadow] duration-150 active:opacity-75 active:duration-0",
+                    active
+                      ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-100)]"
+                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
+                  )}
+                >
+                  <span>{t(item.labelKey)}</span>
+                  {count > 0 ? (
+                    <span
+                      className={cn(
+                        "rounded-full px-1 text-micro leading-4 tabular-nums",
+                        active
+                          ? "bg-[color-mix(in_srgb,var(--ds-brand-primary)_12%,transparent)] text-[var(--ds-brand-primary)]"
+                          : "bg-[var(--ds-on-surface)] text-[var(--ds-text-tertiary)]",
+                      )}
+                    >
+                      {count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
 
-        <div role="tablist" className="flex overflow-x-auto border-b px-3">
-          {EXTENSION_CATEGORIES.map((item) => {
-            const count = SELECTION_COUNTS[item.id]({ settings, skills, selection, chatConversation });
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTab(item.id)}
-                className={cn(
-                  "-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs whitespace-nowrap transition-colors active:opacity-70 active:duration-0",
-                  active
-                    ? "border-primary font-medium text-foreground"
-                    : "border-transparent text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {t(item.labelKey)}
-                {count > 0 ? (
-                  <span className="rounded-full bg-primary/10 px-1.5 text-micro leading-4 text-primary">{count}</span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
+          {error ? (
+            <div className="px-1">
+              <PickerErrorAlert error={error} />
+            </div>
+          ) : null}
 
-        <div className="space-y-3 px-4 py-3">
-          <PickerErrorAlert error={error} />
-          <ScrollArea className="max-h-[min(50vh,22rem)] [&>[data-slot=scroll-area-viewport]]:max-h-[inherit]">
-            <div key={activeTab} role="tabpanel" className="rk-content-enter pr-3">
+          <ScrollArea className="max-h-[min(46vh,20rem)] [&>[data-slot=scroll-area-viewport]]:max-h-[inherit]">
+            <div key={activeTab} role="tabpanel" className="rk-content-enter px-0.5 py-0.5">
               <List
                 settings={settings}
                 skills={skills}
@@ -176,18 +187,17 @@ function ExtensionPickerButtonImpl({
               />
             </div>
           </ScrollArea>
-        </div>
 
-        <div className="flex justify-end border-t px-3 py-2">
-          <Button asChild variant="ghost" size="sm" className="h-7 px-2 text-xs">
-            <SettingsLink
-              search={`?section=extensions&sub=${activeTab}`}
-              onClick={() => popoverProps.onOpenChange(false)}
-            >
-              <ExternalLink className="size-3.5" />
-              {t("integrations.manage")}
-            </SettingsLink>
-          </Button>
+          <div className="ds-menu-divider" />
+
+          <SettingsLink
+            search={`?section=extensions&sub=${activeTab}`}
+            onClick={() => popoverProps.onOpenChange(false)}
+            className="ds-menu-item text-[var(--ds-text-secondary)]"
+          >
+            <ExternalLink className="size-3.5" />
+            <span className="min-w-0 flex-1 truncate">{t("integrations.manage")}</span>
+          </SettingsLink>
         </div>
       </PopoverContent>
     </Popover>

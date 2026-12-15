@@ -94,3 +94,15 @@ describe("entryMatches", () => {
     expect(entryMatches(entry, "Helvetica")).toBe(false);
   });
 });
+
+describe("CJK_UNICODE_RANGE 中文排版标点与扩展区覆盖", () => {
+  test("覆盖中文弯引号、破折号、省略号、间隔号与扩展汉字区", () => {
+    expect(CJK_UNICODE_RANGE).toContain("U+00B7");
+    expect(CJK_UNICODE_RANGE).toContain("U+2014");
+    expect(CJK_UNICODE_RANGE).toContain("U+2018-2019");
+    expect(CJK_UNICODE_RANGE).toContain("U+201C-201D");
+    expect(CJK_UNICODE_RANGE).toContain("U+2026");
+    expect(CJK_UNICODE_RANGE).toContain("U+4E00-9FFF");
+    expect(CJK_UNICODE_RANGE).toContain("U+20000-2CEAF");
+  });
+});

@@ -2,7 +2,7 @@ import * as React from "react";
 
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { ChevronDown, Earth, ExternalLink, LoaderCircle, Sparkles } from "lucide-react";
+import { Check, ChevronDown, Earth, ExternalLink, LoaderCircle, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
@@ -21,9 +21,6 @@ import { SettingsLink } from "~/components/settings/settings-link";
 import {
   Popover,
   PopoverContent,
-  PopoverDescription,
-  PopoverHeader,
-  PopoverTitle,
   PopoverTrigger,
 } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
@@ -215,6 +212,14 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
     toggleBuiltInSearchMutation.isPending ||
     selectServiceMutation.isPending;
 
+  const usableServices = React.useMemo(
+    () =>
+      (settings?.searchServices ?? [])
+        .map((service, originalIndex) => ({ service, originalIndex }))
+        .filter(({ service }) => isServiceUsable(service)),
+    [settings?.searchServices],
+  );
+
   return (
     <Popover {...popoverProps}>
       <PopoverTrigger asChild>
@@ -225,8 +230,9 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
           disabled={!canUse || loading}
           aria-label={t("search.title")}
           className={cn(
-            "group/search h-8 rounded-full px-2 text-muted-foreground hover:text-foreground",
-            checked && "text-primary hover:bg-primary/10",
+            "group/search h-8 gap-1 rounded-full px-2 text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+            checked &&
+              "bg-[color-mix(in_srgb,var(--ds-brand-primary)_10%,transparent)] text-[var(--ds-brand-primary)] hover:bg-[color-mix(in_srgb,var(--ds-brand-primary)_15%,transparent)] hover:text-[var(--ds-brand-primary)]",
             className,
           )}
         >
@@ -244,7 +250,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
             {toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending ? (
               <LoaderCircle className="size-4 animate-spin" />
             ) : builtInSearchEnabled ? (
-              <Sparkles className="size-4" />
+              <Sparkles className="size-4" strokeWidth={1.75} />
             ) : searchEnabled && currentService ? (
               <AIIcon
                 name={getServiceLabel(currentService, t)}
@@ -253,33 +259,29 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                 imageClassName="h-full w-full"
               />
             ) : (
-              <Earth className="size-4" />
+              <Earth className="size-4" strokeWidth={1.75} />
             )}
           </IconSwap>
           <span className="@max-2xl/composer:hidden">
-            <ChevronDown className="size-3.5 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/search:rotate-180 group-data-[state=open]/search:duration-(--ds-duration-base)" />
+            <ChevronDown className="size-3 opacity-65 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/search:rotate-180 group-data-[state=open]/search:duration-(--ds-duration-base)" />
           </span>
         </Button>
       </PopoverTrigger>
 
-      <PopoverContent align="start" className="w-[min(92vw,28rem)] gap-0 p-0">
-        <PopoverHeader className="border-b px-6 py-4">
-          <PopoverTitle>{t("search.title")}</PopoverTitle>
-          <PopoverDescription>{t("search.description")}</PopoverDescription>
-        </PopoverHeader>
-
-        <div className="space-y-4 px-4 py-4">
-          <PickerErrorAlert error={error} />
+      <PopoverContent side="top" align="start" sideOffset={8} className="w-[264px] p-1.5">
+        <div className="flex flex-col gap-0.5">
+          {error ? (
+            <div className="px-1 pb-1">
+              <PickerErrorAlert error={error} />
+            </div>
+          ) : null}
 
           {canUseBuiltInSearch ? (
-            <div className="flex items-center gap-3 rounded-lg border px-3 py-3">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted">
-                <Sparkles className="size-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium">{t("search.builtin_title")}</div>
-                <div className="text-muted-foreground text-xs">{t("search.builtin_desc")}</div>
-              </div>
+            <div className="flex min-h-[34px] items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2.5 py-1.5">
+              <Sparkles className="size-4 shrink-0 text-[var(--ds-icon)]" />
+              <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
+                {t("search.builtin_title")}
+              </span>
               <Switch
                 checked={builtInSearchEnabled}
                 disabled={disabled || loading}
@@ -294,23 +296,15 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
             </div>
           ) : null}
 
-          {/* Mirror Android's SearchPicker.kt:166 — the web-search card and service list are
-              ONLY rendered when the model's built-in search is OFF. The two paths are mutually
-              exclusive at the UI level so users can't accidentally configure both at once
-              (the backend already uses built-in search when present and falls back to the
-              external service otherwise, but Android hides the redundant settings entirely). */}
+          {/* Mirror Android's SearchPicker.kt:166 — the web-search row and service list are
+              ONLY rendered when the model's built-in search is OFF. */}
           <Collapse open={!builtInSearchEnabled}>
-            <div className="space-y-4">
-              <div className="flex items-center gap-3 rounded-lg border px-3 py-3">
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted">
-                  <Earth className="size-4" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium">{t("search.web_title")}</div>
-                  <div className="text-muted-foreground text-xs">
-                    {searchEnabled ? t("search.status_enabled") : t("search.status_disabled")}
-                  </div>
-                </div>
+            <div className="flex flex-col gap-0.5">
+              <div className="flex min-h-[34px] items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2.5 py-1.5">
+                <Earth className="size-4 shrink-0 text-[var(--ds-icon)]" />
+                <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
+                  {t("search.web_title")}
+                </span>
                 <Switch
                   checked={searchEnabled}
                   disabled={disabled || loading}
@@ -321,87 +315,68 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                 />
               </div>
 
-              <ScrollArea className="max-h-[16rem] pr-3 [&>[data-slot=scroll-area-viewport]]:max-h-[inherit]">
-                {settings?.searchServices?.length ? (
-                  (() => {
-                    const visibleServices = settings.searchServices
-                      .map((service, originalIndex) => ({ service, originalIndex }))
-                      .filter(({ service }) => isServiceUsable(service));
-                    if (visibleServices.length === 0) {
-                      return (
-                        <div className="rounded-md border border-dashed px-3 py-8 text-center text-sm text-muted-foreground">
-                          {t("search.empty_hint")}
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className={cn("grid grid-cols-1 gap-2 transition-opacity sm:grid-cols-2", !searchEnabled && "opacity-75")}>
-                        {visibleServices.map(({ service, originalIndex }) => {
-                          const selected = originalIndex === settings.searchServiceSelected;
-                          const switching =
-                            selectServiceMutation.isPending &&
-                            selectServiceMutation.variables?.index === originalIndex;
-                          const type = getServiceType(service);
+              <div className="ds-menu-divider" />
 
-                          return (
-                            <button
-                              key={service.id}
-                              type="button"
-                              className={cn(
-                                "hover:bg-muted flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors active:opacity-70 active:duration-0",
-                                selected && searchEnabled && "border-primary bg-primary/5",
-                              )}
-                              disabled={disabled || loading}
-                              onClick={() => {
-                                if (!canUse || !settings) return;
-                                if (originalIndex === settings.searchServiceSelected && searchEnabled) return;
-                                // 点选具体引擎时若总开关尚未打开,替用户一并开启(能替人做的就直接做)。
-                                selectServiceMutation.mutate({ index: originalIndex, autoEnable: !searchEnabled });
-                              }}
-                            >
-                              <AIIcon
-                                name={getServiceLabel(service, t)}
-                                size={20}
-                                className="bg-transparent"
-                                imageClassName="h-full w-full"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-sm font-medium">
-                                  {getServiceLabel(service, t)}
-                                </div>
-                                <div className="text-muted-foreground truncate text-xs">
-                                  {type ?? t("search.unknown")}
-                                </div>
-                              </div>
-                              {switching ? (
-                                <LoaderCircle className="size-3.5 shrink-0 animate-spin" />
-                              ) : null}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()
+              <ScrollArea className="max-h-[224px] [&>[data-slot=scroll-area-viewport]]:max-h-[inherit]">
+                {usableServices.length > 0 ? (
+                  <div className={cn("flex flex-col gap-0.5 transition-opacity", !searchEnabled && "opacity-75")}>
+                    {usableServices.map(({ service, originalIndex }) => {
+                      const selected = originalIndex === settings?.searchServiceSelected;
+                      const active = Boolean(selected && searchEnabled);
+                      const switching =
+                        selectServiceMutation.isPending &&
+                        selectServiceMutation.variables?.index === originalIndex;
+                      const serviceLabel = getServiceLabel(service, t);
+
+                      return (
+                        <button
+                          key={service.id}
+                          type="button"
+                          data-active={active || undefined}
+                          className="ds-menu-item"
+                          disabled={disabled || loading}
+                          onClick={() => {
+                            if (!canUse || !settings) return;
+                            if (originalIndex === settings.searchServiceSelected && searchEnabled) return;
+                            // 点选具体引擎时若总开关尚未打开,替用户一并开启(能替人做的就直接做)。
+                            selectServiceMutation.mutate({ index: originalIndex, autoEnable: !searchEnabled });
+                          }}
+                        >
+                          <AIIcon
+                            name={serviceLabel}
+                            size={16}
+                            className="shrink-0 bg-transparent"
+                            imageClassName="h-full w-full"
+                          />
+                          <span className="min-w-0 flex-1 truncate">{serviceLabel}</span>
+                          {switching ? (
+                            <LoaderCircle className="size-3.5 shrink-0 animate-spin text-[var(--ds-icon)]" />
+                          ) : active ? (
+                            <Check className="size-4 shrink-0 !text-current" />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
                 ) : (
-                  <div className="rounded-md border border-dashed px-3 py-8 text-center text-sm text-muted-foreground">
-                    {t("search.empty")}
+                  <div className="px-2.5 py-3 text-xs leading-relaxed text-[var(--ds-text-tertiary)]">
+                    {settings?.searchServices?.length ? t("search.empty_hint") : t("search.empty")}
                   </div>
                 )}
               </ScrollArea>
             </div>
           </Collapse>
-        </div>
 
-        <div className="flex justify-end border-t px-3 py-2">
-          <Button asChild variant="ghost" size="sm" className="h-7 px-2 text-xs">
-            <SettingsLink
-              search="?section=network&sub=search"
-              onClick={() => popoverProps.onOpenChange(false)}
-            >
-              <ExternalLink className="size-3.5" />
-              {t("search.manage")}
-            </SettingsLink>
-          </Button>
+          <div className="ds-menu-divider" />
+
+          <SettingsLink
+            search="?section=network&sub=search"
+            onClick={() => popoverProps.onOpenChange(false)}
+            className="ds-menu-item text-[var(--ds-text-secondary)]"
+          >
+            <ExternalLink className="size-3.5" />
+            <span className="min-w-0 flex-1 truncate">{t("search.manage")}</span>
+          </SettingsLink>
         </div>
       </PopoverContent>
     </Popover>

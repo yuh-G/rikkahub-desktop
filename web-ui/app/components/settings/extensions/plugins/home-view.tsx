@@ -107,7 +107,7 @@ function HomeHeader() {
       )}
     >
       <div className="min-w-0">
-        <h2 className="truncate text-base font-semibold text-[var(--ds-text-primary)]">{t("settings:plugins.title")}</h2>
+        <h2 className="truncate text-base font-medium text-[var(--ds-text-primary)]">{t("settings:plugins.title")}</h2>
         <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">
           {t("settings:plugins.description")} <PluginGuideLink />
         </p>

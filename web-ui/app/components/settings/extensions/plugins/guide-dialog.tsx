@@ -24,7 +24,7 @@ export function PluginGuideContent() {
     <div className="space-y-5">
       {PLUGIN_GUIDE_SECTIONS.map((section) => (
         <section key={section.id} className="space-y-1.5">
-          <h3 className="text-sm font-semibold text-[var(--ds-text-primary)]">
+          <h3 className="text-sm font-medium text-[var(--ds-text-primary)]">
             {t(`settings:plugins.guide.${section.id}.title`)}
           </h3>
           <ul className="list-disc space-y-1 pl-4 text-sm leading-relaxed text-[var(--ds-text-secondary)]">

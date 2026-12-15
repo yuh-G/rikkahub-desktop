@@ -1,11 +1,13 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
-import { X } from "lucide-react";
+import { Check, Code2, Copy, X } from "lucide-react";
 
 import { HighlightedCode } from "~/components/markdown/code-block";
 import Markdown from "~/components/markdown/markdown";
+import { MermaidDiagram } from "~/components/markdown/mermaid-diagram";
 import { Button } from "~/components/ui/button";
+import { SegmentedTabs, type SegmentedItem } from "~/components/ui/segmented-tabs";
 import { cn } from "~/lib/utils";
 
 import { getCodePreviewLanguage } from "./code-preview-language";
@@ -19,7 +21,7 @@ interface WorkbenchHostProps {
 }
 
 interface WorkbenchPanelRenderer {
-  render: (panel: WorkbenchPanel) => React.ReactNode;
+  render: (panel: WorkbenchPanel, onClose: () => void) => React.ReactNode;
 }
 
 function readStringField(payload: Record<string, unknown>, key: string): string {
@@ -27,9 +29,55 @@ function readStringField(payload: Record<string, unknown>, key: string): string 
   return typeof value === "string" ? value : "";
 }
 
-function CodePreviewPanel({ panel }: { panel: WorkbenchPanel }) {
+/** 工作台统一单行 40px 融合头栏:彻底废除原先"外层标题+类型枚举 + 内层二次工具栏"的双头栏堆叠。 */
+export function WorkbenchHeaderBar({
+  icon,
+  title,
+  subtitle,
+  leading,
+  actions,
+  onClose,
+}: {
+  icon?: React.ReactNode;
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  leading?: React.ReactNode;
+  actions?: React.ReactNode;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--ds-on-surface)] px-3">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        {leading}
+        {icon ? <span className="inline-flex shrink-0 text-[var(--ds-icon)]">{icon}</span> : null}
+        <span className="truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">{title}</span>
+        {subtitle ? (
+          <span className="shrink-0 text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">{subtitle}</span>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {actions}
+        <Button
+          aria-label={t("workbench.close_panel")}
+          title={t("workbench.close_panel")}
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+          onClick={onClose}
+        >
+          <X className="size-4" />
+        </Button>
+      </div>
+    </header>
+  );
+}
+
+function CodePreviewPanel({ panel, onClose }: { panel: WorkbenchPanel; onClose: () => void }) {
   const { t } = useTranslation();
   const [mode, setMode] = React.useState<"preview" | "source">("preview");
+  const [copied, setCopied] = React.useState(false);
 
   const language = readStringField(panel.payload, "language");
   const normalizedLanguage = getCodePreviewLanguage(language);
@@ -45,122 +93,73 @@ function CodePreviewPanel({ panel }: { panel: WorkbenchPanel }) {
     setMode(canRenderPreview ? "preview" : "source");
   }, [canRenderPreview, panel.payload]);
 
+  const modeItems = React.useMemo<SegmentedItem<"preview" | "source">[]>(
+    () => [
+      { value: "preview", label: t("workbench.preview") },
+      { value: "source", label: t("workbench.source_code") },
+    ],
+    [t],
+  );
+
+  const handleCopy = React.useCallback(() => {
+    if (!code) return;
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    });
+  }, [code]);
+
   const iframeDoc = React.useMemo(() => {
     if (normalizedLanguage === "html") {
       return code;
     }
-
     if (normalizedLanguage === "svg") {
-      return `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;padding:16px;">${code}</body></html>`;
+      return `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;padding:16px;background:transparent;">${code}</body></html>`;
     }
-
-    if (normalizedLanguage === "mermaid") {
-      const encodedCode = encodeURIComponent(code);
-      return `<!doctype html>
-<html>
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <style>
-      html, body {
-        margin: 0;
-        padding: 0;
-        background: #ffffff;
-        color: #1f2937;
-        font-family: ui-sans-serif, system-ui, sans-serif;
-      }
-      #container {
-        min-height: 100vh;
-        box-sizing: border-box;
-        padding: 16px;
-        display: flex;
-        justify-content: center;
-      }
-      #diagram {
-        width: 100%;
-      }
-      #error {
-        display: none;
-        width: 100%;
-        white-space: pre-wrap;
-        color: #b91c1c;
-        background: #fef2f2;
-        border: 1px solid #fecaca;
-        border-radius: 8px;
-        padding: 12px;
-        font-size: 12px;
-      }
-    </style>
-  </head>
-  <body>
-    <div id="container">
-      <div id="diagram"></div>
-      <pre id="error"></pre>
-    </div>
-    <script type="module">
-      import mermaid from "https://esm.sh/mermaid@11";
-
-      const source = decodeURIComponent("${encodedCode}");
-      const diagram = document.getElementById("diagram");
-      const errorEl = document.getElementById("error");
-
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "loose",
-      });
-
-      try {
-        const id = "mermaid-" + Math.random().toString(36).slice(2);
-        const result = await mermaid.render(id, source.trim());
-        if (diagram) {
-          diagram.innerHTML = result.svg;
-        }
-      } catch (error) {
-        if (errorEl) {
-          errorEl.style.display = "block";
-          errorEl.textContent = error instanceof Error ? error.message : String(error);
-        }
-      }
-    </script>
-  </body>
-</html>`;
-    }
-
     return "";
   }, [code, normalizedLanguage]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b px-3 py-2">
-        <Button
-          type="button"
-          size="sm"
-          variant={mode === "preview" ? "secondary" : "ghost"}
-          disabled={!canRenderPreview}
-          onClick={() => {
-            setMode("preview");
-          }}
-        >
-          {t("workbench.preview")}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant={mode === "source" ? "secondary" : "ghost"}
-          onClick={() => {
-            setMode("source");
-          }}
-        >
-          {t("workbench.source_code")}
-        </Button>
-      </div>
+      <WorkbenchHeaderBar
+        icon={<Code2 className="size-4" />}
+        title={panel.title || language || "Code"}
+        onClose={onClose}
+        actions={
+          <>
+            {canRenderPreview ? (
+              <SegmentedTabs
+                size="sm"
+                aria-label={panel.title}
+                items={modeItems}
+                value={mode}
+                onChange={setMode}
+              />
+            ) : null}
+            {code ? (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                onClick={handleCopy}
+                aria-label="Copy"
+              >
+                {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+              </Button>
+            ) : null}
+          </>
+        }
+      />
 
       <div className="flex-1 min-h-0">
         {mode === "preview" && canRenderPreview ? (
           normalizedLanguage === "markdown" ? (
-            <div className="h-full overflow-auto p-4">
+            <div className="h-full overflow-auto p-5">
               <Markdown content={code} />
             </div>
+          ) : normalizedLanguage === "mermaid" ? (
+            <MermaidDiagram code={code} fullHeight />
           ) : (
             <iframe
               title={panel.title}
@@ -173,11 +172,11 @@ function CodePreviewPanel({ panel }: { panel: WorkbenchPanel }) {
           <HighlightedCode
             code={code}
             language={language}
-            className="styled-scrollbar h-full bg-muted/20"
+            className="styled-scrollbar h-full bg-transparent"
             preClassName="!p-4 !text-xs !leading-5"
           />
         ) : (
-          <pre className="h-full overflow-auto bg-muted/30 p-4 font-mono text-xs text-muted-foreground">
+          <pre className="h-full overflow-auto p-4 font-mono text-xs text-[var(--ds-text-tertiary)]">
             {t("workbench.empty_content")}
           </pre>
         )}
@@ -186,11 +185,14 @@ function CodePreviewPanel({ panel }: { panel: WorkbenchPanel }) {
   );
 }
 
-function UnknownPanel({ panel }: { panel: WorkbenchPanel }) {
+function UnknownPanel({ panel, onClose }: { panel: WorkbenchPanel; onClose: () => void }) {
   return (
-    <div className="h-full overflow-auto p-4">
-      <div className="rounded-lg border bg-muted/30 p-3 text-xs">
-        <pre>{JSON.stringify(panel.payload, null, 2)}</pre>
+    <div className="flex h-full min-h-0 flex-col">
+      <WorkbenchHeaderBar title={panel.title} onClose={onClose} />
+      <div className="flex-1 overflow-auto p-4">
+        <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-3 font-mono text-xs">
+          <pre>{JSON.stringify(panel.payload, null, 2)}</pre>
+        </div>
       </div>
     </div>
   );
@@ -198,40 +200,27 @@ function UnknownPanel({ panel }: { panel: WorkbenchPanel }) {
 
 const PANEL_RENDERERS: Record<string, WorkbenchPanelRenderer> = {
   "code-preview": {
-    render: (panel) => <CodePreviewPanel panel={panel} />,
+    render: (panel, onClose) => <CodePreviewPanel panel={panel} onClose={onClose} />,
   },
   // 工作区文件面板(M3-5,§4.4)
   "workspace-files": {
-    render: (panel) => <WorkspaceFilesPanel workspaceId={readStringField(panel.payload, "workspaceId")} />,
+    render: (panel, onClose) => (
+      <WorkspaceFilesPanel
+        workspaceId={readStringField(panel.payload, "workspaceId")}
+        initialFile={readStringField(panel.payload, "initialFile") || undefined}
+        onClose={onClose}
+      />
+    ),
   },
 };
 
 export function WorkbenchHost({ panel, onClose, className }: WorkbenchHostProps) {
-  const { t } = useTranslation();
   const renderer = PANEL_RENDERERS[panel.type];
 
   return (
-    <section className={cn("flex h-full min-h-0 flex-col border-l", className)}>
-      <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
-        <div className="min-w-0">
-          <div className="truncate font-medium text-sm">{panel.title}</div>
-          <div className="truncate text-muted-foreground text-xs">
-            {t("workbench.type_label", { type: panel.type })}
-          </div>
-        </div>
-        <Button
-          aria-label={t("workbench.close_panel")}
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          onClick={onClose}
-        >
-          <X className="size-4" />
-        </Button>
-      </div>
-
-      <div key={`${panel.type}:${panel.title}`} className="rk-content-enter flex-1 min-h-0">
-        {renderer ? renderer.render(panel) : <UnknownPanel panel={panel} />}
+    <section className={cn("flex h-full min-h-0 flex-col text-[var(--ds-text-primary)]", className)}>
+      <div key={`${panel.type}:${readStringField(panel.payload, "workspaceId") || panel.title}`} className="rk-content-enter flex h-full min-h-0 flex-1 flex-col">
+        {renderer ? renderer.render(panel, onClose) : <UnknownPanel panel={panel} onClose={onClose} />}
       </div>
     </section>
   );

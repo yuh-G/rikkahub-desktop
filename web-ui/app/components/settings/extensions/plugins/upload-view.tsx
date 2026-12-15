@@ -90,7 +90,7 @@ export function PluginUploadView({ backLabel }: { backLabel: string }) {
     <SettingsStack>
       <BackLink label={backLabel} onClick={backPluginView} />
       <div>
-        <h2 className="text-base font-semibold text-[var(--ds-text-primary)]">{t("settings:plugins.upload_title")}</h2>
+        <h2 className="text-base font-medium text-[var(--ds-text-primary)]">{t("settings:plugins.upload_title")}</h2>
         <p className="mt-0.5 text-xs text-[var(--ds-text-secondary)]">{t("settings:plugins.upload_desc")}</p>
       </div>
       <Notice tone="danger">{t("settings:plugins.trust_notice")}</Notice>

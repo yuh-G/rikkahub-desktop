@@ -18,7 +18,7 @@ function PopoverTrigger({
 function PopoverContent({
   className,
   align = "center",
-  sideOffset = 4,
+  sideOffset = 6,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
   return (
@@ -28,8 +28,8 @@ function PopoverContent({
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          // 参考项目 DsPopover+DsMenu 材质:18px 圆角、menu-bg、层叠投影,入场 scale 0.96 + 4px 方向轻滑
-          "ds-menu text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.96] data-[state=open]:zoom-in-[0.96] data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 z-50 w-72 origin-(--radix-popover-content-transform-origin) p-4 outline-hidden duration-(--ds-duration-fast) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-micro) data-[state=closed]:ease-(--ds-ease-exit)",
+          // DsPopover+DsMenu 材质:18px 超椭圆圆角、menu-bg、0.5px 光学微环层叠投影,入场 scale 0.985
+          "ds-menu text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] data-[side=bottom]:slide-in-from-top-0.5 data-[side=left]:slide-in-from-right-0.5 data-[side=right]:slide-in-from-left-0.5 data-[side=top]:slide-in-from-bottom-0.5 z-50 w-72 origin-(--radix-popover-content-transform-origin) p-3.5 outline-hidden duration-150 ease-out data-[state=closed]:duration-(--ds-duration-micro) data-[state=closed]:ease-(--ds-ease-exit)",
           className
         )}
         {...props}
@@ -48,7 +48,7 @@ function PopoverHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="popover-header"
-      className={cn("flex flex-col gap-1 text-sm", className)}
+      className={cn("flex flex-col gap-0.5 text-[0.8125rem]", className)}
       {...props}
     />
   )
@@ -58,7 +58,7 @@ function PopoverTitle({ className, ...props }: React.ComponentProps<"h2">) {
   return (
     <div
       data-slot="popover-title"
-      className={cn("font-medium", className)}
+      className={cn("text-[0.8125rem] font-medium text-[var(--ds-text-primary)]", className)}
       {...props}
     />
   )
@@ -71,7 +71,7 @@ function PopoverDescription({
   return (
     <p
       data-slot="popover-description"
-      className={cn("text-muted-foreground", className)}
+      className={cn("text-xs text-[var(--ds-text-secondary)]", className)}
       {...props}
     />
   )

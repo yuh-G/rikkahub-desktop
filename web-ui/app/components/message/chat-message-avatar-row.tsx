@@ -55,7 +55,7 @@ export function ChatMessageAvatarRow({
           <div className="min-w-0 text-right">
             <div className="truncate text-sm font-medium text-foreground/90">{userName}</div>
             {createdAtLabel ? (
-              <div className="truncate text-xs text-muted-foreground/80">{createdAtLabel}</div>
+              <div className="truncate text-mini tabular-nums text-[var(--ds-text-tertiary)]">{createdAtLabel}</div>
             ) : null}
           </div>
           <UIAvatar name={userName} avatar={displaySetting.userAvatar} className="size-9" />
@@ -100,7 +100,7 @@ export function ChatMessageAvatarRow({
           <div className="min-w-0">
             <div className="truncate text-sm font-medium text-foreground/90">{title}</div>
             {createdAtLabel ? (
-              <div className="truncate text-xs text-muted-foreground/80">{createdAtLabel}</div>
+              <div className="truncate text-mini tabular-nums text-[var(--ds-text-tertiary)]">{createdAtLabel}</div>
             ) : null}
           </div>
         ) : null}

@@ -31,7 +31,7 @@ function DropdownMenuTrigger({
 
 function DropdownMenuContent({
   className,
-  sideOffset = 4,
+  sideOffset = 6,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
   return (
@@ -40,8 +40,8 @@ function DropdownMenuContent({
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         className={cn(
-          // 参考项目 DsMenu 材质(ds-menu:18px 圆角/p-1.5/menu-bg/层叠投影+白内衬) + 4px 方向轻滑
-          "ds-menu text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.96] data-[state=open]:zoom-in-[0.96] data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto duration-(--ds-duration-fast) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-micro) data-[state=closed]:ease-(--ds-ease-exit)",
+          // DsMenu 材质(18px 超椭圆圆角 / p-1.5 / menu-bg / 0.5px 微环层叠投影) + 克制 0.985 缩放进场
+          "ds-menu text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] data-[side=bottom]:slide-in-from-top-0.5 data-[side=left]:slide-in-from-right-0.5 data-[side=right]:slide-in-from-left-0.5 data-[side=top]:slide-in-from-bottom-0.5 z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto duration-150 ease-out data-[state=closed]:duration-(--ds-duration-micro) data-[state=closed]:ease-(--ds-ease-exit)",
           className
         )}
         {...props}
@@ -157,7 +157,7 @@ function DropdownMenuLabel({
       data-slot="dropdown-menu-label"
       data-inset={inset}
       className={cn(
-        "px-2 py-1.5 text-sm font-medium data-[inset]:pl-8",
+        "ds-menu-label data-[inset]:pl-8",
         className
       )}
       {...props}
@@ -232,12 +232,83 @@ function DropdownMenuSubContent({
   return (
     <DropdownMenuPrimitive.SubContent
       data-slot="dropdown-menu-sub-content"
+      sideOffset={4}
       className={cn(
-        "ds-menu text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.96] data-[state=open]:zoom-in-[0.96] data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 z-50 min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto max-h-(--radix-dropdown-menu-content-available-height) duration-(--ds-duration-fast) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-micro) data-[state=closed]:ease-(--ds-ease-exit)",
+        "ds-menu text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] data-[side=bottom]:slide-in-from-top-0.5 data-[side=left]:slide-in-from-right-0.5 data-[side=right]:slide-in-from-left-0.5 data-[side=top]:slide-in-from-bottom-0.5 z-50 min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto max-h-(--radix-dropdown-menu-content-available-height) duration-150 ease-out data-[state=closed]:duration-(--ds-duration-micro) data-[state=closed]:ease-(--ds-ease-exit)",
         className
       )}
       {...props}
     />
+  )
+}
+
+/**
+ * 菜单内原位两段式破坏性确认项(对标 DsMenuConfirmItem):
+ * 首次点击不关菜单、原位切换为危险红字与勾选图标(利用双层 CSS Grid 预留最宽文案避免菜单抖宽);
+ * 二次点击才执行 onConfirm 并正常收起菜单;失焦、移出或按 Esc 自动解除武装。
+ */
+function DropdownMenuConfirmItem({
+  label,
+  confirmLabel,
+  icon,
+  disabled,
+  className,
+  onConfirm,
+}: {
+  label: React.ReactNode
+  confirmLabel: React.ReactNode
+  icon?: React.ReactNode
+  disabled?: boolean
+  className?: string
+  onConfirm: () => void
+}) {
+  const [armed, setArmed] = React.useState(false)
+  const confirming = armed && !disabled
+
+  React.useEffect(() => {
+    if (disabled) setArmed(false)
+  }, [disabled])
+
+  return (
+    <DropdownMenuItem
+      disabled={disabled}
+      variant={confirming ? "destructive" : "default"}
+      className={className}
+      onBlur={() => setArmed(false)}
+      onPointerLeave={() => {
+        if (armed) setArmed(false)
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && confirming) {
+          event.preventDefault()
+          event.stopPropagation()
+          setArmed(false)
+          return
+        }
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault()
+        }
+      }}
+      onSelect={(event) => {
+        if (confirming) {
+          setArmed(false)
+          onConfirm()
+          return
+        }
+        event.preventDefault()
+        setArmed(true)
+      }}
+    >
+      {confirming ? <CheckIcon className="size-4" /> : icon}
+      <span className="grid min-w-0 flex-1">
+        <span className="col-start-1 row-start-1 truncate">
+          {confirming ? confirmLabel : label}
+        </span>
+        <span aria-hidden="true" className="invisible col-start-1 row-start-1 truncate">
+          {confirming ? label : confirmLabel}
+        </span>
+      </span>
+    </DropdownMenuItem>
   )
 }
 
@@ -249,6 +320,7 @@ export {
   DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuItem,
+  DropdownMenuConfirmItem,
   DropdownMenuCheckboxItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,

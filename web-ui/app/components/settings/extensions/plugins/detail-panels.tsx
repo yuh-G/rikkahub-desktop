@@ -44,7 +44,7 @@ export function PluginOverviewPanel({
         <p className="text-sm text-[var(--ds-text-secondary)]">{record.meta?.description ?? t("settings:plugins.no_readme")}</p>
       )}
       <section className="space-y-1.5">
-        <h3 className="text-xs font-semibold text-[var(--ds-text-secondary)]">{t("settings:plugins.where_title")}</h3>
+        <h3 className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("settings:plugins.where_title")}</h3>
         <ul className="space-y-1 text-sm text-[var(--ds-text-primary)]">
           <li>{t("settings:plugins.where_conversation")}</li>
           <li>{t("settings:plugins.where_assistant")}</li>

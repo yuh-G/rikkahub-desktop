@@ -93,7 +93,6 @@ function ModelMenuItem({
           role="button"
           aria-pressed={favorite}
           aria-label={favoriteLabel}
-          title={favoriteLabel}
           className={cn(
             "ml-auto flex size-5 shrink-0 items-center justify-center rounded-full transition-opacity active:opacity-70 active:duration-0",
             favorite
@@ -315,7 +314,7 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
         </Button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="end" className="min-w-[200px]">
+      <DropdownMenuContent side="top" align="end" sideOffset={8} className="min-w-[224px]">
         {sections.length === 0 ? (
           <div className="space-y-2 px-[10px] py-2">
             <div className="text-compact text-[var(--ds-text-tertiary)]">{t("model_list.empty")}</div>

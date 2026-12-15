@@ -266,7 +266,7 @@ function Sidebar({
           data-sidebar-surface=""
           className={cn(
             "bg-sidebar flex h-full w-full flex-col",
-            isPlainSidebar && "overflow-hidden rounded-[18px] shadow-[var(--ds-elevation-100)]",
+            isPlainSidebar && "overflow-hidden rounded-[var(--ds-radius-lg)] shadow-[var(--ds-sidebar-shadow)]",
             "group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:shadow-sm"
           )}
         >
@@ -498,8 +498,8 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  // 侧栏导航项:hover 走 on-surface,激活态=白卡(surface-200)+elevation-100,无左指示条
-  "peer/menu-button relative flex w-full items-center gap-2 overflow-hidden rounded-[10px] p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-[background-color,color,box-shadow] hover:bg-[var(--ds-on-surface)] focus-visible:ring-2 active:bg-[var(--ds-on-surface-active)] active:duration-0 disabled:pointer-events-none disabled:opacity-50 group-has-data-[sidebar=menu-action]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-[var(--ds-surface-200)] data-[active=true]:font-medium data-[active=true]:shadow-[var(--ds-elevation-100)] data-[state=open]:hover:bg-[var(--ds-on-surface)] group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
+  // 侧栏导航项:hover 走 on-surface,激活态=抬升表面(surface-elevated)+elevation-100,明暗双向自然浮起
+  "peer/menu-button relative flex w-full items-center gap-2 overflow-hidden rounded-[var(--ds-radius-md)] p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-[background-color,color,box-shadow] hover:bg-[var(--ds-on-surface)] focus-visible:ring-2 active:bg-[var(--ds-on-surface-active)] active:duration-0 disabled:pointer-events-none disabled:opacity-50 group-has-data-[sidebar=menu-action]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-[var(--ds-surface-elevated)] data-[active=true]:font-medium data-[active=true]:shadow-[var(--ds-elevation-100)] data-[state=open]:hover:bg-[var(--ds-on-surface)] group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
   {
     variants: {
       variant: {

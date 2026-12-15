@@ -205,7 +205,7 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
       {hovered && hoveredItem ? (
         <div
           className={cn(
-            "pointer-events-none fixed top-0 left-0 z-50 max-w-64 rounded-[10px] bg-[var(--ds-surface-100)] px-3 py-2 text-left text-xs text-balance text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-200)]",
+            "pointer-events-none fixed top-0 left-0 z-50 max-w-64 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)] px-3 py-2 text-left text-xs text-balance text-[var(--ds-text-primary)] shadow-[var(--ds-elevation-200)]",
             hovered.tracked && "transition-transform duration-(--ds-duration-micro) ease-(--ds-ease-swift)",
           )}
           style={{

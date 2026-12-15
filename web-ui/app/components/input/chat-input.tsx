@@ -1,18 +1,19 @@
 import * as React from "react";
 
-import { ArrowUp, File, FileDown, Image, LoaderCircle, Mic, PhoneCall, Plus, Scissors, Sparkles, Square, TriangleAlert, Undo2, Video, X, Zap } from "lucide-react";
+import { ArrowUp, File, FileDown, Image, LoaderCircle, Mic, PhoneCall, Plus, Scissors, Sparkles, Square, Undo2, X, Zap } from "lucide-react";
 import { startMicCapture } from "~/lib/voice/mic-capture";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { useExtensionSelection } from "~/hooks/use-extension-selection";
+import { AttachmentChip, getPartFileId, UploadingAttachmentChip } from "~/components/input/attachment-chip";
+import { ConversationContextPill } from "~/components/input/conversation-context-pill";
 import { ModelList } from "~/components/input/model-list";
 import { SearchPickerButton } from "~/components/input/search-picker";
 import { MemoryBadge } from "~/components/memory/memory-badge";
 import { ExtensionPickerButton } from "~/components/input/extension-picker";
 import { CommandHighlightOverlay, SlashCommandMenu, TEXTAREA_METRICS, slashOptionId } from "~/components/input/slash-command-menu";
 import { WorkspacePermissionPicker } from "~/components/input/workspace-permission-picker";
-import { WorkspaceFilesButton } from "~/components/input/workspace-files-button";
 import { useSlashCommand } from "~/hooks/use-slash-command";
 import type { ComposerPicker, ComposerPickerRequest, SlashCommandComposer } from "~/lib/client-commands";
 import { parseSlashCommand, type SlashCommandDto } from "~/lib/slash-commands";
@@ -22,13 +23,11 @@ import { Collapse } from "~/components/ui/collapse";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { IconSwap, PresenceSurface } from "~/components/ui/motion";
 import { Textarea } from "~/components/ui/textarea";
-import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
-import { resolveFileUrl } from "~/lib/files";
 import { useStableDialogData } from "~/lib/motion";
 import { DOCUMENT_UPLOAD_ACCEPT, uploadFilesToDraft } from "~/lib/upload";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
-import type { ExtractionStatusDto, UIMessagePart } from "~/types";
+import type { UIMessagePart } from "~/types";
 
 export interface ChatInputProps {
   value: string;
@@ -41,6 +40,7 @@ export interface ChatInputProps {
   onValueChange: (value: string) => void;
   onAddParts: (parts: UIMessagePart[]) => void;
   shouldDeleteFileOnRemove?: (part: UIMessagePart) => boolean;
+  onReplacePart?: (index: number, part: UIMessagePart) => Promise<void> | void;
   onRemovePart: (index: number, part: UIMessagePart) => Promise<void> | void;
   onSend: () => Promise<void> | void;
   onStop?: () => Promise<void> | void;
@@ -108,150 +108,11 @@ function partLabel(part: UIMessagePart, t: (key: string) => string): string {
   }
 }
 
-function partIcon(part: UIMessagePart) {
-  switch (part.type) {
-    case "image":
-      return <Image className="size-3.5" />;
-    case "video":
-      return <Video className="size-3.5" />;
-    case "audio":
-      return <Mic className="size-3.5" />;
-    case "document":
-      return <File className="size-3.5" />;
-    default:
-      return <File className="size-3.5" />;
-  }
-}
-
-function getPartFileId(part: UIMessagePart): number | null {
-  const value = part.metadata?.fileId;
-  return typeof value === "number" ? value : null;
-}
-
 // 专题4:PC 端"长文本粘贴转文件"固定开启、阈值 5000 字(用户决策)。刻意不读
 // displaySetting.pasteLongTextAsFile/pasteLongTextThreshold——那是安卓端的设置,
 // 会随备份导入被安卓的值覆盖(安卓默认关);PC 行为不受安卓备份影响。两个字段
 // 仍照常存储并随备份透传,安卓端自用。
 const PASTE_LONG_TEXT_THRESHOLD = 5000;
-
-/** 专题4:确定性进度圆圈。percent=null 转不定圈(准备阶段/无逐页进度的格式),
- *  有值时按百分比画弧——成熟应用的"小圆圈一段一段加载到闭合"。 */
-function ProgressRing({ percent }: { percent: number | null }) {
-  const radius = 5;
-  const circumference = 2 * Math.PI * radius;
-  if (percent == null) {
-    return (
-      <svg className="size-3.5 shrink-0 animate-spin text-primary" viewBox="0 0 14 14">
-        <circle cx="7" cy="7" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-        <circle
-          cx="7"
-          cy="7"
-          r={radius}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeDasharray={`${circumference * 0.3} ${circumference}`}
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-  const clamped = Math.max(0, Math.min(100, percent));
-  return (
-    <svg className="size-3.5 shrink-0 -rotate-90 text-primary" viewBox="0 0 14 14">
-      <circle cx="7" cy="7" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-      <circle
-        cx="7"
-        cy="7"
-        r={radius}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeDasharray={circumference}
-        strokeDashoffset={circumference * (1 - clamped / 100)}
-        strokeLinecap="round"
-        className="transition-[stroke-dashoffset] duration-(--ds-duration-base) ease-(--ds-ease-soft)"
-      />
-    </svg>
-  );
-}
-
-/** 专题4:附件的后台提取状态轮询。上传即时返回后,服务端在子进程里提取全文,
- *  这里每 600ms 轮询 files/:id/extraction 直到终态(done/empty/failed/none)。 */
-function useExtractionStatus(fileId: number | null, isDocument: boolean): ExtractionStatusDto | null {
-  const [status, setStatus] = React.useState<ExtractionStatusDto | null>(null);
-  React.useEffect(() => {
-    if (fileId == null || !isDocument) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const poll = async () => {
-      try {
-        const next = await api.get<ExtractionStatusDto>(`files/${fileId}/extraction`);
-        if (cancelled) return;
-        setStatus(next);
-        if (next.status === "pending") timer = setTimeout(poll, 600);
-      } catch {
-        // 文件已删/网络抖动:停止轮询,chip 恢复普通样式即可,发送走既有降级
-        if (!cancelled) setStatus(null);
-      }
-    };
-    void poll();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [fileId, isDocument]);
-  return status;
-}
-
-/** 专题4:附件 chip 上的提取指示。解析中 = 进度圆圈(PDF 有逐页百分比,其他格式
- *  不定圈);失败/无文本 = 可悬停的警示角标;done/none = 不渲染,chip 恢复普通样子。
- *  域9-1(3B):解析状态同步进 chat-input store 的 parsingFileIds——发送门禁(按钮灰 +
- *  发送键短路)读同一份数据,与本 chip 的进度圆圈严格同源,不另造轮询。 */
-function ExtractionBadge({ part }: { part: UIMessagePart }) {
-  const { t } = useTranslation("input");
-  const fileId = getPartFileId(part);
-  const status = useExtractionStatus(fileId, part.type === "document");
-  const setPartParsing = useChatInputStore((state) => state.setPartParsing);
-  const parsing = status?.status === "pending";
-  React.useEffect(() => {
-    if (fileId == null) return;
-    setPartParsing(fileId, parsing);
-    if (parsing) return () => setPartParsing(fileId, false); // 卸载(附件被移除)即解除
-  }, [fileId, parsing, setPartParsing]);
-  if (!status) return null;
-  if (status.status === "pending") {
-    const hasPageProgress = status.done != null && status.total != null && status.total > 0;
-    const percent = hasPageProgress ? Math.round((status.done! / status.total!) * 100) : null;
-    const title = hasPageProgress
-      ? t("chat.parsing_progress", { done: status.done, total: status.total })
-      : t("chat.parsing");
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="inline-flex items-center">
-            <ProgressRing percent={percent} />
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>{title}</TooltipContent>
-      </Tooltip>
-    );
-  }
-  if (status.status === "failed" || status.status === "empty") {
-    const title = t(status.status === "failed" ? "chat.extraction_failed" : "chat.extraction_empty");
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="inline-flex items-center text-warning">
-            <TriangleAlert className="size-3.5 shrink-0" />
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>{title}</TooltipContent>
-      </Tooltip>
-    );
-  }
-  return null;
-}
 
 function ChatInputInner({
   value,
@@ -264,6 +125,7 @@ function ChatInputInner({
   onValueChange,
   onAddParts,
   shouldDeleteFileOnRemove,
+  onReplacePart,
   onRemovePart,
   onSend,
   onStop,
@@ -420,6 +282,10 @@ function ChatInputInner({
   const [optimizing, setOptimizing] = React.useState(false);
   const [optimizeHint, setOptimizeHint] = React.useState<string | null>(null);
   const [originalBeforeOptimize, setOriginalBeforeOptimize] = React.useState<string | null>(null);
+  // 双击 Esc 防误触停止生成:首次按 Esc 进入 2.2s 预备确认态(停止钮展开显示 Esc 键帽),
+  // 2.2s 内再按一次才真正中断;鼠标直接点击红色停止按钮维持单次立即停止。
+  const [escStopArmed, setEscStopArmed] = React.useState(false);
+  const escStopTimerRef = React.useRef<number>(0);
 
   const isEmpty = value.trim().length === 0 && attachments.length === 0;
 
@@ -504,6 +370,15 @@ function ChatInputInner({
     }
   }, [canUpload]);
 
+  React.useEffect(() => {
+    if (!canStop) {
+      window.clearTimeout(escStopTimerRef.current);
+      setEscStopArmed(false);
+    }
+  }, [canStop]);
+
+  React.useEffect(() => () => window.clearTimeout(escStopTimerRef.current), []);
+
   const handlePrimaryAction = React.useCallback(async () => {
     if (actionDisabled) {
       return;
@@ -542,6 +417,8 @@ function ChatInputInner({
       }
 
       if (canStop) {
+        window.clearTimeout(escStopTimerRef.current);
+        setEscStopArmed(false);
         await onStop?.();
         return;
       }
@@ -790,7 +667,17 @@ function ChatInputInner({
           onCancelEdit?.();
         } else if (canStop) {
           event.preventDefault();
-          void onStop?.();
+          if (escStopArmed) {
+            window.clearTimeout(escStopTimerRef.current);
+            setEscStopArmed(false);
+            void onStop?.();
+          } else {
+            setEscStopArmed(true);
+            window.clearTimeout(escStopTimerRef.current);
+            escStopTimerRef.current = window.setTimeout(() => {
+              setEscStopArmed(false);
+            }, 2200);
+          }
         }
         return;
       }
@@ -814,7 +701,7 @@ function ChatInputInner({
       event.preventDefault();
       void handlePrimaryAction();
     },
-    [canStop, handlePrimaryAction, hasParsingAttachments, isEditing, isGenerating, onCancelEdit, onStop, sendOnEnter, slash.handleMenuKeyDown, t],
+    [canStop, escStopArmed, handlePrimaryAction, hasParsingAttachments, isEditing, isGenerating, onCancelEdit, onStop, sendOnEnter, slash.handleMenuKeyDown, t],
   );
 
   const handleUploadInputChange = React.useCallback(
@@ -842,7 +729,7 @@ function ChatInputInner({
             type: "text/plain",
           });
           toast.info(t("chat.long_text_as_file"));
-          const result = await uploadFilesToDraft([file], onAddParts);
+          const result = await uploadFilesToDraft([file], onAddParts, { isPastedText: true });
           if (result.error) setError(result.error);
           return;
         }
@@ -870,10 +757,9 @@ function ChatInputInner({
   return (
     <div className={className}>
       <div className="mx-auto w-full max-w-3xl px-4 py-4">
-        {/* 可拖拽的上沿手柄：上下拖改变输入框高度（左右锁定）。对标微信等桌面聊天
-            应用，让用户按需放大/收起输入区，尺寸跨会话与重启保留。 */}
+        {/* 可拖拽的上沿手柄：常态隐形保持输入卡上沿纯净，仅悬停顶边或拖拽中轻柔浮现。 */}
         <div
-          className="group/resize flex h-3 cursor-ns-resize touch-none items-center justify-center"
+          className="group/resize flex h-2.5 cursor-ns-resize touch-none items-center justify-center"
           onPointerDown={onResizePointerDown}
           onPointerMove={onResizePointerMove}
           onPointerUp={onResizePointerUp}
@@ -886,10 +772,10 @@ function ChatInputInner({
         >
           <div
             className={cn(
-              "h-1 w-10 rounded-full transition-[background-color,scale] duration-(--ds-duration-micro) ease-(--ds-ease-swift)",
+              "h-1 w-9 rounded-full transition-[opacity,background-color,scale] duration-(--ds-duration-fast) ease-(--ds-ease-swift)",
               resizing
-                ? "scale-x-125 bg-primary/70"
-                : "bg-border/70 group-hover/resize:scale-x-110 group-hover/resize:bg-primary/50",
+                ? "scale-x-125 bg-primary/70 opacity-100"
+                : "bg-[var(--ds-on-surface-active)] opacity-0 group-hover/resize:scale-x-110 group-hover/resize:opacity-100",
             )}
           />
         </div>
@@ -928,13 +814,13 @@ function ChatInputInner({
           </div>
 
           <Collapse open={isEditing}>
-            <div className="flex items-center justify-between rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-              <span className="text-primary">{t("chat.editing_tip")}</span>
+            <div className="flex items-center justify-between rounded-[var(--ds-radius-md)] bg-[var(--ds-pill-bg)] px-3 py-2 text-xs">
+              <span className="font-medium text-[var(--ds-brand-primary)]">{t("chat.editing_tip")}</span>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-xs"
+                className="h-6 rounded-full px-2.5 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
                 onClick={onCancelEdit}
                 disabled={submitting || uploading}
               >
@@ -944,68 +830,51 @@ function ChatInputInner({
           </Collapse>
 
           {uploading ? (
-            <div className="flex flex-wrap gap-2 px-2 pt-1">
-              <div className="inline-flex items-center gap-1.5 rounded-full border bg-background/80 px-2 py-1 text-xs text-muted-foreground">
-                <ProgressRing percent={uploadProgress} />
-                <span>{t("chat.uploading_progress", { percent: uploadProgress ?? 0 })}</span>
-              </div>
+            <div className="flex flex-wrap gap-2 px-1 pt-0.5">
+              <UploadingAttachmentChip percent={uploadProgress} />
             </div>
           ) : null}
 
           {attachments.length > 0 ? (
-            // issue #51:附件多且文件名长时,无界 flex-wrap 把 textarea 挤出可视区。
-            // 限高两行 chip + 区内滚动,输入框本体高度不受附件数量影响。
-            <div className="flex max-h-[68px] flex-wrap gap-2 overflow-y-auto px-2 pt-1">
+            // issue #51:附件多且文件名长时,限高两行双行信息卡 + 区内滚动,输入框本体高度不受附件数量影响。
+            <div className="flex max-h-[104px] flex-wrap gap-2 overflow-y-auto px-1 pt-0.5">
               {attachments.map((part, index) => {
-                // 按文件身份做 key:删掉前面一个附件时,后面的 chip 不换 key、不重播进场。
                 const fileId = getPartFileId(part);
                 const url = "url" in part && typeof part.url === "string" ? part.url : "";
                 const key = fileId != null ? `file-${fileId}` : url ? `url-${url}` : `${part.type}-${index}`;
                 return (
-                  <div
+                  <AttachmentChip
                     key={key}
-                    className="group inline-flex max-w-[220px] items-center gap-1 rounded-full border bg-background/80 px-2 py-1 text-xs transition-[opacity,scale] duration-(--ds-duration-fast) ease-(--ds-ease-soft) starting:scale-[0.96] starting:opacity-0"
-                  >
-                    {part.type === "image" ? (
-                      <img
-                        alt="upload"
-                        className="size-5 rounded object-cover"
-                        src={resolveFileUrl(part.url)}
-                      />
-                    ) : (
-                      partIcon(part)
-                    )}
-                    <span className="truncate">{partLabel(part, t)}</span>
-                    <ExtractionBadge part={part} />
-                    <button
-                      className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                      aria-label={t("chat.remove_attachment")}
-                      title={t("chat.remove_attachment")}
-                      onClick={async () => {
-                        // 生成中也能移除:生成中允许添加附件,加错了当然要能拿掉(草稿不影响在跑的生成)。
-                        if (!ready || disabled || submitting) return;
-
-                        const fileId = getPartFileId(part);
-                        if (fileId != null && (shouldDeleteFileOnRemove?.(part) ?? true)) {
-                          try {
-                            await api.delete<{ status: string }>(`files/${fileId}`);
-                          } catch (deleteError) {
-                            const message =
-                              deleteError instanceof Error
-                                ? deleteError.message
-                                : t("chat.delete_attachment_failed");
-                            setError(message);
-                            return;
+                    part={part}
+                    fallbackLabel={partLabel(part, t)}
+                    canEditPasted={canUpload}
+                    onReplacePastedText={
+                      onReplacePart
+                        ? async (nextPart) => {
+                            if (fileId != null && (shouldDeleteFileOnRemove?.(part) ?? true)) {
+                              await api.delete<{ status: string }>(`files/${fileId}`).catch(() => {});
+                            }
+                            await onReplacePart(index, nextPart);
                           }
+                        : undefined
+                    }
+                    onRemove={async () => {
+                      if (!ready || disabled || submitting) return;
+                      if (fileId != null && (shouldDeleteFileOnRemove?.(part) ?? true)) {
+                        try {
+                          await api.delete<{ status: string }>(`files/${fileId}`);
+                        } catch (deleteError) {
+                          const message =
+                            deleteError instanceof Error
+                              ? deleteError.message
+                              : t("chat.delete_attachment_failed");
+                          setError(message);
+                          return;
                         }
-
-                        await onRemovePart(index, part);
-                      }}
-                      type="button"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </div>
+                      }
+                      await onRemovePart(index, part);
+                    }}
+                  />
                 );
               })}
             </div>
@@ -1080,15 +949,15 @@ function ChatInputInner({
                     size="icon"
                     disabled={!canUpload}
                     aria-label={t("chat.add_menu")}
-                    title={t("chat.add_menu")}
-                    className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-foreground"
+                    className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                   >
                     <Plus
-                      className={cn("size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft)", uploadMenuOpen && "rotate-45")}
+                      strokeWidth={1.75}
+                      className={cn("size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-spring)", uploadMenuOpen && "rotate-45")}
                     />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent className="min-w-36" side="top" align="start">
+                <DropdownMenuContent className="min-w-40" side="top" align="start" sideOffset={8}>
                   <DropdownMenuItem
                     onClick={() => {
                       imageInputRef.current?.click();
@@ -1150,16 +1019,16 @@ function ChatInputInner({
                   size="icon"
                   onClick={onToggleVoiceMode}
                   className={cn(
-                    "size-8 rounded-full toolbar-btn",
+                    "size-8 rounded-full",
                     voiceModeActive
-                      ? "bg-[var(--ds-brand-primary)]/15 text-[var(--ds-brand-primary)]"
-                      : "text-[var(--ds-icon)] hover:text-foreground",
+                      ? "bg-[var(--ds-pill-bg)] text-[var(--ds-brand-primary)] hover:bg-[color-mix(in_srgb,var(--ds-brand-primary)_16%,transparent)]"
+                      : "toolbar-btn text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]",
                   )}
                   title={voiceModeActive ? t("voice.end_title") : t("voice.start")}
                   aria-label={voiceModeActive ? t("voice.end_title") : t("voice.start")}
                   aria-pressed={voiceModeActive}
                 >
-                  <PhoneCall className="size-4" />
+                  <PhoneCall className="size-4" strokeWidth={1.75} />
                 </Button>
               ) : null}
               <SearchPickerButton disabled={!canSwitchModel} />
@@ -1171,13 +1040,16 @@ function ChatInputInner({
                 disabled={!canSwitchModel}
                 openRequest={pickerRequest}
               />
-              <WorkspaceFilesButton />
               <WorkspacePermissionPicker />
             </div>
             <div className="relative flex min-w-0 shrink items-center gap-1">
-              {/* 优化较慢提示:浮在按钮组上方,绝对定位不挤占布局(原方案放底部会把整个输入区往下顶)。 */}
-              {optimizeHint ? (
-                <span className="rikkahub-animate-fade-in absolute -top-8 right-0 z-10 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-mini text-muted-foreground shadow-sm">
+              {/* 优化较慢提示 / 双击 Esc 确认气泡:浮在按钮组上方,绝对定位不挤占布局。 */}
+              {escStopArmed && isGenerating && !isEmpty ? (
+                <span className="rikkahub-animate-scale-in absolute -top-9 right-0 z-10 whitespace-nowrap rounded-full bg-destructive px-2.5 py-1 text-mini font-medium text-white shadow-[var(--ds-elevation-200)]">
+                  {t("chat.stop_esc_confirm")}
+                </span>
+              ) : optimizeHint ? (
+                <span className="rikkahub-animate-fade-in absolute -top-9 right-0 z-10 whitespace-nowrap rounded-full bg-[var(--ds-surface-elevated)] px-2.5 py-1 text-mini font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-elevation-200)]">
                   {optimizeHint}
                 </span>
               ) : null}
@@ -1189,14 +1061,14 @@ function ChatInputInner({
                 onClick={() => {
                   void handleOptimize();
                 }}
-                className="size-8 rounded-full text-muted-foreground hover:text-foreground"
+                className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                 title={t("optimize.title")}
               >
                 <IconSwap activeKey={optimizing ? "loading" : "idle"}>
                   {optimizing ? (
                     <LoaderCircle className="size-4 animate-spin" />
                   ) : (
-                    <Sparkles className="size-4" />
+                    <Sparkles className="size-4" strokeWidth={1.75} />
                   )}
                 </IconSwap>
               </Button>
@@ -1216,6 +1088,11 @@ function ChatInputInner({
                   {t("optimize.undo")}
                 </Button>
               </PresenceSurface>
+              <ConversationContextPill
+                conversationId={conversationId}
+                canCompress={Boolean(onCompressConversation) && !isGenerating && !disabled && ready}
+                onCompress={onCompressConversation}
+              />
               <ModelList disabled={!canSwitchModel} openRequest={pickerRequest} />
               {/* cpd-action-btn:语音/发送合一——空文本=麦克风(常驻底色),有文本=
                   品牌色上箭头,录音=红底声纹条,生成中=红底停止。状态切换带宽度/配色过渡。
@@ -1234,7 +1111,9 @@ function ChatInputInner({
                 title={
                   isGenerating
                     ? isEmpty
-                      ? t("chat.stop_generating_esc")
+                      ? escStopArmed
+                        ? t("chat.stop_esc_confirm")
+                        : t("chat.stop_generating_esc")
                       : t("chat.queue_send")
                     : asrListening
                       ? t("asr.stop")
@@ -1249,7 +1128,9 @@ function ChatInputInner({
                 aria-label={
                   isGenerating
                     ? isEmpty
-                      ? t("chat.stop_generating_esc")
+                      ? escStopArmed
+                        ? t("chat.stop_esc_confirm")
+                        : t("chat.stop_generating_esc")
                       : t("chat.queue_send")
                     : asrListening
                       ? t("asr.stop")
@@ -1266,11 +1147,13 @@ function ChatInputInner({
                 className={cn(
                   "cpd-action-btn size-8 rounded-full",
                   isGenerating && isEmpty
-                    ? "cpd-action-btn--send !bg-destructive !text-white"
+                    ? escStopArmed
+                      ? "cpd-action-btn--stop-armed"
+                      : "cpd-action-btn--send !bg-destructive !text-white"
                     : asrListening
                       ? "cpd-action-btn--recording"
                       : isEmpty
-                        ? "cpd-action-btn--idle toolbar-btn text-[var(--ds-icon)] hover:text-foreground"
+                        ? "cpd-action-btn--idle text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                         : "cpd-action-btn--send",
                 )}
               >
@@ -1279,9 +1162,16 @@ function ChatInputInner({
                     <LoaderCircle className="size-4 animate-spin" />
                   </span>
                 ) : isGenerating && isEmpty ? (
-                  <span className="cpd-icon-enter" key="stop">
-                    <Square className="size-4" />
-                  </span>
+                  escStopArmed ? (
+                    <span className="cpd-icon-enter items-center gap-1" key="stop-armed">
+                      <Square className="size-3 fill-current" />
+                      <span className="font-sans text-mini font-medium tracking-tight">Esc</span>
+                    </span>
+                  ) : (
+                    <span className="cpd-icon-enter" key="stop">
+                      <Square className="size-3.5 fill-current" />
+                    </span>
+                  )
                 ) : asrListening ? (
                   <span className="cpd-voice-bars rikkahub-icon-in" key="bars">
                     <span />
@@ -1290,15 +1180,15 @@ function ChatInputInner({
                   </span>
                 ) : isEmpty && asrConfigured ? (
                   <span className="cpd-icon-enter" key="mic">
-                    <Mic className="size-4" />
+                    <Mic className="size-4" strokeWidth={1.75} />
                   </span>
                 ) : isEmpty ? (
                   <span className="flex" key="send">
-                    <ArrowUp className="size-4" />
+                    <ArrowUp className="size-4" strokeWidth={1.75} />
                   </span>
                 ) : (
                   <span className="cpd-icon-enter" key="send">
-                    <ArrowUp className="size-4" />
+                    <ArrowUp className="size-4" strokeWidth={1.75} />
                   </span>
                 )}
               </Button>
@@ -1323,7 +1213,7 @@ function ChatInputInner({
             ))}
           </div>
         ) : null}
-        <p className="mt-2 text-center text-xs text-muted-foreground">{sendHint}</p>
+        <p className="mt-1.5 select-none text-center text-mini text-[var(--ds-text-tertiary)]/70">{sendHint}</p>
         {error ? <p className="rikkahub-animate-fade-in mt-1 text-center text-xs text-destructive">{error}</p> : null}
       </div>
     </div>
@@ -1363,25 +1253,27 @@ function QuickMessageButton({
           size="icon"
           disabled={disabled}
           aria-label={t("chat.quick_message_default_title")}
-          className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-foreground"
+          className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
         >
-          <Zap className="size-4" />
+          <Zap className="size-4" strokeWidth={1.75} />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-72" side="top" align="start">
+      <DropdownMenuContent className="w-64" side="top" align="start" sideOffset={8}>
         {quickMessages.map((quickMessage, index) => {
           const key = `${quickMessage.title}-${index}`;
           return (
             <DropdownMenuItem
               key={key}
-              className="items-start"
+              className="items-start py-2 whitespace-normal"
               onClick={() => {
                 onSelect(quickMessage.content);
               }}
             >
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">{quickMessage.title}</div>
-                <div className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
+                  {quickMessage.title}
+                </div>
+                <div className="mt-0.5 line-clamp-2 text-xs leading-snug text-[var(--ds-text-secondary)]">
                   {quickMessage.content}
                 </div>
               </div>

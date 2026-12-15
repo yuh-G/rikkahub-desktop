@@ -234,6 +234,9 @@
       "auto_scroll": "自动滚动"
     },
     "font_title": "字体字号",
+    "theme_title": "主题与配色",
+    "theme_mode": "颜色模式",
+    "theme_color": "主题配色",
     "display_title": "对话显示",
     "avatar": "头像"
   },
@@ -653,6 +656,7 @@
     "day_count": "{{date}}: {{count}} 条消息",
     "heatmap_empty": "暂无聊天统计，开始对话后这里会自动出现热力图。",
     "model_usage": "模型使用",
+    "deleted_model": "已删除模型 (…{{shortId}})",
     "no_models": "暂无模型使用记录",
     "request_groups": "请求分类",
     "ok_failed": "成功 {{ok}} / 失败 {{failed}}",

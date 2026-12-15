@@ -2,16 +2,29 @@
 // 四页共用 displaySetting,全部经 lib/settings-patch 只提交自己改动的字段。
 
 import * as React from "react";
+import { Check, Monitor, Moon, Palette, Pencil, Plus, Sun, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AvatarCropper } from "~/components/avatar-cropper";
+import { CustomThemeDialog } from "~/components/custom-theme-dialog";
 import { FontPickerPair } from "~/components/font-picker";
 import { CHAT_CJK_OVERRIDE_FAMILY, UI_CJK_OVERRIDE_FAMILY } from "~/lib/font-chain";
 import { KeybindingSettings } from "~/components/keybinding-settings";
+import {
+  BUILTIN_COLOR_THEME_CATALOG,
+  ThemeSwatchCircle,
+  useResolvedThemeMode,
+  useTheme,
+  type CustomThemeCss,
+  type ThemeMode,
+  type UserTheme,
+} from "~/components/theme-provider";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { SegmentedControl, type SegmentedItem } from "~/components/ui/segmented-tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Slider } from "~/components/ui/slider";
+import { cn } from "~/lib/utils";
 import { patchDisplay, patchSettingsLocal, saveDisplayPatch } from "~/lib/settings-patch";
 import api from "~/services/api";
 import type { AssistantAvatar, Settings } from "~/types";
@@ -271,10 +284,98 @@ export function AppSection({ settings }: PageProps) {
   );
 }
 
-/** 个性化 › 外观:字体与字号。 */
+/** 个性化 › 外观:主题与配色 + 字体与字号。 */
 export function AppearanceSection({ settings }: PageProps) {
   const { t } = useTranslation();
   const display = settings.displaySetting;
+  const {
+    theme,
+    setTheme,
+    colorTheme,
+    setColorTheme,
+    userThemes,
+    addUserTheme,
+    updateUserTheme,
+    deleteUserTheme,
+  } = useTheme();
+  const resolvedThemeMode = useResolvedThemeMode();
+
+  const [themeEditor, setThemeEditor] = React.useState<{
+    open: boolean;
+    mode: "create" | "edit";
+    editing: UserTheme | null;
+  }>({
+    open: false,
+    mode: "create",
+    editing: null,
+  });
+
+  const themeModeItems = React.useMemo<SegmentedItem<ThemeMode>[]>(
+    () => [
+      {
+        value: "light",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <Sun className="size-3.5" />
+            <span>{t("conversation_sidebar.theme_light")}</span>
+          </span>
+        ),
+      },
+      {
+        value: "dark",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <Moon className="size-3.5" />
+            <span>{t("conversation_sidebar.theme_dark")}</span>
+          </span>
+        ),
+      },
+      {
+        value: "system",
+        label: (
+          <span className="inline-flex items-center gap-1.5">
+            <Monitor className="size-3.5" />
+            <span>{t("conversation_sidebar.theme_system")}</span>
+          </span>
+        ),
+      },
+    ],
+    [t],
+  );
+
+  const handleThemeEditorSave = React.useCallback(
+    ({ name, css }: { name: string; css: CustomThemeCss }) => {
+      if (themeEditor.mode === "edit" && themeEditor.editing) {
+        updateUserTheme(themeEditor.editing.id, { name, css });
+        toast.success(t("conversation_sidebar.theme_updated"));
+      } else {
+        const created = addUserTheme({ name, css });
+        setColorTheme(created.id);
+        toast.success(t("conversation_sidebar.theme_created"));
+      }
+    },
+    [addUserTheme, setColorTheme, t, themeEditor.editing, themeEditor.mode, updateUserTheme],
+  );
+
+  const handleDeleteUserTheme = React.useCallback(
+    (id: string) => {
+      const target = userThemes.find((ut) => ut.id === id);
+      const wasActive = colorTheme === id;
+      deleteUserTheme(id);
+      toast.success(t("conversation_sidebar.theme_deleted"), {
+        action: target
+          ? {
+              label: t("conversation_sidebar.undo"),
+              onClick: () => {
+                const restored = addUserTheme({ name: target.name, css: target.css });
+                if (wasActive) setColorTheme(restored.id);
+              },
+            }
+          : undefined,
+      });
+    },
+    [addUserTheme, colorTheme, deleteUserTheme, setColorTheme, t, userThemes],
+  );
 
   // 界面字号滑块的本地镜像值。受控 Slider 的 value 若等 POST→SSE 往返才更新,松手时 thumb 会
   // 被旧 value 弹回(用户体验为"拖过去又弹回来")。改用:onValueChange 只动本地(立即跟随),
@@ -287,6 +388,147 @@ export function AppearanceSection({ settings }: PageProps) {
 
   return (
     <SettingsStack>
+      <SettingsGroup title={t("settings:general.theme_title")} fields>
+        <SettingsField label={t("settings:general.theme_mode")}>
+          <div>
+            <SegmentedControl
+              aria-label={t("settings:general.theme_mode")}
+              items={themeModeItems}
+              value={theme}
+              onChange={setTheme}
+            />
+          </div>
+        </SettingsField>
+
+        <SettingsField
+          label={t("settings:general.theme_color")}
+          trailing={
+            <Button
+              type="button"
+              variant="ghost"
+              size="compact"
+              onClick={() => setThemeEditor({ open: true, mode: "create", editing: null })}
+            >
+              <Plus className="size-3.5" />
+              <span>{t("conversation_sidebar.new_custom_theme")}</span>
+            </Button>
+          }
+        >
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
+              const selected = option.id === colorTheme;
+              const swatch = option.preview[resolvedThemeMode];
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setColorTheme(option.id)}
+                  className={cn(
+                    "group flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-[background-color,box-shadow] duration-150",
+                    selected
+                      ? "bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)]"
+                      : "bg-[var(--ds-on-surface)]/55 hover:bg-[var(--ds-on-surface)]",
+                  )}
+                >
+                  <ThemeSwatchCircle
+                    bg={swatch.bg}
+                    accent={swatch.accent}
+                    size="md"
+                    className="transition-transform duration-(--ds-duration-base) ease-(--ds-ease-spring) group-hover:scale-105 group-active:scale-95"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[0.8125rem] font-medium leading-tight text-[var(--ds-text-primary)]">
+                      {t(`conversation_sidebar.${option.labelKey}`)}
+                    </div>
+                    <div className="mt-0.5 truncate text-[0.6875rem] leading-tight text-[var(--ds-text-secondary)]">
+                      {t(`conversation_sidebar.${option.descKey}`)}
+                    </div>
+                  </div>
+                  <Check
+                    className={cn(
+                      "size-4 shrink-0 text-[var(--ds-accent)] transition-opacity",
+                      selected ? "opacity-100" : "opacity-0",
+                    )}
+                  />
+                </button>
+              );
+            })}
+
+            {userThemes.map((ut) => {
+              const selected = ut.id === colorTheme;
+              return (
+                <div
+                  key={ut.id}
+                  className={cn(
+                    "group relative flex items-center gap-3 rounded-xl px-3 py-2.5 transition-[background-color,box-shadow] duration-150",
+                    selected
+                      ? "bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)]"
+                      : "bg-[var(--ds-on-surface)]/55 hover:bg-[var(--ds-on-surface)]",
+                  )}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setColorTheme(ut.id)}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  >
+                    <span
+                      data-ds-round-control="true"
+                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--ds-on-surface)] text-[var(--ds-icon)]"
+                    >
+                      <Palette className="size-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[0.8125rem] font-medium leading-tight text-[var(--ds-text-primary)]">
+                        {ut.name}
+                      </div>
+                      <div className="mt-0.5 truncate text-[0.6875rem] leading-tight text-[var(--ds-text-secondary)]">
+                        {t("conversation_sidebar.user_themes")}
+                      </div>
+                    </div>
+                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      className="rounded-md p-1 text-[var(--ds-icon)] opacity-0 transition-opacity hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] group-hover:opacity-100 focus-visible:opacity-100"
+                      title={t("conversation_sidebar.edit_theme")}
+                      aria-label={t("conversation_sidebar.edit_theme")}
+                      onClick={() => setThemeEditor({ open: true, mode: "edit", editing: ut })}
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-md p-1 text-[var(--ds-icon)] opacity-0 transition-opacity hover:bg-[var(--ds-on-surface)] hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+                      title={t("conversation_sidebar.delete_theme")}
+                      aria-label={t("conversation_sidebar.delete_theme")}
+                      onClick={() => handleDeleteUserTheme(ut.id)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                    <Check
+                      className={cn(
+                        "size-4 shrink-0 text-[var(--ds-accent)] transition-opacity",
+                        selected ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </SettingsField>
+      </SettingsGroup>
+
+      <CustomThemeDialog
+        open={themeEditor.open}
+        onOpenChange={(open) => setThemeEditor((prev) => ({ ...prev, open }))}
+        mode={themeEditor.mode}
+        editing={themeEditor.editing}
+        onSave={handleThemeEditorSave}
+      />
+
       <SettingsGroup title={t("settings:general.font_title")} fields>
         <div className="grid gap-5 md:grid-cols-2">
           <FontPickerPair
@@ -337,6 +579,7 @@ export function AppearanceSection({ settings }: PageProps) {
             min={0.85}
             max={1.8}
             step={0.01}
+            formatValue={(v) => `${Math.round(v * 100)}%`}
             aria-label={t("settings:general.ui_font_size")}
             onValueChange={(value) => setUiFontSlider(value[0])}
             onValueCommit={(value) => {

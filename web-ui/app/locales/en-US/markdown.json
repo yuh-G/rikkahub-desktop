@@ -8,12 +8,21 @@
     "source": "Source",
     "preview_loading": "Loading preview…",
     "open_in_browser": "Open in browser",
+    "open_in_workbench": "Open in side panel",
     "open_failed": "Failed to open",
     "download_code": "Download code",
     "downloaded_toast": "Downloaded to Downloads folder: {{name}}",
     "copied": "Copied"
   },
   "table": {
-    "copy": "Copy table"
+    "copy": "Copy table (TSV)",
+    "download_csv": "Download CSV"
+  },
+  "mermaid": {
+    "zoom_in": "Zoom in",
+    "zoom_out": "Zoom out",
+    "reset_view": "Reset view",
+    "copy_svg": "Copy SVG",
+    "render_failed": "Failed to render diagram"
   }
 }

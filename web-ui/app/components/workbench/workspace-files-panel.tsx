@@ -1,19 +1,30 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import {
+  AlertCircle,
   ArrowLeft,
   BookOpenText,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
+  ExternalLink,
   File,
+  FileCode2,
   FileImage,
+  FileJson,
+  FileText,
   Folder,
   FolderOpen,
+  FolderTree,
   Loader2,
   RefreshCw,
+  Terminal,
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { HighlightedCode } from "~/components/markdown/code-block";
+import Markdown from "~/components/markdown/markdown";
 import { Button } from "~/components/ui/button";
 import {
   ContextMenu,
@@ -31,6 +42,7 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
+import { SegmentedTabs, type SegmentedItem } from "~/components/ui/segmented-tabs";
 import { Textarea } from "~/components/ui/textarea";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
@@ -38,11 +50,8 @@ import api from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import { useWorkspaceStore } from "~/stores/workspace-store";
 
-// 文件面板(M3-5,方案 §4.4):Workbench 面板类型 "workspace-files"。
-// 懒加载文件树 + 单击预览(文本/图片) + 右键(重命名/删除/在资源管理器中显示)
-// + 顶部工作区路径面包屑 + 拖文件进聊天输入框(dataTransfer text/plain = 相对路径,
-// textarea 原生接受 text/plain drop,无需输入框侧改造)。
-// 数据 100% 即取即用,不持久化;boundary 校验在服务端,前端只做展示。
+import { useOptionalWorkbench } from "./workbench-context";
+import { WorkbenchHeaderBar } from "./workbench-host";
 
 interface FileEntry {
   name: string;
@@ -56,8 +65,6 @@ type FilePreview =
   | { kind: "image"; dataUrl: string; size: number }
   | { kind: "binary"; size: number };
 
-// AGENTS.md 编辑入口(P4,方案 §3.3):读写"pi 实际加载的项目上下文文件"
-// (AGENTS.md/CLAUDE.md 候选,后端裁定);无则以默认模板引导创建。
 interface AgentsFileState {
   fileName: string;
   exists: boolean;
@@ -76,37 +83,145 @@ function formatSize(size: number): string {
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
+const CODE_EXT_RE = /\.(ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|kt|c|cpp|h|hpp|cs|rb|php|swift|vue|svelte|css|scss|less|html|htm|sql|graphql)$/i;
+const DATA_EXT_RE = /\.(json|jsonc|jsonl|toml|ya?ml|ini|env|xml|lock)$/i;
+const DOC_EXT_RE = /\.(md|mdx|txt|rst|log|csv|tsv|pdf|docx?)$/i;
+const SHELL_EXT_RE = /\.(sh|bash|zsh|ps1|bat|cmd)$/i;
 
-export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
+const EXT_TO_SHIKI_LANG: Record<string, string> = {
+  ts: "typescript",
+  tsx: "tsx",
+  js: "javascript",
+  jsx: "jsx",
+  mjs: "javascript",
+  cjs: "javascript",
+  json: "json",
+  jsonc: "jsonc",
+  md: "markdown",
+  mdx: "mdx",
+  py: "python",
+  rs: "rust",
+  go: "go",
+  java: "java",
+  kt: "kotlin",
+  c: "c",
+  cpp: "cpp",
+  h: "c",
+  hpp: "cpp",
+  cs: "csharp",
+  css: "css",
+  scss: "scss",
+  html: "html",
+  htm: "html",
+  svg: "xml",
+  xml: "xml",
+  yml: "yaml",
+  yaml: "yaml",
+  toml: "toml",
+  sql: "sql",
+  sh: "bash",
+  bash: "bash",
+  zsh: "bash",
+  ps1: "powershell",
+  vue: "vue",
+  svelte: "svelte",
+};
+
+function inferShikiLanguage(filePath: string): string {
+  const base = filePath.split("/").pop() ?? filePath;
+  const lower = base.toLowerCase();
+  if (lower === "dockerfile") return "dockerfile";
+  if (lower === "makefile") return "makefile";
+  const dot = lower.lastIndexOf(".");
+  if (dot < 0) return "text";
+  const ext = lower.slice(dot + 1);
+  return EXT_TO_SHIKI_LANG[ext] ?? "text";
+}
+
+function isMarkdownPath(filePath: string): boolean {
+  return /\.(md|mdx)$/i.test(filePath);
+}
+
+function FileEntryIcon({ name }: { name: string }) {
+  const cls = "size-3.5 shrink-0 text-[var(--ds-icon)]";
+  if (IMAGE_EXT_RE.test(name)) return <FileImage className={cls} />;
+  if (CODE_EXT_RE.test(name)) return <FileCode2 className={cls} />;
+  if (DATA_EXT_RE.test(name)) return <FileJson className={cls} />;
+  if (SHELL_EXT_RE.test(name)) return <Terminal className={cls} />;
+  if (DOC_EXT_RE.test(name)) return <FileText className={cls} />;
+  return <File className={cls} />;
+}
+
+export function WorkspaceFilesPanel({
+  workspaceId,
+  initialFile,
+  onClose,
+}: {
+  workspaceId: string;
+  initialFile?: string;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
+  const workbench = useOptionalWorkbench();
   const workspace = useWorkspaceStore((state) => state.workspaces.find((item) => item.id === workspaceId));
-  // 目录 → 子条目;undefined=未加载。version 用于强刷(重命名/删除后重载受影响目录)。
   const [children, setChildren] = React.useState<Record<string, FileEntry[] | undefined>>({});
+  const [dirErrors, setDirErrors] = React.useState<Record<string, string | undefined>>({});
   const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set([""]));
   const [preview, setPreview] = React.useState<{ path: string; data: FilePreview | null } | null>(null);
+  const [previewMode, setPreviewMode] = React.useState<"preview" | "source">("preview");
+  const [copied, setCopied] = React.useState(false);
   const [renameTarget, setRenameTarget] = React.useState<{ path: string; name: string } | null>(null);
-  // null=关闭;{data:null}=加载中。draft 独立受控,取消不落盘。
   const [agentsDialog, setAgentsDialog] = React.useState<{ data: AgentsFileState | null } | null>(null);
   const [agentsDraft, setAgentsDraft] = React.useState("");
   const [agentsSaving, setAgentsSaving] = React.useState(false);
 
   const loadDir = React.useCallback(
     async (relPath: string) => {
+      setDirErrors((prev) => ({ ...prev, [relPath]: undefined }));
       try {
         const res = await api.get<{ entries: FileEntry[] }>(
           `workspaces/${workspaceId}/files?path=${encodeURIComponent(relPath)}`,
         );
         setChildren((prev) => ({ ...prev, [relPath]: res.entries }));
       } catch (err) {
-        toast.error(extractErrorMessage(err, t("workbench.files.failed")));
+        const msg = extractErrorMessage(err, t("workbench.files.failed"));
+        setDirErrors((prev) => ({ ...prev, [relPath]: msg }));
       }
     },
-    [workspaceId],
+    [t, workspaceId],
   );
 
   React.useEffect(() => {
     void loadDir("");
   }, [loadDir]);
+
+  React.useEffect(() => {
+    workbench?.setSizeMode(preview !== null ? "expanded" : "compact");
+  }, [preview, workbench]);
+
+  const openPreview = React.useCallback(
+    async (relPath: string) => {
+      setPreview({ path: relPath, data: null });
+      setPreviewMode(isMarkdownPath(relPath) ? "preview" : "source");
+      setCopied(false);
+      try {
+        const res = await api.get<{ preview: FilePreview }>(
+          `workspaces/${workspaceId}/files/content?path=${encodeURIComponent(relPath)}`,
+        );
+        setPreview((current) => (current?.path === relPath ? { path: relPath, data: res.preview } : current));
+      } catch (err) {
+        toast.error(extractErrorMessage(err, t("workbench.files.failed")));
+        setPreview(null);
+      }
+    },
+    [t, workspaceId],
+  );
+
+  React.useEffect(() => {
+    if (initialFile) {
+      void openPreview(initialFile);
+    }
+  }, [initialFile, openPreview]);
 
   const toggleDir = (relPath: string) => {
     setExpanded((prev) => {
@@ -118,19 +233,6 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
       }
       return next;
     });
-  };
-
-  const openPreview = async (relPath: string) => {
-    setPreview({ path: relPath, data: null });
-    try {
-      const res = await api.get<{ preview: FilePreview }>(
-        `workspaces/${workspaceId}/files/content?path=${encodeURIComponent(relPath)}`,
-      );
-      setPreview((current) => (current?.path === relPath ? { path: relPath, data: res.preview } : current));
-    } catch (err) {
-      toast.error(extractErrorMessage(err, t("workbench.files.failed")));
-      setPreview(null);
-    }
   };
 
   const reloadParentOf = (relPath: string) => {
@@ -200,7 +302,7 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
       await api.put(`workspaces/${workspaceId}/agents-file`, { content: agentsDraft });
       toast.success(t("workbench.files.agents_saved"));
       setAgentsDialog(null);
-      if (wasNew) void loadDir(""); // 新建文件后根目录列表出现 AGENTS.md
+      if (wasNew) void loadDir("");
     } catch (err) {
       toast.error(extractErrorMessage(err, t("workbench.files.failed")));
     } finally {
@@ -208,57 +310,101 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
     }
   };
 
+  const modeItems = React.useMemo<SegmentedItem<"preview" | "source">[]>(
+    () => [
+      { value: "preview", label: t("workbench.preview") },
+      { value: "source", label: t("workbench.source_code") },
+    ],
+    [t],
+  );
+
   const renderEntries = (relPath: string, depth: number): React.ReactNode => {
+    const dirError = dirErrors[relPath];
+    if (dirError) {
+      return (
+        <div
+          className="flex items-center gap-2 px-3 py-1.5 text-xs text-[var(--ds-danger)]"
+          style={{ paddingLeft: depth * 12 + 12 }}
+        >
+          <AlertCircle className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{dirError}</span>
+          <button
+            type="button"
+            onClick={() => void loadDir(relPath)}
+            className="shrink-0 font-medium text-[var(--ds-brand-primary)] hover:underline"
+          >
+            {t("workbench.files.refresh")}
+          </button>
+        </div>
+      );
+    }
+
     const entries = children[relPath];
     if (entries === undefined) {
       return (
-        <div className="flex items-center gap-2 px-2 py-1 text-muted-foreground text-xs" style={{ paddingLeft: depth * 14 + 8 }}>
+        <div
+          className="flex h-7 items-center gap-2 px-3 text-xs text-[var(--ds-text-tertiary)]"
+          style={{ paddingLeft: depth * 12 + 12 }}
+        >
           <Loader2 className="size-3 animate-spin" />
         </div>
       );
     }
     if (entries.length === 0 && relPath === "") {
-      return <div className="px-3 py-6 text-center text-muted-foreground text-xs">{t("workbench.files.empty_dir")}</div>;
+      return (
+        <div className="px-3 py-8 text-center text-xs text-[var(--ds-text-tertiary)]">
+          {t("workbench.files.empty_dir")}
+        </div>
+      );
     }
     return entries.map((entry) => {
       const entryPath = joinRel(relPath, entry.name);
       const isOpen = entry.type === "dir" && expanded.has(entryPath);
       return (
-        <React.Fragment key={entryPath}>
+        <div key={entryPath}>
           <ContextMenu>
             <ContextMenuTrigger asChild>
               <button
                 type="button"
                 draggable
                 onDragStart={(event) => {
-                  // 拖进聊天输入框=引用相对路径(textarea 原生插入 text/plain)
                   event.dataTransfer.setData("text/plain", entryPath);
                   event.dataTransfer.effectAllowed = "copy";
                 }}
                 onClick={() => (entry.type === "dir" ? toggleDir(entryPath) : void openPreview(entryPath))}
-                className="flex w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-xs hover:bg-accent"
-                style={{ paddingLeft: depth * 14 + 8 }}
+                className={cn(
+                  "group/file flex h-7 w-[calc(100%-12px)] mx-1.5 items-center gap-1.5 rounded-[8px] pr-2.5 text-left text-[0.8125rem] text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-on-surface)] active:opacity-75",
+                )}
+                style={{ paddingLeft: depth * 12 + 8 }}
               >
                 {entry.type === "dir" ? (
                   <>
-                    {isOpen ? <ChevronDown className="size-3 shrink-0 opacity-60" /> : <ChevronRight className="size-3 shrink-0 opacity-60" />}
-                    {isOpen ? <FolderOpen className="size-3.5 shrink-0 text-amber-500" /> : <Folder className="size-3.5 shrink-0 text-amber-500" />}
+                    {isOpen ? (
+                      <ChevronDown className="size-3 shrink-0 text-[var(--ds-text-tertiary)]" />
+                    ) : (
+                      <ChevronRight className="size-3 shrink-0 text-[var(--ds-text-tertiary)]" />
+                    )}
+                    {isOpen ? (
+                      <FolderOpen className="size-3.5 shrink-0 text-[var(--ds-icon)]" />
+                    ) : (
+                      <Folder className="size-3.5 shrink-0 text-[var(--ds-icon)]" />
+                    )}
                   </>
                 ) : (
                   <>
                     <span className="w-3 shrink-0" />
-                    {IMAGE_EXT_RE.test(entry.name)
-                      ? <FileImage className="size-3.5 shrink-0 text-muted-foreground" />
-                      : <File className="size-3.5 shrink-0 text-muted-foreground" />}
+                    <FileEntryIcon name={entry.name} />
                   </>
                 )}
                 <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                 {entry.type === "file" ? (
-                  <span className="shrink-0 text-micro text-muted-foreground/70">{formatSize(entry.size)}</span>
+                  <span className="shrink-0 text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
+                    {formatSize(entry.size)}
+                  </span>
                 ) : null}
               </button>
             </ContextMenuTrigger>
-            <ContextMenuContent>
+            <ContextMenuContent className="min-w-44">
               <ContextMenuItem onSelect={() => setRenameTarget({ path: entryPath, name: entry.name })}>
                 {t("workbench.files.rename")}
               </ContextMenuItem>
@@ -266,49 +412,173 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
                 {t("workbench.files.reveal")}
               </ContextMenuItem>
               <ContextMenuSeparator />
-              <ContextMenuItem variant="destructive" onSelect={() => void doDelete({ path: entryPath, isDir: entry.type === "dir" })}>
+              <ContextMenuItem
+                variant="destructive"
+                onSelect={() => void doDelete({ path: entryPath, isDir: entry.type === "dir" })}
+              >
                 {t("workbench.files.delete")}
               </ContextMenuItem>
             </ContextMenuContent>
           </ContextMenu>
-          {isOpen ? renderEntries(entryPath, depth + 1) : null}
-        </React.Fragment>
+          {isOpen ? (
+            <div className="relative">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 bottom-1 w-px bg-[var(--ds-on-surface-active)]"
+                style={{ left: depth * 12 + 19 }}
+              />
+              {renderEntries(entryPath, depth + 1)}
+            </div>
+          ) : null}
+        </div>
       );
     });
   };
 
   if (!workspace) {
-    return <div className="p-4 text-muted-foreground text-sm">{t("workbench.files.workspace_missing")}</div>;
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <WorkbenchHeaderBar icon={<FolderTree className="size-4" />} title={t("workbench.files.title")} onClose={onClose} />
+        <div className="p-4 text-xs text-[var(--ds-text-tertiary)]">{t("workbench.files.workspace_missing")}</div>
+      </div>
+    );
   }
 
   if (preview) {
+    const canMarkdownPreview = preview.data?.kind === "text" && isMarkdownPath(preview.path);
+    const shikiLang = inferShikiLanguage(preview.path);
+    const fileBaseName = preview.path.split("/").pop() ?? preview.path;
+    const parentSegments = preview.path.includes("/") ? preview.path.split("/").slice(0, -1) : [];
+
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className="flex items-center gap-2 border-b px-2 py-1.5">
-          <Button type="button" size="icon-sm" variant="ghost" onClick={() => setPreview(null)} aria-label={t("workbench.files.back")}>
-            <ArrowLeft className="size-4" />
-          </Button>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={preview.path}>{preview.path}</span>
-          {preview.data ? <span className="shrink-0 text-micro text-muted-foreground">{formatSize(preview.data.size)}</span> : null}
-        </div>
+        <WorkbenchHeaderBar
+          onClose={onClose}
+          leading={
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              onClick={() => setPreview(null)}
+              aria-label={t("workbench.files.back")}
+            >
+              <ArrowLeft className="size-4" />
+            </Button>
+          }
+          icon={<FileEntryIcon name={fileBaseName} />}
+          title={fileBaseName}
+          subtitle={preview.data ? formatSize(preview.data.size) : undefined}
+          actions={
+            <>
+              {canMarkdownPreview ? (
+                <SegmentedTabs
+                  size="sm"
+                  aria-label={fileBaseName}
+                  items={modeItems}
+                  value={previewMode}
+                  onChange={setPreviewMode}
+                />
+              ) : null}
+              {preview.data?.kind === "text" ? (
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                  aria-label="Copy"
+                  onClick={() => {
+                    if (preview.data?.kind !== "text") return;
+                    void navigator.clipboard?.writeText(preview.data.text).then(() => {
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1800);
+                    });
+                  }}
+                >
+                  {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                aria-label={t("workbench.files.reveal")}
+                title={t("workbench.files.reveal")}
+                onClick={() => void doReveal(preview.path)}
+              >
+                <ExternalLink className="size-3.5" />
+              </Button>
+            </>
+          }
+        />
+
+        {parentSegments.length > 0 ? (
+          <div className="flex items-center gap-1 overflow-x-auto px-3 pt-1.5 pb-0.5 text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+            <button
+              type="button"
+              onClick={() => setPreview(null)}
+              className="shrink-0 hover:text-[var(--ds-text-primary)]"
+            >
+              {workspace.name}
+            </button>
+            {parentSegments.map((seg, idx) => {
+              const folderPath = parentSegments.slice(0, idx + 1).join("/");
+              return (
+                <React.Fragment key={folderPath}>
+                  <span className="opacity-50">/</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpanded((prev) => new Set([...prev, "", folderPath]));
+                      if (children[folderPath] === undefined) void loadDir(folderPath);
+                      setPreview(null);
+                    }}
+                    className="shrink-0 hover:text-[var(--ds-text-primary)]"
+                  >
+                    {seg}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
+        ) : null}
+
         <div className="min-h-0 flex-1 overflow-auto">
           {preview.data === null ? (
-            <div className="flex h-full items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
+            <div className="flex h-full items-center justify-center">
+              <Loader2 className="size-4 animate-spin text-[var(--ds-text-tertiary)]" />
+            </div>
           ) : preview.data.kind === "image" ? (
             <div className="flex h-full items-center justify-center p-4">
-              <img src={preview.data.dataUrl} alt={preview.path} className="max-h-full max-w-full object-contain" />
+              <img
+                src={preview.data.dataUrl}
+                alt={preview.path}
+                className="max-h-full max-w-full rounded-[var(--ds-radius-md)] object-contain shadow-[var(--ds-elevation-100)]"
+              />
             </div>
           ) : preview.data.kind === "text" ? (
             <>
               {preview.data.truncated ? (
-                <div className="border-b bg-warning/10 px-3 py-1.5 text-warning text-xs">
+                <div className="bg-[var(--ds-warning-bg)] px-3 py-1.5 text-xs text-[var(--ds-warning)]">
                   {t("workbench.files.preview_truncated")}
                 </div>
               ) : null}
-              <pre className="whitespace-pre-wrap break-all p-3 font-mono text-xs leading-5">{preview.data.text}</pre>
+              {canMarkdownPreview && previewMode === "preview" ? (
+                <div className="p-5">
+                  <Markdown content={preview.data.text} />
+                </div>
+              ) : (
+                <HighlightedCode
+                  code={preview.data.text}
+                  language={shikiLang}
+                  className="styled-scrollbar min-h-full bg-transparent"
+                  preClassName="!p-4 !text-xs !leading-5"
+                />
+              )}
             </>
           ) : (
-            <div className="flex h-full items-center justify-center text-muted-foreground text-xs">
+            <div className="flex h-full items-center justify-center text-xs text-[var(--ds-text-tertiary)]">
               {t("workbench.files.binary_preview", { size: formatSize(preview.data.size) })}
             </div>
           )}
@@ -319,41 +589,56 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-mini text-muted-foreground" title={workspace.root}>
+      <WorkbenchHeaderBar
+        icon={<FolderTree className="size-4" />}
+        title={workspace.name}
+        onClose={onClose}
+        actions={
+          <>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              aria-label={t("workbench.files.agents_edit")}
+              title={t("workbench.files.agents_edit")}
+              onClick={() => void openAgentsDialog()}
+            >
+              <BookOpenText className="size-3.5" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              aria-label={t("workbench.files.refresh")}
+              title={t("workbench.files.refresh")}
+              onClick={() => {
+                const dirs = Array.from(expanded);
+                if (!dirs.includes("")) dirs.unshift("");
+                setChildren({});
+                for (const dir of dirs) void loadDir(dir);
+              }}
+            >
+              <RefreshCw className="size-3.5" />
+            </Button>
+          </>
+        }
+      />
+      <button
+        type="button"
+        onClick={() => void doReveal("")}
+        className="flex items-center gap-1.5 px-3 pt-1.5 pb-1 text-left transition-colors hover:text-[var(--ds-text-secondary)]"
+        title={workspace.root}
+      >
+        <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-[var(--ds-text-tertiary)]">
           {workspace.root}
         </span>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={t("workbench.files.agents_edit")}
-          title={t("workbench.files.agents_edit")}
-          onClick={() => void openAgentsDialog()}
-        >
-          <BookOpenText className="size-3.5" />
-        </Button>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={t("workbench.files.refresh")}
-          title={t("workbench.files.refresh")}
-          onClick={() => {
-            // 保留已展开的目录状态,逐一刷新而非把整棵树全部折叠。
-            const dirs = Array.from(expanded);
-            if (!dirs.includes("")) dirs.unshift("");
-            setChildren({});
-            for (const dir of dirs) void loadDir(dir);
-          }}
-        >
-          <RefreshCw className="size-3.5" />
-        </Button>
-      </div>
+      </button>
       <div className="min-h-0 flex-1 overflow-auto py-1">{renderEntries("", 0)}</div>
 
       <Dialog open={renameTarget !== null} onOpenChange={(open) => { if (!open) setRenameTarget(null); }}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-[380px]">
           <DialogHeader>
             <DialogTitle>{t("workbench.files.rename")}</DialogTitle>
           </DialogHeader>
@@ -366,7 +651,9 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
           >
             <Input name="name" defaultValue={renameTarget?.name ?? ""} autoFocus />
             <DialogFooter className="mt-4">
-              <Button type="button" variant="ghost" onClick={() => setRenameTarget(null)}>{t("workbench.files.cancel")}</Button>
+              <Button type="button" variant="secondary" onClick={() => setRenameTarget(null)}>
+                {t("workbench.files.cancel")}
+              </Button>
               <Button type="submit">{t("workbench.files.confirm")}</Button>
             </DialogFooter>
           </form>
@@ -387,7 +674,7 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
           </DialogHeader>
           {agentsDialog?.data === null ? (
             <div className="flex h-48 items-center justify-center">
-              <Loader2 className="size-5 animate-spin text-muted-foreground" />
+              <Loader2 className="size-5 animate-spin text-[var(--ds-text-tertiary)]" />
             </div>
           ) : (
             <Textarea
@@ -398,7 +685,7 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
             />
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setAgentsDialog(null)}>
+            <Button type="button" variant="secondary" onClick={() => setAgentsDialog(null)}>
               {t("workbench.files.cancel")}
             </Button>
             <Button type="button" disabled={agentsSaving || !agentsDialog?.data} onClick={() => void saveAgentsFile()}>

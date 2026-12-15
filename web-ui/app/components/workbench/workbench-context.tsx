@@ -6,8 +6,12 @@ export interface WorkbenchPanel {
   payload: Record<string, unknown>;
 }
 
+export type WorkbenchSizeMode = "compact" | "expanded";
+
 interface WorkbenchContextValue {
   panel: WorkbenchPanel | null;
+  sizeMode: WorkbenchSizeMode;
+  setSizeMode: (mode: WorkbenchSizeMode) => void;
   openPanel: (panel: WorkbenchPanel) => void;
   closePanel: () => void;
 }
@@ -16,9 +20,11 @@ const WorkbenchContext = React.createContext<WorkbenchContextValue | null>(null)
 
 export function useWorkbenchController(): WorkbenchContextValue {
   const [panel, setPanel] = React.useState<WorkbenchPanel | null>(null);
+  const [sizeMode, setSizeMode] = React.useState<WorkbenchSizeMode>("compact");
 
   const openPanel = React.useCallback((nextPanel: WorkbenchPanel) => {
     setPanel(nextPanel);
+    setSizeMode(nextPanel.type === "workspace-files" && !nextPanel.payload.initialFile ? "compact" : "expanded");
   }, []);
 
   const closePanel = React.useCallback(() => {
@@ -28,10 +34,12 @@ export function useWorkbenchController(): WorkbenchContextValue {
   return React.useMemo(
     () => ({
       panel,
+      sizeMode,
+      setSizeMode,
       openPanel,
       closePanel,
     }),
-    [closePanel, openPanel, panel],
+    [closePanel, openPanel, panel, sizeMode],
   );
 }
 

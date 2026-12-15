@@ -234,6 +234,9 @@
       "auto_scroll": "Auto-scroll"
     },
     "font_title": "Fonts",
+    "theme_title": "Theme & palette",
+    "theme_mode": "Color mode",
+    "theme_color": "Color theme",
     "display_title": "Chat display",
     "avatar": "Avatar"
   },
@@ -653,6 +656,7 @@
     "day_count": "{{date}}: {{count}} messages",
     "heatmap_empty": "No chat data yet. The heatmap appears once you start chatting.",
     "model_usage": "Model usage",
+    "deleted_model": "Deleted model (…{{shortId}})",
     "no_models": "No model usage yet",
     "request_groups": "Request groups",
     "ok_failed": "{{ok}} ok / {{failed}} failed",

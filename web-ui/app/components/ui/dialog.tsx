@@ -66,10 +66,10 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          // popover 底 + elevation-300 层叠投影,无边框;遮罩与面板同一节奏(进 base / 出 fast)。
-          // grid-cols-[minmax(0,1fr)] 锁死隐式列轨上限:默认 grid 隐式列是 auto(minmax(min-content,1fr)),
-          // 遇到 40+ 字符无空格备份文件名(Issue #53/#70)会被撑破面板宽度。
-          "bg-[var(--ds-popover)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.98] fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[var(--ds-radius-lg)] p-6 shadow-[var(--ds-elevation-300)] will-change-[transform,opacity] duration-(--ds-duration-base) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit) outline-none sm:max-w-lg",
+          // 对齐 DsDialog:surface-200 暖画布 + elevation-300 多层投影 + 0.5px 白内衬微环,无硬边框,默认 420px 宽。
+          // 用 w-[calc(100%-2rem)] + 无断点前缀 max-w-[420px] 确保调用方传入 max-w-lg / max-w-2xl / max-w-[92vw] 时
+          // twMerge 可直接覆盖默认上限且保留视口双侧留白;grid-cols-[minmax(0,1fr)] 锁死隐式列轨防超长无空格文件名撑爆。
+          "ds-inset-overlay bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] fixed top-[50%] left-[50%] z-50 grid w-[calc(100%-2rem)] max-w-[420px] grid-cols-[minmax(0,1fr)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[var(--ds-radius-lg)] px-6 pt-[18px] pb-6 shadow-[var(--ds-elevation-300)] will-change-[transform,opacity] duration-150 ease-out data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit) outline-none",
           className
         )}
         {...props}
@@ -78,7 +78,7 @@ function DialogContent({
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
-            className="ring-offset-background focus:ring-ring absolute top-3.5 right-3.5 rounded-full p-1.5 opacity-70 transition-[color,background-color,opacity] hover:bg-[var(--ds-on-surface)] hover:opacity-100 active:opacity-70 active:duration-0 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+            className="ring-offset-background focus-visible:ring-ring absolute top-3.5 right-3.5 inline-flex size-8 items-center justify-center rounded-full text-[var(--ds-icon)] transition-[color,background-color,opacity] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] active:opacity-70 active:duration-0 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
           >
             <XIcon />
             <span className="sr-only">Close</span>
@@ -93,7 +93,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex min-w-0 flex-col gap-2 text-center sm:text-left", className)}
+      className={cn("flex min-w-0 flex-col gap-1.5 text-center sm:text-left", className)}
       {...props}
     />
   )
@@ -119,7 +119,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="outline">Close</Button>
+          <Button variant="secondary">Close</Button>
         </DialogPrimitive.Close>
       )}
     </div>
@@ -134,9 +134,11 @@ function DialogTitle({
     <DialogPrimitive.Title
       data-slot="dialog-title"
       // Issue #53/#70:确认框 title/description 会内嵌无空格的超长文件名(如 backup_20260916_224956_1759552245123.zip)。
-      // CSS Intrinsic Sizing Level 3 下 break-words(overflow-wrap:break-word)不降低 min-content 固有宽度,
-      // 在 grid 容器中仍会横向撑爆;必须用 overflow-wrap:anywhere 配合外层 minmax(0,1fr) + min-w-0。
-      className={cn("text-lg leading-snug font-semibold [overflow-wrap:anywhere]", className)}
+      // overflow-wrap:anywhere 配合外层 minmax(0,1fr) + min-w-0 降低 min-content 固有宽度;UI 字重封顶 500(font-medium)。
+      className={cn(
+        "pr-7 text-[1.125rem] leading-snug font-medium tracking-[-0.02em] text-[var(--ds-text-primary)] [overflow-wrap:anywhere]",
+        className
+      )}
       {...props}
     />
   )
@@ -149,7 +151,10 @@ function DialogDescription({
   return (
     <DialogPrimitive.Description
       data-slot="dialog-description"
-      className={cn("text-muted-foreground text-sm [overflow-wrap:anywhere]", className)}
+      className={cn(
+        "text-compact leading-relaxed text-[var(--ds-text-secondary)] [overflow-wrap:anywhere]",
+        className
+      )}
       {...props}
     />
   )

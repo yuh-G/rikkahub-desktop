@@ -136,7 +136,7 @@ function PluginDialogCard({ conversationId, dialog, queued }: { conversationId: 
         </div>
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex items-start gap-2">
-            <span className="min-w-0 whitespace-pre-wrap break-words text-sm font-semibold text-foreground">{request.title}</span>
+            <span className="min-w-0 whitespace-pre-wrap break-words text-sm font-medium text-foreground">{request.title}</span>
             <span className="mt-2 size-1.5 shrink-0 animate-pulse rounded-full bg-primary" aria-hidden />
             {queued > 0 ? (
               <span className="mt-0.5 ml-auto shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-mini tabular-nums text-primary">

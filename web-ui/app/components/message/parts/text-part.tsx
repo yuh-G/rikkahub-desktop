@@ -8,6 +8,7 @@ interface TextPartProps {
   isAnimating?: boolean;
   onClickCitation?: (id: string) => void;
   citationOrdinalMap?: Map<string, number>;
+  citationInfoMap?: Map<string, string>;
 }
 
 // memo:MessageParts 重渲染时,未变更的文本块跳过 reconciliation,避免重建 <Markdown>
@@ -17,6 +18,7 @@ export const TextPart = React.memo(function TextPart({
   isAnimating,
   onClickCitation,
   citationOrdinalMap,
+  citationInfoMap,
 }: TextPartProps) {
   const smooth = useSmoothStreamText(text, { streaming: Boolean(isAnimating) });
   if (!text && !smooth.text) return null;
@@ -30,6 +32,7 @@ export const TextPart = React.memo(function TextPart({
         followSignal={smooth.followSignal}
         onClickCitation={onClickCitation}
         citationOrdinalMap={citationOrdinalMap}
+        citationInfoMap={citationInfoMap}
       />
     </div>
   );

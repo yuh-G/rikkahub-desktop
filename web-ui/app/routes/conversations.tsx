@@ -78,6 +78,7 @@ import {
   warmConversationStream,
 } from "~/stores/conversation-stream";
 import { WorkbenchHost } from "~/components/workbench/workbench-host";
+import { WorkspaceFilesButton } from "~/components/input/workspace-files-button";
 import { ContainerPlusMenu } from "~/components/workspace/container-plus-menu";
 import { ContainerTabBar } from "~/components/workspace/container-tab-bar";
 import { SidebarBrandRow } from "~/components/sidebar-brand";
@@ -162,10 +163,13 @@ const VirtuosoListFooter = ({ context }: { context?: TimelineVirtuosoContext }) 
 const VIRTUOSO_COMPONENTS = { Header: VirtuosoListHeader, Footer: VirtuosoListFooter };
 const followOutputWhenAtBottom = (atBottom: boolean) => (atBottom ? ("auto" as const) : false);
 const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
-// 工作台面板宽度(占横向组宽的百分比)。注意 react-resizable-panels v4 的数字按像素
-// 解析,百分比必须传字符串(如 "36%")。
-const WORKBENCH_DEFAULT_WIDTH_PCT = 36;
-const WORKBENCH_MIN_WIDTH_PCT = 20;
+// 工作台面板两段式渐进宽度(占横向组宽的百分比):
+//   compact(25%):仅浏览文件树时保持紧凑窄栏,把宽敞空间留给主对话;
+//   expanded(38%):点开文件检视或代码块预览时自动平滑展宽。
+// 注意 react-resizable-panels v4 的数字按像素解析,百分比必须传字符串(如 "25%")。
+const WORKBENCH_COMPACT_WIDTH_PCT = 25;
+const WORKBENCH_EXPANDED_WIDTH_PCT = 38;
+const WORKBENCH_MIN_WIDTH_PCT = 18;
 const COMPRESS_KEEP_OPTIONS = [0, 16, 32, 64];
 const TRANSLATION_LANGUAGE_KEY = "rikkahub:translate-language";
 const TRANSLATION_LANGUAGES = [
@@ -582,6 +586,7 @@ const ChatInputArea = React.memo(function ChatInputArea({
 }: ChatInputAreaProps) {
   const setText = useChatInputStore((state) => state.setText);
   const addParts = useChatInputStore((state) => state.addParts);
+  const replacePartAt = useChatInputStore((state) => state.replacePartAt);
   const removePartAt = useChatInputStore((state) => state.removePartAt);
   const draft = useChatInputStore(
     React.useCallback((state) => (draftKey ? state.drafts[draftKey] : undefined), [draftKey]),
@@ -602,6 +607,13 @@ const ChatInputArea = React.memo(function ChatInputArea({
       addParts(draftKey, parts);
     },
     [addParts, draftKey],
+  );
+  const handleReplacePart = React.useCallback(
+    (index: number, part: UIMessagePart) => {
+      if (!draftKey) return;
+      replacePartAt(draftKey, index, part);
+    },
+    [draftKey, replacePartAt],
   );
   const handleRemovePart = React.useCallback(
     (index: number) => {
@@ -625,6 +637,7 @@ const ChatInputArea = React.memo(function ChatInputArea({
       onSuggestionClick={onSuggestionClick}
       onCancelEdit={onCancelEdit}
       shouldDeleteFileOnRemove={shouldDeleteFileOnRemove}
+      onReplacePart={handleReplacePart}
       onRemovePart={handleRemovePart}
       onSend={onSend}
       onStop={onStop}
@@ -2471,30 +2484,33 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         conversations={conversations}
         onRename={onRenameConversation}
         trailing={
-          canOverrideConversationSystemPrompt ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className={cn(
-                "relative",
-                Boolean(conversationSystemPrompt?.trim()) && "text-primary",
-              )}
-              onClick={() => setSystemPromptDialogOpen(true)}
-              disabled={!hasDetail}
-              aria-label={t("conversations.custom_prompt.edit_aria")}
-              title={
-                Boolean(conversationSystemPrompt?.trim())
-                  ? t("conversations.custom_prompt.button_active")
-                  : t("conversations.custom_prompt.edit_aria")
-              }
-            >
-              <Pencil className="size-4" />
-              {Boolean(conversationSystemPrompt?.trim()) ? (
-                <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />
-              ) : null}
-            </Button>
-          ) : null
+          <div className="flex items-center gap-0.5">
+            {canOverrideConversationSystemPrompt ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className={cn(
+                  "relative size-7 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]",
+                  Boolean(conversationSystemPrompt?.trim()) && "text-primary",
+                )}
+                onClick={() => setSystemPromptDialogOpen(true)}
+                disabled={!hasDetail}
+                aria-label={t("conversations.custom_prompt.edit_aria")}
+                title={
+                  Boolean(conversationSystemPrompt?.trim())
+                    ? t("conversations.custom_prompt.button_active")
+                    : t("conversations.custom_prompt.edit_aria")
+                }
+              >
+                <Pencil className="size-3.5" />
+                {Boolean(conversationSystemPrompt?.trim()) ? (
+                  <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary" />
+                ) : null}
+              </Button>
+            ) : null}
+            {activeWorkspace ? <WorkspaceFilesButton iconOnly /> : null}
+          </div>
         }
       />
 
@@ -2627,7 +2643,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
               )}
             >
               {dropZone === zone ? (
-                <span className="rikkahub-animate-scale-in rounded-full bg-[var(--ds-surface-100)] px-2.5 py-1 text-mini font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-elevation-100)]">
+                <span className="rikkahub-animate-scale-in rounded-full bg-[var(--ds-surface-elevated)] px-2.5 py-1 text-mini font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-elevation-100)]">
                   {t(
                     zone === "center"
                       ? "workspace.tabs.drop_hint_merge"
@@ -2845,7 +2861,7 @@ function ConversationsPageInner() {
   const { id: routeId } = useParams();
   const isHomeRoute = !routeId;
   const isMobile = useIsMobile();
-  const { panel, closePanel } = useWorkbench();
+  const { panel, sizeMode: workbenchSizeMode, closePanel } = useWorkbench();
 
   const { settings, assistants, currentAssistantId, currentAssistant } = useCurrentAssistant();
   const { conversations, activeId, setActiveId, loading, error, hasMore, loadMore, refreshList } =
@@ -3117,20 +3133,12 @@ function ConversationsPageInner() {
 
   const hasWorkbenchPanel = Boolean(panel);
   const workbenchPanelRef = React.useRef<PanelImperativeHandle | null>(null);
-  // 用户上次调整的工作台宽度(占组宽百分比),关闭再打开时恢复。
-  const workbenchWidthRef = React.useRef(WORKBENCH_DEFAULT_WIDTH_PCT);
+  // 用户手动拖拽过的工作台宽度(未拖过时为 null,按 compact=25% / expanded=38% 两段式自动伸缩)。
+  const userDraggedWorkbenchWidthRef = React.useRef<number | null>(null);
+  const programmaticResizeTargetRef = React.useRef<number | null>(null);
   // 一级分栏的组面板组:新组成立即与它组等宽(用户抱怨"拆完两栏不对称")。
   const outerGroupRef = React.useRef<GroupImperativeHandle | null>(null);
 
-  // 工作台开合的根治方案(用户反馈:关闭后空间不回收/拖到边缘后重开只剩一条缝):
-  // react-resizable-panels v4 的三个坑一起踩过——
-  //   1. 数字尺寸按"像素"解析(字符串才是百分比),原 defaultSize={36}/minSize={24}
-  //      全是像素级碎宽,面板可被拖成任意残缝;
-  //   2. 动态 defaultSize 在 Panel 的重注册依赖里,每次开关都触发 unregister/register,
-  //      清空宽度记忆并与命令式调用竞态——关闭后 collapse() 的结果被重注册布局盖掉;
-  //   3. expand() 仅在当前尺寸"恰好等于 collapsedSize"时动作,残缝宽度让它彻底失灵。
-  // 因此:约束全部改为静态百分比字符串(杜绝重注册),开合一律用无前置条件的 resize()
-  // 显式驱动,宽度记忆由 onResize 维护。
   React.useEffect(() => {
     if (isMobile) return;
 
@@ -3138,11 +3146,21 @@ function ConversationsPageInner() {
     if (!workbenchPanel) return;
 
     if (panel) {
-      workbenchPanel.resize(`${workbenchWidthRef.current}%`);
+      const autoTarget =
+        workbenchSizeMode === "expanded" ? WORKBENCH_EXPANDED_WIDTH_PCT : WORKBENCH_COMPACT_WIDTH_PCT;
+      const target =
+        userDraggedWorkbenchWidthRef.current !== null
+          ? workbenchSizeMode === "expanded"
+            ? Math.max(userDraggedWorkbenchWidthRef.current, WORKBENCH_EXPANDED_WIDTH_PCT)
+            : userDraggedWorkbenchWidthRef.current
+          : autoTarget;
+      programmaticResizeTargetRef.current = target;
+      workbenchPanel.resize(`${target}%`);
     } else {
+      programmaticResizeTargetRef.current = 0;
       workbenchPanel.resize("0%");
     }
-  }, [panel, isMobile]);
+  }, [panel, workbenchSizeMode, isMobile]);
 
   // 一级分栏对称初值(用户反馈:拖出一级分栏后两栏不是默认对称摆放):
   // v4 的动态面板仅保证 minSize 合规,新组会按比例摊薄既有宽度(如 95/5 拆成 90/5/5)。
@@ -3291,7 +3309,7 @@ function ConversationsPageInner() {
               标签栏只列本组成员 + 自己的内容列),与二级分栏"每列一条会话标签栏"同构;
               组间由画布色缝隙分隔 —— "两个组"是比"同组两列"更重的边界。 */}
           {groups.length === 1 || isMobile ? (
-            <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[18px] bg-[var(--ds-on-surface)] pt-[2px]">
+            <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[var(--ds-radius-lg)] bg-[var(--ds-tab-band-bg)] pt-[2px]">
               {/* 一级容器标签行:窗控/拖拽由上方 WindowControlsBar 负责,本行纯交互。
                   z-[3] 压过白面板的 elevation-100 外环阴影:否则那道
                   0.5px 暗环会横穿焦点标签与面板的连接处,连体处凭空多出一条缝。 */}
@@ -3306,46 +3324,64 @@ function ConversationsPageInner() {
                   />
                 </div>
               </div>
-              {/* 白色圆角内容面板:surface-200 底 + elevation-100,盖住撞色带主体,
-                  焦点页签经连接条与面板连体;底部圆角与 wrapper 的 18px 对齐。
-                  分栏:面板内是 1..MAX_PANES 个会话列(同容器的二级窗格)+ 工作台面板的横向可调组。 */}
-              <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[18px] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
+              {/* 圆角内容宿主:当右侧工作台打开时采用 Layered Sheet Tuck 叠层几何——
+                  外层显现微退后的 --ds-workbench-right-surface,左侧主对话列保留完整右侧 18px 大圆角与
+                  elevation-100 投影(z-[2]),右侧工作台经 .rk-workbench-sheet 向左垫入主卡圆角下方,
+                  中间由隐形拖拽缝(variant="seam")连接,零 1px 静态分割线与 6 点灰块。 */}
+              <div
+                className={cn(
+                  "relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
+                  hasWorkbenchPanel && !isMobile
+                    ? "bg-[var(--ds-workbench-right-surface)]"
+                    : "bg-[var(--ds-surface-200)]",
+                )}
+              >
                 {!isMobile ? (
                   <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
-                    {columns.map((column, index) => (
-                      <React.Fragment key={`${column.container}:${column.paneIndex}`}>
-                        {index > 0 ? <ResizableHandle /> : null}
-                        <ResizablePanel
-                          id={`conversation-column-${column.container}-${column.paneIndex}`}
-                          minSize="18%"
-                          className="flex min-h-0 flex-col"
-                        >
-                          {renderColumn(column)}
-                        </ResizablePanel>
-                      </React.Fragment>
-                    ))}
+                    {columns.map((column, index) => {
+                      const isRightmostColumn = index === columns.length - 1;
+                      return (
+                        <React.Fragment key={`${column.container}:${column.paneIndex}`}>
+                          {index > 0 ? <ResizableHandle /> : null}
+                          <ResizablePanel
+                            id={`conversation-column-${column.container}-${column.paneIndex}`}
+                            minSize="18%"
+                            className={cn(
+                              "flex min-h-0 flex-col bg-[var(--ds-surface-200)]",
+                              hasWorkbenchPanel &&
+                                isRightmostColumn &&
+                                "relative z-[2] overflow-hidden rounded-r-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
+                            )}
+                          >
+                            {renderColumn(column)}
+                          </ResizablePanel>
+                        </React.Fragment>
+                      );
+                    })}
                     <ResizableHandle
-                      withHandle
-                      className={cn(!hasWorkbenchPanel && "pointer-events-none opacity-0")}
+                      variant="seam"
+                      className={cn(!hasWorkbenchPanel && "pointer-events-none w-0 mx-0 opacity-0")}
                     />
                     <ResizablePanel
                       id="workbench-panel"
                       defaultSize="0%"
                       minSize={`${WORKBENCH_MIN_WIDTH_PCT}%`}
-                      maxSize="60%"
+                      maxSize="62%"
                       collapsible
                       collapsedSize="0%"
                       panelRef={workbenchPanelRef}
                       onResize={(size) => {
-                        // 只记有效宽度:关闭态/收起吸附产生的 0 不覆盖用户偏好。
-                        if (size.asPercentage >= WORKBENCH_MIN_WIDTH_PCT) {
-                          workbenchWidthRef.current = size.asPercentage;
+                        if (size.asPercentage < WORKBENCH_MIN_WIDTH_PCT) return;
+                        const prog = programmaticResizeTargetRef.current;
+                        if (prog !== null && Math.abs(size.asPercentage - prog) < 1.2) {
+                          return;
                         }
+                        userDraggedWorkbenchWidthRef.current = size.asPercentage;
                       }}
-                      className="flex min-h-0 flex-col"
+                      className={cn("flex min-h-0 flex-col", hasWorkbenchPanel && "rk-workbench-sheet")}
                     >
                       {panel ? (
-                        <WorkbenchHost panel={panel} onClose={closePanel} className="border-l-0" />
+                        <WorkbenchHost panel={panel} onClose={closePanel} />
                       ) : null}
                     </ResizablePanel>
                   </ResizablePanelGroup>
@@ -3396,7 +3432,7 @@ function ConversationsPageInner() {
                       minSize="18%"
                       className="flex min-h-0 flex-col"
                     >
-                      <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[18px] bg-[var(--ds-on-surface)] pt-[2px]">
+                      <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[var(--ds-radius-lg)] bg-[var(--ds-tab-band-bg)] pt-[2px]">
                         {/* z-[3] 同单组分支:压过面板阴影外环,连体处不出缝(见上方注释) */}
                         <div className="relative z-[3] flex h-[31px] shrink-0 items-end gap-1 px-1">
                           <div className="relative flex h-full min-w-0 flex-1 items-end">
@@ -3408,7 +3444,7 @@ function ConversationsPageInner() {
                             />
                           </div>
                         </div>
-                        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[18px] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
+                        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
                           <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
                             {groupColumns.map((column, index) => (
                               <React.Fragment key={`${column.container}:${column.paneIndex}`}>
@@ -3430,27 +3466,31 @@ function ConversationsPageInner() {
                 );
               })}
               <ResizableHandle
-                withHandle
-                className={cn("w-1.5 bg-transparent after:w-1.5", !hasWorkbenchPanel && "pointer-events-none opacity-0")}
+                variant="seam"
+                className={cn(!hasWorkbenchPanel && "pointer-events-none w-0 mx-0 opacity-0")}
               />
               <ResizablePanel
                 id="workbench-panel"
                 defaultSize="0%"
                 minSize={`${WORKBENCH_MIN_WIDTH_PCT}%`}
-                maxSize="60%"
+                maxSize="62%"
                 collapsible
                 collapsedSize="0%"
                 panelRef={workbenchPanelRef}
                 onResize={(size) => {
-                  // 只记有效宽度:关闭态/收起吸附产生的 0 不覆盖用户偏好。
-                  if (size.asPercentage >= WORKBENCH_MIN_WIDTH_PCT) {
-                    workbenchWidthRef.current = size.asPercentage;
+                  if (size.asPercentage < WORKBENCH_MIN_WIDTH_PCT) return;
+                  const prog = programmaticResizeTargetRef.current;
+                  if (prog !== null && Math.abs(size.asPercentage - prog) < 1.2) {
+                    return;
                   }
+                  userDraggedWorkbenchWidthRef.current = size.asPercentage;
                 }}
                 className="flex min-h-0 flex-col"
               >
                 {panel ? (
-                  <WorkbenchHost panel={panel} onClose={closePanel} className="border-l-0" />
+                  <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-workbench-right-surface)] shadow-[var(--ds-elevation-100)]">
+                    <WorkbenchHost panel={panel} onClose={closePanel} />
+                  </div>
                 ) : null}
               </ResizablePanel>
             </ResizablePanelGroup>

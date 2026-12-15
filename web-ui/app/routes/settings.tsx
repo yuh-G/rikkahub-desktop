@@ -166,7 +166,7 @@ function SettingsPage({
                 <ArrowLeft className="size-4" />
               </Link>
             </Button>
-            <div className="text-sm font-semibold">{t("settings:nav.subtitle")}</div>
+            <div className="text-sm font-medium">{t("settings:nav.subtitle")}</div>
           </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col pt-2">

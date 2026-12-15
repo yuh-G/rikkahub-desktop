@@ -8,12 +8,21 @@
     "source": "源码",
     "preview_loading": "预览加载中…",
     "open_in_browser": "在浏览器中打开",
+    "open_in_workbench": "在侧栏打开",
     "open_failed": "打开失败",
     "download_code": "下载代码",
     "downloaded_toast": "已下载至\"下载\"文件夹：{{name}}",
     "copied": "已复制"
   },
   "table": {
-    "copy": "复制表格"
+    "copy": "复制表格 (TSV)",
+    "download_csv": "下载 CSV"
+  },
+  "mermaid": {
+    "zoom_in": "放大",
+    "zoom_out": "缩小",
+    "reset_view": "重置视图",
+    "copy_svg": "复制 SVG",
+    "render_failed": "图表语法解析失败"
   }
 }

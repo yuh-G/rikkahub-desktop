@@ -41,7 +41,7 @@ function SnippetText({ snippet }: { snippet: string }) {
     }
     const matched = snippet.substring(start + 1, end);
     parts.push(
-      <mark key={keyIdx++} className="bg-transparent font-semibold text-foreground not-italic">
+      <mark key={keyIdx++} className="bg-transparent font-medium text-foreground not-italic">
         {matched}
       </mark>,
     );
@@ -139,7 +139,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
         <Button
           variant="ghost"
           size="sm"
-          className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px] text-[var(--ds-text-primary)]"
+          className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
           type="button"
         >
           <Search className="size-[18px] text-[var(--ds-icon)]" strokeWidth={1.75} />

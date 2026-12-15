@@ -128,6 +128,10 @@
     "send_hint_enter": "Press Enter to send, Shift + Enter for newline",
     "send_hint_newline": "Press Shift + Enter to send, Enter for newline",
     "long_text_as_file": "Long text converted to file attachment",
+    "pasted_text_edit_hint": "Pasted text · Click to edit",
+    "pasted_text_dialog_title": "Edit pasted text",
+    "pasted_text_save": "Save changes",
+    "pasted_text_loading": "Loading text…",
     "uploading_progress": "Uploading {{percent}}%",
     "parsing_progress": "Parsing page {{done}}/{{total}}",
     "parsing": "Parsing",
@@ -137,7 +141,8 @@
     "stop_generating": "Stop generating",
     "queue_send": "Send to queue (won't interrupt the current reply)",
     "command_queue_blocked": "Commands are available once the current reply finishes",
-    "stop_generating_esc": "Stop generating (Esc)",
+    "stop_generating_esc": "Stop generating (press Esc twice)",
+    "stop_esc_confirm": "Press Esc again to stop",
     "remove_attachment": "Remove attachment",
     "add_menu": "Attachments and more",
     "type_to_send": "Type a message to send",
@@ -208,5 +213,13 @@
     "description": "These switches apply to this conversation only. Defaults for new conversations are set in the assistant's \"Manage extensions\".",
     "update_failed": "Failed to update this conversation's extensions",
     "manage": "Settings"
+  },
+  "context_pill": {
+    "title": "Context window",
+    "used_label": "Used",
+    "turn_io_label": "Input / Output",
+    "cached_label": "Cache hit",
+    "unknown_limit": "Max window unknown",
+    "compact_action": "Compact context (/compact)"
   }
 }

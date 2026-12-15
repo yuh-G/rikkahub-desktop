@@ -7,6 +7,7 @@ import {
   Check,
   CheckSquare,
   Images,
+  LoaderCircle,
   Moon,
   MoreHorizontal,
   MoveRight,
@@ -45,6 +46,7 @@ import {
 import { Input } from "~/components/ui/input";
 import {
   DropdownMenu,
+  DropdownMenuConfirmItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -54,6 +56,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
+import { PickerErrorAlert } from "~/components/input/picker-error-alert";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import {
   Sidebar,
@@ -70,8 +74,10 @@ import {
 } from "~/components/ui/sidebar";
 import { UIAvatar } from "~/components/ui/ui-avatar";
 import {
+  BUILTIN_COLOR_THEME_CATALOG,
+  ThemeSwatchCircle,
+  useResolvedThemeMode,
   useTheme,
-  type ColorTheme,
   type CustomThemeCss,
   type UserTheme,
 } from "~/components/theme-provider";
@@ -87,49 +93,6 @@ import { useConversationEngineStatus } from "~/stores/conversation-store";
 import { warmConversationStream } from "~/stores/conversation-stream";
 import api from "~/services/api";
 import type { AssistantAvatar, AssistantProfile, AssistantTag, ConversationListDto } from "~/types";
-
-const COLOR_THEME_OPTIONS: Array<{
-  value: ColorTheme;
-  labelKey?: string;
-  label?: string;
-}> = [
-  {
-    value: "default",
-    labelKey: "color_default",
-  },
-  {
-    value: "mono",
-    labelKey: "color_mono",
-  },
-  {
-    value: "claude",
-    labelKey: "color_claude",
-  },
-  {
-    value: "claude-plus",
-    label: "Claude +",
-  },
-  {
-    value: "vermillion",
-    label: "Vermillion",
-  },
-  {
-    value: "amber-mono",
-    label: "Amber Mono",
-  },
-  {
-    value: "mx-brutalist",
-    label: "MX Brutalist",
-  },
-  {
-    value: "tiesen",
-    label: "Tiesen",
-  },
-  {
-    value: "vescrow",
-    label: "Vescrow",
-  },
-];
 
 type ConversationListItem =
   | { type: "pinned-header" }
@@ -356,7 +319,6 @@ const ConversationListRow = React.memo(
                   ref={actionRef}
                   showOnHover
                   aria-label={t("conversation_sidebar.conversation_actions")}
-                  title={t("conversation_sidebar.conversation_actions")}
                   disabled={pendingAction !== null}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -486,21 +448,12 @@ const ConversationListRow = React.memo(
                 {onDelete && (
                   <>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      variant="destructive"
+                    <DropdownMenuConfirmItem
                       disabled={pendingAction !== null}
-                      onSelect={async (event) => {
-                        event.preventDefault();
-                        setMenuOpen(false);
-                        if (!(await confirmDialog({
-                          title: conversationTitleOrEmpty(conversation.title)
-                            ? t("conversation_sidebar.delete_confirm_named", { title: conversationTitleOrEmpty(conversation.title) })
-                            : t("conversation_sidebar.delete_confirm"),
-                          danger: true,
-                          action: "delete",
-                        }))) {
-                          return;
-                        }
+                      icon={<Trash2 className="size-4" />}
+                      label={t("conversation_sidebar.delete_conversation")}
+                      confirmLabel={t("conversation_sidebar.confirm_delete")}
+                      onConfirm={() => {
                         void runAction(
                           "delete",
                           async () => {
@@ -512,10 +465,7 @@ const ConversationListRow = React.memo(
                           },
                         );
                       }}
-                    >
-                      <Trash2 className="size-4" />
-                      <span>{t("conversation_sidebar.delete_conversation")}</span>
-                    </DropdownMenuItem>
+                    />
                   </>
                 )}
               </DropdownMenuContent>
@@ -642,12 +592,12 @@ export const ConversationSidebar = React.memo(
       avatar: userAvatar ?? { type: "dummy" },
     });
 
-    const currentColorThemeOption = COLOR_THEME_OPTIONS.find(
-      (option) => option.value === colorTheme,
+    const resolvedThemeMode = useResolvedThemeMode();
+    const currentColorThemeOption = BUILTIN_COLOR_THEME_CATALOG.find(
+      (option) => option.id === colorTheme,
     );
     const currentColorLabel = currentColorThemeOption
-      ? (currentColorThemeOption.label ??
-        t(`conversation_sidebar.${currentColorThemeOption.labelKey}`))
+      ? t(`conversation_sidebar.${currentColorThemeOption.labelKey}`)
       : (userThemes.find((ut) => ut.id === colorTheme)?.name ??
         t("conversation_sidebar.color_default"));
 
@@ -940,7 +890,7 @@ export const ConversationSidebar = React.memo(
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px] text-[var(--ds-text-primary)]"
+                className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
                 onClick={onCreateConversation}
               >
                 <Plus className="size-[18px] text-[var(--ds-icon)]" strokeWidth={1.75} />
@@ -953,7 +903,7 @@ export const ConversationSidebar = React.memo(
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-9 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px] tabular-nums"
+                    className="h-9 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact tabular-nums"
                     onClick={() => void handleBatchDelete()}
                     disabled={batchDeleting || selectedConversationIds.length === 0}
                   >
@@ -995,7 +945,7 @@ export const ConversationSidebar = React.memo(
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-[13px] text-[var(--ds-text-primary)]"
+                  className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
                   onClick={() => setSelectionMode(true)}
                   disabled={!onDeleteMany || conversations.length === 0}
                 >
@@ -1038,7 +988,7 @@ export const ConversationSidebar = React.memo(
                   if (listItem.type === "pinned-header") {
                     return (
                       <SidebarMenuItem key="pinned_header">
-                        <div className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-semibold text-[var(--ds-text-secondary)]">
+                        <div className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-[var(--ds-text-secondary)]">
                           <Pin className="size-3" />
                           {t("conversation_sidebar.pinned")}
                         </div>
@@ -1048,7 +998,7 @@ export const ConversationSidebar = React.memo(
                   if (listItem.type === "date-header") {
                     return (
                       <SidebarMenuItem key={`date_${listItem.date}`}>
-                        <div className="px-2 py-1.5 text-xs font-semibold text-[var(--ds-text-secondary)]">
+                        <div className="px-2 py-1.5 text-xs font-medium text-[var(--ds-text-secondary)]">
                           {listItem.label}
                         </div>
                       </SidebarMenuItem>
@@ -1100,7 +1050,7 @@ export const ConversationSidebar = React.memo(
           </SidebarGroup>
         </SidebarContent>
         <SidebarFooter>
-          <Dialog
+          <Popover
             open={pickerOpen}
             onOpenChange={(open) => {
               setPickerOpen(open);
@@ -1109,10 +1059,10 @@ export const ConversationSidebar = React.memo(
               }
             }}
           >
-            <DialogTrigger asChild>
+            <PopoverTrigger asChild>
               {/* 助手选择行复用会话行配方(同一 SidebarMenuButton):常态无边框无
-                  填充融入侧栏,悬停 on-surface 晕染与会话行同形;页脚 8px+行内 8px
-                  使头像左缘与会话标题字轨对齐。 */}
+                  填充融入侧栏,悬停 on-surface 晕染与会话行同形;点击就近在左下角
+                  弹出紧凑无框 DsMenu 浮层,告别跨半屏居中大弹窗。 */}
               <SidebarMenuButton>
                 {currentAssistant ? (
                   <>
@@ -1132,39 +1082,43 @@ export const ConversationSidebar = React.memo(
                   </span>
                 )}
               </SidebarMenuButton>
-            </DialogTrigger>
-            <DialogContent className="max-h-[80svh] max-w-xl overflow-hidden p-0">
-              <DialogHeader className="border-b px-6 py-4">
-                <DialogTitle>{t("conversation_sidebar.select_assistant")}</DialogTitle>
-              </DialogHeader>
-              <div className="space-y-4 px-6 py-4">
-                {assistantTags.length > 0 && (
-                  <div className="flex flex-wrap gap-2">
+            </PopoverTrigger>
+            <PopoverContent side="top" align="start" sideOffset={6} className="w-64 p-1.5">
+              <div className="flex flex-col gap-1">
+                <div className="ds-menu-label">{t("conversation_sidebar.select_assistant")}</div>
+
+                {assistantTags.length > 0 ? (
+                  <div className="flex flex-wrap gap-1 px-1.5 pb-1">
                     {assistantTags.map((tag) => {
                       const selected = selectedTagIds.includes(tag.id);
                       return (
-                        <Button
+                        <button
                           key={tag.id}
                           type="button"
-                          size="sm"
-                          variant={selected ? "default" : "outline"}
+                          aria-pressed={selected}
                           onClick={() => toggleTag(tag.id)}
+                          className={cn(
+                            "inline-flex h-6 items-center rounded-full px-2.5 text-xs transition-colors active:opacity-75",
+                            selected
+                              ? "bg-[var(--ds-action-primary)] font-medium text-[var(--ds-action-primary-text)]"
+                              : "bg-[var(--ds-on-surface)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-active)] hover:text-[var(--ds-text-primary)]",
+                          )}
                         >
                           {tag.name}
-                        </Button>
+                        </button>
                       );
                     })}
                   </div>
-                )}
+                ) : null}
 
-                {switchError && (
-                  <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                    {switchError}
+                {switchError ? (
+                  <div className="px-1">
+                    <PickerErrorAlert error={switchError} />
                   </div>
-                )}
+                ) : null}
 
-                <ScrollArea className="h-[380px]">
-                  <div className="space-y-2">
+                <ScrollArea className="max-h-[280px] [&>[data-slot=scroll-area-viewport]]:max-h-[inherit]">
+                  <div className="flex flex-col gap-0.5">
                     {filteredAssistants.map((assistant) => {
                       const selected = assistant.id === currentAssistantId;
                       const switching = switchingAssistantId === assistant.id;
@@ -1173,36 +1127,42 @@ export const ConversationSidebar = React.memo(
                         <button
                           key={assistant.id}
                           type="button"
-                          className="flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition hover:bg-muted"
+                          data-active={selected || undefined}
+                          className="ds-menu-item"
                           onClick={() => void handleAssistantSelect(assistant.id)}
                           disabled={switchingAssistantId !== null}
                         >
                           <UIAvatar size="sm" name={displayName} avatar={assistant.avatar} />
-                          <span className="min-w-0 flex-1 truncate text-sm">{displayName}</span>
-                          {selected && !switching && (
-                            <Badge variant="secondary" className="gap-1">
-                              <Check className="size-3" />
-                              {t("conversation_sidebar.current")}
-                            </Badge>
-                          )}
-                          {switching && (
-                            <Badge variant="secondary" className="text-xs">
-                              {t("conversation_sidebar.switching")}
-                            </Badge>
-                          )}
+                          <span className="min-w-0 flex-1 truncate">{displayName}</span>
+                          {switching ? (
+                            <LoaderCircle className="size-3.5 shrink-0 animate-spin text-[var(--ds-icon)]" />
+                          ) : selected ? (
+                            <Check className="size-4 shrink-0 !text-current" />
+                          ) : null}
                         </button>
                       );
                     })}
-                    {filteredAssistants.length === 0 && (
-                      <div className="rounded-md border border-dashed px-3 py-8 text-center text-sm text-muted-foreground">
+                    {filteredAssistants.length === 0 ? (
+                      <div className="px-2.5 py-4 text-center text-xs text-[var(--ds-text-tertiary)]">
                         {t("conversation_sidebar.no_assistants_by_tag")}
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 </ScrollArea>
+
+                <div className="ds-menu-divider" />
+
+                <SettingsLink
+                  search="?section=assistants"
+                  onClick={() => setPickerOpen(false)}
+                  className="ds-menu-item text-[var(--ds-text-secondary)]"
+                >
+                  <Settings className="size-3.5" />
+                  <span className="min-w-0 flex-1 truncate">{t("conversation_sidebar.manage_assistants")}</span>
+                </SettingsLink>
               </div>
-            </DialogContent>
-          </Dialog>
+            </PopoverContent>
+          </Popover>
 
           <CustomThemeDialog
             open={themeEditor.open}
@@ -1269,21 +1229,23 @@ export const ConversationSidebar = React.memo(
                   <Palette className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-52" side="top" align="end">
+              <DropdownMenuContent className="w-56" side="top" align="end">
                 <DropdownMenuLabel>{t("conversation_sidebar.theme_color")}</DropdownMenuLabel>
-                {COLOR_THEME_OPTIONS.map((option) => {
-                  const selected = option.value === colorTheme;
+                {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
+                  const selected = option.id === colorTheme;
+                  const swatch = option.preview[resolvedThemeMode];
                   return (
                     <DropdownMenuItem
-                      key={option.value}
+                      key={option.id}
                       onClick={() => {
-                        setColorTheme(option.value);
+                        setColorTheme(option.id);
                       }}
                     >
-                      <span className="flex-1">
-                        {option.label ?? t(`conversation_sidebar.${option.labelKey}`)}
+                      <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
+                      <span className="flex-1 truncate">
+                        {t(`conversation_sidebar.${option.labelKey}`)}
                       </span>
-                      <Check className={selected ? "size-4" : "size-4 opacity-0"} />
+                      <Check className={selected ? "size-4 text-[var(--ds-accent)]" : "size-4 opacity-0"} />
                     </DropdownMenuItem>
                   );
                 })}
@@ -1299,14 +1261,15 @@ export const ConversationSidebar = React.memo(
                           key={ut.id}
                           role="menuitem"
                           tabIndex={-1}
-                          className="group relative flex cursor-pointer items-center rounded-sm px-2 py-1.5 text-sm outline-none transition-colors hover:bg-accent focus:bg-accent"
+                          data-active={selected || undefined}
+                          className="ds-menu-item group relative outline-none"
                           onClick={() => {
                             setColorTheme(ut.id);
                           }}
                         >
                           <span className="flex-1 truncate">{ut.name}</span>
-                          <Check className={selected ? "size-4" : "size-4 opacity-0"} />
-                          <span className="absolute right-1 flex items-center gap-0.5 rounded-sm bg-popover/80 px-1 opacity-0 transition-opacity group-hover:opacity-100">
+                          <Check className={selected ? "size-4 !text-current" : "size-4 opacity-0"} />
+                          <span className="absolute right-1.5 flex items-center gap-0.5 rounded-[8px] bg-[var(--ds-menu-bg)] px-1 opacity-0 transition-opacity group-hover:opacity-100">
                             <button
                               type="button"
                               className="rounded p-1 text-muted-foreground hover:text-foreground"

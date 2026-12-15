@@ -28,7 +28,7 @@ function Switch({
       <SwitchPrimitive.Thumb
         data-slot="switch-thumb"
         className={cn(
-          "pointer-events-none absolute block rounded-full bg-[var(--ds-surface-100)] shadow-[0_1px_3px_rgba(0,0,0,0.12),0_0.5px_1px_rgba(0,0,0,0.08)] transition-[transform,width] duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
+          "pointer-events-none absolute block rounded-full bg-[var(--ds-switch-thumb-off)] group-data-[state=checked]/switch:bg-[var(--ds-switch-thumb-on)] shadow-[0_1px_3px_rgba(0,0,0,0.14),0_0.5px_1px_rgba(0,0,0,0.1)] transition-[transform,width,background-color] duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
           "group-data-[size=default]/switch:top-[3px] group-data-[size=default]/switch:left-[3px] group-data-[size=default]/switch:h-3.5 group-data-[size=default]/switch:w-3.5 group-data-[size=default]/switch:data-[state=checked]:translate-x-3.5 group-data-[size=default]/switch:group-enabled/switch:group-active/switch:w-[18px] group-data-[size=default]/switch:data-[state=checked]:group-enabled/switch:group-active/switch:translate-x-2.5",
           "group-data-[size=sm]/switch:top-[2px] group-data-[size=sm]/switch:left-[2px] group-data-[size=sm]/switch:h-3 group-data-[size=sm]/switch:w-3 group-data-[size=sm]/switch:data-[state=checked]:translate-x-3 group-data-[size=sm]/switch:group-enabled/switch:group-active/switch:w-[15px] group-data-[size=sm]/switch:data-[state=checked]:group-enabled/switch:group-active/switch:translate-x-[9px]"
         )}

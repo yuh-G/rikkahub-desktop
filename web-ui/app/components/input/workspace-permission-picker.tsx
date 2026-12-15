@@ -85,16 +85,16 @@ export function WorkspacePermissionPicker({ className }: { className?: string })
           type="button"
           variant="ghost"
           size="sm"
-          // 权限模式胶囊:常规态用 pill-bg + 品牌色;完全访问(全机免审)改用危险语义色,一眼可辨防误放行。
-          // 窄容器(分栏)下收起文字与箭头,只留盾牌图标(ShieldCheck/Shield/ShieldAlert),信息不丢。
+          // 权限模式胶囊:常规态走中性柔和洗层(绝不随暖红/花色主题把安全权限染成红色警报);
+          // 唯独完全访问(全机免审)采用危险语义色,一眼可辨防误放行。
           className={cn(
             "group/perm h-8 shrink gap-1.5 whitespace-nowrap rounded-full px-2.5 @max-2xl/composer:size-8 @max-2xl/composer:gap-0 @max-2xl/composer:px-0",
             isFullAccess
               ? "bg-[var(--ds-danger-bg)] !text-[var(--ds-danger)] hover:bg-[color-mix(in_srgb,var(--ds-danger)_14%,transparent)]"
-              : "skill-pill bg-[var(--ds-pill-bg)] !text-[var(--ds-brand-primary)]",
+              : "bg-[var(--ds-action-subtle-surface)] !text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-active)] hover:!text-[var(--ds-text-primary)]",
             className,
           )}
-          title={t(`workspace_permission.${current.value}`)}
+          aria-label={t(`workspace_permission.${current.value}`)}
         >
           <IconSwap activeKey={current.value}>
             <CurrentIcon className="size-4" strokeWidth={1.75} />
@@ -105,21 +105,37 @@ export function WorkspacePermissionPicker({ className }: { className?: string })
           <ChevronDown className="size-3 opacity-60 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/perm:rotate-180 group-data-[state=open]/perm:duration-(--ds-duration-base) @max-2xl/composer:hidden" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
-        {PRESETS.map(({ value, icon: Icon }) => (
-          <DropdownMenuItem
-            key={value}
-            variant={value === "full_access" ? "destructive" : "default"}
-            onSelect={() => void applyPreset(value)}
-          >
-            <Icon className="size-4" strokeWidth={1.75} />
-            <div className="min-w-0 flex-1">
-              <div className="text-sm">{t(`workspace_permission.${value}`)}</div>
-              <div className="text-xs text-muted-foreground">{t(`workspace_permission.${value}_hint`)}</div>
-            </div>
-            {value === workspace.permissionPreset ? <Check className="size-4 text-primary" /> : null}
-          </DropdownMenuItem>
-        ))}
+      <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-72">
+        {PRESETS.map(({ value, icon: Icon }) => {
+          const selected = value === workspace.permissionPreset;
+          return (
+            <DropdownMenuItem
+              key={value}
+              data-active={(selected && value !== "full_access") || undefined}
+              variant={value === "full_access" ? "destructive" : "default"}
+              className="items-start py-2 whitespace-normal"
+              onSelect={() => void applyPreset(value)}
+            >
+              <Icon className="mt-0.5 size-4" strokeWidth={1.75} />
+              <div className="min-w-0 flex-1">
+                <div className="text-[0.8125rem] font-medium leading-tight">{t(`workspace_permission.${value}`)}</div>
+                <div className="mt-0.5 text-xs leading-snug text-[var(--ds-text-secondary)]">
+                  {t(`workspace_permission.${value}_hint`)}
+                </div>
+              </div>
+              <Check
+                className={cn(
+                  "mt-0.5 size-4 shrink-0",
+                  selected
+                    ? value === "full_access"
+                      ? "text-[var(--ds-danger)]"
+                      : "!text-current"
+                    : "opacity-0",
+                )}
+              />
+            </DropdownMenuItem>
+          );
+        })}
       </DropdownMenuContent>
     </DropdownMenu>
   );

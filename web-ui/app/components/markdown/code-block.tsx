@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { ComponentProps, CSSProperties, HTMLAttributes } from "react";
 
-import { Check, ChevronDown, Copy, Download, ExternalLink } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, ExternalLink, PanelRightOpen } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -14,11 +14,13 @@ import {
 } from "shiki";
 
 import { getCodePreviewLanguage } from "~/components/workbench/code-preview-language";
+import { useOptionalWorkbench } from "~/components/workbench/workbench-context";
 import {
   createStreamingTokenizer,
   type StreamingTokenizer,
   type TokenizedCode,
 } from "./incremental-shiki";
+import { MermaidDiagram } from "./mermaid-diagram";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
 import { useSmoothContainerFollow } from "~/hooks/use-smooth-container-follow";
@@ -397,10 +399,10 @@ const CodeBlockBody = React.memo(
   }) => {
     const preStyle = React.useMemo(
       () => ({
-        backgroundColor: tokenized.bg,
+        backgroundColor: "transparent",
         color: tokenized.fg,
       }),
-      [tokenized.bg, tokenized.fg],
+      [tokenized.fg],
     );
 
     return (
@@ -686,7 +688,7 @@ function CodeBlockContent({
       )}
     >
       <CodeBlockBody
-        className={cn("dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)]", preClassName)}
+        className={cn("dark:!text-[var(--shiki-dark)]", preClassName)}
         showLineNumbers={showLineNumbers}
         tokenized={displayedTokenized}
         wrapLines={wrapLines}
@@ -814,6 +816,41 @@ const CodeBlockOpenButton = React.memo(function CodeBlockOpenButton({
       ) : (
         <ExternalLink key="idle" className="size-3.5" />
       )}
+    </Button>
+  );
+});
+
+const CodeBlockWorkbenchButton = React.memo(function CodeBlockWorkbenchButton({
+  className,
+  ...props
+}: CodeBlockActionButtonProps) {
+  const { t } = useTranslation("markdown");
+  const workbench = useOptionalWorkbench();
+  const { getCode, language } = React.useContext(CodeBlockContext);
+
+  if (!workbench) return null;
+
+  return (
+    <Button
+      aria-label={t("code_block.open_in_workbench")}
+      title={t("code_block.open_in_workbench")}
+      className={cn("code-block-icon-button", className)}
+      onClick={() => {
+        workbench.openPanel({
+          type: "code-preview",
+          title: language || "code",
+          payload: {
+            code: getCode(),
+            language,
+          },
+        });
+      }}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+      {...props}
+    >
+      <PanelRightOpen className="size-3.5" />
     </Button>
   );
 });
@@ -1028,47 +1065,6 @@ export const CodeBlock = React.memo(function CodeBlock({
     if (previewLanguage === "html" || previewLanguage === "svg") {
       return buildInlinePreviewDocument(code, previewLanguage);
     }
-    if (previewLanguage === "mermaid") {
-      const encodedCode = encodeURIComponent(code);
-      return `<!doctype html>
-<html>
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <style>
-      html, body { margin: 0; padding: 0; background: #ffffff; color: #1f2937; font-family: ui-sans-serif, system-ui, sans-serif; }
-      #container { min-height: 100vh; box-sizing: border-box; padding: 16px; display: flex; justify-content: center; }
-      #diagram { width: 100%; }
-      #error { display: none; width: 100%; white-space: pre-wrap; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 12px; font-size: 12px; }
-    </style>
-  </head>
-  <body>
-    <div id="container">
-      <div id="diagram"></div>
-      <pre id="error"></pre>
-    </div>
-    <script type="module">
-      import mermaid from "https://esm.sh/mermaid@11";
-
-      const source = decodeURIComponent("${encodedCode}");
-      const diagram = document.getElementById("diagram");
-      const errorEl = document.getElementById("error");
-
-      mermaid.initialize({ startOnLoad: false, securityLevel: "loose" });
-      try {
-        const id = "mermaid-" + Math.random().toString(36).slice(2);
-        const result = await mermaid.render(id, source.trim());
-        if (diagram) diagram.innerHTML = result.svg;
-      } catch (error) {
-        if (errorEl) {
-          errorEl.style.display = "block";
-          errorEl.textContent = error instanceof Error ? error.message : String(error);
-        }
-      }
-    </script>
-  </body>
-</html>`;
-    }
     return "";
   }, [code, previewLanguage, showPreview]);
 
@@ -1093,6 +1089,7 @@ export const CodeBlock = React.memo(function CodeBlock({
           {/* code-block-actions:导出截图过滤器(share-export-dialog)按此类名排除交互按钮 */}
           <div className="code-block-actions flex shrink-0 items-center gap-0.5">
             <CodeBlockCopyButton />
+            <CodeBlockWorkbenchButton />
             <CodeBlockOpenButton />
             <CodeBlockDownloadButton />
             {canPreview ? (
@@ -1122,6 +1119,8 @@ export const CodeBlock = React.memo(function CodeBlock({
                   <LazyMarkdown content={code} />
                 </div>
               </React.Suspense>
+            ) : previewLanguage === "mermaid" ? (
+              <MermaidDiagram code={code} />
             ) : (
               <iframe
                 title={`${displayLanguage} preview`}

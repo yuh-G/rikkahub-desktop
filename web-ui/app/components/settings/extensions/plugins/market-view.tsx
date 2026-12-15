@@ -146,7 +146,7 @@ function MarketHeader({
         scrolled ? "border-[var(--ds-divider)]" : "border-transparent",
       )}
     >
-      <h2 className="text-base font-semibold text-[var(--ds-text-primary)]">{t("settings:plugins.market")}</h2>
+      <h2 className="text-base font-medium text-[var(--ds-text-primary)]">{t("settings:plugins.market")}</h2>
       <form
         onSubmit={(event) => {
           event.preventDefault();

@@ -225,6 +225,9 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("extensions/injection", "mcp.priority", { advanced: true, tab: MODE_TAB }),
 
   // 个性化
+  row("personalization/appearance", "general.theme_title", { keywords: "appearance" }),
+  row("personalization/appearance", "general.theme_mode", { keywords: "appearance" }),
+  row("personalization/appearance", "general.theme_color", { keywords: "appearance" }),
   row("personalization/appearance", "general.font_title"),
   row("personalization/appearance", "general.ui_font"),
   row("personalization/appearance", "general.chat_font"),

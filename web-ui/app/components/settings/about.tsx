@@ -80,7 +80,7 @@ export function AboutSection() {
   const { t } = useTranslation();
   // 版本号由 pc-server/scripts/bump-version.ts 统一改写(四处之一),
   // 勿手改;CI 的 check-version-sync.ts 校验四处一致。
-  const APP_VERSION = "2.0.0-preview-v7";
+  const APP_VERSION = "2.0.0-preview-s8-polish";
 
   const [checking, setChecking] = React.useState(false);
   const [updateInfo, setUpdateInfo] = React.useState<UpdateInfo | null>(null);
@@ -158,7 +158,7 @@ export function AboutSection() {
       <SettingsStack>
         <div className="flex flex-col items-center gap-3 py-4 text-center">
           <img src="/app-icon.png" alt="RikkaHub" className="size-24 rounded-full shadow-sm" />
-          <div className="text-2xl font-semibold tracking-normal">RikkaHub</div>
+          <div className="text-xl font-medium tracking-[-0.03em]">RikkaHub</div>
         </div>
         <SettingsRows>
           {aboutRows.map((row) => {

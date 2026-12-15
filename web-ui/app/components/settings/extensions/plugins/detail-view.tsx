@@ -175,7 +175,7 @@ function DetailHeader({ row }: { row: PluginRowModel }) {
         <PluginIconTile size="header" />
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
-            <h2 className="truncate text-base font-semibold text-[var(--ds-text-primary)]">{record.name}</h2>
+            <h2 className="truncate text-base font-medium text-[var(--ds-text-primary)]">{record.name}</h2>
             {record.version ? <StatusBadge>{record.version}</StatusBadge> : null}
             <PluginStatusBadges statuses={pluginStatuses(row)} />
           </div>
@@ -286,7 +286,7 @@ function DetailNotices({
         <div>{firstLine ? t("settings:plugins.notice_load_failed", { error: firstLine }) : t("settings:plugins.status.load_failed")}</div>
         {rest.length > 0 ? (
           <>
-            {fullError ? <pre className="mt-1 max-h-48 overflow-auto font-mono text-[11px] whitespace-pre-wrap">{rest.join("\n")}</pre> : null}
+            {fullError ? <pre className="mt-1 max-h-48 overflow-auto font-mono text-mini whitespace-pre-wrap">{rest.join("\n")}</pre> : null}
             <button type="button" className="mt-0.5 underline-offset-2 hover:underline" onClick={() => setFullError(!fullError)}>
               {t(fullError ? "settings:plugins.hide_full" : "settings:plugins.show_full")}
             </button>

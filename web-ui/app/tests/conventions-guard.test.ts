@@ -6,6 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
+import { resolveStatsModelLabel } from "~/components/settings/stats";
+
 const APP_ROOT = join(import.meta.dir, "..");
 const SERVER_ROOT = resolve(APP_ROOT, "..", "..", "pc-server");
 
@@ -152,5 +154,145 @@ describe("前端约定门禁", () => {
       violations,
       "被 web-ui 经 @server/* 运行时引用的服务端模块必须可在浏览器打包运行(零 bun:/node: 引用)。",
     ).toEqual([]);
+  });
+
+  test("所有引用的 --ds-* 设计令牌均已在 app.css 或 styles/color-themes.css 中声明(防拼写腐败)", () => {
+    const declared = new Set<string>();
+    for (const relCss of ["app.css", "styles/color-themes.css"]) {
+      const css = readFileSync(join(APP_ROOT, relCss), "utf8");
+      for (const m of css.matchAll(/(--ds-[a-z0-9-]+)\s*:/g)) {
+        declared.add(m[1]!);
+      }
+    }
+    expect(declared.size).toBeGreaterThanOrEqual(80);
+
+    const files = walkFiles(
+      APP_ROOT,
+      (rel) => /\.(tsx?|css)$/.test(rel) && !rel.endsWith(".test.ts") && !rel.endsWith(".test.tsx"),
+    );
+    const undeclared: string[] = [];
+    for (const file of files) {
+      const content = stripComments(readFileSync(file, "utf8"));
+      for (const m of content.matchAll(/\((--ds-[a-z0-9-]+)/g)) {
+        const token = m[1]!;
+        if (!declared.has(token)) {
+          undeclared.push(`${relative(APP_ROOT, file).replaceAll("\\", "/")}: ${token}`);
+        }
+      }
+    }
+    expect(
+      [...new Set(undeclared)],
+      "禁止引用未在 app.css / color-themes.css 声明的 --ds-* 设计令牌。",
+    ).toEqual([]);
+  });
+
+  test("UI 字号禁用 text-[Npx] 硬编码像素刻度(仅豁免确定性导出图 exported-image.tsx)", () => {
+    const files = walkFiles(
+      APP_ROOT,
+      (rel) =>
+        /\.tsx?$/.test(rel) &&
+        !rel.endsWith(".test.ts") &&
+        !rel.endsWith(".test.tsx") &&
+        rel !== "components/exported-image.tsx",
+    );
+    const violations: string[] = [];
+    const PX_TEXT_RE = /\btext-\[[0-9.]+px\]/;
+    for (const file of files) {
+      const code = stripComments(readFileSync(file, "utf8"));
+      if (PX_TEXT_RE.test(code)) {
+        violations.push(relative(APP_ROOT, file).replaceAll("\\", "/"));
+      }
+    }
+    expect(
+      violations,
+      "UI 文本必须使用 rem 刻度(text-micro / text-mini / text-xs / text-compact / text-sm...)以跟随界面字号缩放。",
+    ).toEqual([]);
+  });
+
+  test("UI 控件层字重封顶 font-medium(500),禁用 font-bold / font-semibold(仅豁免 Markdown 正文与暂缓工具卡)", () => {
+    const EXEMPT = new Set([
+      "components/message/parts/tool-part.tsx",
+      "components/message/parts/workspace-tool-part.tsx",
+    ]);
+    const files = walkFiles(
+      APP_ROOT,
+      (rel) =>
+        /\.tsx?$/.test(rel) &&
+        !rel.endsWith(".test.ts") &&
+        !rel.endsWith(".test.tsx") &&
+        !rel.startsWith("components/markdown/") &&
+        !EXEMPT.has(rel),
+    );
+    const violations: string[] = [];
+    const HEAVY_WEIGHT_RE = /\bfont-(bold|semibold|extrabold|black)\b/;
+    for (const file of files) {
+      const code = stripComments(readFileSync(file, "utf8"));
+      if (HEAVY_WEIGHT_RE.test(code)) {
+        violations.push(relative(APP_ROOT, file).replaceAll("\\", "/"));
+      }
+    }
+    expect(
+      violations,
+      "UI 控件层最高使用 font-medium (500)，避免 Windows 中文渲染粗黑廉价感。",
+    ).toEqual([]);
+  });
+
+  test("离线桌面纯净度:前端组件严禁加载 esm.sh / unpkg / jsdelivr / cdnjs 在线运行时脚本", () => {
+    const files = walkFiles(
+      APP_ROOT,
+      (rel) => /\.tsx?$/.test(rel) && !rel.endsWith(".test.ts") && !rel.endsWith(".test.tsx"),
+    );
+    const CDN_RE = /https?:\/\/(?:esm\.sh|unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)\b/i;
+    const violations: string[] = [];
+    for (const file of files) {
+      const code = stripComments(readFileSync(file, "utf8"));
+      if (CDN_RE.test(code)) {
+        violations.push(relative(APP_ROOT, file).replaceAll("\\", "/"));
+      }
+    }
+    expect(
+      violations,
+      "桌面应用必须 100% 本地离线可渲染，禁止在运行时加载外部 CDN 脚本。",
+    ).toEqual([]);
+  });
+
+  test("Button 组件保持 aria-haspopup 门控，防止 <*Trigger asChild><Button title> 吞点击回归", () => {
+    const buttonSrc = stripComments(readFileSync(join(APP_ROOT, "components", "ui", "button.tsx"), "utf8"));
+    expect(buttonSrc).toContain('props["aria-haspopup"]');
+  });
+
+  test("统计页模型名称解析:优先匹配配置供应商模型显示名,孤儿 UUID 友好缩写不裸露 36 位串", () => {
+    const providers = [
+      {
+        id: "prov-1",
+        name: "Anthropic",
+        type: "claude",
+        enabled: true,
+        models: [
+          {
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            modelId: "claude-sonnet-4-5",
+            displayName: "Claude Sonnet 4.5",
+            type: "CHAT",
+          },
+        ],
+      },
+    ] as unknown as Parameters<typeof resolveStatsModelLabel>[1];
+
+    expect(
+      resolveStatsModelLabel(
+        { id: "550e8400-e29b-41d4-a716-446655440000" },
+        providers,
+        (s) => `Deleted (…${s})`,
+      ),
+    ).toBe("Anthropic / Claude Sonnet 4.5");
+
+    expect(
+      resolveStatsModelLabel(
+        { id: "123e4567-e89b-12d3-a456-426614174999", providerName: "OpenAI" },
+        providers,
+        (s) => `Deleted (…${s})`,
+      ),
+    ).toBe("OpenAI / Deleted (…174999)");
   });
 });

@@ -98,8 +98,10 @@ function countIn(ids: readonly string[], available: readonly { id: string }[]): 
 function SelectionGroup({ title, children }: { title?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="space-y-1.5">
-      {title ? <h3 className="px-1 text-xs font-medium text-[var(--ds-text-secondary)]">{title}</h3> : null}
-      <div className="divide-y divide-[var(--ds-divider)] rounded-[var(--ds-radius-md)] border">{children}</div>
+      {title ? <h3 className="px-1.5 text-xs font-medium text-[var(--ds-text-tertiary)]">{title}</h3> : null}
+      <div className="divide-y divide-[var(--ds-on-surface)] rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)]/55">
+        {children}
+      </div>
     </section>
   );
 }
@@ -127,10 +129,10 @@ function SelectionRow({
 }) {
   const id = React.useId();
   return (
-    <div className="px-3 py-2.5">
+    <div className="px-3 py-2">
       <div className="flex items-center gap-3">
         <label htmlFor={id} className={cn("min-w-0 flex-1", !disabled && "cursor-pointer")}>
-          <div className="truncate text-sm font-medium text-[var(--ds-text-primary)]">{title}</div>
+          <div className="truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">{title}</div>
           {description ? (
             <div className="mt-0.5 line-clamp-1 text-xs text-[var(--ds-text-secondary)]">{description}</div>
           ) : null}
