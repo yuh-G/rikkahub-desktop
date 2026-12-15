@@ -18,10 +18,17 @@ describe("OAUTH_PROVIDER_SHAPING 声明表", () => {
     expect(shapingFor("does-not-exist").autoEnable ?? true).toBe(true);
   });
 
-  test("Codex 走 Responses 实验通道契约头 + include 加密 reasoning + 去 max_output_tokens", () => {
+  test("Codex 走 Responses 实验通道契约头 + include 加密 reasoning + 去不支持的采样与上限字段", () => {
     const s = OAUTH_PROVIDER_SHAPING["openai-codex"];
     expect(s.ensureHeaders?.["OpenAI-Beta"]).toBe("responses=experimental");
-    expect(s.dropBodyFields).toContain("max_output_tokens");
+    expect(s.ensureHeaders?.originator).toBe("codex_cli_rs");
+    expect(s.dropBodyFields).toEqual([
+      "max_output_tokens",
+      "max_tokens",
+      "max_completion_tokens",
+      "temperature",
+      "top_p",
+    ]);
     expect(s.mergeBody?.include).toContain("reasoning.encrypted_content");
   });
 
@@ -139,12 +146,15 @@ describe("applyShaping 解释器", () => {
     expect(shapingFor("nonexistent-flow")).toEqual({});
   });
 
-  test("kimi-coding 仅 autoEnable,不改协议头(Authorization: Bearer 由凭证自身携带)", () => {
+  test("kimi-coding 补齐 KimiCLI/1.0 UA(??= 语义,不覆盖用户显式设置)且不动 body", () => {
     const headers: Record<string, string> = {};
     const body: Record<string, unknown> = { model: "kimi" };
     applyShaping("kimi-coding", headers, body);
-    expect(headers).toEqual({}); // 不注入任何头
-    expect(body).toEqual({ model: "kimi" }); // 不动 body
+    expect(headers).toEqual({ "User-Agent": "KimiCLI/1.0" });
+    expect(body).toEqual({ model: "kimi" });
+    const customUa: Record<string, string> = { "User-Agent": "CustomClient/2.0" };
+    applyShaping("kimi-coding", customUa, {});
+    expect(customUa["User-Agent"]).toBe("CustomClient/2.0");
   });
 
   test("Copilot 动态头:缺省 context(辅助调用形态)= 用户发起、无图;??= 不覆盖已设值", () => {

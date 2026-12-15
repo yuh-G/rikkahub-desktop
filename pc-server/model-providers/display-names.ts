@@ -18,11 +18,11 @@
 //     数值,没有 min 语义;两家目录对同名 id 的 name 一致(同厂数据源),冲突无实义。
 
 import type { Model, Provider } from "../foundation/types";
+import { uniqueStrings } from "../foundation/utils";
 import { updateSettings } from "../app-config";
 import { state } from "../persistence/json-store";
-import { hostOfProvider } from "../inference-engine/message-builder";
-import type { ModelCatalog } from "./model-limits";
-import { resolveCatalogKeys } from "./model-limits";
+import { inferInputModalities, inferModelAbilities, normalizeDisabledAbilities } from "./index";
+import { hostOfProvider, resolveCatalogKeys, type ModelCatalog } from "./model-spec";
 import { isTypographicVariant, isUnclaimedModelDisplayName } from "./model-name-heuristic";
 
 /** 官方名里的目录噪音后缀:同模型的无日期别名行标 "(latest)",与带日期行显示不同名
@@ -73,6 +73,53 @@ export function backfillModelDisplayNames(catalog: ModelCatalog | null): void {
       if (!official || official === modelItem.displayName) return modelItem;
       providerChanged = true;
       return { ...modelItem, displayName: official };
+    });
+    if (!providerChanged) return providerItem;
+    changed = true;
+    return { ...providerItem, models };
+  });
+  if (!changed) return;
+  updateSettings({ ...state.settings, providers: nextProviders });
+}
+
+/** 目录加载/刷新完成后的幂等模型能力与输入模态回填：
+ *  首启冷缓存下载完成、或每日 models.dev 刷新收录新型号后，自动为存量模型补齐 REASONING / TOOL / IMAGE，
+ *  同时严格尊重用户在 disabledAbilities 中显式手动关闭的能力。无新增时零写盘、零广播。 */
+export function backfillModelCapabilities(catalog: ModelCatalog | null): void {
+  if (!catalog) return;
+  let changed = false;
+  const nextProviders = state.settings.providers.map((providerItem: Provider) => {
+    const host = hostOfProvider(providerItem);
+    let providerChanged = false;
+    const models = (providerItem.models ?? []).map((modelItem: Model) => {
+      if (modelItem.type && modelItem.type !== "CHAT") return modelItem;
+      const disabled = new Set(normalizeDisabledAbilities(modelItem.disabledAbilities) ?? []);
+      const curAbilities = Array.isArray(modelItem.abilities) ? modelItem.abilities : [];
+      const inferredAbilities = inferModelAbilities(modelItem.modelId, { catalog, host }).filter(
+        (a) => !disabled.has(a.toUpperCase()),
+      );
+      const nextAbilities = uniqueStrings([...curAbilities, ...inferredAbilities]).filter(
+        (a) => !disabled.has(a.toUpperCase()),
+      );
+
+      const curInputs = Array.isArray(modelItem.inputModalities) ? modelItem.inputModalities : ["TEXT"];
+      const inferredInputs = inferInputModalities(modelItem.modelId, undefined, { catalog, host });
+      const nextInputs = uniqueStrings([...curInputs, ...inferredInputs]);
+
+      const abilitiesSame =
+        nextAbilities.length === curAbilities.length &&
+        nextAbilities.every((val, idx) => val === curAbilities[idx]);
+      const inputsSame =
+        nextInputs.length === curInputs.length &&
+        nextInputs.every((val, idx) => val === curInputs[idx]);
+
+      if (abilitiesSame && inputsSame) return modelItem;
+      providerChanged = true;
+      return {
+        ...modelItem,
+        abilities: nextAbilities,
+        inputModalities: nextInputs.length > 0 ? nextInputs : ["TEXT"],
+      };
     });
     if (!providerChanged) return providerItem;
     changed = true;

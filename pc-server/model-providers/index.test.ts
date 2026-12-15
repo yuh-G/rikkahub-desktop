@@ -69,8 +69,12 @@ describe("inferModelAbilities", () => {
     expect(inferModelAbilities("gemini-4-pro")).toContain("REASONING");
     expect(inferModelAbilities("gemini-4-flash")).toContain("REASONING");
     expect(inferModelAbilities("gemini-4-pro")).toContain("TOOL");
-    // 误伤面:gemma-4 不升 REASONING(非 gemini-N 主系;vision 由既有 gemini 子串兜底是既有行为)。
-    expect(inferModelAbilities("gemma-4-31b-it")).not.toContain("REASONING");
+    // 误伤面:离线纯正则下 gemma-4 不被 gemini-4 误命中;随包/models.dev 目录启用时 Google 官方已标 gemma-4 reasoning:true。
+    expect(inferModelAbilities("gemma-4-31b-it", { catalog: null, useBundled: false })).not.toContain("REASONING");
+    expect(inferModelAbilities("gemma-4-31b-it")).toContain("REASONING");
+    // 目录精确事实优先:gpt-5-chat-latest 虽含 gpt-5 前缀但官方目录明确 reasoning:false,不再被宽泛正则误标 REASONING。
+    expect(inferModelAbilities("gpt-5-chat-latest")).not.toContain("REASONING");
+    expect(inferModelAbilities("MiniMax-M2.7")).toContain("REASONING");
   });
 
   it("2026-09 新模型视觉:对齐 APP visionInput() 登记;纯文本型号不收", () => {
@@ -78,10 +82,12 @@ describe("inferModelAbilities", () => {
     for (const id of ["deepseek-flash", "deepseek-v4.1-flash", "step-3.7-flash", "minimax-m3", "mimo-v3", "mimo-v2.5", "longcat-2.0", "qwen3.8", "glm-5.3-flash", "gpt-5.6", "gpt-6-astra", "k3", "muse-spark"]) {
       expect(inferInputModalities(id)).toContain("IMAGE");
     }
-    // 无 visionInput() 的纯文本(APP 同样不收):hy3/hy4、qwen3.7/3.8-max、glm-5.2/5.3 普通版。
-    for (const id of ["hy3", "hy4", "qwen3.8-max", "qwen3.7-max", "glm-5.2", "glm-5.3"]) {
+    // 无 visionInput() 的纯文本(离线纯正则下 qwen3.8-max 不收;目录启用时百炼官方已为 qwen3.8-max 开放图像输入)。
+    for (const id of ["hy3", "hy4", "qwen3.7-max", "glm-5.2", "glm-5.3"]) {
       expect(inferInputModalities(id)).not.toContain("IMAGE");
     }
+    expect(inferInputModalities("qwen3.8-max", undefined, { catalog: null, useBundled: false })).not.toContain("IMAGE");
+    expect(inferInputModalities("qwen3.8-max")).toContain("IMAGE");
   });
 });
 

@@ -18,9 +18,14 @@ import { repairForkNodeTheft } from "./conversations/fork-repair";
 import { initSseWiring } from "./api/sse";
 import { initMcpHealthBroadcast, initSettingsChangedHook } from "./api/sse";
 import { sweepStaleEngines, syncEngineProxyConfig } from "./engines";
+import { primeModelsDevFromDiskSync } from "./inference-engine/providers";
 import { startMcpHealthSupervisor } from "./tools/mcp-health";
 
 export async function bootstrap(): Promise<void> {
+  // 0) 预热本地 models.dev 磁盘缓存(零网络 IO),让紧随其后的 loadState → normalizeState → enrichModel
+  //    立即拥有全量 5000+ 模型的推理/工具/视觉权威定义,避免启动期因目录未装载导致存量模型漏标能力。
+  primeModelsDevFromDiskSync();
+
   // 1) 状态装载 + 一次性迁移链(SQLite 灌库、记忆拆分、附件去重、.tmp 清扫都在 loadState 内)。
   //    R1-1:灌库分批提交、去重逐文件让出事件循环,迁移期启动进度端点可被响应。
   setStartupPhase("load-state");

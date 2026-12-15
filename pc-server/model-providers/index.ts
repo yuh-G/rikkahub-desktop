@@ -1,9 +1,8 @@
 // pc-server/model-providers/index.ts — Provider/Model 配置与元数据
 // 纪律：负责 Provider 和 Model 的默认值、能力推断、排序与迁移常量；不直接写 state.json。
 
-import type { Assistant, JsonValue, Model, Provider } from "../foundation/types";
+import type { Assistant, JsonValue, Model, Provider, ReasoningEffortLevel } from "../foundation/types";
 import { id, isRecord, mergeObjects, uniqueStrings } from "../foundation/utils";
-import { hostOfProvider } from "../inference-engine/message-builder";
 import { state } from "../persistence/json-store";
 import { OAUTH_FLOWS } from "./auth/flows";
 import {
@@ -12,6 +11,20 @@ import {
   catalogEntryById,
   type ProviderCatalogEntry,
 } from "./catalog";
+import {
+  NATIVE_MAKER_KEY_SET,
+  ORDERED_REASONING_EFFORT_LEVELS,
+  canonicalizeModelIdForMatch,
+  getActiveModelsCatalog,
+  hostOfProvider,
+  lookupBundledModelEntry,
+  lookupCatalogEntry,
+  lookupNativeMakerCatalogEntry,
+  normalizeModelReasoningOverride,
+  registerRuntimeModelMetadata,
+  type LiveRuntimeModelMetadata,
+  type ModelCatalog,
+} from "./model-spec";
 import { isKimiK3Model, isKimiReasoningModel } from "./request-dialect";
 import { resolveModelsEndpoint } from "./models-endpoint";
 export {
@@ -55,80 +68,177 @@ export {
 
 export const DEFAULT_AUTO_MODEL_ID = "b7055fb4-39f9-4042-a88a-0d80ed76cf08";
 
-export function inferModelAbilities(modelId: string): string[] {
-  const name = modelId.toLowerCase();
+export interface ModelFactLookupOptions {
+  catalog?: ModelCatalog | null;
+  host?: string;
+  useBundled?: boolean;
+}
+
+const KNOWN_DISABLED_ABILITIES = new Set(["TOOL", "REASONING"]);
+
+export function normalizeDisabledAbilities(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = uniqueStrings(
+    raw
+      .map((item) => String(item ?? "").trim().toUpperCase())
+      .filter((item) => KNOWN_DISABLED_ABILITIES.has(item)),
+  );
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function inferModelAbilities(modelId: string, options?: ModelFactLookupOptions): string[] {
+  const catalog = options?.catalog === undefined ? getActiveModelsCatalog() : options.catalog;
+  const host = options?.host ?? "";
+  const useBundled = options?.useBundled ?? (options?.catalog !== null);
+  const catalogHit = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false }) : null;
+  const catalogEntry = catalogHit?.entry ?? null;
+  const nativeMakerEntry =
+    catalog && (!catalogHit || !NATIVE_MAKER_KEY_SET.has(catalogHit.providerKey))
+      ? lookupNativeMakerCatalogEntry(catalog, modelId)?.entry ?? null
+      : null;
+  const bundledEntry = useBundled ? lookupBundledModelEntry(null, modelId) : null;
+
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
   const abilities: string[] = [];
-  if (/(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse)/i.test(modelId) || isKimiK3Model(modelId)) {
+
+  const catalogToolCall =
+    typeof catalogEntry?.tool_call === "boolean"
+      ? catalogEntry.tool_call
+      : typeof nativeMakerEntry?.tool_call === "boolean"
+        ? nativeMakerEntry.tool_call
+        : undefined;
+
+  if (typeof catalogToolCall === "boolean") {
+    if (catalogToolCall) abilities.push("TOOL");
+  } else if (
+    /(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse|ernie|mai-(?:code|\d))/i.test(
+      canonical,
+    ) ||
+    isKimiK3Model(canonical)
+  ) {
     abilities.push("TOOL");
   }
-  // Reasoning detection mirrors Android's ModelRegistry. Note that Claude family names like
-  // `claude-opus-4-6` don't contain literal "claude-4" as a substring (there's `opus` between),
-  // so we match either the legacy `claude-3.7 / claude-4` patterns OR any modern variant of
-  // claude-{opus,sonnet,haiku}-X to catch all Anthropic models 3.5+ which all support thinking.
-  // Kimi 代际走方言谓词(K2.5 起全系支持思考;正则无 kimi 模式曾致能力位缺失,
-  // UI 推理选项不显示、两引擎思考链路未激活)。存量模型由启动时 enrichModel 并集自愈。
-  // gemini-4:2026-10 对齐安卓 ModelRegistry.GEMINI_4 抢先登记(彼时模型未发布,
-  // 3.x 起全系 reasoning 的代际语义延续)。
-  if (
-    /(gpt-[56]|^o[134]|[/:_-]o[134]|reason|reasoning|thinking|deepseek-r1|deepseek-reasoner|deepseek-v4|deepseek.*v4|deepseek-flash|qwq|qvq|qwen3|glm-[45]|glm-z1|hunyuan-a13b|[/:_-]hy[3-9]|^hy[3-9]|mimo-v2|mimo-v3|minimax[-/_]?m[-._]?3|longcat|step[-._]?3|muse|claude-3[.-]7|claude-4|claude-(opus|sonnet|haiku)-(3[.-]7|[4-9]|\d{2,})|gemini-2[.-]5|gemini-[34]|grok-4)/i.test(
-      name,
-    ) ||
-    isKimiReasoningModel(name)
-  ) {
+
+  let isReasoning: boolean | undefined;
+  if (typeof catalogEntry?.reasoning === "boolean") {
+    isReasoning = catalogEntry.reasoning;
+  } else if (typeof nativeMakerEntry?.reasoning === "boolean") {
+    isReasoning = nativeMakerEntry.reasoning;
+  } else if (typeof bundledEntry?.reasoning === "boolean") {
+    isReasoning = bundledEntry.reasoning;
+  }
+
+  if (isReasoning === undefined) {
+    const isExplicitNonReasoning =
+      /gpt-5(?:\.\d+)?-chat|qwen3-coder|(?<!thinking-)instruct$/i.test(canonical) && !/thinking/i.test(canonical);
+    isReasoning =
+      !isExplicitNonReasoning &&
+      (/(gpt-[56]|^o[134]|[/:_-]o[134]|reason|reasoning|thinking|deepseek-r1|deepseek-reasoner|deepseek-v4|deepseek.*v4|deepseek-v3[.-][12]|deepseek-flash|qwq|qvq|qwen3|glm-[45]|glm-z1|hunyuan-a13b|[/:_-]hy[3-9]|^hy[3-9]|mimo-v2|mimo-v3|minimax[-/_]?m[-._]?[234]|doubao-seed|longcat|step[-._]?3|muse|ernie-(?:5(?![0-9])|x1|light-dt)|claude-3[.-]7|claude-[45]|claude-(?:fable|mythos)|claude-(opus|sonnet|haiku)-(3[.-]7|[4-9]|\d{2,})|gemini-2[.-]5|gemini-[34]|grok-3-mini|grok-4)/i.test(
+        canonical,
+      ) ||
+        isKimiReasoningModel(canonical));
+  }
+
+  if (isReasoning) {
     abilities.push("REASONING");
   }
   return uniqueStrings(abilities);
 }
 
 export function inferModelTools(_modelId: string): JsonValue[] {
-  // Previously this auto-tagged many models (gemini-2/sonar/perplexity/grok/glm-4.5/etc.)
-  // with the built-in search tool, so the chat input's "model built-in search" toggle
-  // started ON by default for fresh users. That violated the principle of "no surprise
-  // network calls" — users could send a message and unwittingly trigger search billing /
-  // upstream rate limits. Built-in search must be opt-in, configured per-model in the
-  // model edit dialog → 内置工具 tab. Returning empty here means new fetched models
-  // arrive with no tools and the toggle defaults OFF.
   return [];
 }
 
-export function inferInputModalities(modelId: string, raw?: any): string[] {
+export function inferInputModalities(modelId: string, raw?: any, options?: ModelFactLookupOptions): string[] {
   const declared = [
     ...(Array.isArray(raw?.input_modalities) ? raw.input_modalities : []),
     ...(Array.isArray(raw?.inputModalities) ? raw.inputModalities : []),
-  ].map((item) => String(item).toUpperCase());
-  if (declared.length) return uniqueStrings(declared);
-  // 视觉(图像输入)登记,逐家对齐安卓 ModelRegistry 的 visionInput()(2026-09-17 核对行号):
-  //   deepseek-flash/v4.1(多模态,L311/318)、step-3 系(L454/460)、minimax-m3(L528)、
-  //   mimo-v2.5/v3 系(L544/555/561)、longcat-2.0(L582)、qwen3.7/3.8 非 Max(L362/368)、
-  //   gpt-5.6/gpt-6(经 gpt-4o 同款 token 命中,补 gpt-5/gpt-6)、glm-4v/5.3-flash。
-  //   纯文本(刻意不收):hy3/hy4、qwen3.7/3.8-max、glm-5.2/5.3 普通版——安卓同样无 visionInput。
-  //   Claude:官方 models overview「All current Claude models support text and image input…
-  //   and vision」(2026-10-04 直抓)——5.x 系起 claude-3/claude-4 字面量接不住
-  //   claude-opus-5 这类夹名变体,补 claude-(opus|sonnet|haiku)-\d 现代变体位。
-  return /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-3|claude-4|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|grok-vision|llava|pixtral)/i.test(modelId) || isKimiK3Model(modelId)
+    ...(Array.isArray(raw?.architecture?.input_modalities) ? raw.architecture.input_modalities : []),
+  ]
+    .map((item) => String(item).toUpperCase())
+    .filter((m) => m === "TEXT" || m === "IMAGE");
+  if (declared.length) return uniqueStrings(["TEXT", ...declared]);
+
+  const catalog = options?.catalog === undefined ? getActiveModelsCatalog() : options.catalog;
+  const host = options?.host ?? "";
+  const useBundled = options?.useBundled ?? (options?.catalog !== null);
+  const catalogHit = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false }) : null;
+  const catalogEntry = catalogHit?.entry ?? null;
+  const nativeMakerEntry =
+    catalog && (!catalogHit || !NATIVE_MAKER_KEY_SET.has(catalogHit.providerKey))
+      ? lookupNativeMakerCatalogEntry(catalog, modelId)?.entry ?? null
+      : null;
+  const catalogInputMods = catalogEntry?.modalities?.input ?? nativeMakerEntry?.modalities?.input;
+  if (Array.isArray(catalogInputMods) && catalogInputMods.some((m) => String(m).toLowerCase() === "image")) {
+    return ["TEXT", "IMAGE"];
+  }
+  const bundledEntry = useBundled ? lookupBundledModelEntry(null, modelId) : null;
+  if (Array.isArray(bundledEntry?.input) && bundledEntry.input.some((m) => String(m).toLowerCase() === "image")) {
+    return ["TEXT", "IMAGE"];
+  }
+
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
+  return /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-[345]|claude-(?:fable|mythos)|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|ernie-5|grok-vision|llava|pixtral)/i.test(
+    canonical,
+  ) || isKimiK3Model(canonical)
     ? ["TEXT", "IMAGE"]
     : ["TEXT"];
 }
 
-export function inferOutputModalities(modelId: string, raw?: any): string[] {
+export function inferOutputModalities(modelId: string, raw?: any, options?: ModelFactLookupOptions): string[] {
   const declared = [
     ...(Array.isArray(raw?.output_modalities) ? raw.output_modalities : []),
     ...(Array.isArray(raw?.outputModalities) ? raw.outputModalities : []),
+    ...(Array.isArray(raw?.architecture?.output_modalities) ? raw.architecture.output_modalities : []),
     ...(Array.isArray(raw?.modalities) ? raw.modalities : []),
-  ].map((item) => String(item).toUpperCase());
+  ]
+    .map((item) => String(item).toUpperCase())
+    .filter((m) => m === "TEXT" || m === "IMAGE");
   if (declared.length) return uniqueStrings(declared);
-  return /(dall-e|gpt-image|image|imagen|flux|stable-diffusion|sd3|midjourney|recraft)/i.test(modelId)
+
+  const catalog = options?.catalog === undefined ? getActiveModelsCatalog() : options.catalog;
+  const host = options?.host ?? "";
+  const catalogEntry = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false })?.entry : null;
+  if (Array.isArray(catalogEntry?.modalities?.output) && catalogEntry.modalities.output.length > 0) {
+    const hasImage = catalogEntry.modalities.output.some((m) => String(m).toLowerCase() === "image");
+    return hasImage ? ["TEXT", "IMAGE"] : ["TEXT"];
+  }
+
+  const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
+  return /(dall-e|gpt-image|image|imagen|flux|stable-diffusion|sd3|midjourney|recraft)/i.test(canonical)
     ? ["TEXT", "IMAGE"]
     : ["TEXT"];
 }
 
-export function enrichModel(input: Model, raw?: any): Model {
-  const abilities = uniqueStrings([...(input.abilities ?? []), ...inferModelAbilities(input.modelId)]);
-  const inputModalities = uniqueStrings([...(input.inputModalities ?? []), ...inferInputModalities(input.modelId, raw)]);
-  const outputModalities = uniqueStrings([...(input.outputModalities ?? []), ...inferOutputModalities(input.modelId, raw)]);
+export function enrichModel(input: Model, raw?: any, options?: ModelFactLookupOptions): Model {
+  const rawParams = Array.isArray(raw?.supported_parameters) ? raw.supported_parameters.map((p: unknown) => String(p).toLowerCase()) : [];
+  const liveAbilities: string[] = [];
+  if (rawParams.includes("tools") || rawParams.includes("tool_choice")) liveAbilities.push("TOOL");
+  if (rawParams.includes("reasoning") || rawParams.includes("include_reasoning")) liveAbilities.push("REASONING");
+
+  const disabledAbilities = normalizeDisabledAbilities(input.disabledAbilities);
+  const disabledSet = new Set(disabledAbilities ?? []);
+  const abilities = uniqueStrings([
+    ...(input.abilities ?? []),
+    ...liveAbilities,
+    ...inferModelAbilities(input.modelId, options),
+  ]).filter((ability) => !disabledSet.has(ability.toUpperCase()));
+  const inputModalities = uniqueStrings([
+    ...(input.inputModalities ?? []),
+    ...inferInputModalities(input.modelId, raw, options),
+  ]);
+  const outputModalities = uniqueStrings([
+    ...(input.outputModalities ?? []),
+    ...inferOutputModalities(input.modelId, raw, options),
+  ]);
   const tools = (input.tools?.length ? input.tools : inferModelTools(input.modelId)) as JsonValue[];
+  const sanitizedOverride =
+    "reasoningOverride" in input ? normalizeModelReasoningOverride(input.reasoningOverride) : undefined;
+  const { reasoningOverride: _prevOverride, disabledAbilities: _prevDisabled, ...restInput } = input;
   return {
-    ...input,
+    ...restInput,
+    ...(sanitizedOverride ? { reasoningOverride: sanitizedOverride } : {}),
+    ...(disabledAbilities ? { disabledAbilities } : {}),
     abilities,
     inputModalities: inputModalities.length ? inputModalities : ["TEXT"],
     outputModalities: outputModalities.length ? outputModalities : ["TEXT"],
@@ -234,26 +344,29 @@ export function defaultProviders(): Provider[] {
   return CORE_PROVIDER_IDS.map((pid) => providerFromCatalogEntry(catalogEntryById(pid)!));
 }
 
+/** 展开单模型级 providerOverwrite,同时显式保留宿主供应商的 id 与 OAuth 订阅凭据状态(Copilot 多协议分流依赖)。 */
+export function effectiveProviderForModel(provider: Provider, modelItem?: Model | null): Provider {
+  const overwrite = modelItem?.providerOverwrite;
+  if (overwrite && typeof overwrite === "object" && overwrite.type) {
+    return {
+      ...provider,
+      ...overwrite,
+      id: provider.id,
+      models: [],
+      ...(provider.authMode ? { authMode: provider.authMode } : {}),
+      ...(provider.oauthFlow ? { oauthFlow: provider.oauthFlow } : {}),
+      ...(provider.oauth ? { oauth: provider.oauth } : {}),
+    } as Provider;
+  }
+  return provider;
+}
+
 export function findModel(modelId: string | null | undefined) {
   const wanted = modelId || state.settings.chatModelId;
   for (const provider of state.settings.providers) {
     const modelItem = provider.models.find((item) => item.id === wanted || item.modelId === wanted);
     if (modelItem) {
-      // Per-model provider override: if this model carries a `providerOverwrite` object,
-      // it replaces the parent provider entirely for outbound requests (baseUrl, apiKey,
-      // type, etc.). Mirrors Android's `Model.findProvider()` (PreferencesStore.kt:648):
-      //   if (providerOverwrite != null) return providerOverwrite.copyProvider(models=[])
-      // We spread the override on top of the parent so any fields the override omits
-      // (like `enabled`, `id`, `testPassed`) fall through to the parent — these are
-      // bookkeeping fields the override doesn't need to redefine. `models: []` is also
-      // forced because the override carries its own (irrelevant) model list in Android;
-      // we use the parent's `modelItem` regardless.
-      const overwrite = modelItem.providerOverwrite;
-      if (overwrite && typeof overwrite === "object" && overwrite.type) {
-        const effectiveProvider = { ...provider, ...overwrite, id: provider.id, models: [] } as Provider;
-        return { provider: effectiveProvider, model: modelItem };
-      }
-      return { provider, model: modelItem };
+      return { provider: effectiveProviderForModel(provider, modelItem), model: modelItem };
     }
   }
   return { provider: state.settings.providers.find((item) => item.enabled) ?? state.settings.providers[0], model: model("auto", "Auto") };
@@ -445,15 +558,72 @@ export function customFormValue(value: unknown) {
   return JSON.stringify(value);
 }
 
+function extractLiveModelMetadata(item: any): LiveRuntimeModelMetadata | null {
+  if (!isRecord(item)) return null;
+  const meta: LiveRuntimeModelMetadata = {};
+  let hasAny = false;
+  const ctx = item.context_length ?? item.context_window ?? item.max_prompt_length;
+  if (typeof ctx === "number" && Number.isFinite(ctx) && ctx > 0) {
+    meta.contextLength = Math.round(ctx);
+    hasAny = true;
+  }
+  const topProvider = isRecord(item.top_provider) ? item.top_provider : null;
+  const maxOut = item.max_output_tokens ?? item.max_completion_tokens ?? topProvider?.max_completion_tokens;
+  if (typeof maxOut === "number" && Number.isFinite(maxOut) && maxOut > 0) {
+    meta.maxOutput = Math.round(maxOut);
+    hasAny = true;
+  }
+  if (Array.isArray(item.supported_parameters)) {
+    const params = item.supported_parameters.map((p: unknown) => String(p).toLowerCase());
+    meta.supportsReasoning = params.includes("reasoning") || params.includes("include_reasoning");
+    if (!params.includes("temperature")) {
+      // OpenRouter supported_parameters 完整列出该模型支持的参数；若含 reasoning 但不含 temperature，代表采样锁定
+      if (meta.supportsReasoning) meta.supportsTemperature = false;
+    }
+    hasAny = true;
+  }
+  const rawEfforts =
+    (isRecord(item.reasoning) && isRecord(item.reasoning.effort) && Array.isArray(item.reasoning.effort.valid)
+      ? item.reasoning.effort.valid
+      : null) ??
+    (Array.isArray(item.think_efforts) ? item.think_efforts : null) ??
+    (Array.isArray(item.supported_reasoning_levels) ? item.supported_reasoning_levels : null);
+  if (rawEfforts) {
+    const valid = new Set<ReasoningEffortLevel>();
+    let hasNone = false;
+    for (const entry of rawEfforts) {
+      const val = String(isRecord(entry) ? (entry.effort ?? entry.value ?? "") : entry).trim().toLowerCase();
+      if (val === "none" || val === "off") hasNone = true;
+      else if ((ORDERED_REASONING_EFFORT_LEVELS as readonly string[]).includes(val)) {
+        valid.add(val as ReasoningEffortLevel);
+      }
+    }
+    const ordered = ORDERED_REASONING_EFFORT_LEVELS.filter((l) => valid.has(l));
+    if (ordered.length > 0) {
+      meta.effortLevels = ordered;
+      meta.supportsReasoning = true;
+      if (hasNone) meta.canDisable = true;
+      hasAny = true;
+    }
+  }
+  return hasAny ? meta : null;
+}
+
 export function normalizeFetchedModels(providerItem: Provider, raw: any): Model[] {
+  const host = hostOfProvider(providerItem);
   const items = providerItem.type === "google" ? raw.models ?? [] : raw.data ?? raw.models ?? [];
   const models = (Array.isArray(items) ? items : [])
     .map((item: any) => {
       const rawId = String(item.id ?? item.name ?? item.model ?? "").trim();
       const modelId = rawId.replace(/^models\//, "");
       if (!modelId) return null;
+      const liveMeta = extractLiveModelMetadata(item);
+      if (liveMeta && providerItem.id) {
+        registerRuntimeModelMetadata(providerItem.id, modelId, liveMeta);
+      }
       const displayName = String(item.display_name ?? item.displayName ?? item.name ?? modelId).replace(/^models\//, "");
-      return enrichModel(model(modelId, displayName || modelId), item);
+      const base = model(modelId, displayName || modelId);
+      return enrichModel(base, item, { host });
     })
     .filter(Boolean) as Model[];
   const byId = new Map<string, Model>();

@@ -656,11 +656,11 @@ export function SettingsRow({
   return (
     <div data-settings-item="" className={cn("py-3", className)}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="min-w-[min(12rem,100%)] flex-1">
+        <div className="min-w-[min(12rem,100%)] max-w-full flex-1">
           <Label
             data-settings-label=""
             htmlFor={htmlFor}
-            className="block text-sm font-medium text-[var(--ds-text-primary)]"
+            className="block min-w-0 text-sm font-medium text-[var(--ds-text-primary)] [overflow-wrap:anywhere]"
           >
             {label}
           </Label>

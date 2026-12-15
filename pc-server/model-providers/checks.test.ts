@@ -502,11 +502,98 @@ describe("runProviderCheck:订阅供应商整形(§13.3 整形全路径覆盖)",
       expect(hit!.headers.Authorization).toBe("Bearer acc-x");
       expect(hit!.headers["chatgpt-account-id"]).toBe("acct_42");
       expect(hit!.headers["OpenAI-Beta"]).toBe("responses=experimental");
-      expect(hit!.headers.originator).toBe("rikkahub");
+      expect(hit!.headers.originator).toBe("codex_cli_rs");
+      expect(hit!.body.stream).toBe(true);
       expect((hit!.body.include as string[])).toContain("reasoning.encrypted_content");
       expect("max_output_tokens" in hit!.body).toBe(false);
     } finally {
       globalThis.fetch = originalFetch;
+      store.setState({ ...store.state, settings: { ...store.state.settings, providers: [] } } as any);
+    }
+  });
+
+  it("runProviderCheck honors model.providerOverwrite for multi-protocol OAuth (Copilot Claude) and retries once on 401", async () => {
+    const store = await import("../persistence/json-store");
+    const { defaultSettings } = await import("../app-config/defaults");
+    const { clearOAuthFlowOverride, overrideOAuthFlow } = await import("./auth/flows");
+    const { model } = await import("./index");
+    let refreshCalls = 0;
+    overrideOAuthFlow("github-copilot", {
+      name: "GitHub Copilot",
+      login: async () => {
+        throw new Error("not in test");
+      },
+      refresh: async () => {
+        refreshCalls += 1;
+        return {
+          type: "oauth" as const,
+          access: "copilot-token-fresh",
+          refresh: "ghu_refresh_2",
+          expires: Date.now() + 3600_000,
+        };
+      },
+      toAuth: async (cred: { access: string }) => ({
+        apiKey: cred.access,
+        baseUrl: "https://api.business.githubcopilot.com",
+      }),
+    });
+    const copilotClaudeModel = {
+      ...model("claude-sonnet-4.6", "Claude Sonnet 4.6"),
+      providerOverwrite: {
+        type: "claude" as const,
+        baseUrl: "https://api.business.githubcopilot.com",
+        useResponseApi: false,
+      },
+    };
+    const copilot = make({
+      id: "55bff930-76fb-47e4-a19c-6b48e201bf48",
+      type: "openai",
+      name: "Copilot",
+      baseUrl: "https://api.individual.githubcopilot.com",
+      apiKey: "",
+      authMode: "oauth" as const,
+      oauthFlow: "github-copilot" as const,
+      models: [copilotClaudeModel],
+      oauth: {
+        flow: "github-copilot" as const,
+        signedInAt: 1,
+        credential: {
+          type: "oauth" as const,
+          access: "copilot-token-stale",
+          refresh: "ghu_refresh_1",
+          expires: Date.now() + 30 * 60_000,
+        },
+      },
+    });
+    store.setState({
+      ...store.state,
+      stats: { totalRequests: 0, failedRequests: 0, byProvider: {}, byGroup: {} },
+      logs: [],
+      settings: { ...structuredClone(defaultSettings()), providers: [copilot] },
+    } as any);
+    const originalFetch = globalThis.fetch;
+    const hits: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (_url: string, init: { headers: Record<string, string>; body: string }) => {
+      hits.push({ url: _url, headers: init.headers, body: JSON.parse(init.body) });
+      if (hits.length === 1) {
+        return new Response(JSON.stringify({ error: "token revoked" }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "hi" }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      const { runProviderCheck } = await import("./checks");
+      const result = await runProviderCheck(copilot, "non_stream", "claude-sonnet-4.6");
+      expect(result.ok).toBe(true);
+      expect(refreshCalls).toBe(1);
+      expect(hits).toHaveLength(2);
+      expect(hits[0]!.url).toBe("https://api.business.githubcopilot.com/v1/messages");
+      expect(hits[0]!.headers.Authorization).toBe("Bearer copilot-token-stale");
+      expect(hits[1]!.url).toBe("https://api.business.githubcopilot.com/v1/messages");
+      expect(hits[1]!.headers.Authorization).toBe("Bearer copilot-token-fresh");
+      expect(hits[1]!.headers["Copilot-Integration-Id"]).toBe("vscode-chat");
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearOAuthFlowOverride("github-copilot");
       store.setState({ ...store.state, settings: { ...store.state.settings, providers: [] } } as any);
     }
   });

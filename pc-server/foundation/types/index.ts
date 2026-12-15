@@ -10,6 +10,18 @@ export * from "./dto";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue | undefined };
 
+export type ReasoningEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+export type ReasoningSelectionLevel = "off" | "auto" | ReasoningEffortLevel;
+export type ModelReasoningControlMode = "effort" | "budget" | "toggle" | "none";
+
+export interface ModelReasoningOverride {
+  mode: ModelReasoningControlMode;
+  /** 仅 mode === "effort" 时生效：允许选择的显式强度挡位子集（有序、非空）。 */
+  levels?: ReasoningEffortLevel[];
+  /** 是否允许选择「关闭思考」(off)。mode === "toggle" 时恒为 true；mode === "none" 时忽略。 */
+  canDisable?: boolean;
+}
+
 export interface Model {
   id: string;
   modelId: string;
@@ -30,6 +42,12 @@ export interface Model {
   /** 用户显式设置的上下文窗口(token)。缺省/undefined = 自动识别(持续跟随目录更新);
    *  正整数 = 用户手动覆盖(最高优先级)。与 APP 端 Model.contextLength 同名同类型。 */
   contextLength?: number;
+  /** PC-only:用户显式覆盖的思考控制方式与挡位集。缺省/undefined = 自动识别(跟随 models.dev 与协议方言);
+   *  PC→APP 导出时剥离,PC→PC 备份原样保留。 */
+  reasoningOverride?: ModelReasoningOverride;
+  /** PC-only:用户在设置页显式手动关闭的能力集合(如 ["REASONING"])。
+   *  启动规范化、目录刷新与重拉模型列表时保留该关闭意图,避免自动能力回填违背用户选择;PC→APP 导出剥离。 */
+  disabledAbilities?: string[];
 }
 
 // ── 订阅制供应商登录(OAuth)────────────────────────────────────────────────

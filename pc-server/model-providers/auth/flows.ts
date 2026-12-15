@@ -124,15 +124,23 @@ export function isPresetOAuthProviderId(providerId: string): boolean {
 }
 
 const cache = new Map<OAuthFlowId, Promise<PiOAuthAuth>>();
+const overriddenFlows = new Set<OAuthFlowId>();
 
 /** 测试注入点:替换 flow 的 pi-ai 实现(如锁 toAuth 不触网)。生产代码不调。 */
 export function overrideOAuthFlow(flowId: OAuthFlowId, impl: PiOAuthAuth): void {
+  overriddenFlows.add(flowId);
   cache.set(flowId, Promise.resolve(impl));
 }
 
 /** 清除测试注入,恢复懒加载真实实现。生产代码不调。 */
 export function clearOAuthFlowOverride(flowId: OAuthFlowId): void {
+  overriddenFlows.delete(flowId);
   cache.delete(flowId);
+}
+
+/** 当前 flow 是否正处于测试替身注入态(供后台同步区分测试替身与真实登录)。 */
+export function isOAuthFlowOverridden(flowId: OAuthFlowId): boolean {
+  return overriddenFlows.has(flowId);
 }
 
 // 静态 import 所有 loader 与实现文件——bun --compile 只能打包静态引用。

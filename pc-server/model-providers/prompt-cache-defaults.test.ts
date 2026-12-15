@@ -9,7 +9,13 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
 import type { Provider } from "../foundation/types";
-import { claudeMessagesFromApiMessages, claudeSystemContent, claudeToolsFromOpenAiTools } from "../inference-engine/message-builder";
+import { message } from "../foundation/utils";
+import {
+  claudeMessagesFromUiMessages,
+  claudeSystemContent,
+  claudeToolsFromOpenAiTools,
+  type ClaudeTextBlock,
+} from "../inference-engine/message-builder";
 import { promptCachePolicyFor } from "../engines/model-grant";
 import { provider } from "./index";
 import {
@@ -76,13 +82,17 @@ describe("两个引擎读同一个生效值", () => {
 
   test("聊天引擎:官方端点不填时 system / tools / 倒数第二条 user 都带 cache_control;中转站不填时都不带", () => {
     const tools = [{ function: { name: "a", parameters: { type: "object", properties: {} } } }];
-    const messages = [{ role: "user", content: "q1" }, { role: "assistant", content: "a1" }, { role: "user", content: "q2" }] as never;
-    expect((claudeSystemContent("sys", official) as any[])[0].cache_control).toEqual({ type: "ephemeral" });
+    const messages = [
+      message("USER", [{ type: "text", text: "q1" }]),
+      message("ASSISTANT", [{ type: "text", text: "a1" }]),
+      message("USER", [{ type: "text", text: "q2" }]),
+    ];
+    expect((claudeSystemContent("sys", official) as ClaudeTextBlock[])[0]!.cache_control).toEqual({ type: "ephemeral" });
     expect((claudeToolsFromOpenAiTools(tools, official) as any[])[0].cache_control).toEqual({ type: "ephemeral" });
-    expect(claudeMessagesFromApiMessages(messages, official)[0].content[0].cache_control).toEqual({ type: "ephemeral" });
-    expect((claudeSystemContent("sys", relay) as any[])[0].cache_control).toBeUndefined();
+    expect((claudeMessagesFromUiMessages(messages, official)[0]!.content[0] as ClaudeTextBlock).cache_control).toEqual({ type: "ephemeral" });
+    expect((claudeSystemContent("sys", relay) as ClaudeTextBlock[])[0]!.cache_control).toBeUndefined();
     expect((claudeToolsFromOpenAiTools(tools, relay) as any[])[0].cache_control).toBeUndefined();
-    expect(claudeMessagesFromApiMessages(messages, relay)[0].content[0].cache_control).toBeUndefined();
+    expect((claudeMessagesFromUiMessages(messages, relay)[0]!.content[0] as ClaudeTextBlock).cache_control).toBeUndefined();
   });
 
   test("工作区授权:官方端点不填 = 开,用户关了 = 关,中转站不填 = 关", () => {

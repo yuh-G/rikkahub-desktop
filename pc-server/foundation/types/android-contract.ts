@@ -32,7 +32,7 @@ export { PC_KNOWN_ASR_TYPES } from "./index";
 export const ANDROID_SEARCH_SERVICE_TYPES: ReadonlySet<string> = new Set([
   "bing_local", "zhipu", "tavily", "exa", "searxng", "linkup", "brave", "metaso", "ollama",
   "perplexity", "firecrawl", "jina", "bocha", "rikkahub", "grok", "tinyfish", "serper", "custom_js",
-  "doubao", "deepseek",
+  "doubao", "deepseek", "kimi",
 ]);
 
 /** 安卓 UIMessagePart 全判别符。含已 @Deprecated 但仍在 sealed 集合内的 search/tool_call/
@@ -47,9 +47,9 @@ export const ANDROID_ANNOTATION_TYPES: ReadonlySet<string> = new Set(["url_citat
 
 export const ANDROID_TTS_PROVIDER_TYPES: ReadonlySet<string> = new Set([
   "openai", "gemini", "system", "minimax", "qwen", "groq", "xai", "mimo",
-  "elevenlabs", "step", "fish-audio", "volcengine",
+  "elevenlabs", "step", "fish-audio", "volcengine", "deepseek",
 ]);
 
 export const ANDROID_ASR_PROVIDER_TYPES: ReadonlySet<string> = new Set([
-  "openai_realtime", "dashscope", "volcengine", "mimo", "step",
+  "openai_realtime", "dashscope", "volcengine", "mimo", "step", "deepseek",
 ]);

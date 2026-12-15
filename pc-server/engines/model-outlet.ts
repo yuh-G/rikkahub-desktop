@@ -11,6 +11,7 @@
 // 代理 / UA / 空闲定时器仍归 foundation/net.ts 的全局壳。本模块不读应用状态、不 import 应用模块,
 // 随引擎一起搬进子进程。
 
+import { stripRejectedReasoningParamsFromBody } from "../model-providers/model-spec/fallback-fetch";
 import type { ModelRequestRecord } from "./contract";
 
 const RESPONSE_BODY_LIMIT = 2000;
@@ -148,14 +149,43 @@ export function createModelOutlet(identity: ModelOutletIdentity, log: ModelReque
     const headers = request.init.headers instanceof Headers ? request.init.headers : new Headers(request.init.headers);
     const negotiable = canNegotiateOutletBearer(request.url, headers);
 
+    const rawRequestBody = typeof request.init.body === "string" ? request.init.body : undefined;
+    const sendWith400Fallback = async (
+      doSend: (overrideBody?: string) => Promise<Response>,
+    ): Promise<Response> => {
+      const first = await doSend();
+      if (first.status !== 400 || !rawRequestBody) return first;
+      let errText = "";
+      try {
+        errText = await first.clone().text();
+      } catch {
+        return first;
+      }
+      const stripped = stripRejectedReasoningParamsFromBody(rawRequestBody, 400, errText);
+      if (!stripped) return first;
+      first.body?.cancel().catch(() => {});
+      return doSend(stripped);
+    };
+
     let promise: Promise<Response>;
     if (negotiable && negotiatedBearerKeys.has(negotiable.cacheKey)) {
       headers.delete("x-api-key");
       headers.set("Authorization", `Bearer ${negotiable.apiKey}`);
-      promise = globalThis.fetch(request.url, { ...request.init, headers });
+      promise = sendWith400Fallback((overrideBody) =>
+        globalThis.fetch(request.url, {
+          ...request.init,
+          headers,
+          ...(overrideBody !== undefined ? { body: overrideBody } : {}),
+        }),
+      );
     } else if (negotiable) {
-      promise = (async () => {
-        const first = await globalThis.fetch(request.url, { ...request.init, headers });
+      promise = sendWith400Fallback(async (overrideBody) => {
+        const initWithBody: RequestInit = {
+          ...request.init,
+          headers,
+          ...(overrideBody !== undefined ? { body: overrideBody } : {}),
+        };
+        const first = await globalThis.fetch(request.url, initWithBody);
         if (first.status !== 401 && first.status !== 403) return first;
         first.body?.cancel().catch(() => {
           // 已关闭的响应体 cancel 可能抛错，安全忽略。
@@ -163,12 +193,21 @@ export function createModelOutlet(identity: ModelOutletIdentity, log: ModelReque
         const bearerHeaders = new Headers(headers);
         bearerHeaders.delete("x-api-key");
         bearerHeaders.set("Authorization", `Bearer ${negotiable.apiKey}`);
-        const second = await globalThis.fetch(request.url, { ...request.init, headers: bearerHeaders });
+        const second = await globalThis.fetch(request.url, {
+          ...initWithBody,
+          headers: bearerHeaders,
+        });
         if (second.ok) rememberNegotiatedBearerKey(negotiable.cacheKey);
         return second;
-      })();
+      });
     } else {
-      promise = globalThis.fetch(request.url, { ...request.init, headers });
+      promise = sendWith400Fallback((overrideBody) =>
+        globalThis.fetch(request.url, {
+          ...request.init,
+          headers,
+          ...(overrideBody !== undefined ? { body: overrideBody } : {}),
+        }),
+      );
     }
 
     recordModelResponse(

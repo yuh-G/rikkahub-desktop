@@ -54,7 +54,7 @@ export function copyDirRecursive(src: string, dest: string): number {
 // 另:LLM 体系里不存在"文档"模态,且 PC/移动端当前都没有音视频对话能力,这些配置对
 // 用户只是无效元数据。
 // 纯函数:深拷贝,绝不改动内存中的运行时 state.settings,只清洗"写入备份文件"的内容。
-const BACKUP_INCOMPATIBLE_MODALITIES = new Set(["AUDIO", "VIDEO", "DOCUMENT"]);
+const BACKUP_INCOMPATIBLE_MODALITIES = new Set(["AUDIO", "VIDEO", "DOCUMENT", "PDF"]);
 
 function sanitizeModelModalitiesForExport(settings: Settings): Settings {
   return {
@@ -308,6 +308,18 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
         const stripped = { ...withCaching };
         delete stripped.usageOption;
         delete stripped.balanceApiKey;
+        if (
+          Array.isArray(stripped.models) &&
+          stripped.models.some(
+            (m: JsonValue) => isRecord(m) && ("reasoningOverride" in m || "disabledAbilities" in m),
+          )
+        ) {
+          stripped.models = stripped.models.map((m: JsonValue): JsonValue => {
+            if (!isRecord(m) || (!("reasoningOverride" in m) && !("disabledAbilities" in m))) return m;
+            const { reasoningOverride: _dropOverride, disabledAbilities: _dropDisabled, ...restModel } = m;
+            return restModel;
+          });
+        }
         if (!hadOAuth && stripped.presetId === undefined) return stripped;
         delete stripped.authMode;
         delete stripped.oauth;

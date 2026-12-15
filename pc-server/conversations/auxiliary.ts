@@ -8,15 +8,21 @@ import { broadcastConversation, broadcastEngineStatus } from "../api/sse";
 import { DEFAULT_AUTO_MODEL_ID, applyCustomBody, applyRequestHeaders, findModel } from "../model-providers";
 import { applyShaping, resolveProviderAuthForProvider, shapingFor } from "../model-providers/auth";
 import { endpointFor } from "../model-providers/checks";
-import { openAiMaxTokensField, reasoningLevelNormalized } from "../model-providers/request-dialect";
+import { openAiMaxTokensField } from "../model-providers/request-dialect";
 import { internalOutputCap, requiredOutputCap } from "../model-providers/model-limits";
 import {
+  applyReasoningToBody,
+  applySamplingToBody,
+  encodeReasoningPayload,
+  isSamplingAllowedForSpec,
+  resolveModelSpec,
+} from "../model-providers/model-spec";
+import {
   auxiliaryReasoningPayloadForProvider,
-  claudeThinkingPayload,
   dataUrlForMessageUrl,
   hostOfProvider,
   isModelAllowTemperature,
-  supportsAbility,
+  responseApiReasoningForProvider,
   supportsInputModality,
 } from "../inference-engine/message-builder";
 import {
@@ -167,7 +173,9 @@ export async function fetchAuxiliaryText(modelId: string, prompt: string, kind: 
   // 订阅供应商整形(Codex:删 max_output_tokens、并 include、补 originator/OpenAI-Beta 头)与主生成
   // 路径同一时机:body 定稿后、applyCustomBody 前。辅助调用漏整形 = 标题/建议在 Codex 上 400。
   const shaped = (draft: Record<string, any>) => {
-    if (providerItem.authMode === "oauth" && providerItem.oauth) applyShaping(providerItem.oauth.flow, headers, draft, providerItem.oauth.credential);
+    if (providerItem.authMode === "oauth" && providerItem.oauth) {
+      applyShaping(providerItem.oauth.flow, headers, draft, providerItem.oauth.credential);
+    }
     return draft;
   };
 
@@ -176,6 +184,7 @@ export async function fetchAuxiliaryText(modelId: string, prompt: string, kind: 
     // 订阅供应商:google 暂无 oauth 形态,apiKey 恒空时 credentialHeaders 已含解析头。
     if (providerItem.authMode !== "oauth") headers["x-goog-api-key"] = providerItem.apiKey;
     endpoint = `${providerItem.baseUrl.replace(/\/+$/, "")}/models/${selectedModel}:generateContent`;
+    const googleSpec = resolveModelSpec(modelsDevCache, { ...providerItem, useInteractionsApi: false }, modelItem);
     body = {
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: {
@@ -183,6 +192,10 @@ export async function fetchAuxiliaryText(modelId: string, prompt: string, kind: 
         ...(options.temperature != null ? { temperature: options.temperature } : {}),
       },
     };
+    const effectiveGoogleOff = reasoningLevel
+      ? applyReasoningToBody(body, googleSpec, reasoningLevel).effectiveReasoningOff
+      : !googleSpec.reasoning.supported;
+    applySamplingToBody(body, googleSpec, effectiveGoogleOff);
     if (stream) {
       const streamEndpoint = `${providerItem.baseUrl.replace(/\/+$/, "")}/models/${selectedModel}:streamGenerateContent`;
       try {
@@ -198,23 +211,24 @@ export async function fetchAuxiliaryText(modelId: string, prompt: string, kind: 
     // apiKey 轨保持 x-api-key。互斥,不双发。
     if (providerItem.authMode !== "oauth") headers["x-api-key"] = providerItem.apiKey;
     headers["anthropic-version"] = "2023-06-01";
+    const claudeMaxTokens =
+      maxTokens != null
+        ? internalOutputCap(modelsDevCache, providerItem, modelItem.modelId, maxTokens)
+        : requiredOutputCap(modelsDevCache, providerItem, modelItem.modelId, null);
+    const claudeSpec = resolveModelSpec(modelsDevCache, providerItem, modelItem);
+    const claudeReasoning = reasoningLevel
+      ? encodeReasoningPayload(claudeSpec, reasoningLevel, { maxTokens: claudeMaxTokens })
+      : null;
+    const allowClaudeSampling = claudeReasoning
+      ? isSamplingAllowedForSpec(claudeSpec, reasoningLevel)
+      : claudeSpec.sampling !== "never";
     body = {
       model: selectedModel,
-      // Anthropic 协议 max_tokens 必填。两种来源分开处理:调用方给了 maxTokens 的
-      // (提示词优化 4096)那是**我们的**任务预算,须收进模型真实上限(internalOutputCap);
-      // 没给的(标题/建议/翻译/压缩)走与主生成路径同一个 requiredOutputCap 单源。
-      // 此前是 `maxTokens ?? DEFAULT_OUTPUT_TOKENS` —— 后者恒 64000,对输出上限低于
-      // 此值的模型(claude-3-haiku 4096、cohere command-r 4000)Anthropic 直接 400,
-      // 与本次 1210 报障同类,只是触发面在辅助任务、更难被注意到。
-      max_tokens:
-        maxTokens != null
-          ? internalOutputCap(modelsDevCache, providerItem, modelItem.modelId, maxTokens)
-          : requiredOutputCap(modelsDevCache, providerItem, modelItem.modelId, null),
+      max_tokens: claudeMaxTokens,
       messages: [{ role: "user", content: prompt }],
       stream,
-      ...(options.temperature != null && (!reasoningLevel || !reasoningEnabled(reasoningLevel)) ? { temperature: options.temperature } : {}),
-      // 与主路径一致：thinking + output_config，DeepSeek 走 Claude 格式时 display:"raw"
-      ...(reasoningLevel ? claudeThinkingPayload(modelItem, reasoningLevel) : {}),
+      ...(options.temperature != null && allowClaudeSampling ? { temperature: options.temperature } : {}),
+      ...(claudeReasoning ? claudeReasoning.payload : {}),
     };
     if (stream) {
       try {
@@ -226,6 +240,14 @@ export async function fetchAuxiliaryText(modelId: string, prompt: string, kind: 
     return fetchText(endpoint, headers, applyCustomBody(shaped(body), assistant, modelItem), providerItem, (raw) => raw.content?.map((item: { text?: string }) => item.text ?? "").join("\n"), signal);
   }
   if (providerItem.authMode !== "oauth") headers.Authorization = `Bearer ${providerItem.apiKey}`;
+  const openAiSpec = resolveModelSpec(modelsDevCache, providerItem, modelItem);
+  const allowOpenAiSampling = reasoningLevel
+    ? isSamplingAllowedForSpec(openAiSpec, reasoningLevel)
+    : openAiSpec.sampling !== "never";
+  const respReasoning =
+    providerItem.useResponseApi && reasoningLevel
+      ? responseApiReasoningForProvider(providerItem, modelItem, reasoningLevel)
+      : undefined;
   body = providerItem.useResponseApi
     ? {
         model: selectedModel,
@@ -233,9 +255,9 @@ export async function fetchAuxiliaryText(modelId: string, prompt: string, kind: 
         stream,
         store: false,
         ...(maxTokens != null ? { max_output_tokens: maxTokens } : {}),
-        ...(reasoningLevel && supportsAbility(modelItem, "REASONING")
-          ? { reasoning: { summary: "auto", ...(reasoningLevelNormalized(reasoningLevel) !== "auto" ? { effort: reasoningLevelNormalized(reasoningLevel) === "off" ? "none" : reasoningLevelNormalized(reasoningLevel) } : {}) } }
-          : {}),
+        ...(options.temperature != null && allowOpenAiSampling ? { temperature: options.temperature } : {}),
+        ...(options.topP != null && allowOpenAiSampling ? { top_p: options.topP } : {}),
+        ...(respReasoning ? { reasoning: respReasoning } : {}),
       }
     : {
         model: selectedModel,
@@ -243,8 +265,8 @@ export async function fetchAuxiliaryText(modelId: string, prompt: string, kind: 
         stream,
         // 上限字段名走统一请求方言（model-providers/request-dialect），与主生成路径一致。
         ...(maxTokens != null ? { [openAiMaxTokensField(hostOfProvider(providerItem))]: maxTokens } : {}),
-        ...(options.temperature != null && isModelAllowTemperature(modelItem) ? { temperature: options.temperature } : {}),
-        ...(options.topP != null && isModelAllowTemperature(modelItem) ? { top_p: options.topP } : {}),
+        ...(options.temperature != null && allowOpenAiSampling ? { temperature: options.temperature } : {}),
+        ...(options.topP != null && allowOpenAiSampling ? { top_p: options.topP } : {}),
         ...auxiliaryReasoningPayloadForProvider(providerItem, modelItem, reasoningLevel),
       };
   if (stream) {
@@ -259,10 +281,6 @@ export async function fetchAuxiliaryText(modelId: string, prompt: string, kind: 
   const text = await fetchText(endpoint, headers, applyCustomBody(shaped(body), assistant, modelItem), providerItem, completionMessageText, signal);
   if (!text || text === "(empty response)") throw new Error(`${kind} model returned empty response`);
   return text;
-}
-
-function reasoningEnabled(level: string | null | undefined) {
-  return reasoningLevelNormalized(level) !== "off";
 }
 
 /** 某个模型 id 是否指向用户真实配置的模型。
@@ -346,7 +364,12 @@ async function fetchAuxiliaryOcrText(imageUrl: string) {
   let body: Record<string, any>;
   // 订阅供应商整形,同 fetchAuxiliaryText:body 定稿后、applyCustomBody 前。
   const shaped = (draft: Record<string, any>) => {
-    if (providerItem.authMode === "oauth" && providerItem.oauth) applyShaping(providerItem.oauth.flow, headers, draft, providerItem.oauth.credential);
+    if (providerItem.authMode === "oauth" && providerItem.oauth) {
+      applyShaping(providerItem.oauth.flow, headers, draft, providerItem.oauth.credential, {
+        lastMessageRole: "user",
+        hasImages: true,
+      });
+    }
     return draft;
   };
 
@@ -410,7 +433,7 @@ async function fetchAuxiliaryOcrText(imageUrl: string) {
         }],
         // 上限字段名走统一请求方言（o 系官方口同样具备视觉能力，恒发 max_tokens 会 400）。
         [openAiMaxTokensField(hostOfProvider(providerItem))]: ocrCap,
-        temperature: isModelAllowTemperature(modelItem) ? 0 : undefined,
+        temperature: isModelAllowTemperature(modelItem, providerItem) ? 0 : undefined,
       };
   return cleanAuxiliaryText(await fetchText(endpoint, headers, applyCustomBody(shaped(body), assistant, modelItem), providerItem, completionMessageText));
 }

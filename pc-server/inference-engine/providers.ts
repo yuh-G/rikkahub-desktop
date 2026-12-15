@@ -19,7 +19,17 @@ import {
   textBody,
 } from "../model-providers";
 import { contextWindowFor } from "../model-providers/model-limits";
+import {
+  resolveModelSpec,
+  setActiveModelsCatalog,
+  withReasoningParamFallback,
+} from "../model-providers/model-spec";
 import { fetchClaudeMessagesWithBearerFallback } from "../model-providers/claude-auth";
+
+const llmFetch = withReasoningParamFallback();
+const llmFetchWithTimeout = withReasoningParamFallback((input, init) =>
+  fetchWithTimeout(String(input), init as Parameters<typeof fetchWithTimeout>[1]),
+) as unknown as typeof fetchWithTimeout;
 import { capturePassiveProviderUsageHeaders } from "../model-providers/usage/passive-headers";
 import { addLog } from "../api/logs";
 import { touchStream } from "../api/sse";
@@ -69,6 +79,25 @@ export function resetModelsDevRetryCooldown(): void {
   modelsDevLastFailedAt = 0;
 }
 
+/** 启动早期（`loadState` / `normalizeState` 之前）同步从本地磁盘缓存预热 `activeModelsCatalog`：
+ *  零网络阻塞（纯本地 JSON 读取 ~10ms），保证首帧 `enrichModel` 与 `/api/model-spec` 立即可用全量目录能力；
+ *  若缓存未满 1 天 TTL 同时置好 `modelsDevCache` 让后续 `loadModelsDev()` 直接 0ms 跳过，
+ *  若已过 TTL 则保留 `modelsDevCache = null` 以便后台照常静默拉取最新目录。 */
+export function primeModelsDevFromDiskSync(): void {
+  try {
+    const stat = statSync(MODELS_DEV_CACHE_PATH);
+    const parsed = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8")) as Record<string, any>;
+    if (!parsed || typeof parsed !== "object") return;
+    setActiveModelsCatalog(parsed);
+    if (Date.now() - stat.mtimeMs < MODELS_DEV_TTL_MS) {
+      modelsDevCache = parsed;
+      modelsDevLastFailedAt = 0;
+    }
+  } catch {
+    // 首次安装尚无磁盘缓存或缓存损坏：静默跳过，交由启动完成后的异步 loadModelsDev() 拉取并回填。
+  }
+}
+
 // 启动时 fire-and-forget 触发(见 server-main.ts),之后内存命中。失败只打日志,绝不抛。
 // SWR 语义:非强制调用只要内存已有缓存就 0ms 立即返回(哪怕后台正有 force=true 刷新在跑,
 // 绝不让用户刚点完「获取模型列表」就被 10s 网络超时卡住编辑弹窗或上下文查询)。
@@ -85,6 +114,7 @@ export async function loadModelsDev(force = false): Promise<void> {
         const stat = statSync(MODELS_DEV_CACHE_PATH);
         if (Date.now() - stat.mtimeMs < MODELS_DEV_TTL_MS) {
           modelsDevCache = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8"));
+          setActiveModelsCatalog(modelsDevCache);
           modelsDevLastFailedAt = 0;
           return;
         }
@@ -107,6 +137,7 @@ export async function loadModelsDev(force = false): Promise<void> {
         try { unlinkSync(tmp); } catch { /* best-effort */ }
       }
       modelsDevCache = parsed;
+      setActiveModelsCatalog(modelsDevCache);
       modelsDevLastFailedAt = 0;
     } catch (err) {
       console.warn(
@@ -117,6 +148,7 @@ export async function loadModelsDev(force = false): Promise<void> {
       if (modelsDevCache === null) {
         try {
           modelsDevCache = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8"));
+          setActiveModelsCatalog(modelsDevCache);
         } catch {
           // 保持 null(不再锁死 `{}`):让 contextWindowFor 透明走 pi 内建离线目录保底,
           // 且冷却期满或用户调整代理后可自动重试。
@@ -191,9 +223,9 @@ export async function fetchText(
   const { response, usedHeaders } =
     providerItem.type === "claude"
       ? await fetchClaudeMessagesWithBearerFallback(providerItem, headers, (effectiveHeaders) =>
-          fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+          llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
         )
-      : { response: await fetch(url, { method: "POST", headers, body: requestText, signal }), usedHeaders: headers };
+      : { response: await llmFetch(url, { method: "POST", headers, body: requestText, signal }), usedHeaders: headers };
   const rawText = await response.text();
   let raw: any = {};
   try {
@@ -333,7 +365,12 @@ export async function readClaudeStreamingRound(
         hooks.sink?.({ kind: "text_delta", text: String(block.text) });
       } else if (type === "thinking" && block.thinking) {
         thinkingOut += block.thinking;
-        hooks.sink?.({ kind: "reasoning_delta", text: String(block.thinking) });
+        const sig = typeof block.signature === "string" && block.signature ? block.signature : undefined;
+        hooks.sink?.({
+          kind: "reasoning_delta",
+          text: String(block.thinking),
+          ...(sig ? { metadata: { signature: sig } } : {}),
+        });
       }
       return;
     }
@@ -343,9 +380,13 @@ export async function readClaudeStreamingRound(
       const block = blocks.get(index) ?? {};
       if (dtype === "text_delta" && typeof delta.text === "string") {
         textOut += delta.text;
+        block.text = String(block.text ?? "") + delta.text;
+        blocks.set(index, block);
         hooks.sink?.({ kind: "text_delta", text: delta.text });
       } else if (dtype === "thinking_delta" && typeof delta.thinking === "string") {
         thinkingOut += delta.thinking;
+        block.thinking = String(block.thinking ?? "") + delta.thinking;
+        blocks.set(index, block);
         hooks.sink?.({ kind: "reasoning_delta", text: delta.thinking });
       } else if (dtype === "signature_delta" && typeof delta.signature === "string") {
         block.signature = String(block.signature ?? "") + delta.signature;
@@ -381,6 +422,18 @@ export async function readClaudeStreamingRound(
         } catch {
           block.input = block._inputBuffer;
         }
+      } else if (
+        block.type === "thinking" &&
+        typeof block.thinking === "string" &&
+        block.thinking.length > 0 &&
+        typeof block.signature === "string" &&
+        block.signature.length > 0
+      ) {
+        hooks.sink?.({
+          kind: "reasoning_delta",
+          text: "",
+          metadata: { signature: block.signature },
+        });
       }
       delete block._inputBuffer;
       blocks.set(index, block);
@@ -463,7 +516,12 @@ export async function readClaudeJsonRound(
     const type = String(block.type ?? "");
     if (type === "thinking" && typeof block.thinking === "string" && block.thinking) {
       thinkingOut += block.thinking;
-      hooks.sink?.({ kind: "reasoning_delta", text: block.thinking });
+      const sig = typeof block.signature === "string" && block.signature ? block.signature : undefined;
+      hooks.sink?.({
+        kind: "reasoning_delta",
+        text: block.thinking,
+        ...(sig ? { metadata: { signature: sig } } : {}),
+      });
     } else if (type === "text" && typeof block.text === "string" && block.text) {
       textOut += block.text;
       hooks.sink?.({ kind: "text_delta", text: block.text });
@@ -513,7 +571,7 @@ export async function streamClaudeChatWithTools(
         providerItem,
         nonStream ? headers : { ...headers, Accept: "text/event-stream" },
         (effectiveHeaders) =>
-          fetch(url, {
+          llmFetch(url, {
             method: "POST",
             headers: effectiveHeaders,
             body: bodyText,
@@ -555,17 +613,29 @@ export async function streamClaudeChatWithTools(
       // tool_use entries) before sending the tool_result user turn. Strip our internal markers
       // and pass the rest through.
       const assistantBlocksForReplay = round.blocks
-        .filter((block) => block && (block.type === "text" || block.type === "thinking" || block.type === "tool_use"))
+        .filter((block) => {
+          if (!block) return false;
+          if (block.type === "tool_use" || block.type === "thinking" || block.type === "redacted_thinking") {
+            return true;
+          }
+          if (block.type === "text") {
+            return String(block.text ?? "").trim().length > 0;
+          }
+          return false;
+        })
         .map((block) => {
           if (block.type === "tool_use") {
             return { type: "tool_use", id: block.id, name: block.name, input: block.input ?? {} };
           }
           if (block.type === "thinking") {
             return block.signature
-              ? { type: "thinking", thinking: block.thinking ?? "", signature: block.signature }
-              : { type: "thinking", thinking: block.thinking ?? "" };
+              ? { type: "thinking", thinking: String(block.thinking ?? ""), signature: String(block.signature) }
+              : { type: "thinking", thinking: String(block.thinking ?? "") };
           }
-          return { type: "text", text: block.text ?? "" };
+          if (block.type === "redacted_thinking") {
+            return { type: "redacted_thinking", data: String(block.data ?? "") };
+          }
+          return { type: "text", text: String(block.text ?? "") };
         });
       // 最终轮 steer 续采样(无工具结果)只回放 assistant 轮:Anthropic 拒收空 content 的
       // user turn,补发文本由 appendSteeringUserTurns 自成一条 user turn。
@@ -626,7 +696,7 @@ export async function fetchClaudeTextWithTools(
     const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
       providerItem,
       headers,
-      (effectiveHeaders) => fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+      (effectiveHeaders) => llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
     );
     const rawText = await response.text();
     let raw: any = {};
@@ -811,6 +881,7 @@ function applyGoogleRoundChunk(
           input: JSON.stringify(args),
           // Gemini 函数调用整体到达，建卡即参数齐备的终局审批态
           approvalState: decideAppToolPermission(name, assistant, hooks.conversation, JSON.stringify(args)),
+          ...(thoughtSignature ? { metadata: { thoughtSignature } } : {}),
         });
         touchStream(hooks);
       }
@@ -927,7 +998,7 @@ export async function streamGoogleChatWithTools(
     providerItem,
     logUrl: streamUrl,
     logHeaders: headers,
-    fetchRound: (_requestBody, _round, sig, nonStream, bodyText) => fetch(nonStream ? jsonUrl : streamUrl, {
+    fetchRound: (_requestBody, _round, sig, nonStream, bodyText) => llmFetch(nonStream ? jsonUrl : streamUrl, {
       method: "POST",
       headers: nonStream ? headers : { ...headers, Accept: "text/event-stream" },
       body: bodyText,
@@ -1015,7 +1086,7 @@ export async function fetchOpenAiText(
     const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
       providerItem,
       headers,
-      (effectiveHeaders) => fetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+      (effectiveHeaders) => llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
     );
     const rawText = await response.text();
     let raw: any = {};
@@ -1108,12 +1179,19 @@ export async function fetchOpenAiText(
     if (hasPendingInBatch) {
       return allContent.trim() || "";
     }
+    const replaySpec = resolveModelSpec(modelsDevCache, providerItem, String(body.model ?? ""));
+    const requireEmptyReasoning =
+      replaySpec.replay.requireEmptyReasoningOnToolCall &&
+      !(isRecord(body.thinking) && body.thinking.type === "disabled") &&
+      body.reasoning_effort !== "none" &&
+      body.enable_thinking !== false;
     messages = [
       ...messages,
       compactAssistantToolMessage(
         content,
         toolCalls,
         String(assistantMessage.reasoning_content ?? assistantMessage.reasoning ?? ""),
+        requireEmptyReasoning,
       ),
       ...toolMessages,
     ];
@@ -1468,7 +1546,7 @@ export async function fetchOpenAiAuxiliaryStream(
 ) {
   const started = Date.now();
   const requestText = JSON.stringify(body);
-  const response = await fetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
+  const response = await llmFetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
   let text = "";
   if (response.ok) {
     text = await readOpenAiStream(response, (delta) => {
@@ -1512,7 +1590,7 @@ export async function fetchClaudeAuxiliaryStream(
     providerItem,
     { ...headers, Accept: "text/event-stream" },
     (effectiveHeaders) =>
-      fetchWithTimeout(url, {
+      llmFetchWithTimeout(url, {
         method: "POST",
         headers: effectiveHeaders,
         body: requestText,
@@ -1626,7 +1704,7 @@ export async function fetchGoogleAuxiliaryStream(
 ) {
   const started = Date.now();
   const requestText = JSON.stringify(body);
-  const response = await fetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
+  const response = await llmFetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
   const rawText = await response.text();
   addLog({
     providerId: providerItem.id,
@@ -1688,7 +1766,12 @@ export function readOpenAiSseTextIntoMessage(rawText: string, hooks: StreamHooks
   return { content, reasoning };
 }
 
-export function compactAssistantToolMessage(content: string, toolCalls: any[], reasoningContent = "") {
+export function compactAssistantToolMessage(
+  content: string,
+  toolCalls: any[],
+  reasoningContent = "",
+  requireEmptyReasoning = false,
+) {
   const payload: ApiMessage = {
     role: "assistant",
     content: content || "",
@@ -1696,7 +1779,10 @@ export function compactAssistantToolMessage(content: string, toolCalls: any[], r
     // "array too short" 拒收。
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
   };
-  if (reasoningContent.trim()) payload.reasoning_content = reasoningContent.trim();
+  const trimmedReasoning = reasoningContent.trim();
+  if (trimmedReasoning || (requireEmptyReasoning && toolCalls.length > 0)) {
+    payload.reasoning_content = trimmedReasoning;
+  }
   return payload;
 }
 
@@ -1877,7 +1963,7 @@ export async function fetchOpenAiTextStreaming(
     providerItem,
     logUrl: url,
     logHeaders: headers,
-    fetchRound: (requestBody, _round, sig, _nonStream, bodyText) => fetch(url, {
+    fetchRound: (requestBody, _round, sig, _nonStream, bodyText) => llmFetch(url, {
       method: "POST",
       headers: requestBody.stream === false ? headers : { ...headers, Accept: "text/event-stream" },
       body: bodyText,
@@ -1937,11 +2023,22 @@ export async function fetchOpenAiTextStreaming(
         messages = [...messages, ...assistantItems, ...responseApiToolCallItems(result.toolCalls), ...toolMessages];
         return { ...body, input: messages, stream: true };
       }
+      const replaySpec = resolveModelSpec(modelsDevCache, providerItem, String(body.model ?? ""));
+      const requireEmptyReasoning =
+        replaySpec.replay.requireEmptyReasoningOnToolCall &&
+        !(isRecord(body.thinking) && body.thinking.type === "disabled") &&
+        body.reasoning_effort !== "none" &&
+        body.enable_thinking !== false;
       messages = [
         ...messages,
         // 同 responses 分支纪律:用归一化密集数组(见回放纪律节注),不规范中转跳号
         // 建槽的洞不得进 tool_calls。
-        compactAssistantToolMessage(r.content, chatToolCallsFromNormalized(result.toolCalls), r.reasoning || reasoningFromParts(hooks.message?.parts ?? [])),
+        compactAssistantToolMessage(
+          r.content,
+          chatToolCallsFromNormalized(result.toolCalls),
+          r.reasoning || reasoningFromParts(hooks.message?.parts ?? []),
+          requireEmptyReasoning,
+        ),
         ...toolMessages,
       ];
       return { ...body, messages, stream: true };

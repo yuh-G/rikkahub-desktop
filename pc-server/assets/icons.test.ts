@@ -1,7 +1,9 @@
-// 模型图标规则回归(内测反馈:K3 系列头像不对)。规则表按序首中,新增/调整规则时
-// 这里的正反例保证既命中目标又不误伤近邻(词边界语义)。
+// 模型与搜索引擎图标规则回归:既保证全量预置/搜索引擎在盘矢量图标 100% 命中,又验证词边界防误伤。
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 
+import { rootDir } from "../foundation/paths";
 import { iconForName } from "./icons";
 
 describe("iconForName", () => {
@@ -16,11 +18,14 @@ describe("iconForName", () => {
     expect(iconForName("k4-preview")).toBe("kimi-color.svg");
   });
 
-  test("不误伤近邻:k 前是字母时无词边界", () => {
+  test("不误伤近邻:k 前是字母时无词边界,o1/ling/exa 词边界严密", () => {
     expect(iconForName("grok-3")).toBe("grok.svg");
     expect(iconForName("grok3")).toBe("grok.svg");
     expect(iconForName("deepseek3")).toBe("deepseek-color.svg");
     expect(iconForName("deepseek-v3")).toBe("deepseek-color.svg");
+    expect(iconForName("kling-video2")).toBe("kling-color.svg");
+    expect(iconForName("multilingual-embed")).not.toBe("ling.png");
+    expect(iconForName("example-service")).not.toBe("exa-color.svg");
   });
 
   test("moonshot 命中月之暗面供应商图标", () => {
@@ -28,36 +33,85 @@ describe("iconForName", () => {
     expect(iconForName("月之暗面")).toBe("moonshot.svg");
   });
 
-  test("搜索服务新类型:serper/豆包/ollama/exa 图标命中(label 作图标键)", () => {
-    // serper 不在 lobehub,用官方品牌标 serper.png
-    expect(iconForName("Serper")).toBe("serper.png");
-    // 豆包 label 是中文,需命中豆包专属图标而非 bytedance/兜底
-    expect(iconForName("豆包")).toBe("doubao-color.svg");
-    expect(iconForName("doubao")).toBe("doubao-color.svg");
-    expect(iconForName("Ollama")).toBe("ollama.svg");
-    expect(iconForName("Exa")).toBe("exa.png");
-    expect(iconForName("DeepSeek")).toBe("deepseek-color.svg");
+  test("全量 20 类搜索引擎服务全部命中真实在盘的矢量 SVG 图标", () => {
+    const searchLabels = [
+      "Bing",
+      "RikkaHub",
+      "智谱",
+      "豆包",
+      "Tavily",
+      "Exa",
+      "SearXNG",
+      "LinkUp",
+      "Brave",
+      "秘塔",
+      "Ollama",
+      "Perplexity",
+      "Firecrawl",
+      "Jina",
+      "博查",
+      "Grok",
+      "Tinyfish",
+      "Serper",
+      "DeepSeek",
+      "Custom JS",
+    ];
+    for (const label of searchLabels) {
+      const iconFile = iconForName(label);
+      expect(iconFile).not.toBeNull();
+      expect(iconFile!.endsWith(".svg")).toBe(true);
+      expect(existsSync(resolve(rootDir, "icons", iconFile!))).toBe(true);
+    }
   });
 
-  test("预置供应商新类型:MiniMax/MIMO 图标命中(label 作图标键)", () => {
-    // 与 APP AIIconMatcher 对齐:MiniMax→minimax-color.svg,MIMO(小米)→xiaomimimo.svg
+  test("百度生态(文心 ERNIE / 千帆 / 百度)、裸 Claude 档次名及主流模型家族全覆盖且文件在盘", () => {
+    const expectedPairs: Array<[string, string]> = [
+      ["ERNIE-5.5-Flash-Preview", "wenxin-color.svg"],
+      ["ERNIE-Light-DT-1.0", "wenxin-color.svg"],
+      ["文心一言", "wenxin-color.svg"],
+      ["百度千帆", "baiducloud-color.svg"],
+      ["Baidu-OneAPI", "baidu-color.svg"],
+      ["Opus 5.5", "claude-color.svg"],
+      ["Fable 5.2 尝鲜", "claude-color.svg"],
+      ["Vertex AI", "vertexai-color.svg"],
+      ["mai-code-1.1-flash", "mai.svg"],
+      ["phi-4-reasoning", "microsoft-color.svg"],
+      ["azure", "azure-color.svg"],
+      ["us.amazon.nova-pro-v1:0", "nova-color.svg"],
+      ["amazon-bedrock", "bedrock-color.svg"],
+      ["codestral-latest", "mistral-color.svg"],
+      ["ministral-8b-latest", "mistral-color.svg"],
+      ["sonar-reasoning-pro", "perplexity-color.svg"],
+      ["c4ai-aya-vision-32b", "cohere-color.svg"],
+      ["fw-nemotron-3-ultra-nvfp4", "nvidia-color.svg"],
+      ["sensenova-6.8-flash-lite", "sensenova-color.svg"],
+      ["yi-lightning", "yi-color.svg"],
+      ["baichuan4-turbo", "baichuan-color.svg"],
+      ["spark-max", "spark-color.svg"],
+      ["solar-mini-4-5", "upstage-color.svg"],
+      ["black-forest-labs/flux.1-dev", "flux.svg"],
+      ["sora-2", "sora-color.svg"],
+    ];
+    for (const [name, expectedFile] of expectedPairs) {
+      expect(iconForName(name)).toBe(expectedFile);
+      expect(existsSync(resolve(rootDir, "icons", expectedFile))).toBe(true);
+    }
+  });
+
+  test("预置供应商新类型:MiniMax/MIMO/智谱/Copilot/Vercel 图标命中", () => {
     expect(iconForName("MiniMax")).toBe("minimax-color.svg");
     expect(iconForName("MIMO")).toBe("xiaomimimo.svg");
-  });
-
-  test("改名后的预置显示名仍命中图标:智谱/Copilot/Vercel", () => {
     expect(iconForName("智谱")).toBe("zhipu-color.svg");
-    // GitHub Copilot 显示名精简为「Copilot」后不含 github 字串,规则须显式兜住。
     expect(iconForName("Copilot")).toBe("github.svg");
     expect(iconForName("GitHub Copilot")).toBe("github.svg");
     expect(iconForName("Vercel")).toBe("vercel.svg");
   });
 
-  test("腾讯混元新旗舰 hy3/hy4:裸小写 id 命中混元标(词边界防误伤)", () => {
+  test("腾讯混元新旗舰 hy3/hy4/hy-mt3:裸小写 id 命中混元标(词边界防误伤)", () => {
     expect(iconForName("hy3")).toBe("hunyuan-color.svg");
     expect(iconForName("hy4-preview")).toBe("hunyuan-color.svg");
+    expect(iconForName("hy-mt3-pro")).toBe("hunyuan-color.svg");
     expect(iconForName("hunyuan-t1")).toBe("hunyuan-color.svg");
-    // 误伤面:别家带 hy 子串但无词边界的不命中混元。
     expect(iconForName("shy")).not.toBe("hunyuan-color.svg");
   });
 

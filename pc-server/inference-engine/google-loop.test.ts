@@ -47,12 +47,13 @@ describe("streamGoogleChatWithTools", () => {
       return new Response(streams.shift() ?? "", { status: 200, headers: { "content-type": "text/event-stream" } });
     }) as unknown as typeof fetch;
 
+    const events: Array<Record<string, unknown>> = [];
     const executed: Array<{ name: string; args: string }> = [];
     const hooks = {
       conversation: { id: "c1", title: "t" },
       node: { id: "n1" },
       message: { id: "m1", role: "ASSISTANT", parts: [] as unknown[], annotations: [], createdAt: 0, finishedAt: null },
-      sink: () => {},
+      sink: (event: Record<string, unknown>) => events.push(event),
       executeTool: async (call: { function: { name: string; arguments: string } }) => {
         executed.push({ name: call.function.name, args: call.function.arguments });
         return { output: [{ type: "text", text: "工具输出" }] };
@@ -90,6 +91,10 @@ describe("streamGoogleChatWithTools", () => {
     const fr = responseTurn.parts[0]!.functionResponse as { name: string; response: { result: unknown } };
     expect(fr.name).toBe("do_it");
     expect(String(fr.response.result)).toContain("工具输出");
+
+    const toolCreated = events.find((e) => e.kind === "tool_call_created");
+    expect(toolCreated).toBeDefined();
+    expect((toolCreated!.metadata as Record<string, unknown> | undefined)?.thoughtSignature).toBe("tsig");
   });
 
   test("无工具单轮直接返回文本", async () => {
@@ -146,12 +151,13 @@ describe("streamGoogleChatWithTools 非流式模式", () => {
       return new Response(payloads.shift() ?? "{}", { status: 200, headers: { "content-type": "application/json" } });
     }) as unknown as typeof fetch;
 
+    const events: Array<Record<string, unknown>> = [];
     const executed: Array<{ name: string; args: string }> = [];
     const hooks = {
       conversation: { id: "c1", title: "t" },
       node: { id: "n1" },
       message: { id: "m1", role: "ASSISTANT", parts: [] as unknown[], annotations: [], createdAt: 0, finishedAt: null },
-      sink: () => {},
+      sink: (event: Record<string, unknown>) => events.push(event),
       executeTool: async (call: { function: { name: string; arguments: string } }) => {
         executed.push({ name: call.function.name, args: call.function.arguments });
         return { output: [{ type: "text", text: "工具输出" }] };
@@ -182,5 +188,7 @@ describe("streamGoogleChatWithTools 非流式模式", () => {
       { text: "先说一句" },
       { functionCall: { name: "do_it", args: { a: 1 } }, thoughtSignature: "tsig" },
     ]);
+    const toolCreated = events.find((e) => e.kind === "tool_call_created");
+    expect((toolCreated?.metadata as Record<string, unknown> | undefined)?.thoughtSignature).toBe("tsig");
   });
 });

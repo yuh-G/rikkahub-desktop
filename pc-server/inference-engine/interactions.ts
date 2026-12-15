@@ -21,24 +21,29 @@
 // arguments_delta(累积)、服务端工具 call/result(delta 与 step 同名)。
 // 未知事件/未知 delta 官方要求"log and skip"——容错跳过,不抛错。
 
-import type { Assistant, JsonValue, Message, Model, Provider, ApiMessage } from "../foundation/types";
+import type { Assistant, JsonValue, Message, MessagePart, Model, Provider } from "../foundation/types";
 import { id, isRecord, parseDataUrl } from "../foundation/utils";
 import { decideAppToolPermission } from "../tools/approval";
-import { toolResultTextForApi } from "../tools/format";
+import { parseToolInput, toolArgumentsJson, toolResultTextForApi } from "../tools/format";
 import { appendReasoningDelta, finishReasoningParts } from "./parts";
 import type { StreamHooksWithSink } from "./events";
 import {
-  apiContentText,
   googleFunctionDeclarations,
+  groupAssistantPartsByToolBoundary,
   hasBuiltInTool,
-  supportsAbility,
+  materializeMessageParts,
   supportsOutputModality,
 } from "./message-builder";
-import { isThinkingLevelGeminiModel, reasoningLevelNormalized } from "../model-providers/request-dialect";
+import { isThinkingLevelGeminiModel } from "../model-providers/request-dialect";
+import {
+  applyReasoningToBody,
+  applySamplingToBody,
+  resolveModelSpec,
+  withReasoningParamFallback,
+} from "../model-providers/model-spec";
 import { readWithIdleTimeout } from "../foundation/net";
 import { STREAM_IDLE_TIMEOUT_MS, runStreamingToolLoop, type ProviderRoundAdapter } from "./tool-loop";
 import { textBody } from "../model-providers";
-import { groupAssistantPartsByToolBoundary } from "./message-builder";
 
 export interface InteractionsStreamRoundResult {
   textOut: string;
@@ -52,23 +57,6 @@ export interface InteractionsStreamRoundResult {
 
 // ── 请求体构造 ─────────────────────────────────────────────────────────────
 
-/** 单条 content 元素:text / image(base64 或 uri)。镜像安卓 buildContentElement。 */
-function interactionsContentElement(item: Record<string, JsonValue> | undefined): Record<string, JsonValue> | null {
-  if (!item) return null;
-  if (item.type === "text") {
-    const text = String(item.text ?? "");
-    return text ? { type: "text", text } : null;
-  }
-  if (item.type === "image_url") {
-    const dataUrl = String((item.image_url as any)?.url ?? "");
-    const parsed = parseDataUrl(dataUrl);
-    if (parsed) return { type: "image", mime_type: parsed.mime, data: parsed.data };
-    if (dataUrl) return { type: "image", uri: dataUrl };
-    return null;
-  }
-  return null;
-}
-
 /** Interactions 的 thinking_level 值域是 minimal/low/medium/high(spec 枚举),
  *  无 xhigh/max——比 generateContent 窄。档位收拢同 pi getThinkingLevel 口径:
  *  xhigh/max→high;off:Gemini 3/4 系思考不可关取 minimal,2.5 系取 low(镜像安卓)。 */
@@ -78,44 +66,6 @@ export function interactionsThinkingLevelFor(modelId: string, level: string): st
   if (level === "low") return "low";
   if (level === "medium") return "medium";
   return "high";
-}
-
-/** messagesForApi → Interactions input steps(首问编码;历史轮走 interactionsStepsFromParts)。 */
-export function interactionsInputFromApiMessages(messages: ApiMessage[]): Array<Record<string, JsonValue>> {
-  const steps: Array<Record<string, JsonValue>> = [];
-  for (const item of messages) {
-    if (item.role === "system") continue;
-    const content = Array.isArray(item.content) ? item.content : [];
-    const elements = (content as Array<Record<string, JsonValue>>)
-      .map((part) => interactionsContentElement(part))
-      .filter(Boolean) as Array<Record<string, JsonValue>>;
-    if (item.role === "user" || item.role === "tool") {
-      if (elements.length) steps.push({ type: "user_input", content: elements });
-      continue;
-    }
-    // assistant:文本进 model_output;tool_calls 进 function_call steps(无签名——
-    // 历史里没有 step 上下文,与安卓"签名缺失的思考直接丢弃"同语义)。
-    if (elements.length) steps.push({ type: "model_output", content: elements });
-    const toolCalls = Array.isArray(item.tool_calls) ? item.tool_calls : [];
-    for (const call of toolCalls) {
-      const fn = (call as any)?.function ?? {};
-      const name = String(fn.name ?? "");
-      if (!name) continue;
-      let args: Record<string, JsonValue> = {};
-      if (typeof fn.arguments === "string" && fn.arguments) {
-        try {
-          const parsed = JSON.parse(fn.arguments);
-          if (isRecord(parsed)) args = parsed as Record<string, JsonValue>;
-        } catch {
-          // 不规范参数串:发空对象,与 parseToolInput 同容错。
-        }
-      } else if (isRecord(fn.arguments)) {
-        args = fn.arguments as Record<string, JsonValue>;
-      }
-      steps.push({ type: "function_call", id: String((call as any).id ?? id()), name, arguments: args });
-    }
-  }
-  return steps;
 }
 
 /** 落库 parts → input steps(历史轮重建:签名从 metadata 读回,镜像安卓 buildInput
@@ -166,15 +116,7 @@ export function interactionsStepsFromParts(messageParts: Array<Record<string, un
       const callId = String(tool.toolCallId ?? id());
       const name = String(tool.toolName ?? "");
       if (!name) continue;
-      let args: Record<string, JsonValue> = {};
-      if (typeof tool.input === "string" && tool.input) {
-        try {
-          const parsed = JSON.parse(tool.input);
-          if (isRecord(parsed)) args = parsed as Record<string, JsonValue>;
-        } catch {
-          // 空/坏参数串:发空对象。
-        }
-      }
+      const args = parseToolInput(toolArgumentsJson(tool.input));
       const sig = isRecord(tool.metadata) ? tool.metadata.interactions_signature : undefined;
       calls.push({
         type: "function_call",
@@ -198,43 +140,54 @@ function dataUrlToInline(url: string): Record<string, JsonValue> {
   return { mime_type: parsed.mime, data: parsed.data };
 }
 
-/** Interactions 完整请求体。镜像安卓 InteractionsAPI.buildRequestBody。
- *  与 generateContent 路(buildGoogleRequestBody)的关键差异:历史 assistant 轮经
- *  interactionsStepsFromParts 从落库 parts 重建(签名保真——messagesForApi 的
- *  chat-completions 形态不带签名);本轮之后的会话内回放走 replaySteps(encodeNextTurn)。 */
-export function buildInteractionsRequestBody(
-  messagesForApi: ApiMessage[],
-  historyAssistantParts: Array<Record<string, unknown>>[],
+function interactionsUserStepFromParts(
+  parts: MessagePart[],
+  modelItem?: Model,
+): Record<string, JsonValue> | null {
+  const elements: Array<Record<string, JsonValue>> = [];
+  for (const item of materializeMessageParts(parts, modelItem)) {
+    if (item.kind === "text") {
+      if (item.text) elements.push({ type: "text", text: item.text });
+    } else if (item.parsed) {
+      elements.push({
+        type: "image",
+        mime_type: item.parsed.mime,
+        data: item.parsed.data,
+      });
+    } else if (item.url) {
+      elements.push({ type: "image", uri: item.url });
+    }
+  }
+  return elements.length > 0 ? { type: "user_input", content: elements } : null;
+}
+
+function finalizeInteractionsBody(
+  systemText: string,
+  input: Array<Record<string, JsonValue>>,
   modelItem: Model,
   assistant: Assistant,
   functionTools: any[],
+  providerItem?: Provider,
 ): Record<string, JsonValue> {
-  const systemContent = messagesForApi.find((item) => item.role === "system")?.content;
   const hasImageOutput = supportsOutputModality(modelItem, "IMAGE");
-
-  // input:历史 assistant 轮按工具边界重建(thought/function_call 带签名回传),
-  // 其余轮(user/system 之外)沿用 messagesForApi 的通用编码。
-  const input: Array<Record<string, JsonValue>> = [];
-  let historyIndex = 0;
-  for (const item of messagesForApi) {
-    if (item.role === "assistant") {
-      input.push(...interactionsStepsFromParts(historyAssistantParts[historyIndex] ?? []));
-      historyIndex += 1;
-      continue;
-    }
-    const elements = contentElementsFromApiItem(item);
-    if (elements) input.push(elements);
-  }
-
   const config: Record<string, JsonValue> = {};
   if (assistant.temperature != null) config.temperature = assistant.temperature;
   if (assistant.topP != null) config.top_p = assistant.topP;
   if (assistant.maxTokens != null) config.max_output_tokens = assistant.maxTokens;
-  if (supportsAbility(modelItem, "REASONING")) {
-    config.thinking_summaries = "auto";
-    const normalized = reasoningLevelNormalized(assistant.reasoningLevel);
-    if (normalized !== "auto") config.thinking_level = interactionsThinkingLevelFor(modelItem.modelId, normalized);
-  }
+  const effectiveProvider = {
+    id: providerItem?.id ?? "",
+    name: providerItem?.name ?? "Google",
+    type: "google" as const,
+    baseUrl: providerItem?.baseUrl || "https://generativelanguage.googleapis.com/v1beta",
+    useInteractionsApi: true,
+  };
+  const spec = resolveModelSpec(undefined, effectiveProvider, modelItem);
+  const holder: Record<string, unknown> = { generation_config: config };
+  const encoded = applyReasoningToBody(holder, spec, assistant.reasoningLevel);
+  applySamplingToBody(holder, spec, encoded.effectiveReasoningOff);
+  const finalConfig = isRecord(holder.generation_config)
+    ? (holder.generation_config as Record<string, JsonValue>)
+    : config;
 
   // tools 扁平数组:内置优先(google_search/url_context),否则函数工具(与 generateContent
   // 路的互斥语义一致);函数 schema 经 googleStripSchemaKeys 同一份 OpenAPI 子集净化。
@@ -251,22 +204,39 @@ export function buildInteractionsRequestBody(
   }
 
   return {
-    ...(systemContent && !hasImageOutput ? { system_instruction: apiContentText(systemContent) } : {}),
+    ...(modelItem.modelId ? { model: modelItem.modelId } : {}),
+    ...(systemText && !hasImageOutput ? { system_instruction: systemText } : {}),
     input,
     store: false as JsonValue,
-    ...(Object.keys(config).length ? { generation_config: config } : {}),
+    ...(Object.keys(finalConfig).length ? { generation_config: finalConfig } : {}),
     ...(tools.length ? { tools } : {}),
     ...(hasImageOutput ? { response_format: [{ type: "text" }, { type: "image" }] } : {}),
   };
 }
 
-/** 单条非 assistant 消息 → user_input step(或 null 跳过)。 */
-function contentElementsFromApiItem(item: ApiMessage): Record<string, JsonValue> | null {
-  const content = Array.isArray(item.content) ? item.content : [];
-  const elements = (content as Array<Record<string, JsonValue>>)
-    .map((part) => interactionsContentElement(part))
-    .filter(Boolean) as Array<Record<string, JsonValue>>;
-  return elements.length ? { type: "user_input", content: elements } : null;
+/** Interactions 一跳直出请求体构造(镜像 Android InteractionsAPI.buildRequestBody):
+ *  直接从富化后的 Message[] 构造 input steps:
+ *  - USER / TOOL 消息经 materializeMessageParts 直出 user_input(彻底修复纯文本消息被折叠为裸 string 后丢空);
+ *  - ASSISTANT 消息经 interactionsStepsFromParts 原样重建 thought / model_output / function_call / function_result。 */
+export function buildInteractionsRequestBody(
+  systemText: string,
+  messages: Message[],
+  modelItem: Model,
+  assistant: Assistant,
+  functionTools: any[],
+  providerItem?: Provider,
+): Record<string, JsonValue> {
+  const input: Array<Record<string, JsonValue>> = [];
+  for (const msg of messages) {
+    if (msg.role === "SYSTEM") continue;
+    if (msg.role === "ASSISTANT") {
+      input.push(...interactionsStepsFromParts(msg.parts as unknown as Array<Record<string, unknown>>));
+      continue;
+    }
+    const step = interactionsUserStepFromParts(msg.parts, modelItem);
+    if (step) input.push(step);
+  }
+  return finalizeInteractionsBody(systemText, input, modelItem, assistant, functionTools, providerItem);
 }
 
 // ── SSE 解码 ───────────────────────────────────────────────────────────────
@@ -505,13 +475,14 @@ export async function streamInteractionsChatWithTools(
   // 恒在骨架发出的请求体上。
   const url = `${baseUrl.replace(/\/+$/, "")}/interactions`;
   let input = Array.isArray(body.input) ? [...body.input] : [];
+  const interactionsFetch = withReasoningParamFallback();
 
   const adapter: ProviderRoundAdapter = {
     providerItem,
     logUrl: url,
     logHeaders: headers,
     // 这一家的流式开关要改进请求体,发出去的与骨架记进日志的那份差一个 stream 字段,只能另序列化
-    fetchRound: (requestBody, _round, sig, nonStream) => fetch(url, {
+    fetchRound: (requestBody, _round, sig, nonStream) => interactionsFetch(url, {
       method: "POST",
       headers: nonStream ? headers : { ...headers, Accept: "text/event-stream" },
       body: JSON.stringify(nonStream ? { ...requestBody, stream: false } : { ...requestBody, stream: true }),
@@ -596,7 +567,7 @@ export async function streamInteractionsChatWithTools(
         result: [{ type: "text", text: toolResultTextForApi({ output }) || " " }],
       }));
       input = [...input, ...round.replaySteps, ...resultSteps];
-      return { ...body, input };
+      return { model: body.model ?? modelId, ...body, input };
     },
     logResponseBody(result) {
       return textBody((result.replay as InteractionsStreamRoundResult).raw);
@@ -611,7 +582,7 @@ export async function streamInteractionsChatWithTools(
       return { ...requestBody, input: steps };
     },
   };
-  return runStreamingToolLoop(adapter, { ...body, input, store: false }, assistant, signal, hooks);
+  return runStreamingToolLoop(adapter, { model: body.model ?? modelId, ...body, input, store: false }, assistant, signal, hooks);
 }
 
 /** SSE 帧里抽 data: 载荷(与 parseSseChunks 同语义,Interactions 事件单行)。 */

@@ -17,6 +17,7 @@ import { Input } from "~/components/ui/input";
 import api from "~/services/api";
 import { getModelDisplayName } from "~/lib/display";
 import { prettifyModelId } from "@server/model-providers/model-name-heuristic";
+import { canonicalizeModelIdForMatch } from "@server/model-providers/model-spec/normalize";
 import {
   Select,
   SelectContent,
@@ -29,6 +30,7 @@ import { Textarea } from "~/components/ui/textarea";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { cn } from "~/lib/utils";
 import { confirmDialog } from "~/stores/confirm-store";
+import { ORDERED_EFFORT_LEVELS } from "~/hooks/use-model-reasoning-spec";
 import type {
   BuiltInTool,
   BuiltInToolType,
@@ -36,9 +38,14 @@ import type {
   CustomHeader,
   ModelAbility,
   ModelModality,
+  ModelReasoningControlMode,
+  ModelReasoningOverride,
+  ModelReasoningSpecInfo,
+  ModelSpecResponse,
   ModelType,
   ProviderModel,
   ProviderOverwrite,
+  ReasoningEffortLevel,
 } from "~/types/settings";
 
 // Mirrors Android's ModelType segmented selector (CHAT/IMAGE/EMBEDDING). Server-side audit
@@ -98,6 +105,92 @@ export function formatContextTokensShort(value: number): string {
   if (value >= 1_000_000) return `${trim((value / 1_000_000).toFixed(2))}M`;
   if (value >= 1_000) return `${trim((value / 1_000).toFixed(1))}K`;
   return String(value);
+}
+
+/** 手动新建模型时的即时本地能力预判(在 80ms /api/model-spec 权威目录响应到达前提供 0ms 瞬时预填,确保即输即存也生效)。 */
+export function inferLocalManualModelCapabilities(modelId: string): {
+  abilities: ModelAbility[];
+  inputModalities: ModelModality[];
+} {
+  const trimmed = modelId.trim();
+  if (!trimmed) return { abilities: [], inputModalities: ["TEXT"] };
+  const canonical = canonicalizeModelIdForMatch(trimmed) || trimmed.toLowerCase();
+  const abilities: ModelAbility[] = [];
+  if (
+    /(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse|ernie|mai-(?:code|\d)|k3)/i.test(
+      canonical,
+    )
+  ) {
+    abilities.push("TOOL");
+  }
+  const isExplicitNonReasoning =
+    /gpt-5(?:\.\d+)?-chat|qwen3-coder|(?<!thinking-)instruct$/i.test(canonical) && !/thinking/i.test(canonical);
+  if (
+    !isExplicitNonReasoning &&
+    (/(gpt-[56]|^o[134]|[/:_-]o[134]|reason|reasoning|thinking|deepseek-r1|deepseek-reasoner|deepseek-v4|deepseek.*v4|deepseek-v3[.-][12]|deepseek-flash|qwq|qvq|qwen3|glm-[45]|glm-z1|hunyuan-a13b|[/:_-]hy[3-9]|^hy[3-9]|mimo-v2|mimo-v3|minimax[-/_]?m[-._]?[234]|doubao-seed|longcat|step[-._]?3|muse|ernie-(?:5(?![0-9])|x1|light-dt)|claude-3[.-]7|claude-[45]|claude-(?:fable|mythos)|claude-(opus|sonnet|haiku)-(3[.-]7|[4-9]|\d{2,})|gemini-2[.-]5|gemini-[34]|grok-3-mini|grok-4|(?:kimi[-._/]?|^)k[-._]?(?:3|2[-._][567])(?![0-9])|kimi-for-coding)/i.test(
+      canonical,
+    ))
+  ) {
+    abilities.push("REASONING");
+  }
+  const hasVision =
+    /(vision|visual|vl|omni|gpt-4o|gpt-4\.1|gpt-5|gpt-6|gemini|claude-[345]|claude-(?:fable|mythos)|claude-(opus|sonnet|haiku)-\d|qwen.*vl|qwen3[.-]?[78](?!.*max)|glm-4v|glm-5[.-]3[.-]?flash|deepseek.*(flash|v[-._]?4)|step[-._]?3|minimax[-._/]?m[-._]?3|longcat|mimo[-_./:]?v?2[-_./:]?5|mimo[-_./:]?v?2[-_./:]?omni|mimo[-_./:]?v?3|muse|ernie-5|grok-vision|llava|pixtral|(?:kimi[-._/]?|^)k[-._]?3(?![0-9]))/i.test(
+      canonical,
+    );
+  return {
+    abilities,
+    inputModalities: hasVision ? ["TEXT", "IMAGE"] : ["TEXT"],
+  };
+}
+
+export type ReasoningControlUiMode = "auto" | ModelReasoningControlMode;
+
+export function reasoningControlModeFor(
+  override: ModelReasoningOverride | null | undefined,
+): ReasoningControlUiMode {
+  if (!override) return "auto";
+  if (
+    override.mode === "effort" ||
+    override.mode === "budget" ||
+    override.mode === "toggle" ||
+    override.mode === "none"
+  ) {
+    return override.mode;
+  }
+  return "auto";
+}
+
+export function toggleReasoningEffortInList(
+  current: readonly ReasoningEffortLevel[],
+  target: ReasoningEffortLevel,
+  enabled: boolean,
+): ReasoningEffortLevel[] {
+  const set = new Set(current);
+  if (enabled) set.add(target);
+  else if (set.size > 1) set.delete(target); // 至少保留 1 个显式挡位,防止保存出空挡位集
+  const ordered = ORDERED_EFFORT_LEVELS.filter((lvl) => set.has(lvl));
+  return ordered.length > 0 ? ordered : [target];
+}
+
+export function buildReasoningOverrideForSave(
+  uiMode: ReasoningControlUiMode,
+  levels: readonly ReasoningEffortLevel[],
+  canDisable: boolean,
+): ModelReasoningOverride | undefined {
+  if (uiMode === "auto") return undefined;
+  if (uiMode === "none") return { mode: "none" };
+  if (uiMode === "toggle") return { mode: "toggle", canDisable: true };
+  if (uiMode === "budget") {
+    return canDisable ? { mode: "budget" } : { mode: "budget", canDisable: false };
+  }
+  const ordered = ORDERED_EFFORT_LEVELS.filter((lvl) => levels.includes(lvl));
+  const finalLevels: ReasoningEffortLevel[] =
+    ordered.length > 0 ? ordered : [...ORDERED_EFFORT_LEVELS];
+  return {
+    mode: "effort",
+    levels: finalLevels,
+    canDisable,
+  };
 }
 
 // `url_context` is declared in Android but the PC server has no code path that maps it
@@ -212,11 +305,28 @@ export function ModelEditDialog({
       : "",
   );
   const [autoContextLimit, setAutoContextLimit] = React.useState<number | null | undefined>(undefined);
+  const [autoReasoningSpec, setAutoReasoningSpec] = React.useState<ModelReasoningSpecInfo | null | undefined>(
+    undefined,
+  );
+  const [reasoningMode, setReasoningMode] = React.useState<ReasoningControlUiMode>(() =>
+    reasoningControlModeFor(initialModel.reasoningOverride),
+  );
+  const [reasoningEfforts, setReasoningEfforts] = React.useState<ReasoningEffortLevel[]>(() =>
+    initialModel.reasoningOverride?.levels?.length
+      ? ORDERED_EFFORT_LEVELS.filter((l) => initialModel.reasoningOverride!.levels!.includes(l))
+      : [...ORDERED_EFFORT_LEVELS],
+  );
+  const [reasoningCanDisable, setReasoningCanDisable] = React.useState<boolean>(() =>
+    initialModel.reasoningOverride?.canDisable ?? true,
+  );
   const [tab, setTab] = React.useState<TabId>(TAB_BASIC);
   const [error, setError] = React.useState<string | null>(null);
-  // displayName 是否被用户手动编辑过(add 模式的预填跟随开关):一旦触碰永久停止跟随
-  // modelId 输入的预填,后续改 modelId 绝不覆盖用户输入的任何字符。
+  // displayName / 能力 / 输入模态是否被用户手动编辑过(add 模式的预填跟随开关):一旦用户手动触碰即停止自动覆盖。
   const [displayNameDirty, setDisplayNameDirty] = React.useState(false);
+  const [abilitiesDirty, setAbilitiesDirty] = React.useState(false);
+  const [inputModalitiesDirty, setInputModalitiesDirty] = React.useState(false);
+  const abilitiesDirtyRef = React.useRef(false);
+  const inputModalitiesDirtyRef = React.useRef(false);
 
   // Reset draft whenever the dialog opens with a new model — critical for the "click row → edit"
   // flow where the same dialog instance is reused across many different models.
@@ -239,35 +349,76 @@ export function ModelEditDialog({
           : "",
       );
       setAutoContextLimit(undefined);
+      setAutoReasoningSpec(undefined);
+      setReasoningMode(reasoningControlModeFor(initialModel.reasoningOverride));
+      setReasoningEfforts(
+        initialModel.reasoningOverride?.levels?.length
+          ? ORDERED_EFFORT_LEVELS.filter((l) => initialModel.reasoningOverride!.levels!.includes(l))
+          : [...ORDERED_EFFORT_LEVELS],
+      );
+      setReasoningCanDisable(initialModel.reasoningOverride?.canDisable ?? true);
       setDisplayNameDirty((initialModel.displayName ?? "").trim().length > 0);
+      const initAbilitiesDirty = mode !== "add" || toArray(initialModel.abilities).length > 0;
+      const initInputDirty =
+        mode !== "add" || toArray(initialModel.inputModalities).some((m) => m !== "TEXT");
+      setAbilitiesDirty(initAbilitiesDirty);
+      setInputModalitiesDirty(initInputDirty);
+      abilitiesDirtyRef.current = initAbilitiesDirty;
+      inputModalitiesDirtyRef.current = initInputDirty;
       setTab(TAB_BASIC);
       setError(null);
     }
   }, [open, initialModel, nextBodyLocalKey]);
 
   const isChat = draft.type === "CHAT" || !draft.type;
+  const hasReasoningAbility = toArray(draft.abilities).includes("REASONING");
   const trimmedModelId = (draft.modelId ?? "").trim();
 
-  // Query auto-detected context window (non-blocking SWR on server: 0ms when cache is warm).
+  // Query auto-detected context window & reasoning dialect (single /api/model-spec round-trip, 0ms when cache is warm).
   React.useEffect(() => {
     if (!open || !isChat || !trimmedModelId) {
       setAutoContextLimit(null);
+      setAutoReasoningSpec(null);
       return;
     }
     let cancelled = false;
-    const delayMs = mode === "add" ? 200 : 0;
+    const delayMs = mode === "add" ? 80 : 0;
     const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({ modelId: trimmedModelId });
+      const params = new URLSearchParams({
+        modelId: trimmedModelId,
+        assumeReasoning: "1",
+      });
       if (providerId) params.set("providerId", providerId);
       api
-        .get<{ contextLimit: number | null; autoContextLimit?: number | null }>(`context-limit?${params.toString()}`)
+        .get<ModelSpecResponse>(`model-spec?${params.toString()}`)
         .then((res) => {
           if (cancelled) return;
           const detected = res.autoContextLimit !== undefined ? res.autoContextLimit : res.contextLimit;
           setAutoContextLimit(typeof detected === "number" && detected > 0 ? detected : null);
+          setAutoReasoningSpec(res.reasoning ?? null);
+          if (mode === "add") {
+            setDraft((current) => {
+              if ((current.modelId ?? "").trim() !== trimmedModelId) return current;
+              const next = { ...current };
+              if (!abilitiesDirtyRef.current && Array.isArray(res.inferredAbilities)) {
+                next.abilities = ABILITY_OPTIONS.map((opt) => opt.value).filter((v) =>
+                  res.inferredAbilities!.includes(v),
+                );
+              }
+              if (!inputModalitiesDirtyRef.current && Array.isArray(res.inferredInputModalities)) {
+                next.inputModalities = MODALITY_OPTIONS.map((opt) => opt.value).filter((v) =>
+                  res.inferredInputModalities!.includes(v),
+                );
+              }
+              return next;
+            });
+          }
         })
         .catch(() => {
-          if (!cancelled) setAutoContextLimit(null);
+          if (!cancelled) {
+            setAutoContextLimit(null);
+            setAutoReasoningSpec(null);
+          }
         });
     }, delayMs);
     return () => {
@@ -278,11 +429,19 @@ export function ModelEditDialog({
 
   const update = <K extends keyof ProviderModel>(key: K, value: ProviderModel[K]) => {
     if (key === "displayName") setDisplayNameDirty(true);
-    // add 模式的预填跟随:用户没动过名字框时,modelId 每次输入都把启发式规整名同步进
-    // 名字框(所见即所得,保存的即规整名);用户一旦动手,跟随即永久关闭。
-    if (key === "modelId" && mode === "add" && !displayNameDirty) {
-      const suggested = prettifyModelId(String(value ?? ""));
-      setDraft((current) => ({ ...current, modelId: String(value), displayName: suggested }));
+    // add 模式的预填跟随:用户没动过名字框/能力开关时,modelId 每次输入都把规整名与识别能力即时同步;
+    // 用户一旦手动改动某项,该项跟随即永久关闭,绝不覆盖用户手动决定。
+    if (key === "modelId" && mode === "add") {
+      const rawModelId = String(value ?? "");
+      const suggested = prettifyModelId(rawModelId);
+      const localInferred = inferLocalManualModelCapabilities(rawModelId);
+      setDraft((current) => ({
+        ...current,
+        modelId: rawModelId,
+        ...(!displayNameDirty ? { displayName: suggested } : {}),
+        ...(!abilitiesDirty ? { abilities: localInferred.abilities } : {}),
+        ...(!inputModalitiesDirty ? { inputModalities: localInferred.inputModalities } : {}),
+      }));
       return;
     }
     setDraft((current) => ({ ...current, [key]: value }));
@@ -333,10 +492,26 @@ export function ModelEditDialog({
       }
     }
 
-    const { contextLength: _prevCtx, ...draftWithoutCtx } = draft;
+    const nextReasoningOverride =
+      isChat && hasReasoningAbility
+        ? buildReasoningOverrideForSave(reasoningMode, reasoningEfforts, reasoningCanDisable)
+        : undefined;
+
+    const nextDisabledAbilities = ABILITY_OPTIONS.map((opt) => opt.value).filter((v) =>
+      toArray(draft.disabledAbilities).includes(v),
+    );
+
+    const {
+      contextLength: _prevCtx,
+      reasoningOverride: _prevReasoningOverride,
+      disabledAbilities: _prevDisabledAbilities,
+      ...draftRest
+    } = draft;
     onSave({
-      ...draftWithoutCtx,
+      ...draftRest,
       ...(nextContextLength != null ? { contextLength: nextContextLength } : {}),
+      ...(nextReasoningOverride != null ? { reasoningOverride: nextReasoningOverride } : {}),
+      ...(nextDisabledAbilities.length > 0 ? { disabledAbilities: nextDisabledAbilities } : {}),
       modelId,
       displayName,
       inputModalities: toArray(draft.inputModalities),
@@ -372,6 +547,24 @@ export function ModelEditDialog({
       return;
     }
     setCustomContextText(nextMode);
+  };
+
+  const handleReasoningModeChange = (nextMode: ReasoningControlUiMode) => {
+    if (nextMode === "effort" && reasoningMode === "auto") {
+      if (autoReasoningSpec?.autoEffortLevels?.length) {
+        setReasoningEfforts(
+          ORDERED_EFFORT_LEVELS.filter((lvl) => autoReasoningSpec.autoEffortLevels.includes(lvl)),
+        );
+      }
+      if (typeof autoReasoningSpec?.autoCanDisable === "boolean") {
+        setReasoningCanDisable(autoReasoningSpec.autoCanDisable);
+      }
+    } else if (nextMode === "budget" && reasoningMode === "auto") {
+      if (typeof autoReasoningSpec?.autoCanDisable === "boolean") {
+        setReasoningCanDisable(autoReasoningSpec.autoCanDisable);
+      }
+    }
+    setReasoningMode(nextMode);
   };
 
   return (
@@ -414,16 +607,46 @@ export function ModelEditDialog({
                 }}
                 onUpdate={update}
                 onSetModalities={(direction, modality, enabled) => {
+                  if (direction === "input") {
+                    setInputModalitiesDirty(true);
+                    inputModalitiesDirtyRef.current = true;
+                  }
                   const key = direction === "input" ? "inputModalities" : "outputModalities";
                   update(key, modalityToggle(toArray(draft[key]), modality, enabled));
                 }}
                 onSetAbility={(ability, enabled) => {
-                  update("abilities", abilityToggle(toArray(draft.abilities), ability, enabled));
+                  setAbilitiesDirty(true);
+                  abilitiesDirtyRef.current = true;
+                  setDraft((current) => {
+                    const nextAbilities = abilityToggle(toArray(current.abilities), ability, enabled);
+                    const prevDisabled = toArray(current.disabledAbilities);
+                    const nextDisabled = enabled
+                      ? prevDisabled.filter((item) => item !== ability)
+                      : ABILITY_OPTIONS.map((opt) => opt.value).filter(
+                          (val) => prevDisabled.includes(val) || val === ability,
+                        );
+                    return {
+                      ...current,
+                      abilities: nextAbilities,
+                      disabledAbilities: nextDisabled,
+                    };
+                  });
                 }}
               />
             )}
             {tab === TAB_ADVANCED && (
               <AdvancedTab
+                isChat={isChat}
+                hasReasoningAbility={hasReasoningAbility}
+                reasoningMode={reasoningMode}
+                reasoningEfforts={reasoningEfforts}
+                reasoningCanDisable={reasoningCanDisable}
+                autoReasoningSpec={autoReasoningSpec}
+                onReasoningModeChange={handleReasoningModeChange}
+                onReasoningEffortToggle={(target, enabled) =>
+                  setReasoningEfforts((curr) => toggleReasoningEffortInList(curr, target, enabled))
+                }
+                onReasoningCanDisableChange={setReasoningCanDisable}
                 headers={toArray<CustomHeader>(draft.customHeaders)}
                 bodyRows={bodyRows}
                 providerOverwrite={draft.providerOverwrite ?? null}
@@ -667,6 +890,15 @@ function BasicTab({
 }
 
 interface AdvancedTabProps {
+  isChat: boolean;
+  hasReasoningAbility: boolean;
+  reasoningMode: ReasoningControlUiMode;
+  reasoningEfforts: ReasoningEffortLevel[];
+  reasoningCanDisable: boolean;
+  autoReasoningSpec: ModelReasoningSpecInfo | null | undefined;
+  onReasoningModeChange: (mode: ReasoningControlUiMode) => void;
+  onReasoningEffortToggle: (target: ReasoningEffortLevel, enabled: boolean) => void;
+  onReasoningCanDisableChange: (canDisable: boolean) => void;
   headers: CustomHeader[];
   bodyRows: CustomBodyDraftRow[];
   providerOverwrite: ProviderOverwrite | null | undefined;
@@ -677,6 +909,15 @@ interface AdvancedTabProps {
 }
 
 function AdvancedTab({
+  isChat,
+  hasReasoningAbility,
+  reasoningMode,
+  reasoningEfforts,
+  reasoningCanDisable,
+  autoReasoningSpec,
+  onReasoningModeChange,
+  onReasoningEffortToggle,
+  onReasoningCanDisableChange,
   headers,
   bodyRows,
   providerOverwrite,
@@ -685,7 +926,7 @@ function AdvancedTab({
   onAddBodyRow,
   onProviderOverwriteChange,
 }: AdvancedTabProps) {
-  const { t } = useTranslation("settings");
+  const { t } = useTranslation(["settings", "input"]);
   const updateHeader = (index: number, patch: Partial<CustomHeader>) => {
     onHeadersChange(headers.map((header, i) => (i === index ? { ...header, ...patch } : header)));
   };
@@ -703,8 +944,99 @@ function AdvancedTab({
     onBodyRowsChange(bodyRows.filter((row) => row.localKey !== localKey));
   };
 
+  const reasoningControlOptions: { value: ReasoningControlUiMode; label: string }[] = [
+    { value: "auto", label: t("settings:model_edit.reasoning_control_auto") },
+    { value: "effort", label: t("settings:model_edit.reasoning_control_effort") },
+    { value: "budget", label: t("settings:model_edit.reasoning_control_budget") },
+    { value: "toggle", label: t("settings:model_edit.reasoning_control_toggle") },
+    { value: "none", label: t("settings:model_edit.reasoning_control_none") },
+  ];
+
+  const effortLevelOptions: { value: ReasoningEffortLevel; label: string }[] = ORDERED_EFFORT_LEVELS.map(
+    (lvl) => ({
+      value: lvl,
+      label: t(`input:reasoning.presets.${lvl}.label`),
+    }),
+  );
+
+  const autoReasoningHint = React.useMemo(() => {
+    if (reasoningMode !== "auto") {
+      return t("settings:model_edit.reasoning_control_hint_manual");
+    }
+    if (autoReasoningSpec === undefined) {
+      return t("settings:model_edit.reasoning_control_hint_loading");
+    }
+    if (!autoReasoningSpec) {
+      return t("settings:model_edit.reasoning_control_hint_fallback");
+    }
+    const mode = autoReasoningSpec.autoMode;
+    if (mode === "effort") {
+      const levelsText = (autoReasoningSpec.autoEffortLevels.length
+        ? autoReasoningSpec.autoEffortLevels
+        : ORDERED_EFFORT_LEVELS
+      )
+        .map((lvl) => t(`input:reasoning.presets.${lvl}.label`))
+        .join(" / ");
+      return t("settings:model_edit.reasoning_control_hint_auto_effort", { levels: levelsText });
+    }
+    if (mode === "budget") {
+      return t("settings:model_edit.reasoning_control_hint_auto_budget");
+    }
+    if (mode === "toggle") {
+      return t("settings:model_edit.reasoning_control_hint_auto_toggle");
+    }
+    return t("settings:model_edit.reasoning_control_hint_auto_none");
+  }, [autoReasoningSpec, reasoningMode, t]);
+
   return (
     <div className="space-y-5 py-3">
+      {isChat && hasReasoningAbility ? (
+        <Field label={t("settings:model_edit.reasoning_control")} hint={autoReasoningHint}>
+          <div className="space-y-2.5">
+            <SegmentedRow
+              options={reasoningControlOptions}
+              value={[reasoningMode]}
+              onToggle={(val) => onReasoningModeChange(val)}
+              singleSelect
+            />
+            <Collapse open={reasoningMode === "effort"}>
+              <div className="space-y-2 rounded-md border p-3">
+                <div className="space-y-1">
+                  <div className="text-xs font-medium">
+                    {t("settings:model_edit.reasoning_effort_levels")}
+                  </div>
+                  <SegmentedRow
+                    options={effortLevelOptions}
+                    value={reasoningEfforts}
+                    onToggle={(lvl, enabled) => onReasoningEffortToggle(lvl, enabled)}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <div className="text-xs text-muted-foreground">
+                    {t("settings:model_edit.reasoning_can_disable")}
+                  </div>
+                  <Switch
+                    checked={reasoningCanDisable}
+                    onCheckedChange={(checked) => onReasoningCanDisableChange(checked === true)}
+                  />
+                </div>
+              </div>
+            </Collapse>
+            <Collapse open={reasoningMode === "budget"}>
+              <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+                <div className="text-xs text-muted-foreground">
+                  {t("settings:model_edit.reasoning_can_disable")}
+                </div>
+                <Switch
+                  checked={reasoningCanDisable}
+                  onCheckedChange={(checked) => onReasoningCanDisableChange(checked === true)}
+                />
+              </div>
+            </Collapse>
+          </div>
+        </Field>
+      ) : null}
+
       <ProviderOverwriteSection
         overwrite={providerOverwrite ?? null}
         onChange={onProviderOverwriteChange}

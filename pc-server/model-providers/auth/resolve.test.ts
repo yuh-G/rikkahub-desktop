@@ -3,7 +3,12 @@
 // resolveProviderAuth(读-改-写锁内刷新)+ toAuth 归一成 headers/baseUrl。
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { freshSubscriptionCredential, resolveProviderAuthForProvider } from "./resolve";
+import {
+  forceRefreshProviderAuthForProvider,
+  forceRefreshSubscriptionCredential,
+  freshSubscriptionCredential,
+  resolveProviderAuthForProvider,
+} from "./resolve";
 import { clearOAuthFlowOverride, overrideOAuthFlow } from "./flows";
 import { setState, state } from "../../persistence/json-store";
 import { defaultSettings } from "../../app-config/defaults";
@@ -320,5 +325,50 @@ describe("多账号 OAuth 订阅凭据与刷新隔离", () => {
     const authB = await resolveProviderAuthForProvider(storedB!);
     expect(authA.headers.Authorization).toBe("Bearer fresh-for-r-account-A");
     expect(authB.headers.Authorization).toBe("Bearer b-valid");
+  });
+
+  test("forceRefreshSubscriptionCredential / forceRefreshProviderAuthForProvider: 401 强制刷新且按 failedAccessToken 并发去重", async () => {
+    let refreshCount = 0;
+    overrideOAuthFlow("openai-chatgpt", {
+      name: "Test ChatGPT",
+      login: async () => {
+        throw new Error("not in test");
+      },
+      refresh: async () => {
+        refreshCount += 1;
+        return {
+          type: "oauth" as const,
+          access: `forced-access-${refreshCount}`,
+          refresh: `forced-refresh-${refreshCount}`,
+          expires: Date.now() + 3600_000,
+        };
+      },
+      toAuth: async (cred) => ({ apiKey: cred.access }),
+    });
+    const row = makeProvider({
+      id: "7ff4695a-4eec-4e91-8c6a-c5b1e1c349a8",
+      authMode: "oauth",
+      oauthFlow: "openai-chatgpt",
+      apiKey: "",
+      oauth: {
+        flow: "openai-chatgpt",
+        signedInAt: 1,
+        credential: {
+          type: "oauth",
+          access: "early-revoked-token",
+          refresh: "r-initial",
+          expires: Date.now() + 45 * 60_000, // 远未到 5 分钟窗口
+        },
+      },
+    });
+    setState({ ...state, settings: { ...state.settings, providers: [row] } } as any);
+
+    const [c1, c2] = await Promise.all([
+      forceRefreshSubscriptionCredential(row, { failedAccessToken: "early-revoked-token" }),
+      forceRefreshProviderAuthForProvider(row, { failedAccessToken: "early-revoked-token" }),
+    ]);
+    expect(refreshCount).toBe(1);
+    expect(c1.access).toBe("forced-access-1");
+    expect(c2.headers.Authorization).toBe("Bearer forced-access-1");
   });
 });

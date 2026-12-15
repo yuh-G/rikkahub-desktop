@@ -15,6 +15,10 @@ import { toast } from "sonner";
 
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
 import { useCurrentModel } from "~/hooks/use-current-model";
+import {
+  projectDisplayReasoningLevel,
+  useModelReasoningSpec,
+} from "~/hooks/use-model-reasoning-spec";
 import { extractErrorMessage } from "~/lib/error";
 import { refreshSettingsStore } from "~/lib/settings-sync";
 import { cn } from "~/lib/utils";
@@ -93,13 +97,14 @@ function useReasoningPresets(): ReasoningPreset[] {
   );
 }
 
-/** 当前思考强度的展示标签;模型不支持推理时返回 null(模型胶囊隐藏后缀)。 */
+/** 当前思考强度的展示标签;模型不支持推理或无可调思考档位时返回 null(模型胶囊隐藏后缀)。 */
 export function useCurrentReasoningLabel(): string | null {
   const { t } = useTranslation("input");
   const { currentAssistant } = useCurrentAssistant();
-  const { currentModel } = useCurrentModel();
-  if (!isReasoningModel(currentModel)) return null;
-  const level = normalizeLevel(currentAssistant?.reasoningLevel) ?? "auto";
+  const { currentModel, currentProvider } = useCurrentModel();
+  const { selectableLevels, host } = useModelReasoningSpec(currentModel, currentProvider);
+  if (!isReasoningModel(currentModel) || selectableLevels.length <= 1) return null;
+  const level = projectDisplayReasoningLevel(currentAssistant?.reasoningLevel, selectableLevels, host);
   return t(`reasoning.presets.${level}.label`);
 }
 
@@ -114,15 +119,31 @@ export interface ReasoningSubmenuProps {
 export function ReasoningSubmenu({ disabled = false, open, onOpenChange }: ReasoningSubmenuProps) {
   const { t } = useTranslation("input");
   const { currentAssistant } = useCurrentAssistant();
-  const { currentModel } = useCurrentModel();
-  const reasoningPresets = useReasoningPresets();
+  const { currentModel, currentProvider } = useCurrentModel();
+  const allReasoningPresets = useReasoningPresets();
+  const { selectableLevels, host } = useModelReasoningSpec(currentModel, currentProvider);
 
   const canUse = Boolean(currentAssistant && !disabled);
   const canReasoning = isReasoningModel(currentModel);
 
-  const currentLevel = normalizeLevel(currentAssistant?.reasoningLevel) ?? "auto";
+  const reasoningPresets = React.useMemo(
+    () =>
+      selectableLevels.length > 0
+        ? allReasoningPresets.filter((preset) => selectableLevels.includes(preset.key))
+        : allReasoningPresets,
+    [allReasoningPresets, selectableLevels],
+  );
+
+  const rawStoredLevel = normalizeLevel(currentAssistant?.reasoningLevel) ?? "auto";
+  const currentLevel = projectDisplayReasoningLevel(
+    currentAssistant?.reasoningLevel,
+    selectableLevels,
+    host,
+  ) as ReasoningLevel;
   const currentPreset =
-    reasoningPresets.find((preset) => preset.key === currentLevel) ?? reasoningPresets[1];
+    reasoningPresets.find((preset) => preset.key === currentLevel) ??
+    reasoningPresets[0] ??
+    allReasoningPresets[1];
 
   const updateReasoningLevelMutation = useMutation({
     mutationFn: ({
@@ -145,7 +166,7 @@ export function ReasoningSubmenu({ disabled = false, open, onOpenChange }: Reaso
   });
   const loading = updateReasoningLevelMutation.isPending;
 
-  if (!canReasoning) return null;
+  if (!canReasoning || reasoningPresets.length <= 1) return null;
 
   return (
     <>
@@ -167,7 +188,7 @@ export function ReasoningSubmenu({ disabled = false, open, onOpenChange }: Reaso
               data-active={active || undefined}
               disabled={!canUse || loading}
               onSelect={() => {
-                if (!currentAssistant || preset.key === currentLevel) return;
+                if (!currentAssistant || (preset.key === currentLevel && preset.key === rawStoredLevel)) return;
                 updateReasoningLevelMutation.mutate({
                   assistantId: currentAssistant.id,
                   reasoningLevel: preset.key,

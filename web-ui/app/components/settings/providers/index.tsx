@@ -39,7 +39,7 @@ import { DEFAULT_BASE_URLS, type ProviderKind } from "~/lib/provider-base-urls";
 import api from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import { getSettingsParam } from "~/stores/settings-dialog-store";
-import type { ProviderModel, ProviderProfile, Settings } from "~/types";
+import type { ModelModality, ProviderModel, ProviderProfile, Settings } from "~/types";
 import {
   clone,
   copyRowAction,
@@ -255,6 +255,43 @@ export function ProvidersSection({
         { providerId: draft.id },
       );
       setFetchedModels(result.models);
+      if ((draft.models ?? []).length > 0 && result.models.length > 0) {
+        const fetchedById = new Map(result.models.map((m) => [m.modelId, m]));
+        let upgraded = false;
+        const nextDraftModels = (draft.models ?? []).map((existing) => {
+          const fresh = fetchedById.get(existing.modelId);
+          if (!fresh || (existing.type && existing.type !== "CHAT")) return existing;
+          const disabledSet = new Set(existing.disabledAbilities ?? []);
+          const curAbilities = Array.isArray(existing.abilities) ? existing.abilities : [];
+          const mergedAbilities = Array.from(
+            new Set([
+              ...curAbilities,
+              ...(fresh.abilities ?? []).filter((a) => !disabledSet.has(a)),
+            ]),
+          );
+          const curInputs: ModelModality[] = Array.isArray(existing.inputModalities)
+            ? existing.inputModalities
+            : ["TEXT"];
+          const mergedInputs: ModelModality[] = Array.from(
+            new Set([...curInputs, ...(fresh.inputModalities ?? [])]),
+          );
+          const nextOverwrite = existing.providerOverwrite ?? fresh.providerOverwrite;
+          const abilitiesChanged = mergedAbilities.length !== curAbilities.length;
+          const inputsChanged = mergedInputs.length !== curInputs.length;
+          const overwriteChanged = existing.providerOverwrite === undefined && fresh.providerOverwrite !== undefined;
+          if (!abilitiesChanged && !inputsChanged && !overwriteChanged) return existing;
+          upgraded = true;
+          return {
+            ...existing,
+            abilities: mergedAbilities,
+            inputModalities: mergedInputs,
+            ...(nextOverwrite !== undefined ? { providerOverwrite: nextOverwrite } : {}),
+          };
+        });
+        if (upgraded) {
+          patchDraft({ models: nextDraftModels });
+        }
+      }
       quota.notifyActivity();
       toast.success(t("settings:providers.fetched_models", { count: result.models.length }));
     } catch (error) {
