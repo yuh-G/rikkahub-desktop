@@ -425,7 +425,7 @@ export function ProviderModelList({
                       onCheckedChange={(checked) => toggleModel(model, checked === true)}
                     />
                   </span>
-                  <AIIcon name={model.modelId} size={28} />
+                  <AIIcon name={model.modelId} size={24} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">
                       {getModelDisplayName(model.displayName, model.modelId)}

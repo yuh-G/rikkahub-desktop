@@ -1,26 +1,31 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { FolderGit2, FolderOpen, FolderSearch, TriangleAlert } from "lucide-react";
+import { FolderSearch, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { EmptyGreeting } from "~/components/empty-greeting";
+import { useOptionalWorkbench } from "~/components/workbench/workbench-context";
 import { WorkspaceShellNotice } from "~/components/workspace/workspace-shell-notice";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { extractErrorMessage } from "~/lib/error";
+import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import { useWorkspaceStore } from "~/stores/workspace-store";
-import { extractErrorMessage } from "~/lib/error";
 import type { WorkspaceDto } from "~/types";
 
-// 工作区容器首屏空态(M3-6;前端重构A3 复刻参考项目首页):顶部工作区上下文胶囊 +
-// 时段问候大标题 + 示例提示词 chip(点击即填入输入框)。
-// folder 型的信任门已在创建流完成首次引导,这里不再二次打扰。
-//
-// B6-①b:folder 型根目录丢失(status=missing)时,空态改为"警告 + 失效路径 + 重绑表单"——
-// 工作区实体与项目文件夹解耦,缺失不等于降级成普通对话;用户在此直接绑定到新文件夹,
-// 底下会话原样跟着。重绑后信任门重置(后端 trusted_at 置空),下次激活过信任门。
+// 工作区容器首屏空态(W-A 极简静奢形态):
+// 上方为工作区语境动态问候大标题,下方为无框「📁 文件夹名」轻量空间锚点(悬停查看完整路径,点击开关右侧文件面板)。
+// B6-①b:folder 型根目录丢失(status=missing)时,空态改为"警告 + 失效路径 + 重绑表单"。
 
-const EXAMPLE_KEYS = ["example_1", "example_2", "example_3"] as const;
+export function resolveWorkspaceFolderLabel(workspace: WorkspaceDto): string {
+  if (workspace.type === "folder" && workspace.root) {
+    const trimmed = workspace.root.trim().replace(/[\\/]+$/, "");
+    const base = trimmed.split(/[\\/]/).pop();
+    if (base) return base;
+  }
+  return workspace.name;
+}
 
 /** folder 型 missing 态的重绑面板:内嵌路径输入 + 浏览,提交 PATCH root。 */
 function MissingRebindPanel({ workspace }: { workspace: WorkspaceDto }) {
@@ -98,15 +103,13 @@ function MissingRebindPanel({ workspace }: { workspace: WorkspaceDto }) {
 
 export function WorkspaceEmptyState({
   workspace,
-  onPrompt,
+  seedKey,
 }: {
   workspace: WorkspaceDto;
-  onPrompt: (text: string) => void;
+  seedKey?: string | null;
 }) {
-  const { t } = useTranslation("page");
-  const Icon = workspace.type === "folder" ? FolderOpen : FolderGit2;
+  const workbench = useOptionalWorkbench();
 
-  // folder 型根目录丢失:不再渲染示例提示词(AI 此时无法读写文件),改呈现重绑面板。
   if (workspace.type === "folder" && workspace.status === "missing") {
     return (
       <div className="mb-6">
@@ -116,40 +119,47 @@ export function WorkspaceEmptyState({
     );
   }
 
+  const folderLabel = resolveWorkspaceFolderLabel(workspace);
+  const fullPathTitle = workspace.type === "folder" && workspace.root ? workspace.root : workspace.name;
+  const filesPanelOpen =
+    workbench?.panel?.type === "workspace-files" &&
+    workbench.panel.payload.workspaceId === workspace.id;
+
+  const handleToggleFilesDrawer = () => {
+    if (!workbench) return;
+    if (filesPanelOpen) {
+      workbench.closePanel();
+    } else {
+      workbench.openPanel({
+        type: "workspace-files",
+        title: workspace.name,
+        payload: { workspaceId: workspace.id },
+      });
+    }
+  };
+
   return (
-    <div className="mb-6 text-center">
-      {/* 工作区上下文胶囊:名称 + 类型说明(folder 型 hover 展示真实路径),
-          对应参考项目首页大标题上方的提示胶囊位。 */}
-      <div className="mb-4 flex justify-center">
-        <span
-          className="inline-flex max-w-md items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs text-muted-foreground"
-          title={workspace.type === "folder" && workspace.root ? workspace.root : undefined}
-        >
-          <Icon className="size-3.5 shrink-0" strokeWidth={1.75} />
-          <span className="truncate font-medium text-foreground/80">{workspace.name}</span>
-          <span className="shrink-0">
-            {workspace.type === "folder"
-              ? t("workspace.empty.folder_intro")
-              : t("workspace.empty.managed_intro")}
-          </span>
-        </span>
-      </div>
+    <div className="mb-6 flex flex-col items-center text-center">
       <WorkspaceShellNotice />
-      <EmptyGreeting />
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        {EXAMPLE_KEYS.map((key) => (
-          <Button
-            key={key}
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-auto rounded-full px-3 py-1.5 font-normal text-muted-foreground text-xs hover:text-foreground"
-            onClick={() => onPrompt(t(`workspace.empty.${key}`))}
-          >
-            {t(`workspace.empty.${key}`)}
-          </Button>
-        ))}
-      </div>
+      <EmptyGreeting scope="workspace" seedKey={seedKey} />
+      <button
+        type="button"
+        data-empty-hero-subpill=""
+        onClick={workbench ? handleToggleFilesDrawer : undefined}
+        title={fullPathTitle}
+        aria-pressed={workbench ? filesPanelOpen : undefined}
+        className={cn(
+          "mt-2 inline-flex max-w-xs items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[var(--ds-hero-subtext)] transition-colors",
+          workbench
+            ? "cursor-pointer hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-hero-text)] active:opacity-75"
+            : "cursor-default",
+        )}
+      >
+        <span aria-hidden="true" className="shrink-0 leading-none">
+          📁
+        </span>
+        <span className="truncate font-medium">{folderLabel}</span>
+      </button>
     </div>
   );
 }

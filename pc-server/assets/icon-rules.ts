@@ -107,6 +107,45 @@ export function iconForName(name: string): string | null {
   return iconRules.find(([pattern]) => pattern.test(name))?.[1] ?? null;
 }
 
+/** 仅含纯黑(currentColor / black)路径的单色品牌标:去底托后在 .dark 深色画布下自动反色为柔亮银白。 */
+const MONOCHROME_INK_ICON_FILES: ReadonlySet<string> = new Set([
+  "anthropic.svg",
+  "elevenlabs.svg",
+  "fish-audio.svg",
+  "flux.svg",
+  "github.svg",
+  "grok.svg",
+  "groq.svg",
+  "linkup.svg",
+  "moonshot.svg",
+  "ollama.svg",
+  "openai.svg",
+  "openrouter.svg",
+  "rikkahub.svg",
+  "thinkingmachines.svg",
+  "vercel.svg",
+  "xai.svg",
+  "xiaomimimo.svg",
+]);
+
+/** 满出血方形底图/矢量块图标:去圆底后赋予温和圆角避免直角生硬刺眼。 */
+const SQUARE_FULLBLEED_ICON_FILES: ReadonlySet<string> = new Set([
+  "302ai.svg",
+  "custom-js.svg",
+  "juhenext.png",
+  "ling.png",
+  "naapi.jpg",
+  "tavern.png",
+]);
+
+export function isMonochromeBrandIcon(iconFile: string | null | undefined): boolean {
+  return Boolean(iconFile && MONOCHROME_INK_ICON_FILES.has(iconFile));
+}
+
+export function isSquareFullBleedBrandIcon(iconFile: string | null | undefined): boolean {
+  return Boolean(iconFile && SQUARE_FULLBLEED_ICON_FILES.has(iconFile));
+}
+
 /** 按稳定种子(优先 assistant.id)映射为 0..5 共 6 款包豪斯助手默认头像编号(FNV-1a)。 */
 export function assistantBauhausPresetFromSeed(seed: string): number {
   const normalized = seed.trim() || "default";

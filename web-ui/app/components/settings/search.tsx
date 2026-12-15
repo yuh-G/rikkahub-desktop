@@ -606,7 +606,7 @@ export function SearchSection({
             items={SEARCH_SERVICE_CREATABLE_TYPES.map((type) => ({
               key: type,
               label: searchServiceLabelForType(type),
-              icon: <AIIcon name={searchServiceLabelForType(type)} role="search" size={16} className="bg-transparent" />,
+              icon: <AIIcon name={searchServiceLabelForType(type)} role="search" size={16} />,
               onSelect: () => addService(type),
             }))}
           />
@@ -625,11 +625,11 @@ export function SearchSection({
                 deleteRowAction(() => removeById(String(service.id ?? ""))),
               ]}
             >
-              <span className="grid min-w-0 grid-cols-[34px_minmax(0,1fr)] items-center gap-3 text-left">
+              <span className="grid min-w-0 grid-cols-[26px_minmax(0,1fr)] items-center gap-2.5 text-left">
                 <AIIcon
                   name={searchServiceLabelForType(textValue(service.type))}
                   role="search"
-                  size={30}
+                  size={24}
                   className="justify-self-start"
                 />
                 <span className="min-w-0">
@@ -682,7 +682,7 @@ export function SearchSection({
         <div className="@container">
         <SettingsStack>
           <SettingsDetailHeader
-            leading={<AIIcon name={searchServiceLabelForType(textValue(draft.type))} role="search" size={40} />}
+            leading={<AIIcon name={searchServiceLabelForType(textValue(draft.type))} role="search" size={32} />}
             title={textValue(draft.name)}
             titlePlaceholder={searchServiceLabelForType(textValue(draft.type)) || t("settings:search.service_default")}
             titleLabel={t("settings:search.name")}
@@ -748,7 +748,6 @@ export function SearchSection({
                           name={searchServiceLabelForType(type)}
                           role="search"
                           size={16}
-                          className="bg-transparent"
                         />
                         {searchServiceLabelForType(type)}
                       </span>

@@ -2548,10 +2548,10 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           {isNewChat ? (
             <div className="rk-content-enter rk-content-enter--conversation">
               {activeWorkspace ? (
-                <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
+                <WorkspaceEmptyState workspace={activeWorkspace} seedKey={draftKey} />
               ) : (
                 <div className="mb-6 text-center">
-                  <EmptyGreeting />
+                  <EmptyGreeting scope="chat" seedKey={draftKey} />
                 </div>
               )}
             </div>
@@ -3242,7 +3242,7 @@ function ConversationsPageInner() {
   };
 
   return (
-    <div className="flex h-svh flex-col overflow-hidden bg-background">
+    <div data-app-shell="" className="relative flex h-svh flex-col overflow-hidden bg-[var(--ds-app-shell-surface)]">
       {/* 顶带(用户产品决策):Logo 品牌行 + 窗口控制钮直接坐在画布上,不属于任何卡片;
           侧栏卡片自其下方(头像行)起。整带即窗口拖拽区,双击最大化行为不变。
           data-app-titlebar:窗口 chrome 的标记——设置模态遮罩从带下缘起算,模态打开时
@@ -3332,11 +3332,12 @@ function ConversationsPageInner() {
                   elevation-100 投影(z-[2]),右侧工作台经 .rk-workbench-sheet 向左垫入主卡圆角下方,
                   中间由隐形拖拽缝(variant="seam")连接,零 1px 静态分割线与 6 点灰块。 */}
               <div
+                data-primary-pane-frame=""
                 className={cn(
                   "relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
                   hasWorkbenchPanel && !isMobile
                     ? "bg-[var(--ds-workbench-right-surface)]"
-                    : "bg-[var(--ds-surface-200)]",
+                    : "bg-[var(--ds-primary-pane-surface)]",
                 )}
               >
                 {!isMobile ? (
@@ -3350,7 +3351,7 @@ function ConversationsPageInner() {
                             id={`conversation-column-${column.container}-${column.paneIndex}`}
                             minSize="18%"
                             className={cn(
-                              "flex min-h-0 flex-col bg-[var(--ds-surface-200)]",
+                              "flex min-h-0 flex-col bg-[var(--ds-primary-pane-surface)]",
                               hasWorkbenchPanel &&
                                 isRightmostColumn &&
                                 "relative z-[2] overflow-hidden rounded-r-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
@@ -3447,7 +3448,10 @@ function ConversationsPageInner() {
                             />
                           </div>
                         </div>
-                        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
+                        <div
+                          data-primary-pane-frame=""
+                          className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] bg-[var(--ds-primary-pane-surface)] shadow-[var(--ds-elevation-100)]"
+                        >
                           <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
                             {groupColumns.map((column, index) => (
                               <React.Fragment key={`${column.container}:${column.paneIndex}`}>

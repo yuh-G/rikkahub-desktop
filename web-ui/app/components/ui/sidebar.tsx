@@ -265,7 +265,7 @@ function Sidebar({
           data-slot="sidebar-inner"
           data-sidebar-surface=""
           className={cn(
-            "bg-sidebar flex h-full w-full flex-col",
+            "flex h-full w-full flex-col bg-[var(--ds-sidebar-surface)]",
             isPlainSidebar && "overflow-hidden rounded-[var(--ds-radius-lg)] shadow-[var(--ds-sidebar-shadow)]",
             "group-data-[variant=floating]:border-sidebar-border group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:border group-data-[variant=floating]:shadow-sm"
           )}

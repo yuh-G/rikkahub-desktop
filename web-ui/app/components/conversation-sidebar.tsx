@@ -151,6 +151,46 @@ function groupConversations(
   return items;
 }
 
+export type SidebarProfileSubtitleSpec =
+  | { mode: "none" }
+  | { mode: "status"; text: string; tone?: "idle" | "running" | "warning" }
+  | { mode: "bio"; bio?: string | null }
+  | { mode: "calendar"; date?: Date; locale?: string };
+
+export interface ResolvedSidebarProfileSubtitle {
+  text: string;
+  tone?: "idle" | "running" | "warning";
+  tabular?: boolean;
+}
+
+export function resolveSidebarProfileSubtitle(
+  spec: SidebarProfileSubtitleSpec | undefined,
+  defaultLocale?: string,
+): ResolvedSidebarProfileSubtitle | null {
+  if (!spec || spec.mode === "none") return null;
+  if (spec.mode === "status") {
+    const trimmed = spec.text.trim();
+    return trimmed ? { text: trimmed, tone: spec.tone ?? "idle" } : null;
+  }
+  if (spec.mode === "bio") {
+    const trimmed = spec.bio?.trim() ?? "";
+    return trimmed ? { text: trimmed } : null;
+  }
+  if (spec.mode === "calendar") {
+    const target = spec.date ?? new Date();
+    const locale = spec.locale || defaultLocale || undefined;
+    const datePart = new Intl.DateTimeFormat(locale, {
+      month: "short",
+      day: "numeric",
+    }).format(target);
+    const weekdayPart = new Intl.DateTimeFormat(locale, {
+      weekday: "short",
+    }).format(target);
+    return { text: `${datePart} · ${weekdayPart}`, tabular: true };
+  }
+  return null;
+}
+
 export interface ConversationSidebarProps {
   conversations: ConversationListDto[];
   activeId: string | null;
@@ -160,6 +200,8 @@ export interface ConversationSidebarProps {
   loadMore: () => void;
   userName: string;
   userAvatar?: AssistantAvatar | null;
+  /** 用户头像下方副标题插槽(默认 mode:"none" 采用 U-A 单行纯粹极简;预留 status / bio / calendar 零侵入扩展)。 */
+  profileSubtitle?: SidebarProfileSubtitleSpec;
   assistants: AssistantProfile[];
   assistantTags: AssistantTag[];
   currentAssistantId: string | null;
@@ -620,6 +662,7 @@ export const ConversationSidebar = React.memo(
     loadMore,
     userName,
     userAvatar,
+    profileSubtitle,
     assistants,
     assistantTags,
     currentAssistantId,
@@ -881,34 +924,69 @@ export const ConversationSidebar = React.memo(
       };
     }, [conversations.length]);
 
+    const resolvedProfileSubtitle = React.useMemo(
+      () => resolveSidebarProfileSubtitle(profileSubtitle, i18n.resolvedLanguage),
+      [profileSubtitle, i18n.resolvedLanguage],
+    );
+
     return (
       <Sidebar collapsible="offcanvas" variant="sidebar">
-        <SidebarHeader className="p-2 pt-3">
+        <SidebarHeader className="p-2 pt-2.5">
           {/* 品牌行已上移到画布顶带(conversations.tsx),此处只余头像行。
-              用户资料行(F1:按用户要求保持顶部,不做归底布局);
-              I5:折叠钮居其右侧垂直居中。 */}
+              默认采用 U-A 单行纯粹极简(28px 头像与右侧折叠钮同轴居中,悬停轻浮编辑微标);
+              当传入 profileSubtitle(B/C/D 扩展槽位)且解析出有效文案时平滑展开为双行。 */}
           <div className="flex items-center gap-1">
           <Dialog open={profileOpen} onOpenChange={setProfileOpen}>
             <DialogTrigger asChild>
               <button
                 type="button"
-                className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors hover:bg-sidebar-accent active:opacity-70 active:duration-0"
+                data-sidebar-profile-trigger=""
+                data-subtitle-active={resolvedProfileSubtitle ? "true" : "false"}
+                className={cn(
+                  "group/profile flex min-w-0 flex-1 items-center rounded-[var(--ds-radius-sm)] px-2 text-left transition-colors hover:bg-sidebar-accent active:opacity-70 active:duration-0",
+                  resolvedProfileSubtitle ? "gap-2.5 py-2" : "h-9 gap-2.5 py-1.5",
+                )}
               >
                 <UIAvatar
                   role="user"
-                  size="default"
+                  size="sm"
                   name={localProfile.name}
                   avatar={localProfile.avatar}
-                  className="ring-1 ring-sidebar-border/70"
+                  className={cn(
+                    "ring-1 ring-sidebar-border/70",
+                    resolvedProfileSubtitle ? "size-8" : "size-7",
+                  )}
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium leading-none">
-                    {localProfile.name}
+                {resolvedProfileSubtitle ? (
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium leading-none">
+                      {localProfile.name}
+                    </div>
+                    <div
+                      className={cn(
+                        "mt-1 flex items-center gap-1.5 truncate text-xs text-muted-foreground",
+                        resolvedProfileSubtitle.tabular && "tabular-nums",
+                      )}
+                    >
+                      {resolvedProfileSubtitle.tone === "running" ? (
+                        <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+                      ) : resolvedProfileSubtitle.tone === "warning" ? (
+                        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-warning" aria-hidden />
+                      ) : null}
+                      <span className="truncate">{resolvedProfileSubtitle.text}</span>
+                    </div>
                   </div>
-                  <div className="mt-1 truncate text-xs text-muted-foreground">
-                    {t("conversation_sidebar.welcome_back")}
-                  </div>
-                </div>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium leading-none">
+                      {localProfile.name}
+                    </span>
+                    <Pencil
+                      aria-hidden
+                      className="size-3 shrink-0 text-[var(--ds-icon)] opacity-0 transition-opacity group-hover/profile:opacity-60"
+                    />
+                  </>
+                )}
               </button>
             </DialogTrigger>
             <DialogContent className="max-w-md">

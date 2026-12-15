@@ -34,8 +34,6 @@
   /* 板块分界线专用:比 --border 更淡,用于侧边栏边界、正文顶栏下沿等"区域分隔",
      让大区块之间的界线退到背景里,不抢视觉。 */
   --divider: rgba(45, 71, 57, 0.07);
-  /* AI 图标底色:固定中性底,不被花色主题染色,只随明暗模式切换。 */
-  --ai-icon-bg: #f2efe8;
   --chart-1: oklch(0.81 0.1 252);
   --chart-2: oklch(0.62 0.19 260);
   --chart-3: oklch(0.55 0.22 263);
@@ -101,6 +99,17 @@
   --ds-surface-elevated: var(--ds-surface-100);
   --ds-surface-input: var(--ds-surface-100);
   --ds-user-bubble: #ece8de;
+  /* 卡片式应用五大布局表面语义槽位 + 空态标题护眼对比槽位:
+     常态 100% 映射原生实体色(零额外开销);自定义壁纸激活时由此组语义槽位集中接管浸染云母与内景图层。 */
+  --ds-app-shell-surface: var(--background);
+  --ds-sidebar-surface: var(--sidebar);
+  --ds-primary-pane-surface: var(--ds-surface-200);
+  --ds-active-tab-surface: var(--ds-primary-pane-surface);
+  --ds-chat-composer-surface: var(--ds-surface-input);
+  --ds-user-bubble-surface: var(--ds-user-bubble);
+  --ds-hero-text: var(--ds-text-primary);
+  --ds-hero-subtext: var(--ds-text-secondary);
+  --ds-hero-text-shadow: none;
   --ds-code-bg: var(--ds-surface-300);
   --ds-code-header-bg: color-mix(in srgb, var(--ds-text-primary) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: rgba(45, 71, 57, 0.055);
@@ -364,7 +373,6 @@
   --input: rgba(202, 224, 211, 0.1);
   --ring: color-mix(in srgb, #78ba98 56%, transparent);
   --divider: rgba(202, 224, 211, 0.08);
-  --ai-icon-bg: #262a28;
   --chart-1: oklch(0.81 0.1 252);
   --chart-2: oklch(0.62 0.19 260);
   --chart-3: oklch(0.55 0.22 263);
@@ -630,7 +638,6 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-divider: var(--divider);
-  --color-ai-icon-bg: var(--ai-icon-bg);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);

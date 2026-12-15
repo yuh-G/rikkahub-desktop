@@ -84,7 +84,7 @@ function ModelMenuItem({
       onSelect={() => void onSelect(model)}
     >
       <CheckSlot active={selected} />
-      <AIIcon name={model.modelId} size={16} className="bg-transparent" imageClassName="h-full w-full" />
+      <AIIcon name={model.modelId} size={16} />
       <span className="min-w-0 flex-1 truncate">
         {getModelDisplayName(model.displayName, model.modelId)}
       </span>
@@ -314,8 +314,6 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
           <AIIcon
             name={currentModel?.modelId ?? "auto"}
             size={16}
-            className="bg-transparent"
-            imageClassName="h-full w-full"
           />
           <span className="min-w-0 flex-1 truncate text-left @max-sm/composer:hidden">
             {currentModelLabel}

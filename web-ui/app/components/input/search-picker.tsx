@@ -262,8 +262,6 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                 name={getServiceLabel(currentService, t)}
                 role="search"
                 size={20}
-                className="bg-transparent"
-                imageClassName="h-[80%] w-[80%]"
               />
             ) : searchEnabled ? (
               <GlobeMeridianIcon className="size-4 text-[var(--ds-brand-primary)]" />
@@ -357,8 +355,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                             name={serviceLabel}
                             role="search"
                             size={18}
-                            className="shrink-0 bg-transparent"
-                            imageClassName="h-[88%] w-[88%]"
+                            className="shrink-0"
                           />
                           <span className="min-w-0 flex-1 truncate">{serviceLabel}</span>
                           {switching ? (

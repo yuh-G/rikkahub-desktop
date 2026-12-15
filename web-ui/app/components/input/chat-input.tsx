@@ -800,7 +800,7 @@ function ChatInputInner({
         {/* @container/composer:输入卡自身作为容器查询基准。分栏时窗格变窄,工具条要按
             「卡片实际宽度」而非视口宽度收起标签——视口断点(sm:/lg:)在分栏下永远为真,
             正是「元素挤在一起」的根因(issue:分栏排版元素重叠)。 */}
-        <div className="chat-input-box @container/composer relative flex flex-col gap-2 rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-surface-input)] p-3">
+        <div className="chat-input-box @container/composer relative flex flex-col gap-2 rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-chat-composer-surface)] p-3">
           {/* 斜杠指令推荐列表:锚定输入卡片上方,随输入实时过滤(方案 §4.2),进退场均平滑。 */}
           <PresenceSurface
             show={slash.menuOpen && slash.matches.length > 0}

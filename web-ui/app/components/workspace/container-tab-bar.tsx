@@ -572,7 +572,7 @@ function ContainerTab({
         className={cn(
           "group relative flex h-7 w-full items-center gap-1.5 pl-2.5 pr-1.5 text-compact font-medium transition-[color,background-color,opacity] active:opacity-80 active:duration-0",
           active
-            ? "rounded-t-[10px] bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)]"
+            ? "rounded-t-[10px] bg-[var(--ds-active-tab-surface)] text-[var(--ds-text-primary)]"
             : "rounded-[10px] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
         )}
       >
@@ -608,7 +608,7 @@ function ContainerTab({
       </div>
       {active ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center">
-          <div className="h-[3px] flex-1 bg-[var(--ds-surface-200)]" />
+          <div className="h-[3px] flex-1 bg-[var(--ds-active-tab-surface)]" />
           <div
             className="absolute"
             style={{
@@ -616,7 +616,7 @@ function ContainerTab({
               bottom: -2,
               width: TAB_CORNER_R,
               height: TAB_CORNER_R + 2,
-              background: `radial-gradient(circle ${TAB_CORNER_R}px at 0 0, transparent ${TAB_CORNER_R - 0.5}px, var(--ds-surface-200) ${TAB_CORNER_R}px)`,
+              background: `radial-gradient(circle ${TAB_CORNER_R}px at 0 0, transparent ${TAB_CORNER_R - 0.5}px, var(--ds-active-tab-surface) ${TAB_CORNER_R}px)`,
             }}
           />
           <div
@@ -626,7 +626,7 @@ function ContainerTab({
               bottom: -2,
               width: TAB_CORNER_R,
               height: TAB_CORNER_R + 2,
-              background: `radial-gradient(circle ${TAB_CORNER_R}px at 100% 0, transparent ${TAB_CORNER_R - 0.5}px, var(--ds-surface-200) ${TAB_CORNER_R}px)`,
+              background: `radial-gradient(circle ${TAB_CORNER_R}px at 100% 0, transparent ${TAB_CORNER_R - 0.5}px, var(--ds-active-tab-surface) ${TAB_CORNER_R}px)`,
             }}
           />
         </div>

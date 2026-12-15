@@ -169,7 +169,7 @@ export function ProviderCatalogView({
                   {oauthEntries.map((entry) => (
                     <CatalogItem
                       key={entry.id}
-                      icon={<AIIcon name={entry.name} role="provider" size={26} className="rounded-md bg-transparent" imageClassName="h-full w-full" />}
+                      icon={<AIIcon name={entry.name} role="provider" size={24} />}
                       title={entry.name}
                       badge={
                         entry.workspaceOnly ? (
@@ -195,7 +195,7 @@ export function ProviderCatalogView({
                   {officialEntries.map((entry) => (
                     <CatalogItem
                       key={entry.id}
-                      icon={<AIIcon name={entry.name} role="provider" size={26} className="rounded-md bg-transparent" imageClassName="h-full w-full" />}
+                      icon={<AIIcon name={entry.name} role="provider" size={24} />}
                       title={entry.name}
                       disabled={busy}
                       onClick={() => onPickCatalog(entry)}
@@ -218,7 +218,7 @@ export function ProviderCatalogView({
                   {cloudEntries.map((entry) => (
                     <CatalogItem
                       key={entry.id}
-                      icon={<AIIcon name={entry.name} role="provider" size={26} className="rounded-md bg-transparent" imageClassName="h-full w-full" />}
+                      icon={<AIIcon name={entry.name} role="provider" size={24} />}
                       title={entry.name}
                       disabled={busy}
                       onClick={() => onPickCatalog(entry)}

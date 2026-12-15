@@ -98,7 +98,7 @@ export function ChatMessageAvatarRow({
               role="model"
               size={36}
               loading={loading}
-              className="bg-secondary"
+              className="rounded-full bg-secondary"
               imageClassName="h-[72%] w-[72%]"
             />
           )

@@ -1244,7 +1244,7 @@ export const ChatMessage = React.memo(
               className={cn(
                 "flex flex-col gap-2 text-sm leading-[1.72]",
                 isUser
-                  ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble)] px-4 py-2.5 text-[var(--ds-text-primary)]"
+                  ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble-surface)] px-4 py-2.5 text-[var(--ds-text-primary)]"
                   : showAssistantBubble
                     ? "w-fit max-w-[92%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-300)] px-3.5 py-2.5 shadow-[var(--ds-tool-card-shadow)]"
                     : "w-full",
