@@ -104,7 +104,6 @@
   --ds-code-bg: var(--ds-surface-300);
   --ds-code-header-bg: color-mix(in srgb, var(--ds-text-primary) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: rgba(45, 71, 57, 0.055);
-  --sidebar-module-card-bg: rgba(45, 71, 57, 0.045);
   --ds-on-surface: rgba(45, 71, 57, 0.06);
   --ds-on-surface-hover: rgba(45, 71, 57, 0.085);
   --ds-on-surface-active: rgba(45, 71, 57, 0.115);
@@ -268,7 +267,6 @@
   --ds-code-bg: color-mix(in srgb, var(--foreground) 4.5%, var(--ds-surface-200));
   --ds-code-header-bg: color-mix(in srgb, var(--foreground) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: color-mix(in srgb, var(--foreground) 6%, transparent);
-  --sidebar-module-card-bg: color-mix(in srgb, var(--foreground) 4.5%, transparent);
   --ds-on-surface: color-mix(in srgb, var(--foreground) 6%, transparent);
   --ds-on-surface-hover: color-mix(in srgb, var(--foreground) 8.5%, transparent);
   --ds-on-surface-active: color-mix(in srgb, var(--foreground) 11%, transparent);
@@ -417,7 +415,6 @@
   --ds-code-bg: #171a18;
   --ds-code-header-bg: rgba(255, 255, 255, 0.025);
   --ds-tab-band-bg: rgba(255, 255, 255, 0.04);
-  --sidebar-module-card-bg: rgba(168, 184, 176, 0.055);
   --ds-on-surface: rgba(168, 184, 176, 0.08);
   --ds-on-surface-hover: rgba(168, 184, 176, 0.12);
   --ds-on-surface-active: rgba(168, 184, 176, 0.16);
@@ -518,7 +515,6 @@
   --ds-code-bg: color-mix(in srgb, var(--card) 86%, black);
   --ds-code-header-bg: color-mix(in srgb, var(--foreground) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: color-mix(in srgb, var(--foreground) 5%, transparent);
-  --sidebar-module-card-bg: color-mix(in srgb, var(--foreground) 5.5%, transparent);
   --ds-on-surface: color-mix(in srgb, var(--foreground) 8%, transparent);
   --ds-on-surface-hover: color-mix(in srgb, var(--foreground) 11%, transparent);
   --ds-on-surface-active: color-mix(in srgb, var(--foreground) 15%, transparent);
@@ -596,7 +592,6 @@
   --ds-surface-200: color-mix(in srgb, var(--sidebar) 86%, var(--sidebar-foreground));
   --ds-surface-elevated: color-mix(in srgb, var(--sidebar) 88%, var(--sidebar-foreground));
   --ds-surface-400: color-mix(in srgb, var(--sidebar) 94%, var(--sidebar-foreground));
-  --sidebar-module-card-bg: color-mix(in srgb, var(--sidebar-foreground) 5%, transparent);
   --ds-on-surface: color-mix(in srgb, var(--sidebar-foreground) 7%, transparent);
   --ds-on-surface-hover: color-mix(in srgb, var(--sidebar-foreground) 9.5%, transparent);
   --ds-on-surface-active: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);

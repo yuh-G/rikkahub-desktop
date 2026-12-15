@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { FolderTree } from "lucide-react";
 
+import { WorkspaceDrawerFolderIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { useOptionalWorkbench } from "~/components/workbench/workbench-context";
 import { usePaneContainer } from "~/components/workspace/pane-container-context";
@@ -35,16 +35,14 @@ export function WorkspaceFilesButton({
     <Button
       type="button"
       variant="ghost"
-      size={iconOnly ? "icon-sm" : "sm"}
+      size="icon-sm"
       aria-pressed={isOpen}
       aria-label={t("workbench.files.title")}
       title={t("workbench.files.title")}
       className={cn(
-        iconOnly
-          ? "size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
-          : "h-8 gap-1 rounded-full px-2 text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
-        isOpen &&
-          "bg-[color-mix(in_srgb,var(--ds-brand-primary)_10%,transparent)] text-[var(--ds-brand-primary)] hover:bg-[color-mix(in_srgb,var(--ds-brand-primary)_15%,transparent)] hover:text-[var(--ds-brand-primary)]",
+        "toolbar-btn rounded-full hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+        iconOnly ? "size-7" : "size-8",
+        isOpen ? "text-[var(--ds-text-primary)]" : "text-[var(--ds-icon)]",
         className,
       )}
       onClick={() => {
@@ -58,7 +56,7 @@ export function WorkspaceFilesButton({
         }
       }}
     >
-      <FolderTree className="size-4" strokeWidth={1.75} />
+      <WorkspaceDrawerFolderIcon className="size-4" />
     </Button>
   );
 }

@@ -2,7 +2,7 @@ import * as React from "react";
 
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { Check, ChevronDown, Earth, ExternalLink, LoaderCircle, Sparkles } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, LoaderCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
@@ -14,6 +14,7 @@ import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import type { BuiltInTool, ProviderModel, SearchServiceOption } from "~/types";
 import { AIIcon } from "~/components/ui/ai-icon";
+import { GlobeMeridianIcon, PromptSparkleIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
 import { IconSwap } from "~/components/ui/motion";
@@ -255,7 +256,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
             {toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending ? (
               <LoaderCircle className="size-4 animate-spin" />
             ) : builtInSearchEnabled ? (
-              <Sparkles className="size-4 text-[var(--ds-brand-primary)]" strokeWidth={1.75} />
+              <PromptSparkleIcon className="size-4 text-[var(--ds-brand-primary)]" />
             ) : searchEnabled && currentService ? (
               <AIIcon
                 name={getServiceLabel(currentService, t)}
@@ -265,9 +266,9 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                 imageClassName="h-[80%] w-[80%]"
               />
             ) : searchEnabled ? (
-              <Earth className="size-4 text-[var(--ds-brand-primary)]" strokeWidth={1.75} />
+              <GlobeMeridianIcon className="size-4 text-[var(--ds-brand-primary)]" />
             ) : (
-              <Earth className="size-4" strokeWidth={1.75} />
+              <GlobeMeridianIcon className="size-4" />
             )}
           </IconSwap>
           {checked ? (
@@ -288,7 +289,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
 
           {canUseBuiltInSearch ? (
             <div className="flex min-h-[34px] items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2.5 py-1.5">
-              <Sparkles className="size-4 shrink-0 text-[var(--ds-icon)]" />
+              <PromptSparkleIcon className="size-4 shrink-0 text-[var(--ds-icon)]" />
               <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
                 {t("search.builtin_title")}
               </span>
@@ -311,7 +312,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
           <Collapse open={!builtInSearchEnabled}>
             <div className="flex flex-col gap-0.5">
               <div className="flex min-h-[34px] items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2.5 py-1.5">
-                <Earth className="size-4 shrink-0 text-[var(--ds-icon)]" />
+                <GlobeMeridianIcon className="size-4 shrink-0 text-[var(--ds-icon)]" />
                 <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
                   {t("search.web_title")}
                 </span>

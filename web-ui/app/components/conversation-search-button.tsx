@@ -1,8 +1,9 @@
 import * as React from "react";
 
-import { Search, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { OpticalSearchIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "~/components/ui/dialog";
 import { PresenceSurface } from "~/components/ui/motion";
@@ -139,11 +140,16 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
         <Button
           variant="ghost"
           size="sm"
-          className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
+          className="group/search-btn h-8.5 w-full justify-start gap-2.5 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
           type="button"
         >
-          <Search className="size-[18px] text-[var(--ds-icon)]" strokeWidth={1.75} />
-          {t("conversation_search.search_conversations")}
+          <OpticalSearchIcon className="size-[17px] text-[var(--ds-icon)] transition-colors group-hover/search-btn:text-[var(--ds-text-primary)]" />
+          <span className="flex-1 truncate text-left">
+            {t("conversation_search.search_conversations")}
+          </span>
+          <kbd className="pointer-events-none hidden font-sans text-micro text-[var(--ds-text-tertiary)] opacity-0 transition-opacity group-hover/search-btn:opacity-75 md:inline">
+            Ctrl+Shift+F
+          </kbd>
         </Button>
       </DialogTrigger>
       <DialogContent showCloseButton={false} className="max-h-[80svh] max-w-xl gap-0 overflow-hidden p-0">
@@ -152,7 +158,7 @@ export function ConversationSearchButton({ onSelect }: ConversationSearchButtonP
         </DialogTitle>
 
         <div className="flex items-center gap-2 border-b px-4 py-3">
-          <Search className="size-4 shrink-0 text-muted-foreground" />
+          <OpticalSearchIcon className="size-4 shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
             className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"

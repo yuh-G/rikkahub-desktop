@@ -4,26 +4,17 @@ import dayjs from "dayjs";
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
 import {
+  ArrowUp,
   Check,
-  CheckSquare,
   ChevronLeft,
   ChevronRight,
-  Images,
   LoaderCircle,
-  Moon,
   MoreHorizontal,
   MoveRight,
-  Palette,
-  ArrowUp,
   Pencil,
   Pin,
   PinOff,
-  Plus,
   RefreshCw,
-  LogOut,
-  Settings,
-  Square,
-  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -35,6 +26,18 @@ import { useTranslation } from "react-i18next";
 import { InfiniteScrollArea } from "~/components/extended/infinite-scroll-area";
 import { AvatarCropper } from "~/components/avatar-cropper";
 import { RenameConversationDialog } from "~/components/rename-conversation-dialog";
+import {
+  ChecklistSelectIcon,
+  ChromaticLensIcon,
+  ComposeNewIcon,
+  HairlinePlusIcon,
+  ImageCanvasIcon,
+  MoonCrescentIcon,
+  SelectionBoxIcon,
+  SettingsHexNutIcon,
+  SignOutPortalIcon,
+  SunMicroRayIcon,
+} from "~/components/ui/app-icons";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
@@ -295,11 +298,11 @@ const ConversationListRow = React.memo(
             <span className="flex w-full items-center gap-2">
               {selectionMode && (
                 <span className="rikkahub-animate-scale-in shrink-0 text-primary">
-                  {selected ? (
-                    <CheckSquare key="checked" className="rikkahub-icon-in size-4" />
-                  ) : (
-                    <Square key="unchecked" className="size-4" />
-                  )}
+                  <SelectionBoxIcon
+                    key={selected ? "checked" : "unchecked"}
+                    checked={selected}
+                    className={cn("size-4", selected && "rikkahub-icon-in")}
+                  />
                 </span>
               )}
               <span className="flex-1 truncate">
@@ -589,7 +592,7 @@ export function ThemeModeToggle() {
       type="button"
       variant="ghost"
       size="icon-sm"
-      className="text-muted-foreground hover:text-foreground"
+      className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
       onClick={() => setTheme(isDark ? "light" : "dark")}
       aria-label={
         isDark ? t("conversations.theme_toggle.to_light") : t("conversations.theme_toggle.to_dark")
@@ -599,9 +602,9 @@ export function ThemeModeToggle() {
       }
     >
       {isDark ? (
-        <Moon key="moon" className="rikkahub-icon-in size-4" />
+        <MoonCrescentIcon key="moon" className="rikkahub-icon-in size-4" />
       ) : (
-        <Sun key="sun" className="rikkahub-icon-in size-4" />
+        <SunMicroRayIcon key="sun" className="rikkahub-icon-in size-4" />
       )}
     </Button>
   );
@@ -956,24 +959,21 @@ export const ConversationSidebar = React.memo(
               </DialogFooter>
             </DialogContent>
           </Dialog>
-          <SidebarTrigger className="mr-0.5 shrink-0 text-muted-foreground hover:text-foreground" />
+          <SidebarTrigger className="mr-0.5 shrink-0 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]" />
           </div>
         </SidebarHeader>
         <SidebarContent className="min-h-0">
-          <SidebarGroup>
-            {/* 分组面板(SidebarSection 配方):radius-md 圆角 +
-                6px 内边距,常态无阴影;卡面色是 --sidebar-module-card-bg 单一切换点
-                (app.css):显色=surface-400(恰比侧栏卡面 surface-300 深一档),未来
-                褪色只改那个变量为 transparent——形态保留,视觉退平。 */}
-            <div className="space-y-1 rounded-[var(--ds-radius-md)] bg-[var(--sidebar-module-card-bg)] p-1.5">
+          <SidebarGroup className="pb-1">
+            {/* 顶部主操作组:去除压抑灰底卡片,采用无框通透列表 + 底部极细分割线 */}
+            <div className="space-y-0.5 border-b border-sidebar-border/60 px-0.5 pb-2.5">
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
+                className="group/new-btn h-8.5 w-full justify-start gap-2.5 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
                 onClick={onCreateConversation}
               >
-                <Plus className="size-[18px] text-[var(--ds-icon)]" strokeWidth={1.75} />
-                {t("conversation_sidebar.new_conversation")}
+                <ComposeNewIcon className="size-[17px] text-[var(--ds-icon)] transition-colors group-hover/new-btn:text-[var(--ds-text-primary)]" />
+                <span className="truncate">{t("conversation_sidebar.new_conversation")}</span>
               </Button>
 
               <ConversationSearchButton onSelect={onSelect} />
@@ -982,7 +982,7 @@ export const ConversationSidebar = React.memo(
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-9 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact tabular-nums"
+                    className="h-8.5 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact tabular-nums"
                     onClick={() => void handleBatchDelete()}
                     disabled={batchDeleting || selectedConversationIds.length === 0}
                   >
@@ -998,7 +998,7 @@ export const ConversationSidebar = React.memo(
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-9 shrink-0 rounded-[var(--ds-radius-sm)] px-2 text-xs"
+                    className="h-8.5 shrink-0 rounded-[var(--ds-radius-sm)] px-2 text-xs"
                     onClick={() => {
                       const allSelected =
                         conversations.length > 0 && selectedConversationIds.length === conversations.length;
@@ -1024,12 +1024,12 @@ export const ConversationSidebar = React.memo(
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
+                  className="group/multi-btn h-8.5 w-full justify-start gap-2.5 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
                   onClick={() => setSelectionMode(true)}
                   disabled={!onDeleteMany || conversations.length === 0}
                 >
-                  <CheckSquare className="size-[18px] text-[var(--ds-icon)]" strokeWidth={1.75} />
-                  {t("conversation_sidebar.multi_select_delete")}
+                  <ChecklistSelectIcon className="size-[17px] text-[var(--ds-icon)] transition-colors group-hover/multi-btn:text-[var(--ds-text-primary)]" />
+                  <span className="truncate">{t("conversation_sidebar.multi_select_delete")}</span>
                 </Button>
               )}
             </div>
@@ -1244,7 +1244,7 @@ export const ConversationSidebar = React.memo(
                   onClick={() => setPickerOpen(false)}
                   className="ds-menu-item text-[var(--ds-text-secondary)]"
                 >
-                  <Settings className="size-3.5" />
+                  <SettingsHexNutIcon className="size-3.5" />
                   <span className="min-w-0 flex-1 truncate">{t("conversation_sidebar.manage_assistants")}</span>
                 </SettingsLink>
               </div>
@@ -1259,18 +1259,18 @@ export const ConversationSidebar = React.memo(
             onSave={handleThemeEditorSave}
           />
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1">
             {webAuthEnabled && (
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="text-muted-foreground hover:text-foreground"
+                className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                 type="button"
                 onClick={handleWebLogout}
                 aria-label={t("conversation_sidebar.sign_out_web")}
                 title={t("conversation_sidebar.sign_out_web")}
               >
-                <LogOut className="size-4" />
+                <SignOutPortalIcon className="size-4" />
               </Button>
             )}
 
@@ -1278,13 +1278,13 @@ export const ConversationSidebar = React.memo(
               asChild
               variant="ghost"
               size="icon-sm"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               type="button"
               aria-label={t("conversation_sidebar.settings", "Settings")}
               title={t("conversation_sidebar.settings", "Settings")}
             >
               <SettingsLink>
-                <Settings className="size-4" />
+                <SettingsHexNutIcon className="size-4" />
               </SettingsLink>
             </Button>
 
@@ -1292,13 +1292,13 @@ export const ConversationSidebar = React.memo(
               asChild
               variant="ghost"
               size="icon-sm"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               type="button"
               aria-label={t("conversation_sidebar.image_generation")}
               title={t("conversation_sidebar.image_generation")}
             >
               <Link to="/images">
-                <Images className="size-4" />
+                <ImageCanvasIcon className="size-4" />
               </Link>
             </Button>
 
@@ -1307,13 +1307,13 @@ export const ConversationSidebar = React.memo(
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  className="text-muted-foreground hover:text-foreground"
+                  className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                   type="button"
                   aria-label={t("conversation_sidebar.theme_color_label", {
                     label: currentColorLabel,
                   })}
                 >
-                  <Palette className="size-4" />
+                  <ChromaticLensIcon className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-56" side="top" align="end">
@@ -1390,7 +1390,7 @@ export const ConversationSidebar = React.memo(
 
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={openCreateTheme}>
-                  <Plus className="size-4" />
+                  <HairlinePlusIcon className="size-4" />
                   <span>{t("conversation_sidebar.new_custom_theme")}</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
