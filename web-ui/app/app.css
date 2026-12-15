@@ -232,7 +232,10 @@
   --ds-avatar-paper-2: var(--ds-surface-400);
   --ds-avatar-ink: var(--ds-text-primary);
   --ds-avatar-accent: #295941;
-  --ds-avatar-rim: color-mix(in srgb, var(--ds-text-primary) 11%, transparent);
+  --ds-avatar-rim: color-mix(in srgb, var(--ds-text-primary) 14%, transparent);
+  --ds-toggle-pill-bg: color-mix(in srgb, var(--ds-brand-primary) 5.5%, var(--ds-surface-200));
+  --ds-toggle-pill-bg-hover: color-mix(in srgb, var(--ds-brand-primary) 9.5%, var(--ds-surface-200));
+  --ds-toggle-pill-ring: color-mix(in srgb, var(--ds-brand-primary) 15%, transparent);
   --ds-persona-eye: #ffffff;
   --ds-persona-0-bg: #eae6dc;
   --ds-persona-0-main: #254f3e;
@@ -285,7 +288,10 @@
   --ds-avatar-paper-2: var(--ds-surface-400);
   --ds-avatar-ink: var(--ds-text-primary);
   --ds-avatar-accent: var(--ds-accent);
-  --ds-avatar-rim: color-mix(in srgb, var(--ds-text-primary) 11%, transparent);
+  --ds-avatar-rim: color-mix(in srgb, var(--ds-text-primary) 14%, transparent);
+  --ds-toggle-pill-bg: color-mix(in srgb, var(--ds-brand-primary) 4.5%, var(--ds-surface-200));
+  --ds-toggle-pill-bg-hover: color-mix(in srgb, var(--ds-brand-primary) 8.5%, var(--ds-surface-200));
+  --ds-toggle-pill-ring: color-mix(in srgb, var(--ds-brand-primary) 13%, transparent);
   --ds-pill-bg: color-mix(in srgb, var(--ds-brand-primary) 11%, transparent);
   --ds-icon: color-mix(in srgb, var(--foreground) 56%, var(--background));
   --ds-popover: var(--popover);
@@ -482,7 +488,10 @@
   --ds-avatar-paper-2: var(--ds-surface-300);
   --ds-avatar-ink: var(--ds-text-primary);
   --ds-avatar-accent: var(--ds-brand-primary);
-  --ds-avatar-rim: rgba(255, 255, 255, 0.12);
+  --ds-avatar-rim: rgba(255, 255, 255, 0.16);
+  --ds-toggle-pill-bg: rgba(255, 255, 255, 0.075);
+  --ds-toggle-pill-bg-hover: rgba(255, 255, 255, 0.115);
+  --ds-toggle-pill-ring: rgba(255, 255, 255, 0.14);
   --ds-persona-eye: #141413;
   --ds-persona-0-bg: #282c2a;
   --ds-persona-0-main: #78bfa0;
@@ -535,7 +544,10 @@
   --ds-avatar-paper-2: var(--ds-surface-300);
   --ds-avatar-ink: var(--ds-text-primary);
   --ds-avatar-accent: var(--ds-accent);
-  --ds-avatar-rim: color-mix(in srgb, var(--foreground) 13%, transparent);
+  --ds-avatar-rim: color-mix(in srgb, var(--foreground) 16%, transparent);
+  --ds-toggle-pill-bg: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --ds-toggle-pill-bg-hover: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --ds-toggle-pill-ring: color-mix(in srgb, var(--foreground) 14%, transparent);
   --ds-pill-bg: color-mix(in srgb, var(--ds-brand-primary) 13%, transparent);
   --ds-icon: color-mix(in srgb, var(--foreground) 58%, var(--background));
   --ds-popover: var(--popover);

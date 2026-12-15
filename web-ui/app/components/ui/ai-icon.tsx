@@ -53,7 +53,7 @@ export function AIIcon({
       title={normalizedName}
     >
       {useRoleDefault ? (
-        <RoleDefaultAvatar role={role} />
+        <RoleDefaultAvatar role={role} compact={size <= 24} />
       ) : (
         <img
           src={src}

@@ -38,6 +38,8 @@ export interface RoleDefaultAvatarProps {
   role: DefaultAvatarRole;
   /** role="assistant" 时使用的 0..5 预设编号(不传则默认 0)。 */
   assistantPreset?: number;
+  /** 微尺寸(<=24px,如输入框工具栏/菜单行)开启光学饱满度补偿与加粗物理细边。 */
+  compact?: boolean;
   className?: string;
 }
 
@@ -113,6 +115,7 @@ function renderAssistantGeometry(preset: number) {
 export function RoleDefaultAvatar({
   role,
   assistantPreset = 0,
+  compact = false,
   className,
 }: RoleDefaultAvatarProps) {
   const reactId = React.useId().replaceAll(":", "");
@@ -141,12 +144,19 @@ export function RoleDefaultAvatar({
         {role === "search" ? (
           <mask id={maskId}>
             <rect width="48" height="48" fill="white" />
-            <path
-              d="M -2 36.2 Q 23.5 31.2 49 14.5 Q 25.5 36.2 -2 40.5 Z"
-              fill="black"
-              stroke="black"
-              strokeWidth="3.2"
-            />
+            {compact ? (
+              <path
+                d="M -3 33.2 Q 23.5 27.4 50 10.6 L 50 19.6 Q 25.5 36.8 -3 41.8 Z"
+                fill="black"
+              />
+            ) : (
+              <path
+                d="M -2 36.2 Q 23.5 31.2 49 14.5 Q 25.5 36.2 -2 40.5 Z"
+                fill="black"
+                stroke="black"
+                strokeWidth="3.2"
+              />
+            )}
           </mask>
         ) : null}
       </defs>
@@ -174,24 +184,47 @@ export function RoleDefaultAvatar({
             <rect x="0" y="34" width="48" height="15" fill={ink} />
           </>
         ) : role === "search" ? (
-          /* 星轨 C · 一笔掠影: 纯净暖纸底 + 左下全出血星球 + 横掠球面的单道流线星轨 */
-          <>
-            <rect width="48" height="48" fill={paper1} />
-            <circle cx="21" cy="33.5" r="16.5" fill={ink} mask={`url(#${maskId})`} />
-            <path d="M -2 36.5 Q 23.5 31.5 49 14.8 L 49 18.2 Q 25 35.8 -2 40.2 Z" fill={accent} />
-          </>
+          /* 星轨 C · 一笔掠影: 纯净暖纸底 + 左下全出血星球 + 横掠球面的单道流线星轨(微尺寸自动做光学饱满度补偿) */
+          compact ? (
+            <>
+              <rect width="48" height="48" fill={paper1} />
+              <circle cx="23" cy="29.5" r="18.2" fill={ink} mask={`url(#${maskId})`} />
+              <path d="M -2 35.0 Q 23.5 29.5 49 12.6 L 49 17.6 Q 25 34.8 -2 39.8 Z" fill={accent} />
+            </>
+          ) : (
+            <>
+              <rect width="48" height="48" fill={paper1} />
+              <circle cx="21" cy="33.5" r="16.5" fill={ink} mask={`url(#${maskId})`} />
+              <path d="M -2 36.5 Q 23.5 31.5 49 14.8 L 49 18.2 Q 25 35.8 -2 40.2 Z" fill={accent} />
+            </>
+          )
         ) : (
           /* 模型默认: 棱镜 C · 一线流光 */
-          <>
-            <rect width="48" height="48" fill={paper1} />
-            <path d="M -1 31.5 L 15.5 26.5 L 15.5 29.3 L -1 34.3 Z" fill={ink} fillOpacity="0.38" />
-            <path d="M 29.2 23.2 L 49 16.2 L 49 22.8 L 32.2 29.2 Z" fill={accent} />
-            <path d="M 6 49 L 23.5 14.5 L 41 49 Z" fill={ink} />
-          </>
+          compact ? (
+            <>
+              <rect width="48" height="48" fill={paper1} />
+              <path d="M -1 30.2 L 15.2 25.2 L 15.2 28.8 L -1 33.8 Z" fill={ink} fillOpacity="0.44" />
+              <path d="M 28.4 21.8 L 49 14.6 L 49 22.4 L 31.8 28.8 Z" fill={accent} />
+              <path d="M 5 49 L 23.5 11.5 L 42 49 Z" fill={ink} />
+            </>
+          ) : (
+            <>
+              <rect width="48" height="48" fill={paper1} />
+              <path d="M -1 31.5 L 15.5 26.5 L 15.5 29.3 L -1 34.3 Z" fill={ink} fillOpacity="0.38" />
+              <path d="M 29.2 23.2 L 49 16.2 L 49 22.8 L 32.2 29.2 Z" fill={accent} />
+              <path d="M 6 49 L 23.5 14.5 L 41 49 Z" fill={ink} />
+            </>
+          )
         )}
       </g>
 
-      <circle cx="24" cy="24" r="23.625" stroke={rim} strokeWidth="0.75" />
+      <circle
+        cx="24"
+        cy="24"
+        r={compact ? "23.2" : "23.625"}
+        stroke={rim}
+        strokeWidth={compact ? "1.6" : "0.75"}
+      />
     </svg>
   );
 }

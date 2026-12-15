@@ -226,46 +226,69 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
         <Button
           type="button"
           variant="ghost"
-          size="sm"
+          size={checked ? "compact" : "icon-sm"}
           disabled={!canUse || loading}
-          aria-label={t("search.title")}
+          aria-label={
+            checked && currentService && !builtInSearchEnabled
+              ? `${t("search.title")} · ${getServiceLabel(currentService, t)}`
+              : t("search.title")
+          }
           className={cn(
-            "group/search h-8 gap-1 rounded-full px-2 text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
-            checked &&
-              "bg-[color-mix(in_srgb,var(--ds-brand-primary)_10%,transparent)] text-[var(--ds-brand-primary)] hover:bg-[color-mix(in_srgb,var(--ds-brand-primary)_15%,transparent)] hover:text-[var(--ds-brand-primary)]",
+            "group/search rounded-full",
+            checked
+              ? "h-7 gap-1 bg-[var(--ds-toggle-pill-bg)] pl-1 pr-1.5 text-[var(--ds-text-primary)] shadow-[inset_0_0_0_1px_var(--ds-toggle-pill-ring)] hover:bg-[var(--ds-toggle-pill-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              : "toolbar-btn size-8 gap-0 px-0 text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
             className,
           )}
         >
           <IconSwap
             activeKey={
               toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending
-                ? "loading"
+                ? checked
+                  ? "loading-on"
+                  : "loading-off"
                 : builtInSearchEnabled
                   ? "builtin"
                   : searchEnabled && currentService
                     ? `svc-${currentService.id}`
-                    : "earth"
+                    : searchEnabled
+                      ? "earth-on"
+                      : "earth-off"
             }
           >
             {toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending ? (
-              <LoaderCircle className="size-4 animate-spin" />
+              checked ? (
+                <span className="inline-flex size-5 items-center justify-center">
+                  <LoaderCircle className="size-3.5 animate-spin text-[var(--ds-brand-primary)]" />
+                </span>
+              ) : (
+                <LoaderCircle className="size-4 animate-spin" />
+              )
             ) : builtInSearchEnabled ? (
-              <Sparkles className="size-4" strokeWidth={1.75} />
+              <span className="inline-flex size-5 items-center justify-center">
+                <Sparkles className="size-3.5 text-[var(--ds-brand-primary)]" strokeWidth={1.75} />
+              </span>
             ) : searchEnabled && currentService ? (
               <AIIcon
                 name={getServiceLabel(currentService, t)}
                 role="search"
-                size={16}
+                size={20}
                 className="bg-transparent"
-                imageClassName="h-full w-full"
+                imageClassName="h-[80%] w-[80%]"
               />
+            ) : searchEnabled ? (
+              <span className="inline-flex size-5 items-center justify-center">
+                <Earth className="size-3.5 text-[var(--ds-brand-primary)]" strokeWidth={1.75} />
+              </span>
             ) : (
               <Earth className="size-4" strokeWidth={1.75} />
             )}
           </IconSwap>
-          <span className="@max-2xl/composer:hidden">
-            <ChevronDown className="size-3 opacity-65 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/search:rotate-180 group-data-[state=open]/search:duration-(--ds-duration-base)" />
-          </span>
+          {checked ? (
+            <span className="inline-flex shrink-0 items-center">
+              <ChevronDown className="size-3 opacity-65 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/search:rotate-180 group-data-[state=open]/search:duration-(--ds-duration-base)" />
+            </span>
+          ) : null}
         </Button>
       </PopoverTrigger>
 
@@ -346,9 +369,9 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                           <AIIcon
                             name={serviceLabel}
                             role="search"
-                            size={16}
+                            size={18}
                             className="shrink-0 bg-transparent"
-                            imageClassName="h-full w-full"
+                            imageClassName="h-[88%] w-[88%]"
                           />
                           <span className="min-w-0 flex-1 truncate">{serviceLabel}</span>
                           {switching ? (

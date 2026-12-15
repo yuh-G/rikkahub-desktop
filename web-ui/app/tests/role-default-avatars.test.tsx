@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { AIIcon } from "~/components/ui/ai-icon";
@@ -69,5 +71,27 @@ describe("包豪斯全出血角色默认头像体系", () => {
     const knownBrand = renderToStaticMarkup(<AIIcon name="claude-sonnet-4-5" role="model" size={24} />);
     expect(knownBrand).toContain("<img");
     expect(knownBrand).toContain("/api/ai-icon?");
+  });
+
+  test("微尺寸(<=24px)自动启用星轨 C 光学饱满度补偿,大尺寸(>=28px)维持画廊留白比例", () => {
+    const compactSearch = renderToStaticMarkup(<AIIcon name="自建内网检索源" role="search" size={20} />);
+    const standardSearch = renderToStaticMarkup(<AIIcon name="自建内网检索源" role="search" size={30} />);
+
+    expect(compactSearch).toContain('r="18.2"');
+    expect(compactSearch).toContain('stroke-width="1.6"');
+    expect(standardSearch).toContain('r="16.5"');
+    expect(standardSearch).toContain('stroke-width="0.75"');
+  });
+
+  test("SearchPicker 触发钮: 开启态采用 28px 窄版无名胶囊(20px 徽章 + 常驻箭头 + 细微描边),去大灰圈假阴影", () => {
+    const pickerSource = readFileSync(
+      join(import.meta.dir, "..", "components", "input", "search-picker.tsx"),
+      "utf8",
+    );
+    expect(pickerSource).toContain("var(--ds-toggle-pill-bg)");
+    expect(pickerSource).toContain("var(--ds-toggle-pill-ring)");
+    expect(pickerSource).toContain("pl-1 pr-1.5");
+    expect(pickerSource).toContain("size={20}");
+    expect(pickerSource).not.toContain("@max-2xl/composer:hidden");
   });
 });
