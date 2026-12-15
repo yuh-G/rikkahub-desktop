@@ -283,7 +283,18 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
             return PathBuf::from(dir);
         }
     }
-    exe_dir().join("pc-data")
+    let dir = exe_dir();
+    #[cfg(target_os = "linux")]
+    if let Some(system_data_dir) = linux_desktop::resolve_linux_system_data_dir(
+        &dir,
+        std::env::var("RIKKAHUB_PACKAGE_MANAGED").ok().as_deref(),
+        std::env::var("XDG_DATA_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+        |p| p.exists(),
+    ) {
+        return system_data_dir;
+    }
+    dir.join("pc-data")
 }
 
 fn exe_dir() -> PathBuf {
@@ -607,12 +618,21 @@ fn show_main_window(app: &AppHandle) {
 }
 
 /// issue12: Renders a crisp tray icon for the current display scale. Windows sizes tray
-/// icons at 16px x DPI scale (24px at 150%, 20px at 125%); feeding the 32px default window
-/// icon makes the OS stretch it with a low-quality filter - visibly blurry next to other
-/// apps. We decode the 256px master PNG and Lanczos-downscale it to the exact target size.
+/// icons at 16px x DPI scale (24px at 150%, 20px at 125%); Linux AppIndicator panels
+/// render at 22–48px, so we supersample at 32px x scale on Linux to ensure crisp downscaling.
+#[cfg(target_os = "linux")]
+fn tray_icon_target_size(scale: f64) -> u32 {
+    ((32.0 * scale).round() as u32).clamp(32, 128)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tray_icon_target_size(scale: f64) -> u32 {
+    ((16.0 * scale).round() as u32).clamp(16, 64)
+}
+
 fn tray_icon_for_scale(scale: f64) -> Option<tauri::image::Image<'static>> {
     static MASTER_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");
-    let target = ((16.0 * scale).round() as u32).clamp(16, 64);
+    let target = tray_icon_target_size(scale);
     let master = image::load_from_memory_with_format(MASTER_PNG, image::ImageFormat::Png).ok()?;
     let resized = master
         .resize_exact(target, target, image::imageops::FilterType::Lanczos3)

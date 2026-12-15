@@ -239,6 +239,16 @@ Rikkahub Desktop 是一款桌面客户端，基于 RikkaHub Android 重构。它
 
 ### Linux
 
+**Arch Linux / Manjaro / EndeavourOS（官方 AUR）：**
+
+```bash
+yay -S rikkahub-desktop-bin    # 或 paru -S rikkahub-desktop-bin
+```
+
+一键安装原生 Tauri v2 桌面客户端（`rikkahub`）、独立无头服务端（`rikkahub-server`）与系统应用菜单图标，数据默认保存在 `~/.local/share/rikkahub-desktop/`，后续随系统包管理器一键升级。
+
+**通用便携包（所有 Linux 发行版）：**
+
 每个版本都提供 `Rikkahub_<版本号>_linux_x64.tar.gz`，解压即自包含的 `rikkahub-app/` 目录，同时包含原生 Tauri v2 桌面客户端与零图形依赖的独立服务端：
 
 ```bash

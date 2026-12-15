@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=RikkaHub
+GenericName=AI Assistant & Coding Agent
+Comment=Native desktop LLM chat & coding-agent client
+Comment[zh_CN]=原生桌面大模型对话与编程智能体客户端
+Exec=/usr/bin/rikkahub %U
+Icon=rikkahub
+Terminal=false
+Categories=Utility;Development;Chat;
+StartupNotify=true
+StartupWMClass=rikkahub

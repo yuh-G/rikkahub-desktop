@@ -2,7 +2,7 @@
 // 纪律：只导出平台相关常量和函数，不依赖业务逻辑，不引入副作用。
 
 import { existsSync } from "node:fs";
-import { dataDir } from "./paths";
+import { dataDir, executableDir } from "./paths";
 
 export function tempDir(): string {
   const t = process.env.TMPDIR ?? process.env.TEMP ?? process.env.TMP;
@@ -26,3 +26,26 @@ export const RUNTIME_PLATFORM: "win" | "mac" | "linux" =
 // 旧版本，原地更新没有意义 —— 这类部署应当 docker pull 新镜像。检测 /.dockerenv（Docker
 // 标准标记）或显式注入的环境变量（兼容其他容器运行时）。
 export const RUNNING_IN_CONTAINER = existsSync("/.dockerenv") || process.env.RIKKAHUB_CONTAINER === "1";
+
+/**
+ * 检测当前是否为系统级包管理器安装（如 Arch AUR `/opt/rikkahub-desktop`、deb/rpm `/usr/...`、Nix `/nix/store/...`）。
+ * 此类安装目录归 root 或只读存储所有，普通用户不可原地覆盖更新，应引导通过系统包管理器升级。
+ */
+export function isSystemManagedInstall(
+  installPath: string = executableDir,
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const flag = env.RIKKAHUB_PACKAGE_MANAGED?.trim();
+  if (flag && flag !== "0") return true;
+  if (platform !== "linux") return false;
+  return (
+    installPath === "/opt" ||
+    installPath.startsWith("/opt/") ||
+    installPath === "/usr" ||
+    installPath.startsWith("/usr/") ||
+    installPath.startsWith("/nix/store/")
+  );
+}
+
+export const PACKAGE_MANAGED = !RUNNING_IN_CONTAINER && isSystemManagedInstall();

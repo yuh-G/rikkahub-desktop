@@ -264,6 +264,7 @@
     "notes": "Release notes",
     "containerized_prefix": "Containerized deployment detected; in-app updates are unavailable. Run",
     "containerized_suffix": "to pull the latest image, then recreate the container.",
+    "package_managed_notice": "This copy was installed via a system package manager (such as AUR / pacman / apt / Nix), so in-app updates cannot overwrite system directories. Please upgrade through your package manager.",
     "updating_percent": "Updating · {{percent}}%",
     "updating": "Updating…",
     "linux_ready": "The new version is ready (binary + frontend). Click below to apply, then restart RikkaHub manually. Your data directory and settings are untouched.",

@@ -35,6 +35,8 @@ export type UpdateInfo = {
   platform?: "win" | "mac" | "linux";
   /** 容器化部署（Docker 等）无法原地更新，前端改为提示 docker pull。 */
   containerized?: boolean;
+  /** 系统包管理器部署（AUR / pacman / apt / Nix，位于 /opt 或 /usr）无法原地写盘，提示走包管理器升级。 */
+  packageManaged?: boolean;
 };
 
 interface UpdateDialogProps {
@@ -223,6 +225,10 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
             </code>
             {t("update.containerized_suffix")}
           </div>
+        ) : info.packageManaged ? (
+          <div className="rounded-md border border-warning/40 bg-warning/5 p-3 text-xs text-warning">
+            {t("update.package_managed_notice")}
+          </div>
         ) : null}
         <Collapse open={downloading}>
           <div className="space-y-2 rounded-md border bg-muted/30 p-3">
@@ -261,7 +267,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
             <Button type="button" onClick={handleClose}>
               {t("update.got_it")}
             </Button>
-          ) : info.containerized ? (
+          ) : info.containerized || info.packageManaged ? (
             <>
               <Button
                 type="button"

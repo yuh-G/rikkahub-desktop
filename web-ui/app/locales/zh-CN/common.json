@@ -264,6 +264,7 @@
     "notes": "更新说明",
     "containerized_prefix": "检测到容器化部署，无法在应用内自动更新。请运行",
     "containerized_suffix": "拉取最新镜像后重建容器。",
+    "package_managed_notice": "检测到当前通过系统包管理器安装（如 AUR / pacman / apt / Nix），无法在应用内直接覆盖系统目录。请使用系统包管理器升级到最新版本。",
     "updating_percent": "正在更新 · {{percent}}%",
     "updating": "正在更新…",
     "linux_ready": "新版本已下载就绪（含二进制与前端）。点击下方按钮应用更新，应用后需手动重启 RikkaHub 生效。数据目录与配置不受影响。",

@@ -1,3 +1,5 @@
-# Ensure Linux shell scripts and upstream git patches always keep LF line endings even on Windows checkouts.
+# Ensure Linux shell scripts, AUR packaging metadata, and upstream git patches always keep LF line endings.
 *.sh text eol=lf
+*.desktop text eol=lf
+packaging/aur/* text eol=lf
 pi-patches/*.patch text eol=lf

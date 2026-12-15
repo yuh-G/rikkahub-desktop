@@ -79,6 +79,9 @@ fi
 if [[ -s "${APP_ICON_SRC}" ]]; then
   cp "${APP_ICON_SRC}" "${APP_DIR}/icons/rikkahub.png"
 fi
+if [[ -s "${PROJECT_ROOT}/LICENSE" ]]; then
+  cp "${PROJECT_ROOT}/LICENSE" "${APP_DIR}/LICENSE"
+fi
 
 # 完整性门禁：逐项断言随包运行关键文件全部就位且非空
 for packaged in \

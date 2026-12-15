@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { GithubRelease } from "../../foundation/types";
 import { updatesCacheDir } from "../../foundation/paths";
 import { readWithIdleTimeout } from "../../foundation/net";
-import { RUNNING_IN_CONTAINER, RUNTIME_PLATFORM } from "../../foundation/platform";
+import { PACKAGE_MANAGED, RUNNING_IN_CONTAINER, RUNTIME_PLATFORM } from "../../foundation/platform";
 import { compareSemver } from "../../foundation/utils";
 import {
   APP_VERSION,
@@ -244,7 +244,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
     // 容器化部署(Docker 等)无法通过替换二进制持久更新,直接返回 undefined,
     // 前端会提示用 docker pull 升级镜像。
     const pickAsset = (assets: NonNullable<GithubRelease["assets"]>): NonNullable<GithubRelease["assets"]>[number] | undefined => {
-      if (RUNNING_IN_CONTAINER) return undefined;
+      if (RUNNING_IN_CONTAINER || PACKAGE_MANAGED) return undefined;
       if (RUNTIME_PLATFORM === "linux") {
         return assets.find((a) => /linux[-_]x64.*\.tar\.gz$/i.test(a.name ?? ""));
       }
@@ -272,6 +272,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       fields.isSkipped = isNewer && latest === skipped;
       fields.platform = RUNTIME_PLATFORM;
       fields.containerized = RUNNING_IN_CONTAINER;
+      fields.packageManaged = PACKAGE_MANAGED;
       // 缓存探测只对 Windows 有意义(.exe 安装器可直接启动)。Linux 下 download 需要先解压
       // tar.gz 才能得到 apply 用的二进制路径,缓存的 tar.gz 不能直接 apply,所以跳过。
       if (!RUNNING_IN_CONTAINER && RUNTIME_PLATFORM === "win") {
@@ -326,8 +327,8 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
         });
       } catch {
         // API failed (rate limit etc.) — use the version from redirect + predicted asset URL.
-        // 容器化或 macOS(无发布物)时不预测 URL,让前端引导用户手动处理。
-        if (RUNNING_IN_CONTAINER || RUNTIME_PLATFORM === "mac") {
+        // 容器化、系统包管理器托管(AUR/deb/Nix)或 macOS(无发布物)时不预测 URL,引导用户通过对应渠道升级。
+        if (RUNNING_IN_CONTAINER || PACKAGE_MANAGED || RUNTIME_PLATFORM === "mac") {
           return buildResponse({
             latest: redirect.tag,
             title: `v${redirect.tag}`,
@@ -507,6 +508,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
   if (path === "update/apply" && request.method === "POST") {
     if (RUNTIME_PLATFORM !== "linux") return error("仅 Linux 支持原地更新", 400);
     if (RUNNING_IN_CONTAINER) return error("容器化部署无法原地更新，请通过 docker pull 升级镜像", 400);
+    if (PACKAGE_MANAGED) return error("当前通过系统包管理器安装，请通过系统包管理器升级", 400);
     try {
       const body = await readJson<{ path?: string }>(request);
       const result = applyLinuxInPlaceUpdate({

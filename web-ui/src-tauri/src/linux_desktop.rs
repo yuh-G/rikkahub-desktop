@@ -20,6 +20,57 @@ pub(crate) fn sanitize_executable_path(path: PathBuf) -> PathBuf {
     path
 }
 
+/// Linux 系统级安装目录（`/opt/...`、`/usr/...`、`/nix/store/...` 或 `RIKKAHUB_PACKAGE_MANAGED=1`）归只读/root 所有，
+/// 默认数据目录自动落入 `${XDG_DATA_HOME:-$HOME/.local/share}/rikkahub-desktop`，并无缝兼容早期社区包的 `rikkahub-pc` 数据目录。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn resolve_linux_system_data_dir(
+    exe_dir: &std::path::Path,
+    package_managed_env: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home_dir: Option<&str>,
+    path_exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<PathBuf> {
+    let dir_str = exe_dir.to_string_lossy();
+    let pkg_managed = package_managed_env.is_some_and(|v| {
+        let t = v.trim();
+        !t.is_empty() && t != "0"
+    });
+    let is_system_dir = pkg_managed
+        || dir_str.starts_with("/opt/")
+        || dir_str == "/opt"
+        || dir_str.starts_with("/usr/")
+        || dir_str == "/usr"
+        || dir_str.starts_with("/nix/store/");
+    if !is_system_dir {
+        return None;
+    }
+
+    let base = xdg_data_home
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home_dir
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        })?;
+
+    let modern = base.join("rikkahub-desktop");
+    if path_exists(&modern.join("state.json")) {
+        return Some(modern);
+    }
+    let legacy_nested = base.join("rikkahub-pc").join("pc-data");
+    if path_exists(&legacy_nested.join("state.json")) {
+        return Some(legacy_nested);
+    }
+    let legacy_flat = base.join("rikkahub-pc");
+    if path_exists(&legacy_flat.join("state.json")) {
+        return Some(legacy_flat);
+    }
+    Some(modern)
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RenderGpuProfile {
@@ -279,6 +330,43 @@ mod tests {
         assert_eq!(
             sanitize_executable_path(PathBuf::from("/home/user/My Apps/rikkahub")),
             PathBuf::from("/home/user/My Apps/rikkahub")
+        );
+    }
+
+    #[test]
+    fn resolves_xdg_data_dir_for_system_managed_linux_installs_and_preserves_legacy_data() {
+        // 便携目录(非 /opt /usr /nix/store)返回 None,继续走 exe 同级 pc-data
+        assert_eq!(
+            resolve_linux_system_data_dir(
+                std::path::Path::new("/home/alice/rikkahub-app"),
+                None,
+                None,
+                Some("/home/alice"),
+                |_| false,
+            ),
+            None
+        );
+        // /opt 安装全新用户落入 ~/.local/share/rikkahub-desktop
+        assert_eq!(
+            resolve_linux_system_data_dir(
+                std::path::Path::new("/opt/rikkahub-desktop"),
+                None,
+                None,
+                Some("/home/alice"),
+                |_| false,
+            ),
+            Some(PathBuf::from("/home/alice/.local/share/rikkahub-desktop"))
+        );
+        // 早期社区 AUR/deb 用户已有 rikkahub-pc 数据目录时自动沿用不丢数据
+        assert_eq!(
+            resolve_linux_system_data_dir(
+                std::path::Path::new("/opt/rikkahub-desktop"),
+                Some("1"),
+                Some("/custom/xdg"),
+                Some("/home/alice"),
+                |p| p == std::path::Path::new("/custom/xdg/rikkahub-pc/state.json"),
+            ),
+            Some(PathBuf::from("/custom/xdg/rikkahub-pc"))
         );
     }
 
