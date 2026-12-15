@@ -115,12 +115,12 @@ async function main() {
   const gitRoot = resolveGitRoot(src);
   console.log(`[bash-bundle] 源: ${gitRoot}`);
 
-  // 幂等:版本戳的 msys2 版本与源一致且产物在 → 跳过(除非 --force)。
+  // 幂等:版本戳的 msys2 版本与源一致、产物非占位桩且 sha256 匹配 → 跳过(除非 --force)。
   const stampPath = join(gitRoot, "usr", "bin", "msys-2.0.dll");
   const msysMtime = statSync(stampPath).mtimeMs;
-  if (!force && existsSync(OUT_BUNDLE) && existsSync(OUT_VERSION)) {
+  if (!force && existsSync(OUT_BUNDLE) && statSync(OUT_BUNDLE).size > 1024 && existsSync(OUT_VERSION)) {
     const prev = JSON.parse(readFileSync(OUT_VERSION, "utf-8"));
-    if (prev.msys2MtimeMs === msysMtime) {
+    if (prev.msys2MtimeMs === msysMtime && prev.sha256 === sha256File(OUT_BUNDLE)) {
       console.log(`[bash-bundle] 版本戳匹配(msys2 mtime ${msysMtime}),已是最新,跳过。--force 强制重打。`);
       return;
     }

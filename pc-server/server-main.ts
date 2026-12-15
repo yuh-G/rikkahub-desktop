@@ -1,6 +1,7 @@
 // server-main.ts — 主程序(进程角色 server):数据目录锁、端口绑定、路由分发。入口 server.ts 认出角色后才动态
 // 加载本文件(foundation/process-roles.ts)。
 import { dataDir, statePath, uiOriginRecordPath } from "./foundation/paths";
+import { consumeParentShellPid, startParentShellWatchdog } from "./foundation/parent-watchdog";
 import { RUNNING_IN_CONTAINER } from "./foundation/platform";
 import { setActualServingPort } from "./foundation/net";
 import { bindFirstUsable, DESKTOP_DEFAULT_PORT, defaultPreferredPort, isLoopbackHostname, planBindAttempts, resolveListenHostnames, stopListeners, uiOrigin } from "./foundation/port-binding";
@@ -40,6 +41,7 @@ installProcessSafetyNet();
 // logs/ 里什么都不留。
 bootTraceStartup();
 bootMilestone("进程拉起");
+const parentShellPid = consumeParentShellPid();
 
 // R1-4:壳(lib.rs)在 stdout 解析的单行诊断标记。release 壳下 stderr 不可见,启动失败
 // 的真实原因全靠它带出去;消息压成单行,壳原样弹窗展示。code 对齐 process.exit 码,
@@ -485,6 +487,11 @@ process.on("SIGTERM", shutdown);
 // SIGHUP:Windows 关闭终端窗口(libuv 把 CTRL_CLOSE_EVENT 映射为 SIGHUP,~5s 宽限)、
 // Unix 终端断开。dev 形态下"直接关终端"是高频操作,不挂就走硬杀留假崩溃档(日志问题 2)。
 process.on("SIGHUP", shutdown);
+if (parentShellPid !== null) {
+  startParentShellWatchdog(parentShellPid, () => {
+    void shutdown();
+  });
+}
 
 if (willOpenBrowser) {
   const opener = process.platform === "win32" ? "cmd" : "sh";
