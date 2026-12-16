@@ -3242,7 +3242,7 @@ function ConversationsPageInner() {
   };
 
   return (
-    <div className="flex h-svh flex-col overflow-hidden bg-background">
+    <div className="relative flex h-full flex-col overflow-clip bg-background">
       {/* 顶带(用户产品决策):Logo 品牌行 + 窗口控制钮直接坐在画布上,不属于任何卡片;
           侧栏卡片自其下方(头像行)起。整带即窗口拖拽区,双击最大化行为不变。
           data-app-titlebar:窗口 chrome 的标记——设置模态遮罩从带下缘起算,模态打开时
@@ -3258,7 +3258,7 @@ function ConversationsPageInner() {
         <SidebarBrandRow className="ml-4 mt-1" />
         <WindowControlsBar className="ml-auto mt-1.5 mr-2" />
       </div>
-      <SidebarProvider defaultOpen className="relative min-h-0 flex-1 overflow-hidden">
+      <SidebarProvider defaultOpen className="relative min-h-0 flex-1 overflow-clip">
         <GlobalDropZone
           draftKey={focusedDraftKey}
           disabled={focusedDetailLoading || Boolean(focusedDetailError)}

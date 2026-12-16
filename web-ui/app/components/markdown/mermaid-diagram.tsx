@@ -217,13 +217,30 @@ async function renderMermaidSvgQueued(source: string, palette: MermaidPalette): 
     });
 
     const renderId = `rk-mermaid-${++mermaidUidCounter}`;
+    const host =
+      typeof document !== "undefined"
+        ? (() => {
+            const el = document.createElement("div");
+            el.style.cssText =
+              "position:fixed;left:-9999px;top:0;width:1024px;height:768px;visibility:hidden;pointer-events:none;overflow:hidden;";
+            document.body.appendChild(el);
+            return el;
+          })()
+        : undefined;
     try {
-      const result = await mermaid.render(renderId, source.trim());
+      const result = await mermaid.render(renderId, source.trim(), host);
       return result.svg;
     } finally {
+      host?.remove();
       if (typeof document !== "undefined") {
         document.getElementById(`d${renderId}`)?.remove();
+        document.getElementById(`i${renderId}`)?.remove();
         document.getElementById(renderId)?.remove();
+        // Mermaid 内部 createTooltip() 会在 body 末尾残留 position:absolute 的 .mermaidTooltip，
+        // drawSimpleText() 在 getBBox 抛错时还会在 body 末尾泄漏无 id 的临时 <svg>，统一清理不污染文档流。
+        document
+          .querySelectorAll("body > .mermaidTooltip, body > #cy, body > svg:not([id]):not([class])")
+          .forEach((node) => node.remove());
       }
     }
   });

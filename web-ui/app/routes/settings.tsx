@@ -85,7 +85,7 @@ function SettingsRouteHandoff({ search }: { search: string }) {
     // 只在挂载时交接一次;search 随后的变化与本次交接无关。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return <div className="h-svh bg-background" />;
+  return <div className="h-full bg-background" />;
 }
 
 function SettingsPage({
@@ -134,7 +134,7 @@ function SettingsPage({
 
   if (!settings) {
     return (
-      <div className="flex h-svh flex-col overflow-hidden bg-background">
+      <div className="relative flex h-full flex-col overflow-clip bg-background">
         <WindowControlsBar className="mt-1.5 mr-2" data-app-titlebar="" />
         <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
           <Loader2 className="mr-2 size-4 animate-spin" />
@@ -147,7 +147,7 @@ function SettingsPage({
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
 
   return (
-    <div className="flex h-svh overflow-hidden bg-background">
+    <div className="relative flex h-full overflow-clip bg-background">
       <aside
         data-sidebar-surface=""
         data-app-titlebar=""

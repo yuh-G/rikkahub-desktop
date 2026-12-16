@@ -677,6 +677,17 @@
   :root {
     font-size: calc(16px * var(--rikkahub-ui-scale, 1));
   }
+  /* 桌面与单页应用壳视口契约:全站所有路由(主对话/图像生成/窄屏设置/错误兜底)均以 100% 视口定高并由内部
+     Virtuoso / ScrollArea 独立接管滚动。锁死 html/body 的 overflow 与 overscroll-behavior,根绝第三方库
+     (如 Mermaid 挂在 body 末尾的 .mermaidTooltip / 临时测量节点)撑高 documentElement 后滚轮带动顶带
+     (品牌 Logo + 窗控钮)与主画布整体上移出界,而仅剩 fixed 左侧栏留在原地的错位 Bug。 */
+  html,
+  body {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
   body {
     @apply bg-background text-foreground;
     font-family: var(--rikkahub-ui-font, var(--font-sans));

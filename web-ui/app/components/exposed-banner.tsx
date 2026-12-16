@@ -54,7 +54,7 @@ export function ExposedBanner() {
   }, []);
 
   return (
-    <Collapse open={visible && !dismissed}>
+    <Collapse open={visible && !dismissed} className="fixed inset-x-0 top-0 z-40 shadow-sm">
       <div className="flex items-center gap-3 border-b border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
         <TriangleAlert className="size-4 shrink-0" />
         <span className="min-w-0 flex-1">{t("exposed_banner.message")}</span>
