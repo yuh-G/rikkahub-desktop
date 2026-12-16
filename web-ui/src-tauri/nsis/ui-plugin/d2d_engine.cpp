@@ -373,51 +373,38 @@ bool D2DEngine::BuildTextFormats() {
 }
 
 void D2DEngine::BuildLogoGeometry() {
-  // Exact RikkaHub bunny mark vector geometry from web-ui/public/splash.html
-  // viewBox="227 79 680 976"
-  static const char* kPathOutline =
-      "M876.11 661.31 777.97 491.4c-7.69-13.37-17.78-24.86-30.02-34.32-3.4-2.64-4.91-6.56-4.16-10.34"
-      "l29.27-128.16c2.01-8.7 2.01-18.04 0-26.87l-35.45-155.78C731.3 108.3 707.09 89 678.7 89h-31.03"
-      "c-28.38 0-52.47 19.3-58.78 46.93l-22.08 96.75-22.07-96.75C538.43 108.3 514.34 89 485.96 89"
-      "h-31.03c-28.39 0-52.6 19.3-58.91 46.93l-35.45 155.78c-2.02 8.83-2.02 18.17 0 26.87l29.14 128.16"
-      "c.88 3.78-.63 7.7-4.03 10.34-12.24 9.46-22.33 20.95-30.03 34.32l-98.13 169.91"
-      "c-27.38 47.55-27.38 106.59 0 154.01l87.91 152.38c27.5 47.44 78.59 76.95 133.46 76.95h175.85"
-      "c54.87 0 105.96-29.51 133.45-76.95l87.92-152.38c13.75-23.71 20.56-50.32 20.56-76.94"
-      "s-6.81-53.23-20.56-77.07Z"
-      "M832.34 790.1l-87.92 152.38c-18.41 31.91-52.73 51.72-89.68 51.72H478.89"
-      "c-36.95 0-71.27-19.81-89.68-51.72L301.16 790.1c-18.42-31.91-18.42-71.65.12-103.57l98.02-169.9"
-      "c4.41-7.57 10.21-14.26 17.28-19.68 18.8-14.51 27.62-38.6 22.33-61.44l-29.14-128.16"
-      "c-.38-1.38-.38-2.9 0-4.41l35.44-155.78c1.01-4.55 5.05-7.7 9.72-7.7h31.03"
-      "c4.66 0 8.58 3.15 9.59 7.7l35.57 155.78c.25 1.51.25 3.03 0 4.41l-23.09 101.3"
-      "c-4.16 18.03.13 36.7 11.6 51.08 11.49 14.38 28.77 22.71 47.18 22.71 18.42 0 35.7-8.33 47.18-22.71"
-      "s15.77-33.05 11.6-51.08l-23.08-101.3c-.25-1.38-.25-2.9 0-4.41l35.57-155.78"
-      "c1.01-4.55 4.92-7.7 9.59-7.7h31.03c4.67 0 8.58 3.15 9.72 7.7l35.44 155.78"
-      "c.38 1.51.38 3.03 0 4.41l-29.14 128.16c-5.29 22.84 3.53 46.93 22.33 61.44"
-      " 7.07 5.42 12.87 12.11 17.28 19.68l98.01 169.9c18.55 31.92 18.55 71.66 0 103.57Z"
-      "M557.22 419.87l9.59-42.13 9.59 42.13c1.01 4.04-.76 7.06-1.89 8.46-1.14 1.38-3.53 3.65-7.7 3.65"
-      "-4.16 0-6.55-2.27-7.69-3.65-1.14-1.4-2.91-4.42-1.9-8.46Z";
-  static const char* kPathEyes =
-      "M464.71 879c-18.69 0-33.84-15.14-33.84-33.83V712.86c0-18.69 15.15-33.83 33.84-33.83"
-      " 18.68 0 33.83 15.14 33.83 33.83v132.31c0 18.69-15.15 33.83-33.83 33.83Z"
-      "m203 0c-18.69 0-33.83-15.14-33.83-33.83V712.86c0-18.69 15.14-33.83 33.83-33.83"
-      "s33.83 15.14 33.83 33.83v132.31c0 18.69-15.14 33.83-33.83 33.83Z";
+  // Exact RikkaHub 14-A Tapered Aerodynamic Crest vector geometry from web-ui/public/splash.html
+  // Tight ink viewBox="100 87 310 330"
+  static const char* kPathRearBlade =
+      "M 166 88 C 214 100, 266 138, 302 190 C 305 195, 299 200, 294 196"
+      " C 256 150, 208 116, 162 98 C 156 95, 159 86, 166 88 Z";
+  static const char* kPathInnerRib =
+      "M 158 148 C 204 172, 248 210, 268 244 C 278 260, 274 278, 258 298"
+      " C 230 330, 204 368, 186 408 C 183 414, 177 412, 178 404 C 192 362, 214 324, 240 292"
+      " C 252 276, 254 262, 246 248 C 228 218, 192 184, 154 156 C 150 153, 153 146, 158 148 Z";
+  static const char* kPathMainBlade =
+      "M 142 414 C 158 358, 186 314, 212 282 C 219 273, 218 265, 209 257"
+      " C 162 216, 118 168, 102 126 C 95 108, 108 94, 128 100 C 182 117, 244 162, 288 209"
+      " C 295 216, 304 217, 316 218 C 362 222, 400 250, 408 288 C 415 320, 392 348, 350 352"
+      " C 328 354, 324 360, 334 380 C 340 392, 344 404, 342 414 C 340 418, 334 416, 328 406"
+      " C 314 384, 300 362, 304 344 C 308 330, 324 326, 346 326 C 374 326, 386 308, 380 288"
+      " C 372 260, 336 240, 286 237 C 278 236, 272 232, 266 225 C 228 180, 178 140, 132 122"
+      " C 152 162, 196 212, 244 256 C 255 266, 254 281, 242 294 C 208 328, 174 368, 150 414"
+      " C 147 418, 141 418, 142 414 Z";
 
-  if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&logoOutline_))) {
-    ID2D1GeometrySink* sink = nullptr;
-    if (SUCCEEDED(logoOutline_->Open(&sink))) {
-      PopulateD2DSvgPath(sink, kPathOutline, D2D1_FILL_MODE_ALTERNATE);
-      sink->Close();
-      sink->Release();
+  auto buildGeom = [&](const char* d, ID2D1PathGeometry** out) {
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(out))) {
+      ID2D1GeometrySink* sink = nullptr;
+      if (SUCCEEDED((*out)->Open(&sink))) {
+        PopulateD2DSvgPath(sink, d, D2D1_FILL_MODE_WINDING);
+        sink->Close();
+        sink->Release();
+      }
     }
-  }
-  if (SUCCEEDED(d2dFactory_->CreatePathGeometry(&logoEyes_))) {
-    ID2D1GeometrySink* sink = nullptr;
-    if (SUCCEEDED(logoEyes_->Open(&sink))) {
-      PopulateD2DSvgPath(sink, kPathEyes, D2D1_FILL_MODE_WINDING);
-      sink->Close();
-      sink->Release();
-    }
-  }
+  };
+  buildGeom(kPathRearBlade, &logoRearBlade_);
+  buildGeom(kPathInnerRib, &logoInnerRib_);
+  buildGeom(kPathMainBlade, &logoMainBlade_);
 }
 
 void D2DEngine::ClearTextLayoutCache() {
@@ -433,8 +420,9 @@ void D2DEngine::Shutdown() {
   SafeRelease(shimmerBrush_);
   SafeRelease(shimmerStops_);
   shimmerAlpha_ = -1.0f;
-  SafeRelease(logoOutline_);
-  SafeRelease(logoEyes_);
+  SafeRelease(logoMainBlade_);
+  SafeRelease(logoInnerRib_);
+  SafeRelease(logoRearBlade_);
   SafeRelease(fmtHero);
   SafeRelease(fmtPageTitle);
   SafeRelease(fmtRowTitle);
@@ -702,20 +690,28 @@ float D2DEngine::MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* f
 }
 
 void D2DEngine::DrawRikkaLogo(float x, float y, float heightDip, D2D1_COLOR_F col) {
-  if (!logoOutline_ || !logoEyes_) return;
+  if (!logoMainBlade_ || !logoInnerRib_ || !logoRearBlade_) return;
   D2D1_MATRIX_3X2_F prev{};
   rt_->GetTransform(&prev);
 
-  float scale = heightDip / 976.0f;
+  float scale = heightDip / 330.0f;
   D2D1_MATRIX_3X2_F m =
       D2D1::Matrix3x2F::Scale(scale, scale) *
-      D2D1::Matrix3x2F::Translation(x - 227.0f * scale, y - 79.0f * scale);
+      D2D1::Matrix3x2F::Translation(x - 100.0f * scale, y - 87.0f * scale);
   rt_->SetTransform(m * prev);
 
+  D2D1_COLOR_F rearCol = col;
+  rearCol.a *= 0.48f;
+  brush_->SetColor(rearCol);
+  rt_->FillGeometry(logoRearBlade_, brush_);
+
+  D2D1_COLOR_F innerCol = col;
+  innerCol.a *= 0.58f;
+  brush_->SetColor(innerCol);
+  rt_->FillGeometry(logoInnerRib_, brush_);
+
   brush_->SetColor(col);
-  rt_->FillGeometry(logoOutline_, brush_);
-  rt_->DrawGeometry(logoOutline_, brush_, 18.0f, roundStroke_);
-  rt_->FillGeometry(logoEyes_, brush_);
+  rt_->FillGeometry(logoMainBlade_, brush_);
 
   rt_->SetTransform(prev);
 }

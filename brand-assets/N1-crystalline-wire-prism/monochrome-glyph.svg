@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="92 54 334 384" fill="none" stroke="currentColor">
+  <path d="M 224 232 L 162 74 L 202 68 L 284 192 Z" fill="currentColor" fill-opacity="0.22" stroke="none"/>
+  <path d="M 224 232 L 284 192 L 358 202 L 412 268 L 272 298 Z" fill="currentColor" fill-opacity="0.14" stroke="none"/>
+  <path d="M 224 232 L 162 74 L 202 68 L 284 192 Z M 224 232 L 108 112 L 138 82 L 284 192 Z M 224 232 L 284 192 L 358 202 L 412 268 L 272 298 Z M 272 298 L 412 268 L 380 314 L 314 308 Z M 158 422 L 224 232 L 272 298 L 252 422 Z M 252 422 L 272 298 L 314 308 L 344 422 Z" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

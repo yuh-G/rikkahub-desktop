@@ -630,10 +630,19 @@ fn tray_icon_target_size(scale: f64) -> u32 {
     ((16.0 * scale).round() as u32).clamp(16, 64)
 }
 
+static APP_ICON_256_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");
+
+fn main_window_icon() -> Option<tauri::image::Image<'static>> {
+    let rgba = image::load_from_memory_with_format(APP_ICON_256_PNG, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some(tauri::image::Image::new_owned(rgba.into_raw(), w, h))
+}
+
 fn tray_icon_for_scale(scale: f64) -> Option<tauri::image::Image<'static>> {
-    static MASTER_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");
     let target = tray_icon_target_size(scale);
-    let master = image::load_from_memory_with_format(MASTER_PNG, image::ImageFormat::Png).ok()?;
+    let master = image::load_from_memory_with_format(APP_ICON_256_PNG, image::ImageFormat::Png).ok()?;
     let resized = master
         .resize_exact(target, target, image::imageops::FilterType::Lanczos3)
         .into_rgba8();
@@ -899,6 +908,9 @@ pub fn run() {
             // 恢复到隐藏窗口上,此刻再显示——首帧即上次几何,消除"默认大小闪现→跳到
             // 记忆大小"的割裂。放在 setup 最前,保持"启动即见窗"的原有体验。
             if let Some(window) = handle.get_webview_window("main") {
+                if let Some(icon) = main_window_icon() {
+                    let _ = window.set_icon(icon);
+                }
                 present_main_window(&window, false);
             }
 

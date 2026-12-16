@@ -86,7 +86,7 @@ export function AboutSection() {
   const { t } = useTranslation();
   // 版本号由 pc-server/scripts/bump-version.ts 统一改写(四处之一),
   // 勿手改;CI 的 check-version-sync.ts 校验四处一致。
-  const APP_VERSION = "2.0.0-preview-v7";
+  const APP_VERSION = "2.0.0-preview-s15-brand-logo-v2";
 
   const [checking, setChecking] = React.useState(false);
   const [updateInfo, setUpdateInfo] = React.useState<UpdateInfo | null>(null);
@@ -206,7 +206,7 @@ export function AboutSection() {
             src="/app-icon.png"
             alt="RikkaHub"
             onClick={handleLogoPreviewClick}
-            className="size-24 select-none rounded-full shadow-sm"
+            className="size-24 select-none object-contain drop-shadow-sm"
           />
           <div className="text-xl font-medium tracking-[-0.03em]">RikkaHub</div>
         </div>

@@ -279,7 +279,7 @@ export const ExportedImage = React.forwardRef<HTMLDivElement, ExportedImageProps
             src={APP_ICON_SRC}
             alt="Rikkahub Desktop"
             crossOrigin="anonymous"
-            style={{ width: 48, height: 48, borderRadius: 12, objectFit: "cover" }}
+            style={{ width: 48, height: 48, objectFit: "contain" }}
           />
         </header>
 
