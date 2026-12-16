@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "rikkahub"
-version = "2.0.0-preview-s13-wallpaper-v3"
+version = "2.0.0-preview-s14-wallpaper-v4"
 dependencies = [
  "gtk",
  "image",
