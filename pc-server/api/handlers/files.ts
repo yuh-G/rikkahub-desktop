@@ -159,6 +159,14 @@ export async function handleFileRoutes(request: Request, _url: URL, path: string
   const fileDelete = path.match(/^files\/(\d+)$/);
   if (fileDelete && request.method === "DELETE") {
     const deleteId = Number(fileDelete[1]);
+    // 防御层：若该文件仍被全局作品库 (generatedImages) 作为作品或源底图持有，
+    // 从对话草稿移除附件标签时绝不可物理销毁作品文件。
+    const heldByGallery = state.generatedImages.some(
+      (img) => img.fileId === deleteId || img.sourceFileIds.includes(deleteId),
+    );
+    if (heldByGallery) {
+      return json({ status: "retained" });
+    }
     const target = state.files.find((item) => item.id === deleteId);
     state.files = state.files.filter((item) => item.id !== deleteId);
     // 5-7:此前只删账本条目,物理字节永久残留(导出会跳过孤儿,纯磁盘泄漏)。

@@ -63,6 +63,7 @@ import { conversationTitleOrEmpty } from "~/lib/display";
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
 import api, { ApiError } from "~/services/api";
 import { useChatInputStore } from "~/stores";
+import { useImageStudioStore } from "~/stores/image-studio-store";
 import {
   evictConversations,
   useConversationEngineStatus,
@@ -338,6 +339,7 @@ function toEditDraft(message: MessageDto): EditDraft | null {
 
 function shouldDeleteAttachmentFileOnRemove(part: UIMessagePart): boolean {
   if (!part.metadata) return true;
+  if (part.metadata.keepFileOnRemove === true) return false;
 
   return part.metadata[EDIT_DRAFT_ATTACHMENT_MARK] !== true;
 }
@@ -3217,6 +3219,35 @@ function ConversationsPageInner() {
   const focusedDetailError = useConversationStore((state) =>
     activeId ? (state.entries[activeId]?.error ?? null) : null,
   );
+
+  // 承接从专业图像工作台 / 作品库一键「发送到对话」的图像资产，挂载入当前聚焦草稿且标记移除时不销毁作品文件。
+  const pendingChatHandoff = useImageStudioStore((s) => s.pendingChatHandoff);
+  const consumePendingChatHandoff = useImageStudioStore((s) => s.consumePendingChatHandoff);
+  React.useEffect(() => {
+    if (!pendingChatHandoff || !focusedDraftKey || focusedDetailLoading || focusedDetailError) {
+      return;
+    }
+    const asset = consumePendingChatHandoff();
+    if (!asset) return;
+    useChatInputStore.getState().addParts(focusedDraftKey, [
+      {
+        type: "image",
+        url: asset.url,
+        metadata: {
+          fileId: asset.id,
+          fileName: asset.fileName,
+          mime: asset.mime,
+          keepFileOnRemove: true,
+        },
+      },
+    ]);
+  }, [
+    consumePendingChatHandoff,
+    focusedDetailError,
+    focusedDetailLoading,
+    focusedDraftKey,
+    pendingChatHandoff,
+  ]);
 
   // 路由会话属于哪一列(若它已在某列开着)。点非聚焦列的标签时,路由先变、下一拍才由
   // 同步效应把焦点挪过去;这一帧里旧聚焦列若无条件采用 activeId,就会闪一下别人的会话。
