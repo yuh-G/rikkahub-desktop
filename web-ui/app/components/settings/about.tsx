@@ -206,7 +206,7 @@ export function AboutSection() {
             src="/app-icon.png"
             alt="RikkaHub"
             onClick={handleLogoPreviewClick}
-            className="size-24 select-none rounded-full shadow-sm"
+            className="size-24 select-none object-contain drop-shadow-sm"
           />
           <div className="text-xl font-medium tracking-[-0.03em]">RikkaHub</div>
         </div>

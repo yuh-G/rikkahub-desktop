@@ -73,7 +73,7 @@ void DrawTopBarDirect2D() {
     float logoY = (kTopBarDip - logoH) * 0.5f;
     d2d.DrawRikkaLogo(kPadXDip, logoY, logoH, ToD2D(p.textSecondary));
     d2d.DrawText(L"RikkaHub", d2d.fmtMicro,
-                 D2D1::RectF(kPadXDip + 15.5f, 0.0f, kPadXDip + 120.0f, kTopBarDip),
+                 D2D1::RectF(kPadXDip + 18.0f, 0.0f, kPadXDip + 120.0f, kTopBarDip),
                  ToD2D(p.textSecondary),
                  DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                  -0.1f, false, true);

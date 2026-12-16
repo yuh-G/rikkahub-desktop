@@ -127,8 +127,9 @@ class D2DEngine {
 
   HANDLE gdiFontHandle_ = nullptr;
 
-  ID2D1PathGeometry* logoOutline_ = nullptr;
-  ID2D1PathGeometry* logoEyes_ = nullptr;
+  ID2D1PathGeometry* logoMainBlade_ = nullptr;
+  ID2D1PathGeometry* logoInnerRib_ = nullptr;
+  ID2D1PathGeometry* logoRearBlade_ = nullptr;
 };
 
 }  // namespace rk
