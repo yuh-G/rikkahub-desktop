@@ -26,6 +26,7 @@ import {
   type ModelCatalog,
 } from "./model-spec";
 import { isKimiK3Model, isKimiReasoningModel } from "./request-dialect";
+import { IMAGE_GENERATION_MODEL_ID_RE } from "../media/image-capabilities";
 import { resolveModelsEndpoint } from "./models-endpoint";
 export {
   resolveModelsEndpoint,
@@ -198,14 +199,21 @@ export function inferOutputModalities(modelId: string, raw?: any, options?: Mode
 
   const catalog = options?.catalog === undefined ? getActiveModelsCatalog() : options.catalog;
   const host = options?.host ?? "";
-  const catalogEntry = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false })?.entry : null;
-  if (Array.isArray(catalogEntry?.modalities?.output) && catalogEntry.modalities.output.length > 0) {
-    const hasImage = catalogEntry.modalities.output.some((m) => String(m).toLowerCase() === "image");
+  const catalogHit = catalog ? lookupCatalogEntry(catalog, host, modelId, { allowPrefix: false }) : null;
+  const catalogEntry = catalogHit?.entry ?? null;
+  const nativeMakerEntry =
+    catalog && (!catalogHit || !NATIVE_MAKER_KEY_SET.has(catalogHit.providerKey))
+      ? lookupNativeMakerCatalogEntry(catalog, modelId)?.entry ?? null
+      : null;
+  const catalogOutputMods = catalogEntry?.modalities?.output ?? nativeMakerEntry?.modalities?.output;
+  if (Array.isArray(catalogOutputMods) && catalogOutputMods.length > 0) {
+    const hasImage = catalogOutputMods.some((m) => String(m).toLowerCase() === "image");
     return hasImage ? ["TEXT", "IMAGE"] : ["TEXT"];
   }
 
   const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
-  return /(dall-e|gpt-image|image|imagen|flux|stable-diffusion|sd3|midjourney|recraft)/i.test(canonical)
+  return IMAGE_GENERATION_MODEL_ID_RE.test(canonical) ||
+    /(dall-e|gpt-image|image|imagen|flux|stable-diffusion|sd3|midjourney|recraft)/i.test(canonical)
     ? ["TEXT", "IMAGE"]
     : ["TEXT"];
 }
