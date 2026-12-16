@@ -19,6 +19,7 @@ import { fetchWithTimeout } from "../foundation/net";
 import { filesDir } from "../foundation/paths";
 import type {
   GeneratedImage,
+  GeneratedImageOrigin,
   ImageCreationSession,
   JsonValue,
   Model,
@@ -46,6 +47,7 @@ import {
   type ImageQualityOption,
   type ImageResolutionTier,
   type ImageStyleOption,
+  isImageCapableModel,
   isMultimodalChatImageModelId,
   normalizeImageAspectRatio,
   parseProviderHostname,
@@ -234,7 +236,7 @@ interface ParsedRawImage {
   revisedPrompt?: string;
 }
 
-async function decodeDataUriOrRemoteUrl(
+export async function decodeDataUriOrRemoteUrl(
   rawUrl: string,
   defaultFormat: string,
   fetchFn: ImageFetchFn,
@@ -475,19 +477,21 @@ export function deleteImageSession(
   return { deletedSession: existed, deletedImages };
 }
 
-interface SaveGeneratedImageMeta {
+export interface SaveGeneratedImageMeta {
   provider: Provider;
   model: Model;
   type: GeneratedImage["type"];
   sourceFileIds: number[];
   maskFileId?: number | null;
+  parentImageId?: string;
+  origin?: GeneratedImageOrigin;
   sessionId?: string;
   batchId?: string;
   params: ImageGenerationParams;
   revisedPrompt?: string;
 }
 
-async function saveGeneratedImageBytes(
+export async function saveGeneratedImageBytes(
   bytes: Buffer,
   rawMime: string,
   prompt: string,
@@ -524,6 +528,8 @@ async function saveGeneratedImageBytes(
     sourceFileIds: meta.sourceFileIds,
     sourcePaths: meta.sourceFileIds.length ? meta.sourceFileIds.join(",") : "",
     ...(meta.maskFileId ? { maskFileId: meta.maskFileId } : {}),
+    ...(meta.parentImageId ? { parentImageId: meta.parentImageId } : {}),
+    ...(meta.origin ? { origin: meta.origin } : {}),
     ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
     ...(meta.batchId ? { batchId: meta.batchId } : {}),
     ...(meta.params.aspectRatio ? { aspectRatio: meta.params.aspectRatio } : {}),
@@ -794,6 +800,88 @@ async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+export type ImageModelResolutionSource =
+  | "override"
+  | "scene_default"
+  | "chat_model_fallback";
+
+export interface ResolvedImageModelTarget {
+  modelUuid: string;
+  provider: Provider;
+  model: Model;
+  source: ImageModelResolutionSource;
+}
+
+/**
+ * 统一生图模型解析器（单一权威口径，画板工作台与对话生图服务同源复用）：
+ * 1. 显式覆盖 (`overrideModelUuid`)：画板局部选定或供应商连通性测试；
+ * 2. 场景模型首选 (`settings.imageGenerationModelId`)：【设置 → 模型 → 场景模型 → 图像生成】；
+ * 3. 会话主模型智能兜底 (`fallbackChatModelUuid ?? settings.chatModelId`)：仅当用户未配置场景生图模型（或已失效），
+ *    且当前主对话模型本身具备原生生图能力 (`isImageCapableModel`) 时自动回退借用。
+ */
+export function resolveTargetImageModel(options?: {
+  overrideModelUuid?: string;
+  fallbackChatModelUuid?: string;
+  ephemeralTest?: boolean;
+}): ResolvedImageModelTarget | null {
+  const findInProviders = (
+    wantedId: string | null | undefined,
+    requireEnabled: boolean,
+    requireImageCapable: boolean,
+  ): { provider: Provider; model: Model } | null => {
+    const trimmed = String(wantedId ?? "").trim();
+    if (!trimmed || trimmed === "auto") return null;
+    for (const provider of state.settings.providers) {
+      if (requireEnabled && provider.enabled === false) continue;
+      const modelItem = provider.models.find(
+        (item) => item.id === trimmed || item.modelId === trimmed,
+      );
+      if (!modelItem) continue;
+      if (requireImageCapable && !isImageCapableModel(modelItem, provider)) continue;
+      return { provider: findModel(modelItem.id).provider, model: modelItem };
+    }
+    return null;
+  };
+
+  if (options?.overrideModelUuid?.trim()) {
+    const found =
+      findInProviders(options.overrideModelUuid, !options.ephemeralTest, false) ??
+      findInProviders(options.overrideModelUuid, false, false);
+    if (found) {
+      return {
+        modelUuid: found.model.id,
+        provider: found.provider,
+        model: found.model,
+        source: "override",
+      };
+    }
+  }
+
+  const scenePicked = findInProviders(state.settings.imageGenerationModelId, true, false);
+  if (scenePicked) {
+    return {
+      modelUuid: scenePicked.model.id,
+      provider: scenePicked.provider,
+      model: scenePicked.model,
+      source: "scene_default",
+    };
+  }
+
+  const chatCandidateId =
+    options?.fallbackChatModelUuid?.trim() || state.settings.chatModelId;
+  const chatFallback = findInProviders(chatCandidateId, true, true);
+  if (chatFallback) {
+    return {
+      modelUuid: chatFallback.model.id,
+      provider: chatFallback.provider,
+      model: chatFallback.model,
+      source: "chat_model_fallback",
+    };
+  }
+
+  return null;
+}
+
 export interface CallImageGenerationInput {
   prompt: string;
   numberOfImages?: number;
@@ -807,11 +895,17 @@ export interface CallImageGenerationInput {
   seed?: number | null;
   referenceFileIds?: number[];
   maskFileId?: number | null;
+  /** 显式指定的直接父作品 ID；若未传且首张参考图来自既有作品，自动回溯关联以串起版本演进链。 */
+  parentImageId?: string;
+  /** 作品来源上下文（专业画板 "studio" 或主对话 "chat"）。 */
+  origin?: GeneratedImageOrigin;
   sessionId?: string;
   sessionTitle?: string;
   batchId?: string;
   /** 显式指定本次生图使用的模型 UUID(生图工作台局部切换或 provider 测试)。 */
   overrideModelUuid?: string;
+  /** 对话侧发起调用时传入当前会话生效的聊天模型 UUID，供未配置场景生图模型时按能力兜底。 */
+  fallbackChatModelUuid?: string;
   /** 设置页连通性测试模式:仅返回内存 data:URI 预览,不落盘不污染用户作品画廊。 */
   ephemeralTest?: boolean;
   signal?: AbortSignal;
@@ -824,14 +918,17 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
   const fetchFn: ImageFetchFn =
     input.fetchImpl ?? ((url, opts) => fetchWithTimeout(url, opts));
 
-  const targetModelUuid = input.overrideModelUuid || state.settings.imageGenerationModelId;
-  if (!input.overrideModelUuid && !modelExists(targetModelUuid)) {
+  const resolvedTarget = resolveTargetImageModel({
+    overrideModelUuid: input.overrideModelUuid,
+    fallbackChatModelUuid: input.fallbackChatModelUuid,
+    ephemeralTest: input.ephemeralTest,
+  });
+  if (!resolvedTarget) {
     throw new Error("未配置图像生成模型,请在「设置 → 模型 → 场景模型」或生图工作台左栏中选择一个模型");
   }
 
-  const picked = findModel(targetModelUuid);
-  const providerItem = picked.provider;
-  const modelItem = picked.model;
+  const providerItem = resolvedTarget.provider;
+  const modelItem = resolvedTarget.model;
   const capability = resolveImageModelCapability(providerItem, modelItem);
 
   const references = (input.referenceFileIds ?? [])
@@ -1783,6 +1880,12 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
 
   const saved: GeneratedImage[] = [];
   const sourceIds = references.map((f) => f.id);
+  const resolvedParentImageId =
+    input.parentImageId?.trim() ||
+    (sourceIds.length > 0
+      ? state.generatedImages.find((img) => img.fileId === sourceIds[0])?.id
+      : undefined);
+  const resolvedOrigin: GeneratedImageOrigin = input.origin ?? { surface: "studio" };
   for (let i = 0; i < allParsed.length; i++) {
     const item = allParsed[i]!;
     const itemSeed = typeof params.seed === "number" ? params.seed + i : undefined;
@@ -1793,6 +1896,8 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         type: generationType,
         sourceFileIds: sourceIds,
         maskFileId: maskFile?.id ?? null,
+        parentImageId: resolvedParentImageId,
+        origin: resolvedOrigin,
         sessionId: activeSessionId,
         batchId,
         params: {

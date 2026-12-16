@@ -517,6 +517,13 @@ export interface ImageCreationSession {
   updatedAt: number;
 }
 
+export interface GeneratedImageOrigin {
+  surface: "studio" | "chat";
+  conversationId?: string;
+  conversationTitle?: string;
+  messageId?: string;
+}
+
 export interface GeneratedImage {
   id: string;
   prompt: string;
@@ -532,6 +539,10 @@ export interface GeneratedImage {
   sourceFileIds: number[];
   sourcePaths?: string;
   maskFileId?: number | null;
+  /** 改图/局部重绘/变体演进时的直接父作品 ID，用于构建无会话束缚的版本血缘链 (原图 → v1 → v2)。 */
+  parentImageId?: string;
+  /** 作品产出入口溯源：区分专业画板工作台 ("studio") 与主对话 ("chat")，支持跨端跳回原对话。 */
+  origin?: GeneratedImageOrigin;
   sessionId?: string;
   batchId?: string;
   aspectRatio?: string;

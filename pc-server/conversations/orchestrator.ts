@@ -12,6 +12,7 @@ import { state } from "../persistence/json-store";
 import { addLog } from "../api/logs";
 import { broadcastConversation, broadcastEngineStatus, broadcastList, broadcastNodeUpdate, flushPendingNodeBroadcast, touchStream } from "../api/sse";
 import { findModel } from "../model-providers";
+import { ImageService } from "../media/image-service";
 import {
   finishReasoningParts,
   finishToolParts,
@@ -384,6 +385,8 @@ setEngineHostStateHandler(onEngineHostState);
 
 async function runPostGenerationTasks(conversationId: string, snapshot: Conversation, assistantMessageId: string) {
   const liveConversation = () => getConversation(conversationId);
+  // 对话中原生直出（Gemini inlineData / OpenAI Responses image_generation_call）或工具产出的图片幂等归档进全局作品库
+  await ImageService.archiveChatImages(snapshot, assistantMessageId).catch(() => {});
   // 快速模型解析一次,两个后台任务共用。null = 没配(空/出厂哨兵/指向已删模型)或对应
   // 子功能被用户在设置里关停 → 两者都静默跳过:标题退成首条消息文本,建议不生成,不弹
   // 任何失败提示,也不擅自拿主模型跑(建议回复每轮一次,用主模型不划算)。用户想要 AI
