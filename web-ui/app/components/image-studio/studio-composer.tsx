@@ -9,7 +9,6 @@ import {
   Loader2,
   Paintbrush,
   Undo2,
-  WandSparkles,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -28,7 +27,6 @@ import type {
 } from "~/components/image-studio/types";
 import {
   HairlinePlusIcon,
-  OpticalSearchIcon,
   PromptSparkleIcon,
   SendArrowUpIcon,
 } from "~/components/ui/app-icons";
@@ -36,6 +34,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { SearchInput } from "~/components/ui/search-input";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
@@ -81,7 +80,7 @@ export function StudioComposer({
   maskAsset: UploadedImageAsset | null;
   uploadingReferences: boolean;
   recentArtworks: readonly GeneratedImage[];
-  /** 当左侧专业参数面板折叠或窄屏隐藏时，底部指令栏自动补位紧凑模型/参数/参考图胶囊。 */
+  /** 当左侧专业参数面板折叠或窄屏隐藏时，底部指令栏自动补位紧凑模型/参数/参考图触发器。 */
   inspectorVisible?: boolean;
   onUploadFiles: (files: File[] | FileList) => Promise<void>;
   onAddRecentArtworkAsReference: (artwork: GeneratedImage) => void;
@@ -181,7 +180,7 @@ export function StudioComposer({
     !uploadingReferences;
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pt-1.5 pb-3">
+    <div className="mx-auto w-full max-w-3xl px-4 pt-1 pb-3">
       <input
         ref={fileInputRef}
         type="file"
@@ -197,18 +196,18 @@ export function StudioComposer({
         }}
       />
 
+      {/* 与主对话页 ChatInput 1:1 同源光学浮起输入框材质 */}
       <div className="chat-input-box relative flex flex-col rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-chat-composer-surface)] px-3.5 pt-2.5 pb-2 transition-shadow">
-        {/* 画板局部重绘选区激活提示条 / 折叠态参考图微条 */}
         {maskAsset ? (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-pill-bg)] px-2.5 py-1.5 text-xs text-[var(--ds-brand-primary)]">
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2.5 py-1.5 text-xs text-[var(--ds-text-primary)]">
             <span className="flex min-w-0 items-center gap-1.5">
-              <Paintbrush className="size-3.5 shrink-0" />
+              <Paintbrush className="size-3.5 shrink-0 text-[var(--ds-brand-primary)]" />
               <span className="truncate">{t("common:image_page.inpaint_active_hint")}</span>
             </span>
             <button
               type="button"
               onClick={onClearMask}
-              className="shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+              className="shrink-0 text-xs text-[var(--ds-text-secondary)] transition-colors hover:text-[var(--ds-text-primary)]"
             >
               {t("common:image_page.clear_mask")}
             </button>
@@ -216,7 +215,7 @@ export function StudioComposer({
         ) : !inspectorVisible && (hasReferences || editBlocked || missingRequiredReference) ? (
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-divider)] pb-2">
             {editBlocked ? (
-              <div className="flex w-full items-center justify-between gap-2 rounded-[var(--ds-radius-md)] bg-amber-500/12 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+              <div className="flex w-full items-center justify-between gap-2 rounded-[var(--ds-radius-sm)] bg-[var(--ds-warning-bg)] px-2.5 py-1.5 text-xs text-[var(--ds-warning)]">
                 <span className="flex min-w-0 items-center gap-1.5 truncate">
                   <AlertTriangle className="size-3.5 shrink-0" />
                   <span className="truncate">{t("common:image_page.reference_edit_blocked")}</span>
@@ -224,18 +223,18 @@ export function StudioComposer({
                 <button
                   type="button"
                   onClick={onClearReferences}
-                  className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[0.6875rem] font-medium"
+                  className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80"
                 >
                   {t("common:image_page.clear_references")}
                 </button>
               </div>
             ) : missingRequiredReference ? (
-              <div className="flex w-full items-center justify-between gap-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-2.5 py-1.5 text-xs text-[var(--ds-text-secondary)]">
+              <div className="flex w-full items-center justify-between gap-2 rounded-[var(--ds-radius-sm)] bg-[var(--ds-warning-bg)] px-2.5 py-1.5 text-xs text-[var(--ds-warning)]">
                 <span className="truncate">{t("common:image_page.reference_required_for_model")}</span>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="shrink-0 rounded-full bg-[var(--ds-brand-primary)] px-2.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ds-brand-primary-text)]"
+                  className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80"
                 >
                   {t("common:image_page.add_reference_now")}
                 </button>
@@ -245,7 +244,7 @@ export function StudioComposer({
                 {referenceImages.map((item) => (
                   <div
                     key={item.id}
-                    className="group/ref relative size-10 overflow-hidden rounded-[var(--ds-radius-sm)] bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)]"
+                    className="group/ref relative size-10 overflow-hidden rounded-[var(--ds-radius-sm)] bg-[var(--ds-surface-300)] shadow-[var(--ds-input-shadow)]"
                   >
                     <img
                       src={appendWebAuthQuery(item.url)}
@@ -256,7 +255,7 @@ export function StudioComposer({
                       type="button"
                       onClick={() => onRemoveReference(item.id)}
                       aria-label={t("common:image_page.remove_image")}
-                      className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-full bg-black/65 text-white"
+                      className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-[var(--ds-radius-sm)] bg-black/60 text-white"
                     >
                       <X className="size-2.5" />
                     </button>
@@ -267,7 +266,6 @@ export function StudioComposer({
           </div>
         ) : null}
 
-        {/* 常驻提示词输入区（生成后不清空，方便连续锁 Seed 调参抽卡） */}
         <textarea
           ref={(node) => {
             internalTextareaRef.current = node;
@@ -307,52 +305,47 @@ export function StudioComposer({
               ? t("common:image_page.prompt_edit_placeholder")
               : t("common:image_page.prompt_placeholder")
           }
-          className="max-h-36 min-h-[46px] w-full resize-none border-0 bg-transparent px-0.5 py-0.5 text-[0.9375rem] leading-relaxed text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-tertiary)] focus:outline-none"
+          className="max-h-36 min-h-[46px] w-full resize-none border-0 bg-transparent px-0.5 py-0.5 text-sm leading-relaxed text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-tertiary)] focus:outline-none"
         />
 
-        {/* 底部操控工具条 */}
+        {/* 底部工具行：与主对话输入框左下/右下图标按钮完全对齐（常态透明无底色，消除多余胶囊感） */}
         <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
-          {/* 左簇：快速添加参考图 +（当左侧面板收起或窄窗口时自动露出模型与参数胶囊） */}
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-0.5">
             {capability.canEdit ? (
               <Popover open={refPopoverOpen} onOpenChange={setRefPopoverOpen}>
                 <PopoverTrigger asChild>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
+                    size="icon-sm"
                     aria-label={t("common:image_page.reference_image")}
                     className={cn(
-                      "toolbar-btn h-8 gap-1 rounded-full px-2.5 text-xs transition-colors",
+                      "toolbar-btn size-8",
                       hasReferences
-                        ? "bg-[var(--ds-on-surface)] font-medium text-[var(--ds-text-primary)]"
-                        : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+                        ? "text-[var(--ds-brand-primary)]"
+                        : "text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]",
                     )}
                   >
-                    <HairlinePlusIcon className="size-3.5" />
-                    <span>
-                      {t("common:image_page.reference_image")}
-                      {hasReferences ? ` (${referenceImages.length})` : ""}
-                    </span>
+                    <HairlinePlusIcon className="size-4" />
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="start" side="top" className="w-72 space-y-3 p-3">
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="tertiary"
                     size="sm"
                     onClick={() => {
                       setRefPopoverOpen(false);
                       fileInputRef.current?.click();
                     }}
-                    className="w-full justify-start gap-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-3 text-xs hover:bg-[var(--ds-on-surface-hover)]"
+                    className="w-full justify-start"
                   >
-                    <FolderOpen className="size-3.5 text-[var(--ds-icon)]" />
+                    <FolderOpen className="size-3.5" />
                     <span>{t("common:image_page.reference_upload_local")}</span>
                   </Button>
 
                   <div className="space-y-1.5">
-                    <div className="flex items-center gap-1 text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+                    <div className="flex items-center gap-1 text-xs font-medium text-[var(--ds-text-secondary)]">
                       <Link2 className="size-3" />
                       <span>{t("common:image_page.reference_import_url")}</span>
                     </div>
@@ -367,14 +360,15 @@ export function StudioComposer({
                           }
                         }}
                         placeholder={t("common:image_page.reference_url_placeholder")}
-                        className="h-8 flex-1 border-0 bg-[var(--ds-surface-300)] text-xs shadow-none focus-visible:ring-1"
+                        className="flex-1"
                       />
                       <Button
                         type="button"
-                        size="compact"
+                        variant="secondary"
+                        size="sm"
                         disabled={!urlInput.trim() || importingUrl}
                         onClick={() => void handleImportUrl()}
-                        className="h-8 shrink-0 rounded-[var(--ds-radius-md)] px-2.5 text-xs"
+                        className="shrink-0"
                       >
                         {importingUrl ? <Loader2 className="size-3.5 animate-spin" /> : null}
                         {t("common:image_page.reference_url_confirm")}
@@ -384,7 +378,7 @@ export function StudioComposer({
 
                   {recentArtworks.length > 0 ? (
                     <div className="space-y-1.5">
-                      <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+                      <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
                         {t("common:image_page.reference_pick_recent")}
                       </div>
                       <div className="grid grid-cols-4 gap-1.5">
@@ -397,7 +391,7 @@ export function StudioComposer({
                               setRefPopoverOpen(false);
                             }}
                             title={art.prompt}
-                            className="aspect-square overflow-hidden rounded-[var(--ds-radius-sm)] bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)] transition-transform hover:scale-[1.03]"
+                            className="aspect-square overflow-hidden rounded-[var(--ds-radius-sm)] bg-[var(--ds-surface-300)] shadow-[var(--ds-input-shadow)] transition-opacity hover:opacity-85"
                           >
                             <img
                               src={appendWebAuthQuery(art.url)}
@@ -414,7 +408,7 @@ export function StudioComposer({
               </Popover>
             ) : null}
 
-            <div className={cn("flex items-center gap-1", inspectorVisible && "lg:hidden")}>
+            <div className={cn("flex items-center gap-0.5", inspectorVisible && "lg:hidden")}>
               <ImageModelPicker
                 models={models}
                 selectedModel={selectedModel}
@@ -431,8 +425,8 @@ export function StudioComposer({
             </div>
           </div>
 
-          {/* 右簇：清空提示词 + 历史提示词 + AI 润色 + 主生成按钮 */}
-          <div className="flex items-center gap-1">
+          {/* 右簇：清空 + 历史提示词 + AI 润色 + 与主对话完全同款圆形上箭头发送钮 */}
+          <div className="flex items-center gap-0.5">
             {prompt.trim() ? (
               <Button
                 type="button"
@@ -445,7 +439,7 @@ export function StudioComposer({
                   setPreOptimizePrompt(null);
                   requestAnimationFrame(() => resolvedTextareaRef.current?.focus());
                 }}
-                className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                className="toolbar-btn size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               >
                 <Eraser className="size-3.5" />
               </Button>
@@ -465,26 +459,23 @@ export function StudioComposer({
                     variant="ghost"
                     size="icon-sm"
                     aria-label={t("common:image_page.prompt_history")}
-                    className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                    className="toolbar-btn size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                   >
                     <History className="size-4" />
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="end" side="top" className="w-88 space-y-2 p-2.5">
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                    <span className="text-compact font-medium text-[var(--ds-text-primary)]">
                       {t("common:image_page.prompt_history")}
                     </span>
                   </div>
-                  <div className="relative">
-                    <OpticalSearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ds-icon)]" />
-                    <Input
-                      value={historyQuery}
-                      onChange={(e) => setHistoryQuery(e.target.value)}
-                      placeholder={t("common:image_page.prompt_history_search")}
-                      className="h-8 border-0 bg-[var(--ds-surface-300)] pl-7 text-xs shadow-none focus-visible:ring-1"
-                    />
-                  </div>
+                  <SearchInput
+                    value={historyQuery}
+                    onValueChange={setHistoryQuery}
+                    clearLabel={t("common:image_page.cancel")}
+                    placeholder={t("common:image_page.prompt_history_search")}
+                  />
                   <ScrollArea data-studio-scroll="" className="max-h-72">
                     {uniqueHistoryPrompts.length === 0 ? (
                       <div className="py-6 text-center text-xs text-[var(--ds-text-tertiary)]">
@@ -509,7 +500,7 @@ export function StudioComposer({
                               <div className="line-clamp-3 text-xs leading-relaxed break-words text-[var(--ds-text-primary)]">
                                 {entry.prompt}
                               </div>
-                              <div className="mt-1 text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                              <div className="mt-1 text-mini text-[var(--ds-text-tertiary)]">
                                 {entry.model}
                               </div>
                             </button>
@@ -522,7 +513,7 @@ export function StudioComposer({
                               }}
                               title={t("common:image_page.copy_prompt")}
                               aria-label={t("common:image_page.copy_prompt")}
-                              className="flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--ds-text-tertiary)] opacity-0 transition-opacity group-hover/hp:opacity-100 hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
+                              className="flex size-6 shrink-0 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-tertiary)] opacity-0 transition-opacity group-hover/hp:opacity-100 hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
                             >
                               <Copy className="size-3" />
                             </button>
@@ -539,15 +530,16 @@ export function StudioComposer({
               <Button
                 type="button"
                 variant="ghost"
-                size="compact"
+                size="icon-sm"
+                title={t("common:image_page.undo_optimize")}
+                aria-label={t("common:image_page.undo_optimize")}
                 onClick={() => {
                   onPromptChange(preOptimizePrompt);
                   setPreOptimizePrompt(null);
                 }}
-                className="h-8 gap-1 rounded-full px-2.5 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                className="toolbar-btn size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               >
                 <Undo2 className="size-3.5" />
-                <span>{t("common:image_page.undo_optimize")}</span>
               </Button>
             ) : null}
 
@@ -563,7 +555,7 @@ export function StudioComposer({
               }
               aria-label={t("common:image_page.optimize_prompt")}
               onClick={() => void handleOptimizePrompt()}
-              className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              className="toolbar-btn size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
             >
               {optimizing ? (
                 <Loader2 className="size-4 animate-spin" />
@@ -572,29 +564,31 @@ export function StudioComposer({
               )}
             </Button>
 
+            {/* 与主对话页输入框右下角完全一致的 32px 发送圆钮 */}
             <Button
               type="button"
-              size="sm"
+              size="icon-sm"
               disabled={!canSubmit}
               onClick={onSubmit}
-              className="h-8 gap-1.5 rounded-full bg-[var(--ds-brand-primary)] px-3.5 text-xs font-medium text-[var(--ds-brand-primary-text)] shadow-xs transition-transform hover:opacity-92 active:scale-[0.98] disabled:opacity-35"
-            >
-              {hasReferences ? (
-                <WandSparkles className="size-3.5" />
-              ) : (
-                <SendArrowUpIcon className="size-3.5" />
-              )}
-              <span>
-                {hasReferences
+              title={
+                hasReferences
                   ? t("common:image_page.edit")
-                  : t("common:image_page.generate")}
-              </span>
+                  : t("common:image_page.generate")
+              }
+              aria-label={
+                hasReferences
+                  ? t("common:image_page.edit")
+                  : t("common:image_page.generate")
+              }
+              className="ml-0.5 size-8 rounded-full bg-[var(--ds-action-primary)] text-[var(--ds-action-primary-text)] shadow-xs disabled:opacity-30"
+            >
+              <SendArrowUpIcon className="size-4" />
             </Button>
           </div>
         </div>
       </div>
 
-      <div className="mt-1 text-center text-[0.6875rem] text-[var(--ds-text-tertiary)] select-none">
+      <div className="mt-1.5 text-center text-mini text-[var(--ds-composer-hint-text)] select-none">
         {t("common:image_page.composer_shortcut_hint")}
       </div>
     </div>

@@ -5,7 +5,6 @@ import {
   ImagePlus,
   LayoutGrid,
   Loader2,
-  Plus,
   Sparkles,
   Trash2,
   X,
@@ -43,13 +42,14 @@ import { useActiveWallpaperMode } from "~/components/theme-provider";
 import {
   ChecklistSelectIcon,
   ImageCanvasIcon,
-  OpticalSearchIcon,
   SelectionBoxIcon,
   SettingsHexNutIcon,
   SidebarToggleIcon,
 } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { SearchInput } from "~/components/ui/search-input";
+import { SegmentedTabs } from "~/components/ui/segmented-tabs";
 import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
 import {
   AppShellWallpaperUnderlay,
@@ -812,10 +812,9 @@ export default function ImagesPage() {
             </div>
           ) : null}
 
-          {/* 唯一干净的顶栏：左侧返回/参数折叠 + 一级正交分段 [ 画板工作台 | 作品库 ] + 右侧上下文工具 */}
+          {/* 极简建筑感顶栏：接入应用原生 SegmentedTabs 阻尼滑块与 SearchInput，彻底消除满栏胶囊 */}
           <header className="relative z-[2] flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-divider)] px-4 py-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              {/* 当左侧操控台收起或处于作品库全宽模式/窄窗口时，顶栏直接露出返回对话与参数展开钮 */}
+            <div className="flex min-w-0 items-center gap-2">
               {primaryMode === "studio" ? (
                 <>
                   <Button
@@ -825,7 +824,7 @@ export default function ImagesPage() {
                     onClick={() => setMobileInspectorOpen(true)}
                     aria-label={t("common:image_page.toggle_sidebar")}
                     title={t("common:image_page.toggle_sidebar")}
-                    className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] lg:hidden"
+                    className="size-7 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:hidden"
                   >
                     <SidebarToggleIcon collapsed className="size-4" />
                   </Button>
@@ -835,7 +834,7 @@ export default function ImagesPage() {
                         asChild
                         variant="ghost"
                         size="compact"
-                        className="hidden h-7 gap-1 rounded-full px-2 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
+                        className="hidden text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
                       >
                         <Link to="/">
                           <ArrowLeft className="size-3.5" />
@@ -849,7 +848,7 @@ export default function ImagesPage() {
                         onClick={() => setInspectorCollapsed(false)}
                         aria-label={t("common:image_page.toggle_sidebar")}
                         title={t("common:image_page.toggle_sidebar")}
-                        className="hidden size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
+                        className="hidden size-7 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
                       >
                         <SidebarToggleIcon collapsed className="size-4" />
                       </Button>
@@ -861,7 +860,7 @@ export default function ImagesPage() {
                   asChild
                   variant="ghost"
                   size="compact"
-                  className="h-8 gap-1.5 rounded-full px-2.5 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                  className="text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                 >
                   <Link to="/">
                     <ArrowLeft className="size-3.5" />
@@ -870,117 +869,84 @@ export default function ImagesPage() {
                 </Button>
               )}
 
-              {/* 唯一一级正交视图切换：[ 画板工作台 | 作品库 ] */}
-              <div
-                role="tablist"
+              <SegmentedTabs
+                size="default"
                 aria-label={t("common:image_page.title")}
-                className="inline-flex items-center rounded-full bg-[var(--ds-on-surface)] p-0.5"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={primaryMode === "studio"}
-                  onClick={() => {
-                    setPrimaryMode("studio");
-                    clearSelection();
-                  }}
-                  className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs transition-colors",
-                    primaryMode === "studio"
-                      ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-2xs"
-                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
-                  )}
-                >
-                  <Sparkles className="size-3.5" />
-                  <span>{t("common:image_page.mode_studio")}</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={primaryMode === "library"}
-                  onClick={() => setPrimaryMode("library")}
-                  className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs transition-colors",
-                    primaryMode === "library"
-                      ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-2xs"
-                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
-                  )}
-                >
-                  <LayoutGrid className="size-3.5" />
-                  <span>{t("common:image_page.mode_library")}</span>
-                  {images.length > 0 ? (
-                    <span className="font-mono text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
-                      {images.length}
-                    </span>
-                  ) : null}
-                </button>
-              </div>
+                value={primaryMode}
+                onChange={(mode) => {
+                  setPrimaryMode(mode);
+                  if (mode === "studio") clearSelection();
+                }}
+                items={[
+                  {
+                    value: "studio",
+                    label: (
+                      <>
+                        <Sparkles className="size-3.5" />
+                        <span>{t("common:image_page.mode_studio")}</span>
+                      </>
+                    ),
+                  },
+                  {
+                    value: "library",
+                    label: (
+                      <>
+                        <LayoutGrid className="size-3.5" />
+                        <span>{t("common:image_page.mode_library")}</span>
+                        {images.length > 0 ? (
+                          <span className="text-mini font-normal tabular-nums text-[var(--ds-text-tertiary)]">
+                            {images.length}
+                          </span>
+                        ) : null}
+                      </>
+                    ),
+                  },
+                ]}
+              />
 
               {runningBatchCount > 0 ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-pill-bg)] px-2.5 py-0.5 text-[0.6875rem] font-medium tabular-nums text-[var(--ds-brand-primary)]">
-                  <Loader2 className="size-3 animate-spin" />
-                  {t("common:image_page.running_batches", { count: runningBatchCount })}
+                <span className="inline-flex items-center gap-1.5 px-1 text-xs tabular-nums text-[var(--ds-brand-primary)]">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  <span>{t("common:image_page.running_batches", { count: runningBatchCount })}</span>
                 </span>
               ) : null}
             </div>
 
-            {/* 顶栏右侧：随当前一级模式呈现专属无干扰控件 */}
+            {/* 顶栏右侧：工作台模式下保持安静留白；作品库模式下接入原生筛选滑块与标准搜索框 */}
             {primaryMode === "studio" ? (
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="compact"
-                  onClick={() => {
-                    startNewBlankCanvas();
-                    requestAnimationFrame(() => composerTextareaRef.current?.focus());
-                  }}
-                  className="h-8 gap-1.5 rounded-full bg-[var(--ds-on-surface)] px-3 text-xs text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]"
-                >
-                  <Plus className="size-3.5" />
-                  <span>{t("common:image_page.new_canvas")}</span>
-                </Button>
-              </div>
+              inspectorCollapsed ? (
+                <div className="flex items-center gap-1">
+                  <ThemePaletteMenu align="end" triggerClassName="size-8" />
+                  <ThemeModeToggle />
+                </div>
+              ) : null
             ) : (
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
                 {images.length > 0 ? (
-                  <div className="hidden items-center rounded-full bg-[var(--ds-on-surface)] p-0.5 md:inline-flex">
-                    {(
-                      [
-                        ["all", "common:image_page.filter_all"],
-                        ["studio", "common:image_page.filter_studio"],
-                        ["chat", "common:image_page.filter_chat"],
-                        ["edit", "common:image_page.filter_edit"],
-                      ] as const satisfies ReadonlyArray<readonly [ImageGalleryFilter, string]>
-                    ).map(([key, labelKey]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setGalleryFilter(key)}
-                        className={cn(
-                          "h-7 rounded-full px-2.5 text-xs transition-colors",
-                          galleryFilter === key
-                            ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-2xs"
-                            : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
-                        )}
-                      >
-                        {t(labelKey)}
-                      </button>
-                    ))}
+                  <div className="hidden md:block">
+                    <SegmentedTabs<ImageGalleryFilter>
+                      size="sm"
+                      aria-label={t("common:image_page.mode_library")}
+                      value={galleryFilter}
+                      onChange={setGalleryFilter}
+                      items={[
+                        { value: "all", label: t("common:image_page.filter_all") },
+                        { value: "studio", label: t("common:image_page.filter_studio") },
+                        { value: "chat", label: t("common:image_page.filter_chat") },
+                        { value: "edit", label: t("common:image_page.filter_edit") },
+                      ]}
+                    />
                   </div>
                 ) : null}
 
                 {images.length > 0 ? (
-                  <div className="relative hidden sm:block">
-                    <OpticalSearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ds-icon)]" />
-                    <input
+                  <div className="hidden w-48 sm:block">
+                    <SearchInput
                       ref={searchInputRef}
-                      type="search"
                       value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onValueChange={setSearchQuery}
+                      clearLabel={t("common:image_page.cancel")}
                       placeholder={t("common:image_page.search_placeholder")}
-                      className="h-8 w-44 rounded-full bg-[var(--ds-on-surface)] pr-3 pl-7 text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-tertiary)] transition-[width] focus:w-56 focus:ring-1 focus:ring-[var(--ds-divider)] focus:outline-none"
                     />
                   </div>
                 ) : null}
@@ -988,22 +954,16 @@ export default function ImagesPage() {
                 {filteredLibraryImages.length > 0 ? (
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant={selectionMode ? "secondary" : "ghost"}
                     size="compact"
                     onClick={() => (selectionMode ? clearSelection() : setSelectionMode(true))}
-                    className={cn(
-                      "h-8 gap-1.5 rounded-full px-2.5 text-xs",
-                      selectionMode
-                        ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
-                        : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
-                    )}
                   >
                     <ChecklistSelectIcon className="size-3.5" />
                     <span className="hidden sm:inline">{t("common:image_page.select")}</span>
                   </Button>
                 ) : null}
 
-                <ThemePaletteMenu align="end" triggerClassName="size-8 rounded-full" />
+                <ThemePaletteMenu align="end" triggerClassName="size-8" />
                 <ThemeModeToggle />
               </div>
             )}

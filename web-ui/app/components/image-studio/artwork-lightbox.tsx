@@ -135,14 +135,14 @@ export function ArtworkLightbox({
           <>
             {/* 左侧沉浸式检视画板 */}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              {/* 顶部画布工具栏 */}
+              {/* 顶部画布工具坞（建筑感圆角矩形，零 font-mono） */}
               <div className="relative z-20 flex items-center justify-between gap-2 px-4 py-3">
-                <div className="flex items-center gap-1 rounded-full bg-white/10 p-1 backdrop-blur-md">
+                <div className="flex items-center gap-0.5 rounded-[var(--ds-radius-md)] bg-white/10 p-1 backdrop-blur-md">
                   <button
                     type="button"
                     onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
                     aria-label="Zoom out"
-                    className="flex size-7 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
                   >
                     <ZoomOut className="size-3.5" />
                   </button>
@@ -153,7 +153,7 @@ export function ArtworkLightbox({
                       setPan({ x: 0, y: 0 });
                     }}
                     title={t("common:image_page.zoom_fit")}
-                    className="min-w-12 rounded-full px-2 py-1 text-center font-mono text-xs tabular-nums text-white/90 transition-colors hover:bg-white/15"
+                    className="min-w-12 rounded-[var(--ds-radius-sm)] px-2 py-1 text-center text-xs tabular-nums text-white/90 transition-colors hover:bg-white/15"
                   >
                     {Math.round(zoom * 100)}%
                   </button>
@@ -161,7 +161,7 @@ export function ArtworkLightbox({
                     type="button"
                     onClick={() => setZoom((z) => Math.min(5, Number((z + 0.25).toFixed(2))))}
                     aria-label="Zoom in"
-                    className="flex size-7 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
                   >
                     <ZoomIn className="size-3.5" />
                   </button>
@@ -171,7 +171,7 @@ export function ArtworkLightbox({
                     onClick={() => setRotation((r) => (r + 90) % 360)}
                     title={t("common:image_page.rotate_right")}
                     aria-label={t("common:image_page.rotate_right")}
-                    className="flex size-7 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
                   >
                     <RotateCw className="size-3.5" />
                   </button>
@@ -181,7 +181,7 @@ export function ArtworkLightbox({
                     title={t("common:image_page.flip_horizontal")}
                     aria-label={t("common:image_page.flip_horizontal")}
                     className={cn(
-                      "flex size-7 items-center justify-center rounded-full transition-colors",
+                      "flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] transition-colors",
                       flippedH
                         ? "bg-white/25 text-white"
                         : "text-white/80 hover:bg-white/15 hover:text-white",
@@ -199,7 +199,7 @@ export function ArtworkLightbox({
                     }}
                     title={t("common:image_page.zoom_fit")}
                     aria-label={t("common:image_page.zoom_fit")}
-                    className="flex size-7 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
                   >
                     <Maximize2 className="size-3.5" />
                   </button>
@@ -213,7 +213,7 @@ export function ArtworkLightbox({
                       onPointerUp={() => setComparingSource(false)}
                       onPointerLeave={() => setComparingSource(false)}
                       className={cn(
-                        "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs transition-colors select-none",
+                        "inline-flex h-8 items-center gap-1.5 rounded-[var(--ds-radius-md)] px-3 text-xs transition-colors select-none",
                         comparingSource
                           ? "bg-white text-black"
                           : "bg-white/12 text-white/90 hover:bg-white/20",
@@ -230,7 +230,7 @@ export function ArtworkLightbox({
                     title={t("common:image_page.inspector_toggle")}
                     aria-label={t("common:image_page.inspector_toggle")}
                     className={cn(
-                      "flex size-8 items-center justify-center rounded-full transition-colors",
+                      "flex size-8 items-center justify-center rounded-[var(--ds-radius-md)] transition-colors",
                       showInspector
                         ? "bg-white/20 text-white"
                         : "bg-white/10 text-white/75 hover:bg-white/20 hover:text-white",
@@ -244,7 +244,7 @@ export function ArtworkLightbox({
                     onClick={onClose}
                     title={t("common:image_page.close")}
                     aria-label={t("common:image_page.close")}
-                    className="flex size-8 items-center justify-center rounded-full bg-white/10 text-white/80 transition-colors hover:bg-white/20 hover:text-white"
+                    className="flex size-8 items-center justify-center rounded-[var(--ds-radius-md)] bg-white/10 text-white/80 transition-colors hover:bg-white/20 hover:text-white"
                   >
                     <X className="size-4" />
                   </button>
@@ -326,7 +326,7 @@ export function ArtworkLightbox({
                 ) : null}
 
                 {galleryList.length > 1 && currentIndex >= 0 ? (
-                  <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/55 px-2.5 py-0.5 font-mono text-xs tabular-nums text-white/80 backdrop-blur-md">
+                  <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-[var(--ds-radius-sm)] bg-black/55 px-2.5 py-0.5 text-xs tabular-nums text-white/80 backdrop-blur-md">
                     {currentIndex + 1} / {galleryList.length}
                   </div>
                 ) : null}
@@ -402,14 +402,14 @@ export function ArtworkLightbox({
                       </div>
                     ) : null}
 
-                    {/* 结构化参数矩阵 */}
+                    {/* 结构化参数矩阵（统一界面字体 + tabular-nums，零 font-mono） */}
                     <div className="grid grid-cols-2 gap-2 text-xs">
                       {actualWidth && actualHeight ? (
                         <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-2.5 py-2">
-                          <div className="text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                          <div className="text-mini text-[var(--ds-text-tertiary)]">
                             {t("common:image_page.inspector_dimensions")}
                           </div>
-                          <div className="mt-0.5 font-mono font-medium tabular-nums">
+                          <div className="mt-0.5 font-medium tabular-nums">
                             {actualWidth} × {actualHeight}
                           </div>
                         </div>
@@ -417,10 +417,10 @@ export function ArtworkLightbox({
 
                       {active.aspectRatio ? (
                         <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-2.5 py-2">
-                          <div className="text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                          <div className="text-mini text-[var(--ds-text-tertiary)]">
                             {t("common:image_page.ratio")}
                           </div>
-                          <div className="mt-0.5 font-mono font-medium tabular-nums">
+                          <div className="mt-0.5 font-medium tabular-nums">
                             {active.aspectRatio}
                             {active.resolution ? ` · ${active.resolution}` : ""}
                           </div>
@@ -436,17 +436,17 @@ export function ArtworkLightbox({
                           }}
                           className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-2.5 py-2 text-left transition-colors hover:bg-[var(--ds-on-surface-hover)]"
                         >
-                          <div className="text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                          <div className="text-mini text-[var(--ds-text-tertiary)]">
                             {t("common:image_page.seed")}
                           </div>
-                          <div className="mt-0.5 truncate font-mono font-medium tabular-nums">
+                          <div className="mt-0.5 truncate font-medium tabular-nums">
                             {active.seed}
                           </div>
                         </button>
                       ) : null}
 
                       <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-2.5 py-2">
-                        <div className="text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                        <div className="text-mini text-[var(--ds-text-tertiary)]">
                           {t("common:image_page.inspector_created_at")}
                         </div>
                         <div className="mt-0.5 truncate tabular-nums">

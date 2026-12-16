@@ -170,7 +170,7 @@ export function PendingBatchCard({
               : t("common:image_page.badge_generate")}
           </StatusBadge>
           {batch.params.aspectRatio ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-on-surface)] px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ds-text-secondary)]">
+            <span className="inline-flex items-center gap-1 rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2 py-0.5 text-mini tabular-nums text-[var(--ds-text-secondary)]">
               <AspectRatioGlyph ratio={batch.params.aspectRatio} className="size-3" />
               {batch.params.aspectRatio === "auto"
                 ? t("common:image_page.ratio_auto")
@@ -181,7 +181,7 @@ export function PendingBatchCard({
 
         {batch.status === "running" ? (
           <div className="flex items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums text-[var(--ds-text-secondary)]">
+            <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-[var(--ds-text-secondary)]">
               <Loader2 className="size-3.5 animate-spin text-[var(--ds-brand-primary)]" />
               {elapsedSeconds !== null
                 ? t("common:image_page.waiting_seconds", { seconds: elapsedSeconds })
@@ -360,7 +360,7 @@ export function CreationBatchCard({
               : t("common:image_page.badge_generate")}
           </StatusBadge>
           {batch.aspectRatio ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-on-surface)] px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ds-text-secondary)]">
+            <span className="inline-flex items-center gap-1 rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2 py-0.5 text-mini tabular-nums text-[var(--ds-text-secondary)]">
               <AspectRatioGlyph ratio={batch.aspectRatio} className="size-3" />
               {batch.aspectRatio === "auto"
                 ? t("common:image_page.ratio_auto")
@@ -523,7 +523,7 @@ export function CreationBatchCard({
               ) : (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between bg-gradient-to-t from-black/65 via-black/20 to-transparent p-2.5 opacity-0 transition-opacity duration-150 group-hover/tile:opacity-100">
                   {item.width && item.height ? (
-                    <span className="rounded-full bg-black/45 px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-white/85 backdrop-blur-md">
+                    <span className="rounded-[var(--ds-radius-sm)] bg-black/50 px-2 py-0.5 text-mini tabular-nums text-white/85 backdrop-blur-md">
                       {item.width}×{item.height}
                     </span>
                   ) : (
@@ -630,11 +630,11 @@ export function GalleryArtworkCard({
         onBeginSelection(artwork.id);
       }}
       className={cn(
-        "group/gal relative mb-3 break-inside-avoid overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-tool-card-shadow)] ring-1 ring-[var(--ds-divider)] transition-shadow",
+        "group/gal relative mb-3 break-inside-avoid overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)] transition-shadow hover:shadow-[var(--ds-elevation-200)]",
         selected && "ring-2 ring-[var(--ds-brand-primary)]",
       )}
     >
-      {/* 上半部：自然比例画面 + 来源角标 + 悬浮快捷操作 */}
+      {/* 上半部：自然比例画面 + 克制来源角标 + 一体化悬浮操作坞 */}
       <div
         style={{
           ...resolveTileAspectStyle(artwork),
@@ -651,19 +651,19 @@ export function GalleryArtworkCard({
             src={appendWebAuthQuery(artwork.url)}
             alt={artwork.prompt}
             loading="lazy"
-            className="size-full object-cover transition-transform duration-300 ease-out group-hover/gal:scale-[1.02]"
+            className="size-full object-cover transition-transform duration-300 ease-out group-hover/gal:scale-[1.015]"
           />
         </button>
 
         {!selectionMode && (isFromChat || isEdit) ? (
           <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1">
             {isFromChat ? (
-              <span className="rounded-full bg-black/55 px-2 py-0.5 text-[0.6875rem] text-white/95 backdrop-blur-md">
+              <span className="rounded-[var(--ds-radius-sm)] bg-black/55 px-1.5 py-0.5 text-mini text-white/95 backdrop-blur-md">
                 {t("common:image_page.from_chat_badge")}
               </span>
             ) : null}
             {isEdit ? (
-              <span className="rounded-full bg-black/55 px-2 py-0.5 text-[0.6875rem] text-white/95 backdrop-blur-md">
+              <span className="rounded-[var(--ds-radius-sm)] bg-black/55 px-1.5 py-0.5 text-mini text-white/95 backdrop-blur-md">
                 {t("common:image_page.badge_edit")}
               </span>
             ) : null}
@@ -675,13 +675,13 @@ export function GalleryArtworkCard({
             type="button"
             onClick={() => onToggleSelect(artwork.id)}
             aria-label="Select artwork"
-            className="absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md"
+            className="absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] bg-black/60 text-white backdrop-blur-md"
           >
             <SelectionBoxIcon checked={selected} className="size-4.5" />
           </button>
         ) : (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-1 bg-gradient-to-t from-black/65 to-transparent p-2.5 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
-            <div className="pointer-events-auto flex items-center gap-1">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end bg-gradient-to-t from-black/60 to-transparent p-2 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
+            <div className="pointer-events-auto inline-flex items-center gap-0.5 rounded-[var(--ds-radius-sm)] bg-black/65 p-0.5 text-white backdrop-blur-md">
               <button
                 type="button"
                 onClick={(e) => {
@@ -690,7 +690,7 @@ export function GalleryArtworkCard({
                 }}
                 title={t("common:image_page.load_into_studio")}
                 aria-label={t("common:image_page.load_into_studio")}
-                className="inline-flex h-7 items-center gap-1 rounded-full bg-black/60 px-2.5 text-xs text-white/95 backdrop-blur-md transition-colors hover:bg-white/25 hover:text-white"
+                className="inline-flex h-6.5 items-center gap-1 rounded-[0.375rem] px-2 text-xs text-white/95 transition-colors hover:bg-white/20 hover:text-white"
               >
                 <WandSparkles className="size-3" />
                 <span>{t("common:image_page.load_into_studio")}</span>
@@ -704,7 +704,7 @@ export function GalleryArtworkCard({
                   }}
                   title={t("common:image_page.send_to_chat")}
                   aria-label={t("common:image_page.send_to_chat")}
-                  className="flex size-7 items-center justify-center rounded-full bg-black/55 text-white/90 backdrop-blur-md transition-colors hover:bg-white/25 hover:text-white"
+                  className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/90 transition-colors hover:bg-white/20 hover:text-white"
                 >
                   <MessageSquarePlus className="size-3.5" />
                 </button>
@@ -719,7 +719,7 @@ export function GalleryArtworkCard({
                 }}
                 title={t("common:image_page.save_image")}
                 aria-label={t("common:image_page.save_image")}
-                className="flex size-7 items-center justify-center rounded-full bg-black/55 text-white/90 backdrop-blur-md transition-colors hover:bg-white/25 hover:text-white"
+                className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/90 transition-colors hover:bg-white/20 hover:text-white"
               >
                 <Download className="size-3.5" />
               </button>
@@ -731,7 +731,7 @@ export function GalleryArtworkCard({
                 }}
                 title={t("common:image_page.delete")}
                 aria-label={t("common:image_page.delete")}
-                className="flex size-7 items-center justify-center rounded-full bg-black/55 text-white/80 backdrop-blur-md transition-colors hover:bg-red-500/80 hover:text-white"
+                className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/80 transition-colors hover:bg-red-500/80 hover:text-white"
               >
                 <Trash2 className="size-3.5" />
               </button>
@@ -751,7 +751,7 @@ export function GalleryArtworkCard({
             {artwork.prompt}
           </p>
         </button>
-        <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+        <div className="flex items-center justify-between gap-2 text-mini text-[var(--ds-text-tertiary)]">
           <span className="flex min-w-0 items-center gap-1.5 truncate">
             <AIIcon name={artwork.model || artwork.providerName || "auto"} role="model" size={13} />
             <span className="truncate">{artwork.model}</span>
@@ -765,7 +765,7 @@ export function GalleryArtworkCard({
             }}
             title={t("common:image_page.copy_prompt")}
             aria-label={t("common:image_page.copy_prompt")}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--ds-text-tertiary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+            className="flex size-6 shrink-0 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-tertiary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
           >
             <Copy className="size-3" />
           </button>

@@ -22,9 +22,7 @@ export interface StudioFilmstripProps {
 
 /**
  * 画板右侧紧凑胶片与版本条 (Studio Filmstrip)：
- * - 顶部 `+` 一键切换至空白新画板；
- * - 正在生成的并发批次以轻量水波纹缩略块置顶呈现；
- * - 历史与连续精修产出的作品以胶片缩略图按序排列，支持微标识别「精修演进」与悬停快删。
+ * 统一采用温润白卡微环选中态与无 font-mono 界面字体，杜绝深色实心块与杂乱胶囊。
  */
 export function StudioFilmstrip({
   artworks,
@@ -42,7 +40,7 @@ export function StudioFilmstrip({
   return (
     <aside
       data-testid="studio-filmstrip"
-      className="hidden w-[84px] shrink-0 flex-col items-center border-l border-[var(--ds-divider)] bg-[var(--ds-surface-200)]/60 py-2.5 sm:flex"
+      className="hidden w-[80px] shrink-0 flex-col items-center border-l border-[var(--ds-divider)] py-3 sm:flex"
     >
       <button
         type="button"
@@ -50,13 +48,13 @@ export function StudioFilmstrip({
         title={t("common:image_page.new_canvas")}
         aria-label={t("common:image_page.new_canvas")}
         className={cn(
-          "mb-2 flex size-14 shrink-0 items-center justify-center rounded-[var(--ds-radius-md)] transition-all",
+          "mb-2.5 flex size-13 shrink-0 items-center justify-center rounded-[var(--ds-radius-md)] transition-[background-color,color,box-shadow]",
           isBlankCanvas
-            ? "bg-[var(--ds-brand-primary)] text-[var(--ds-brand-primary-text)] shadow-xs"
-            : "bg-[var(--ds-surface-300)] text-[var(--ds-icon)] ring-1 ring-[var(--ds-divider)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
+            ? "bg-[var(--ds-surface-elevated)] text-[var(--ds-text-primary)] shadow-[var(--ds-input-shadow-focus)]"
+            : "border border-dashed border-[var(--ds-divider)] text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
         )}
       >
-        <Plus className="size-4.5" />
+        <Plus className="size-4" />
       </button>
 
       <ScrollArea data-studio-scroll="" className="min-h-0 w-full flex-1">
@@ -71,21 +69,21 @@ export function StudioFilmstrip({
                 onClick={() => onSelectPendingBatch(batch.batchId)}
                 title={batch.prompt}
                 className={cn(
-                  "relative size-14 shrink-0 overflow-hidden rounded-[var(--ds-radius-md)] transition-shadow",
+                  "relative size-13 shrink-0 overflow-hidden rounded-[var(--ds-radius-md)] transition-shadow",
                   active
-                    ? "ring-2 ring-[var(--ds-brand-primary)]"
-                    : "ring-1 ring-[var(--ds-divider)]",
+                    ? "shadow-[var(--ds-input-shadow-focus)]"
+                    : "shadow-[var(--ds-input-shadow)]",
                 )}
               >
                 {failed ? (
-                  <div className="flex size-full items-center justify-center bg-destructive/15 text-destructive">
+                  <div className="flex size-full items-center justify-center bg-[var(--ds-danger-bg)] text-[var(--ds-danger)]">
                     <AlertCircle className="size-4" />
                   </div>
                 ) : (
                   <WaterRippleMiniThumb />
                 )}
                 {batch.count > 1 ? (
-                  <span className="pointer-events-none absolute right-1 bottom-1 rounded bg-black/60 px-1 font-mono text-[0.625rem] tabular-nums text-white">
+                  <span className="pointer-events-none absolute right-1 bottom-1 rounded bg-black/55 px-1 text-micro tabular-nums text-white">
                     {batch.count}×
                   </span>
                 ) : null}
@@ -94,16 +92,17 @@ export function StudioFilmstrip({
           })}
 
           {artworks.map((art) => {
-            const selected = !selectedPendingBatchId && !isBlankCanvas && art.id === selectedArtworkId;
+            const selected =
+              !selectedPendingBatchId && !isBlankCanvas && art.id === selectedArtworkId;
             const isEdit = art.type === "image_edit" || Boolean(art.parentImageId);
             return (
               <div
                 key={art.id}
                 className={cn(
-                  "group/strip relative size-14 shrink-0 overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] transition-all",
+                  "group/strip relative size-13 shrink-0 overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] transition-[opacity,box-shadow]",
                   selected
-                    ? "ring-2 ring-[var(--ds-brand-primary)] shadow-xs"
-                    : "opacity-82 ring-1 ring-[var(--ds-divider)] hover:opacity-100",
+                    ? "opacity-100 shadow-[var(--ds-input-shadow-focus)]"
+                    : "opacity-78 shadow-[var(--ds-input-shadow)] hover:opacity-100",
                 )}
               >
                 <button
@@ -121,9 +120,10 @@ export function StudioFilmstrip({
                 </button>
 
                 {isEdit ? (
-                  <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-black/60 px-1 text-[0.5625rem] leading-tight text-white backdrop-blur-xs">
-                    {t("common:image_page.lineage_version")}
-                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-1 left-1 size-1.5 rounded-full bg-white shadow-xs"
+                  />
                 ) : null}
 
                 <button
@@ -134,7 +134,7 @@ export function StudioFilmstrip({
                   }}
                   title={t("common:image_page.delete")}
                   aria-label={t("common:image_page.delete")}
-                  className="absolute top-0.5 right-0.5 flex size-4.5 items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity group-hover/strip:opacity-100 hover:bg-red-500"
+                  className="absolute top-0.5 right-0.5 flex size-4.5 items-center justify-center rounded-[var(--ds-radius-sm)] bg-black/60 text-white opacity-0 transition-opacity group-hover/strip:opacity-100 hover:bg-black/85"
                 >
                   <Trash2 className="size-2.5" />
                 </button>

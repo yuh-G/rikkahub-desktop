@@ -453,8 +453,8 @@ describe("Image Creation Studio 前端核心契约", () => {
         />
       </TooltipProvider>,
     );
-    expect(editableHtml).toContain("(1)");
-    expect(editableHtml).not.toContain("amber-500");
+    expect(editableHtml).toContain('alt="ref.png"');
+    expect(editableHtml).not.toContain("--ds-warning-bg");
 
     const blockedHtml = renderToStaticMarkup(
       <TooltipProvider>
@@ -485,7 +485,7 @@ describe("Image Creation Studio 前端核心契约", () => {
         />
       </TooltipProvider>,
     );
-    expect(blockedHtml).toContain("amber-500");
+    expect(blockedHtml).toContain("--ds-warning-bg");
 
     const qwenEditCap = resolveImageModelCapability(
       { type: "openai", baseUrl: "https://api.siliconflow.cn/v1" },
@@ -591,10 +591,28 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(imagesSrc).toContain("WallpaperPaneStageUnderlay");
     expect(imagesSrc).not.toContain("StudioWallpaperPaneUnderlay");
 
-    // 反腐败门禁：旧伪聊天会话分类与弹窗涂抹组件不得回潮
+    // 反腐败与设计系统统一门禁：旧伪聊天会话分类、弹窗涂抹组件与 font-mono 等宽字体混排不得回潮，且复用原生 SegmentedTabs / SearchInput
     expect(imagesSrc).not.toContain("legacy_archive");
     expect(imagesSrc).not.toContain("view_feed");
     expect(imagesSrc).not.toContain("MaskEditorDialog");
+    expect(imagesSrc).toContain("SegmentedTabs");
+    expect(imagesSrc).toContain("SearchInput");
+
+    const studioFiles = [
+      join(appDir, "routes", "images.tsx"),
+      join(appDir, "components", "image-studio", "studio-inspector.tsx"),
+      join(appDir, "components", "image-studio", "studio-artboard.tsx"),
+      join(appDir, "components", "image-studio", "studio-composer.tsx"),
+      join(appDir, "components", "image-studio", "studio-controls.tsx"),
+      join(appDir, "components", "image-studio", "studio-filmstrip.tsx"),
+      join(appDir, "components", "image-studio", "water-ripple-surface.tsx"),
+      join(appDir, "components", "image-studio", "creation-cards.tsx"),
+      join(appDir, "components", "image-studio", "artwork-lightbox.tsx"),
+    ];
+    for (const file of studioFiles) {
+      const src = readFileSync(file, "utf8");
+      expect(src).not.toMatch(/className=[^>\n]*\bfont-mono\b/);
+    }
 
     expect(sidebarSrc).toContain("export function ThemePaletteMenu");
     expect(imagesSrc).toContain("ThemePaletteMenu");

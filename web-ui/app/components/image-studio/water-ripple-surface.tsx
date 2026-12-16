@@ -304,31 +304,41 @@ export function WaterRippleWaitingFrame({
         />
       </div>
 
-      {/* 3. 中央磨砂玻璃状态浮舱 */}
-      <div className="relative z-10 mx-4 flex max-w-sm flex-col items-center gap-2.5 rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)]/76 px-5 py-4 text-center shadow-[var(--ds-elevation-200)] ring-1 ring-white/25 backdrop-blur-xl dark:bg-black/45 dark:ring-white/12">
-        <div className="flex items-center gap-2 text-xs font-medium text-[var(--ds-text-primary)]">
-          <AIIcon name={modelLabel || providerName || "auto"} role="model" size={16} />
-          <span className="max-w-48 truncate">{modelLabel}</span>
+      {/* 3. 中央温润毛玻璃状态卡片（零 font-mono，零杂乱散装胶囊，严格对齐应用界面字体） */}
+      <div className="relative z-10 mx-4 flex max-w-sm flex-col items-center gap-2 rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)]/80 px-5 py-4 text-center shadow-[var(--ds-elevation-200)] backdrop-blur-xl dark:bg-black/45">
+        <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs tabular-nums text-[var(--ds-text-secondary)]">
+          <AIIcon name={modelLabel || providerName || "auto"} role="model" size={15} />
+          <span className="max-w-44 truncate font-medium text-[var(--ds-text-primary)]">
+            {modelLabel}
+          </span>
           {aspectRatioLabel ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-on-surface)] px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ds-text-secondary)]">
-              <AspectRatioGlyph ratio={aspectRatioLabel} className="size-3" />
-              {aspectRatioLabel === "auto"
-                ? t("common:image_page.ratio_auto")
-                : aspectRatioLabel}
-            </span>
+            <>
+              <span aria-hidden="true" className="text-[var(--ds-text-tertiary)]">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <AspectRatioGlyph ratio={aspectRatioLabel} className="size-3" />
+                {aspectRatioLabel === "auto"
+                  ? t("common:image_page.ratio_auto")
+                  : aspectRatioLabel}
+              </span>
+            </>
           ) : null}
           {count > 1 ? (
-            <span className="rounded-full bg-[var(--ds-on-surface)] px-1.5 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ds-text-secondary)]">
-              {count}×
-            </span>
+            <>
+              <span aria-hidden="true" className="text-[var(--ds-text-tertiary)]">
+                ·
+              </span>
+              <span>{count}×</span>
+            </>
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1.5 text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
+        <div className="flex items-center gap-1.5 text-compact font-medium tabular-nums text-[var(--ds-text-primary)]">
           <Sparkles className="size-3.5 animate-pulse text-[var(--ds-brand-primary)]" />
           <span>{t("common:image_page.generating_status")}</span>
           {elapsedSeconds !== null ? (
-            <span className="font-mono text-xs tabular-nums text-[var(--ds-text-secondary)]">
+            <span className="text-xs font-normal text-[var(--ds-text-secondary)]">
               · {elapsedSeconds}s
             </span>
           ) : null}
@@ -343,10 +353,10 @@ export function WaterRippleWaitingFrame({
         {onCancel ? (
           <Button
             type="button"
-            variant="ghost"
+            variant="secondary"
             size="compact"
             onClick={onCancel}
-            className="mt-0.5 h-7 gap-1 rounded-full bg-[var(--ds-on-surface)] px-3 text-xs text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]"
+            className="mt-0.5"
           >
             <X className="size-3" />
             <span>{t("common:image_page.cancel")}</span>

@@ -1742,6 +1742,9 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         if (params.outputFormat) form.append("output_format", params.outputFormat);
       } else if (capability.dialect === "openai_dalle2") {
         form.append("response_format", "b64_json");
+      } else {
+        if (params.negativePrompt) form.append("negative_prompt", params.negativePrompt);
+        if (chunkSeed !== undefined) form.append("seed", String(chunkSeed));
       }
       const field = refPayloads.length === 1 ? "image" : "image[]";
       for (const ref of refPayloads) {

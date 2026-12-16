@@ -17,22 +17,80 @@ import type {
 } from "~/components/image-studio/types";
 import { SettingsLink } from "~/components/settings/settings-link";
 import { AIIcon } from "~/components/ui/ai-icon";
-import { OpticalSearchIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { SearchInput } from "~/components/ui/search-input";
+import { SegmentedControl } from "~/components/ui/segmented-tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
 import { Textarea } from "~/components/ui/textarea";
 import { getModelDisplayName } from "~/lib/display";
 import { cn } from "~/lib/utils";
 
-export function formatImageModelLabel(model: ImageModelOption | undefined, fallback: string): string {
+export function formatImageModelLabel(
+  model: ImageModelOption | undefined,
+  fallback: string,
+): string {
   if (!model) return fallback;
   return getModelDisplayName(model.displayName, model.modelId) || fallback;
 }
 
+export function qualityOptionLabel(
+  q: ImageQualityOption,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  switch (q) {
+    case "standard":
+      return t("common:image_page.quality_standard");
+    case "hd":
+      return t("common:image_page.quality_hd");
+    case "high":
+      return t("common:image_page.quality_high");
+    case "medium":
+      return t("common:image_page.quality_medium");
+    case "low":
+      return t("common:image_page.quality_low");
+    case "auto":
+    default:
+      return t("common:image_page.quality_auto");
+  }
+}
+
+export function backgroundOptionLabel(
+  bg: ImageBackgroundOption,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  switch (bg) {
+    case "opaque":
+      return t("common:image_page.bg_opaque");
+    case "transparent":
+      return t("common:image_page.bg_transparent");
+    case "auto":
+    default:
+      return t("common:image_page.bg_auto");
+  }
+}
+
+export function styleOptionLabel(
+  s: ImageStyleOption,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  return s === "natural"
+    ? t("common:image_page.style_natural")
+    : t("common:image_page.style_vivid");
+}
+
 /**
- * 按供应商分组、带实时搜索与能力微标的生图模型选择器。
+ * 按供应商分组、带实时搜索与能力摘要的生图模型选择器。
+ * - fullWidth 模式（左栏操控台）：严格对齐全应用 SelectTrigger / DsInput 材质（12px 圆角 + 0.5px 光学描边阴影三态）；
+ * - 行内紧凑模式（折叠态输入框工具条）：与主对话输入框左下角选择器同构。
  */
 export function ImageModelPicker({
   models,
@@ -40,12 +98,14 @@ export function ImageModelPicker({
   onSelectModel,
   disabled = false,
   fullWidth = false,
+  side = "top",
 }: {
   models: readonly ImageModelOption[];
   selectedModel: ImageModelOption | undefined;
   onSelectModel: (modelUuid: string) => void;
   disabled?: boolean;
   fullWidth?: boolean;
+  side?: "top" | "bottom" | "right" | "left";
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = React.useState(false);
@@ -57,7 +117,10 @@ export function ImageModelPicker({
 
   const grouped = React.useMemo(() => {
     const q = query.trim().toLowerCase();
-    const groups = new Map<string, { providerId: string; providerName: string; items: ImageModelOption[] }>();
+    const groups = new Map<
+      string,
+      { providerId: string; providerName: string; items: ImageModelOption[] }
+    >();
     for (const item of models) {
       const display = formatImageModelLabel(item, item.modelId);
       if (
@@ -81,74 +144,118 @@ export function ImageModelPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={disabled}
-          aria-label={t("common:image_page.select_image_model")}
-          className={cn(
-            "group/imgmodel toolbar-btn h-8 gap-1.5 rounded-full px-2.5 text-[0.8125rem] font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface)]",
-            fullWidth ? "w-full justify-between rounded-[var(--ds-radius-sm)]" : "max-w-[230px]",
-          )}
-        >
-          {selectedModel ? (
-            <AIIcon
-              name={selectedModel.displayName || selectedModel.modelId || selectedModel.providerName}
-              role="model"
-              size={18}
-              className="shrink-0"
-            />
-          ) : null}
-          <span className="min-w-0 truncate">
-            {selectedModel
-              ? formatImageModelLabel(selectedModel, t("common:image_page.select_image_model"))
-              : t("common:image_page.select_image_model")}
-          </span>
-          <ChevronDown className="size-3 shrink-0 opacity-60 transition-transform duration-(--ds-duration-fast) group-data-[state=open]/imgmodel:rotate-180" />
-        </Button>
+        {fullWidth ? (
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label={t("common:image_page.select_image_model")}
+            className="group/imgmodel flex h-9 w-full items-center justify-between gap-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-input)] px-2.5 text-left text-compact text-[var(--ds-text-primary)] shadow-[var(--ds-input-shadow)] transition-[color,box-shadow,opacity] outline-none hover:shadow-[var(--ds-input-shadow-hover)] focus-visible:shadow-[var(--ds-input-shadow-focus)] active:opacity-80 active:duration-0 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {selectedModel ? (
+                <AIIcon
+                  name={
+                    selectedModel.displayName ||
+                    selectedModel.modelId ||
+                    selectedModel.providerName
+                  }
+                  role="model"
+                  size={16}
+                  className="shrink-0"
+                />
+              ) : null}
+              <span className="min-w-0 truncate">
+                {selectedModel
+                  ? formatImageModelLabel(selectedModel, t("common:image_page.select_image_model"))
+                  : t("common:image_page.select_image_model")}
+              </span>
+            </span>
+            <ChevronDown className="size-4 shrink-0 text-[var(--ds-text-tertiary)] opacity-60 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/imgmodel:rotate-180" />
+          </button>
+        ) : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            aria-label={t("common:image_page.select_image_model")}
+            className="group/imgmodel toolbar-btn h-8 max-w-[230px] gap-1.5 px-2.5 text-compact font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface)]"
+          >
+            {selectedModel ? (
+              <AIIcon
+                name={
+                  selectedModel.displayName ||
+                  selectedModel.modelId ||
+                  selectedModel.providerName
+                }
+                role="model"
+                size={16}
+                className="shrink-0"
+              />
+            ) : null}
+            <span className="min-w-0 truncate">
+              {selectedModel
+                ? formatImageModelLabel(selectedModel, t("common:image_page.select_image_model"))
+                : t("common:image_page.select_image_model")}
+            </span>
+            <ChevronDown className="size-3.5 shrink-0 opacity-60 transition-transform duration-(--ds-duration-fast) group-data-[state=open]/imgmodel:rotate-180" />
+          </Button>
+        )}
       </PopoverTrigger>
 
-      <PopoverContent align="start" side="top" className="w-80 p-1.5">
+      <PopoverContent align="start" side={side} className="w-80 p-1.5">
         {models.length === 0 ? (
           <div className="space-y-2.5 p-3 text-center">
             <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
               {t("common:image_page.model_empty_hint")}
             </p>
             <Button asChild variant="tertiary" size="compact" onClick={() => setOpen(false)}>
-              <SettingsLink search="?section=models">{t("common:image_page.go_configure_models")}</SettingsLink>
+              <SettingsLink search="?section=models">
+                {t("common:image_page.go_configure_models")}
+              </SettingsLink>
             </Button>
           </div>
         ) : (
           <div className="flex flex-col gap-1.5">
             {models.length > 4 ? (
-              <div className="relative px-1 pt-0.5">
-                <OpticalSearchIcon className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-[var(--ds-icon)]" />
-                <Input
+              <div className="px-1 pt-0.5">
+                <SearchInput
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onValueChange={setQuery}
+                  clearLabel={t("common:image_page.cancel")}
                   placeholder={t("common:image_page.search_model_placeholder")}
-                  className="h-8 rounded-[var(--ds-radius-md)] border-0 bg-[var(--ds-surface-300)] pl-7 text-xs shadow-none focus-visible:ring-1"
                 />
               </div>
             ) : null}
 
-            <ScrollArea className="max-h-72">
+            <ScrollArea data-studio-scroll="" className="max-h-72">
               {grouped.length === 0 ? (
                 <div className="py-6 text-center text-xs text-[var(--ds-text-tertiary)]">
                   {t("common:image_page.no_matching_model")}
                 </div>
               ) : (
-                <div className="space-y-2 px-0.5 py-1">
+                <div className="space-y-1.5 px-0.5 py-1">
                   {grouped.map((group) => (
                     <div key={group.providerId} className="space-y-0.5">
-                      <div className="flex items-center gap-1.5 px-2 py-1 text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                      <div className="flex items-center gap-1.5 px-2 py-1 text-mini font-medium text-[var(--ds-text-tertiary)]">
                         <AIIcon name={group.providerName} role="provider" size={14} />
                         <span className="truncate">{group.providerName}</span>
                       </div>
                       {group.items.map((item) => {
                         const active = item.id === selectedModel?.id;
                         const cap = item.capability;
+                        const capTokens = [
+                          ...(cap.canEdit ? [t("common:image_page.cap_edit")] : []),
+                          ...(cap.canMask ? [t("common:image_page.cap_mask")] : []),
+                          ...(cap.backgrounds.includes("transparent")
+                            ? [t("common:image_page.cap_alpha")]
+                            : []),
+                          ...(cap.resolutions.includes("4K")
+                            ? ["4K"]
+                            : cap.resolutions.includes("2K")
+                              ? ["2K"]
+                              : []),
+                        ];
                         return (
                           <button
                             key={item.id}
@@ -158,44 +265,26 @@ export function ImageModelPicker({
                               setOpen(false);
                             }}
                             className={cn(
-                              "flex w-full items-center gap-2 rounded-[var(--ds-radius-md)] px-2 py-1.5 text-left text-[0.8125rem] transition-colors",
-                              active
-                                ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
-                                : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface)]",
+                              "ds-menu-item flex w-full items-center gap-2 px-2 py-1.5 text-left text-compact",
+                              active &&
+                                "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]",
                             )}
                           >
                             <AIIcon
                               name={item.displayName || item.modelId || item.providerName}
                               role="model"
-                              size={18}
+                              size={16}
                               className="shrink-0"
                             />
                             <div className="min-w-0 flex-1">
                               <div className="truncate">
                                 {formatImageModelLabel(item, item.modelId)}
                               </div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                {cap.canEdit ? (
-                                  <span className="rounded bg-[var(--ds-on-surface)] px-1 py-0.2 text-[0.6875rem] text-[var(--ds-text-secondary)]">
-                                    {t("common:image_page.cap_edit")}
-                                  </span>
-                                ) : null}
-                                {cap.canMask ? (
-                                  <span className="rounded bg-[var(--ds-on-surface)] px-1 py-0.2 text-[0.6875rem] text-[var(--ds-text-secondary)]">
-                                    {t("common:image_page.cap_mask")}
-                                  </span>
-                                ) : null}
-                                {cap.backgrounds.includes("transparent") ? (
-                                  <span className="rounded bg-[var(--ds-on-surface)] px-1 py-0.2 text-[0.6875rem] text-[var(--ds-text-secondary)]">
-                                    {t("common:image_page.cap_alpha")}
-                                  </span>
-                                ) : null}
-                                {cap.resolutions.includes("2K") || cap.resolutions.includes("4K") ? (
-                                  <span className="rounded bg-[var(--ds-on-surface)] px-1 py-0.2 text-[0.6875rem] text-[var(--ds-text-secondary)]">
-                                    {cap.resolutions.includes("4K") ? "4K" : "2K"}
-                                  </span>
-                                ) : null}
-                              </div>
+                              {capTokens.length > 0 ? (
+                                <div className="truncate text-mini text-[var(--ds-text-tertiary)]">
+                                  {capTokens.join(" · ")}
+                                </div>
+                              ) : null}
                             </div>
                             {active ? (
                               <Check className="size-3.5 shrink-0 text-[var(--ds-brand-primary)]" />
@@ -215,45 +304,8 @@ export function ImageModelPicker({
   );
 }
 
-function qualityLabel(q: ImageQualityOption, t: ReturnType<typeof useTranslation>["t"]): string {
-  switch (q) {
-    case "standard":
-      return t("common:image_page.quality_standard");
-    case "hd":
-      return t("common:image_page.quality_hd");
-    case "high":
-      return t("common:image_page.quality_high");
-    case "medium":
-      return t("common:image_page.quality_medium");
-    case "low":
-      return t("common:image_page.quality_low");
-    case "auto":
-    default:
-      return t("common:image_page.quality_auto");
-  }
-}
-
-function backgroundLabel(bg: ImageBackgroundOption, t: ReturnType<typeof useTranslation>["t"]): string {
-  switch (bg) {
-    case "opaque":
-      return t("common:image_page.bg_opaque");
-    case "transparent":
-      return t("common:image_page.bg_transparent");
-    case "auto":
-    default:
-      return t("common:image_page.bg_auto");
-  }
-}
-
-function styleLabel(s: ImageStyleOption, t: ReturnType<typeof useTranslation>["t"]): string {
-  return s === "natural"
-    ? t("common:image_page.style_natural")
-    : t("common:image_page.style_vivid");
-}
-
 /**
- * 模型能力自适应参数调控台浮窗：
- * 输入栏只露出紧凑摘要胶囊（如 `[▯ 16:9 · 2K · 2×]`），点开即见图形化比例矩阵、张数、清晰度、透明背景、随机种子与反向提示词。
+ * 窄窗口 / 左侧栏收起时的紧凑参数浮窗（采用与应用设置页一致的 SegmentedControl / Select / DsInput 原语）。
  */
 export function StudioParamsPopover({
   capability,
@@ -274,14 +326,13 @@ export function StudioParamsPopover({
 }) {
   const { t } = useTranslation();
   const activeRatio = normalizeImageAspectRatio(params.aspectRatio ?? capability.defaultAspectRatio);
-  const ratioText =
-    activeRatio === "auto" ? t("common:image_page.ratio_auto") : activeRatio;
+  const ratioText = activeRatio === "auto" ? t("common:image_page.ratio_auto") : activeRatio;
 
   const summaryTokens = [
     ratioText,
     ...(params.resolution ? [params.resolution] : []),
     ...(params.quality && params.quality !== "auto" && params.quality !== "standard"
-      ? [qualityLabel(params.quality, t)]
+      ? [qualityOptionLabel(params.quality, t)]
       : []),
     ...(params.background === "transparent" ? [t("common:image_page.cap_alpha")] : []),
     `${count}×`,
@@ -298,6 +349,15 @@ export function StudioParamsPopover({
     Boolean(params.negativePrompt?.trim()) ||
     (params.seed !== undefined && params.seed !== null);
 
+  const countItems = React.useMemo(
+    () =>
+      Array.from({ length: capability.maxCount }, (_, i) => {
+        const n = i + 1;
+        return { value: String(n), label: String(n) };
+      }),
+    [capability.maxCount],
+  );
+
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -308,7 +368,7 @@ export function StudioParamsPopover({
           disabled={disabled}
           aria-label={t("common:image_page.params_button_label")}
           className={cn(
-            "toolbar-btn h-8 gap-1.5 rounded-full px-2.5 text-xs tabular-nums transition-colors",
+            "toolbar-btn h-8 gap-1.5 px-2.5 text-xs tabular-nums transition-colors",
             hasCustomizations
               ? "bg-[var(--ds-on-surface)] font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]"
               : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
@@ -316,20 +376,20 @@ export function StudioParamsPopover({
         >
           <AspectRatioGlyph ratio={activeRatio} className="text-[var(--ds-icon)]" />
           <span>{summaryTokens.join(" · ")}</span>
-          <SlidersHorizontal className="size-3 opacity-60" />
+          <SlidersHorizontal className="size-3.5 opacity-60" />
         </Button>
       </PopoverTrigger>
 
       <PopoverContent align="start" side="top" className="w-80 space-y-3.5 p-3.5">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+          <span className="text-compact font-medium text-[var(--ds-text-primary)]">
             {t("common:image_page.params_title")}
           </span>
           {hasCustomizations ? (
             <button
               type="button"
               onClick={onReset}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              className="inline-flex items-center gap-1 rounded-[var(--ds-radius-sm)] px-1.5 py-0.5 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
             >
               <RotateCcw className="size-3" />
               {t("common:image_page.params_reset")}
@@ -337,9 +397,9 @@ export function StudioParamsPopover({
           ) : null}
         </div>
 
-        {/* 1. 画幅比例图形矩阵 */}
+        {/* 1. 画幅比例图形矩阵（抬升白卡微环，拒绝刺眼大色块） */}
         <div className="space-y-1.5">
-          <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+          <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
             {t("common:image_page.ratio")}
           </div>
           <div className="grid grid-cols-3 gap-1.5">
@@ -351,10 +411,10 @@ export function StudioParamsPopover({
                   type="button"
                   onClick={() => onPatchParams({ aspectRatio: ratio })}
                   className={cn(
-                    "flex h-8 items-center justify-center gap-1.5 rounded-[var(--ds-radius-md)] px-2 text-xs tabular-nums transition-colors",
+                    "flex h-8 items-center justify-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs tabular-nums transition-[background-color,color,box-shadow]",
                     selected
-                      ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                      : "bg-[var(--ds-surface-300)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
+                      ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-[var(--ds-input-shadow-focus)]"
+                      : "bg-[var(--ds-on-surface)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
                   )}
                 >
                   <AspectRatioGlyph ratio={ratio} />
@@ -365,193 +425,135 @@ export function StudioParamsPopover({
           </div>
         </div>
 
-        {/* 2. 输出张数 (1..maxCount) */}
-        <div className="space-y-1.5">
-          <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
-            {t("common:image_page.count")}
+        {/* 2. 生成张数 */}
+        {capability.maxCount > 1 ? (
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
+              {t("common:image_page.count")}
+            </div>
+            <SegmentedControl
+              size="sm"
+              stretch
+              aria-label={t("common:image_page.count")}
+              items={countItems}
+              value={String(count)}
+              onChange={(v) => onChangeCount(Number(v))}
+            />
           </div>
-          <div className="grid grid-cols-4 gap-1.5">
-            {Array.from({ length: capability.maxCount }, (_, i) => i + 1).map((n) => {
-              const selected = count === n;
-              return (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => onChangeCount(n)}
-                  className={cn(
-                    "flex h-7 items-center justify-center rounded-[var(--ds-radius-md)] text-xs tabular-nums transition-colors",
-                    selected
-                      ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                      : "bg-[var(--ds-surface-300)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
-                  )}
-                >
-                  {t("common:image_page.count_unit", { count: n })}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        ) : null}
 
-        {/* 3. 分辨率档位 (1K / 2K / 4K) */}
+        {/* 3. 分辨率档位 */}
         {capability.resolutions.length > 0 ? (
           <div className="space-y-1.5">
-            <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
               {t("common:image_page.resolution")}
             </div>
-            <div
-              className="grid gap-1.5"
-              style={{ gridTemplateColumns: `repeat(${capability.resolutions.length}, minmax(0, 1fr))` }}
-            >
-              {capability.resolutions.map((res: ImageResolutionTier) => {
-                const selected = (params.resolution ?? capability.defaultResolution) === res;
-                return (
-                  <button
-                    key={res}
-                    type="button"
-                    onClick={() => onPatchParams({ resolution: res })}
-                    className={cn(
-                      "flex h-7 items-center justify-center rounded-[var(--ds-radius-md)] text-xs tabular-nums transition-colors",
-                      selected
-                        ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                        : "bg-[var(--ds-surface-300)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
-                    )}
-                  >
-                    {res}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              size="sm"
+              stretch
+              aria-label={t("common:image_page.resolution")}
+              items={capability.resolutions.map((res: ImageResolutionTier) => ({
+                value: res,
+                label: res,
+              }))}
+              value={params.resolution ?? capability.defaultResolution ?? null}
+              onChange={(res) => onPatchParams({ resolution: res })}
+            />
           </div>
         ) : null}
 
         {/* 4. 画质精细度 */}
         {capability.qualities.length > 0 ? (
           <div className="space-y-1.5">
-            <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
               {t("common:image_page.quality")}
             </div>
-            <div
-              className="grid gap-1.5"
-              style={{ gridTemplateColumns: `repeat(${Math.min(4, capability.qualities.length)}, minmax(0, 1fr))` }}
+            <Select
+              value={params.quality ?? capability.defaultQuality ?? "auto"}
+              onValueChange={(v) => onPatchParams({ quality: v as ImageQualityOption })}
             >
-              {capability.qualities.map((q: ImageQualityOption) => {
-                const selected = (params.quality ?? capability.defaultQuality) === q;
-                return (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => onPatchParams({ quality: q })}
-                    className={cn(
-                      "flex h-7 items-center justify-center rounded-[var(--ds-radius-md)] px-1.5 text-xs transition-colors",
-                      selected
-                        ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                        : "bg-[var(--ds-surface-300)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
-                    )}
-                  >
-                    {qualityLabel(q, t)}
-                  </button>
-                );
-              })}
-            </div>
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {capability.qualities.map((q) => (
+                  <SelectItem key={q} value={q}>
+                    {qualityOptionLabel(q, t)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         ) : null}
 
         {/* 5. 背景透明通道 */}
         {capability.backgrounds.length > 0 ? (
           <div className="space-y-1.5">
-            <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
               {t("common:image_page.background")}
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {capability.backgrounds.map((bg: ImageBackgroundOption) => {
-                const selected = (params.background ?? capability.defaultBackground) === bg;
-                return (
-                  <button
-                    key={bg}
-                    type="button"
-                    onClick={() => onPatchParams({ background: bg })}
-                    className={cn(
-                      "flex h-7 items-center justify-center rounded-[var(--ds-radius-md)] px-1.5 text-xs transition-colors",
-                      selected
-                        ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                        : "bg-[var(--ds-surface-300)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
-                    )}
-                  >
-                    {backgroundLabel(bg, t)}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              size="sm"
+              stretch
+              aria-label={t("common:image_page.background")}
+              items={capability.backgrounds.map((bg) => ({
+                value: bg,
+                label: backgroundOptionLabel(bg, t),
+              }))}
+              value={params.background ?? capability.defaultBackground ?? null}
+              onChange={(bg) => onPatchParams({ background: bg })}
+            />
           </div>
         ) : null}
 
-        {/* 6. 输出格式 (PNG / WebP / JPEG; 透明背景时自动禁用无 Alpha 通道的 JPEG) */}
+        {/* 6. 输出格式 */}
         {capability.outputFormats.length > 0 ? (
           <div className="space-y-1.5">
-            <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
               {t("common:image_page.output_format")}
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {capability.outputFormats.map((fmt: ImageOutputFormat) => {
-                const selected = (params.outputFormat ?? capability.defaultOutputFormat) === fmt;
-                const blockedByAlpha = params.background === "transparent" && fmt === "jpeg";
-                return (
-                  <button
-                    key={fmt}
-                    type="button"
-                    disabled={blockedByAlpha}
-                    onClick={() => onPatchParams({ outputFormat: fmt })}
-                    className={cn(
-                      "flex h-7 items-center justify-center rounded-[var(--ds-radius-md)] text-xs uppercase transition-colors disabled:cursor-not-allowed disabled:opacity-35",
-                      selected
-                        ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                        : "bg-[var(--ds-surface-300)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
-                    )}
-                  >
-                    {fmt}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              size="sm"
+              stretch
+              aria-label={t("common:image_page.output_format")}
+              items={capability.outputFormats.map((fmt: ImageOutputFormat) => ({
+                value: fmt,
+                label: fmt.toUpperCase(),
+                disabled: params.background === "transparent" && fmt === "jpeg",
+              }))}
+              value={params.outputFormat ?? capability.defaultOutputFormat ?? null}
+              onChange={(fmt) => onPatchParams({ outputFormat: fmt })}
+            />
           </div>
         ) : null}
 
-        {/* 7. 视觉风格 (DALL·E 3 vivid / natural) */}
+        {/* 7. 视觉风格 */}
         {capability.styles.length > 0 ? (
           <div className="space-y-1.5">
-            <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
               {t("common:image_page.style")}
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {capability.styles.map((st: ImageStyleOption) => {
-                const selected = (params.style ?? capability.defaultStyle) === st;
-                return (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => onPatchParams({ style: st })}
-                    className={cn(
-                      "flex h-7 items-center justify-center rounded-[var(--ds-radius-md)] text-xs transition-colors",
-                      selected
-                        ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                        : "bg-[var(--ds-surface-300)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
-                    )}
-                  >
-                    {styleLabel(st, t)}
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              size="sm"
+              stretch
+              aria-label={t("common:image_page.style")}
+              items={capability.styles.map((st) => ({
+                value: st,
+                label: styleOptionLabel(st, t),
+              }))}
+              value={params.style ?? capability.defaultStyle ?? null}
+              onChange={(st) => onPatchParams({ style: st })}
+            />
           </div>
         ) : null}
 
-        {/* 7. 随机种子 */}
+        {/* 8. 随机种子 */}
         {capability.canSeed ? (
           <div className="space-y-1.5">
-            <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
               {t("common:image_page.seed")}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="relative">
               <Input
                 type="number"
                 min={0}
@@ -569,16 +571,16 @@ export function StudioParamsPopover({
                   }
                 }}
                 placeholder={t("common:image_page.seed_placeholder")}
-                className="h-8 flex-1 border-0 bg-[var(--ds-surface-300)] font-mono text-xs tabular-nums shadow-none focus-visible:ring-1"
+                className="pr-9 tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
               />
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
                 title={t("common:image_page.seed_randomize")}
                 aria-label={t("common:image_page.seed_randomize")}
                 onClick={() => onPatchParams({ seed: Math.floor(Math.random() * 1_000_000_000) })}
-                className="size-8 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
+                className="absolute top-1/2 right-1 -translate-y-1/2 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               >
                 <Dices className="size-3.5" />
               </Button>
@@ -586,10 +588,10 @@ export function StudioParamsPopover({
           </div>
         ) : null}
 
-        {/* 8. 反向提示词 */}
+        {/* 9. 反向提示词 */}
         {capability.canNegativePrompt ? (
           <div className="space-y-1.5">
-            <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
               {t("common:image_page.negative_prompt")}
             </div>
             <Textarea
@@ -597,7 +599,7 @@ export function StudioParamsPopover({
               value={params.negativePrompt ?? ""}
               onChange={(e) => onPatchParams({ negativePrompt: e.target.value })}
               placeholder={t("common:image_page.negative_prompt_placeholder")}
-              className="min-h-14 resize-none border-0 bg-[var(--ds-surface-300)] p-2 text-xs leading-relaxed shadow-none focus-visible:ring-1"
+              className="min-h-14 resize-none text-xs leading-relaxed"
             />
           </div>
         ) : null}

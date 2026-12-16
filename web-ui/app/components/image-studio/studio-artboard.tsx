@@ -6,13 +6,15 @@ import {
   Download,
   Eraser,
   Eye,
+  ExternalLink,
   FlipHorizontal2,
   FolderOpen,
   ImagePlus,
   LayoutGrid,
   Loader2,
-  Maximize2,
+  Lock,
   MessageSquarePlus,
+  MoreHorizontal,
   Paintbrush,
   RefreshCw,
   RotateCcw,
@@ -46,6 +48,14 @@ import { WaterRippleWaitingFrame } from "~/components/image-studio/water-ripple-
 import { AIIcon } from "~/components/ui/ai-icon";
 import { ImageCanvasIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "~/components/ui/dropdown-menu";
+import { SegmentedControl } from "~/components/ui/segmented-tabs";
 import { Slider } from "~/components/ui/slider";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
@@ -501,10 +511,9 @@ export function StudioArtboard({
             {capability.canEdit ? (
               <Button
                 type="button"
-                variant="tertiary"
+                variant="secondary"
                 size="compact"
                 onClick={onPickUploadFiles}
-                className="rounded-full"
               >
                 <FolderOpen className="size-3.5" />
                 <span>{t("common:image_page.quick_upload_edit")}</span>
@@ -516,7 +525,7 @@ export function StudioArtboard({
                 variant="ghost"
                 size="compact"
                 onClick={onSwitchToLibrary}
-                className="rounded-full bg-[var(--ds-on-surface)] hover:bg-[var(--ds-on-surface-hover)]"
+                className="text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
               >
                 <LayoutGrid className="size-3.5" />
                 <span>
@@ -546,87 +555,84 @@ export function StudioArtboard({
       data-testid="studio-artboard"
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
     >
-      {/* 顶部浮动毛玻璃画布操控栏 */}
-      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-1.5">
-        {/* 左簇：缩放/旋转 + 画板内局部重绘 + 前后对比 */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--ds-surface-elevated)] p-0.5 shadow-[var(--ds-tool-card-shadow)]">
-            <button
-              type="button"
-              disabled={inpaintActive || splitCompareOpen}
-              onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
-              aria-label="Zoom out"
-              className="flex size-7 items-center justify-center rounded-full text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
-            >
-              <ZoomOut className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={inpaintActive || splitCompareOpen}
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 0, y: 0 });
-                setRotation(0);
-                setFlippedH(false);
-              }}
-              title={t("common:image_page.zoom_fit")}
-              className="min-w-11 rounded-full px-1.5 py-0.5 text-center font-mono text-xs tabular-nums text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-on-surface)] disabled:opacity-45"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              disabled={inpaintActive || splitCompareOpen}
-              onClick={() => setZoom((z) => Math.min(5, Number((z + 0.25).toFixed(2))))}
-              aria-label="Zoom in"
-              className="flex size-7 items-center justify-center rounded-full text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
-            >
-              <ZoomIn className="size-3.5" />
-            </button>
-            <span className="mx-0.5 h-3.5 w-px bg-[var(--ds-divider)]" />
-            <button
-              type="button"
-              disabled={inpaintActive || splitCompareOpen}
-              onClick={() => setRotation((r) => (r + 90) % 360)}
-              title={t("common:image_page.rotate_right")}
-              aria-label={t("common:image_page.rotate_right")}
-              className="flex size-7 items-center justify-center rounded-full text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
-            >
-              <RotateCw className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={inpaintActive || splitCompareOpen}
-              onClick={() => setFlippedH((f) => !f)}
-              title={t("common:image_page.flip_horizontal")}
-              aria-label={t("common:image_page.flip_horizontal")}
-              className={cn(
-                "flex size-7 items-center justify-center rounded-full transition-colors disabled:opacity-35",
-                flippedH
-                  ? "bg-[var(--ds-on-surface-active)] text-[var(--ds-text-primary)]"
-                  : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
-              )}
-            >
-              <FlipHorizontal2 className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={inpaintActive || splitCompareOpen}
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 0, y: 0 });
-                setRotation(0);
-                setFlippedH(false);
-              }}
-              title={t("common:image_page.zoom_fit")}
-              aria-label={t("common:image_page.zoom_fit")}
-              className="flex size-7 items-center justify-center rounded-full text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
-            >
-              <Maximize2 className="size-3.5" />
-            </button>
-          </div>
+      {/* 顶部单一一体化建筑感工具坞（收敛全部检视、重绘、对比与流转动作，彻底告别满屏散装胶囊） */}
+      <div className="relative z-20 flex items-center justify-center px-4 pt-3 pb-1">
+        <div className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)]/92 p-1 shadow-[var(--ds-elevation-100)] backdrop-blur-md">
+          {/* 1. 缩放与几何变换区 */}
+          <button
+            type="button"
+            disabled={inpaintActive || splitCompareOpen}
+            onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+            aria-label="Zoom out"
+            className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
+          >
+            <ZoomOut className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={inpaintActive || splitCompareOpen}
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+              setRotation(0);
+              setFlippedH(false);
+            }}
+            title={t("common:image_page.zoom_fit")}
+            className="min-w-11 rounded-[var(--ds-radius-sm)] px-1.5 py-1 text-center text-xs tabular-nums text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-on-surface)] disabled:opacity-45"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            disabled={inpaintActive || splitCompareOpen}
+            onClick={() => setZoom((z) => Math.min(5, Number((z + 0.25).toFixed(2))))}
+            aria-label="Zoom in"
+            className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
+          >
+            <ZoomIn className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={inpaintActive || splitCompareOpen}
+            onClick={() => setRotation((r) => (r + 90) % 360)}
+            title={t("common:image_page.rotate_right")}
+            aria-label={t("common:image_page.rotate_right")}
+            className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
+          >
+            <RotateCw className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={inpaintActive || splitCompareOpen}
+            onClick={() => setFlippedH((f) => !f)}
+            title={t("common:image_page.flip_horizontal")}
+            aria-label={t("common:image_page.flip_horizontal")}
+            className={cn(
+              "flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] transition-colors disabled:opacity-35",
+              flippedH
+                ? "bg-[var(--ds-on-surface-active)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+            )}
+          >
+            <FlipHorizontal2 className="size-3.5" />
+          </button>
 
-          {/* 画板内直接局部重绘开关 */}
+          {/* 2. 画板直操精修与前后对比区 */}
+          {(capability.canMask || compareSourceUrl || (activeArtwork && capability.canEdit)) ? (
+            <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--ds-divider)]" />
+          ) : null}
+
+          {activeArtwork && capability.canEdit ? (
+            <button
+              type="button"
+              onClick={() => onUseArtworkAsBase(activeArtwork)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+            >
+              <ImagePlus className="size-3.5" />
+              <span>{t("common:image_page.set_as_base")}</span>
+            </button>
+          ) : null}
+
           {capability.canMask ? (
             <button
               type="button"
@@ -638,10 +644,10 @@ export function StudioArtboard({
                 }
               }}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs transition-colors shadow-[var(--ds-tool-card-shadow)]",
+                "inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs transition-colors",
                 inpaintActive || maskAsset
-                  ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                  : "bg-[var(--ds-surface-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]",
+                  ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-brand-primary)]"
+                  : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
               )}
             >
               <Paintbrush className="size-3.5" />
@@ -649,7 +655,6 @@ export function StudioArtboard({
             </button>
           ) : null}
 
-          {/* 前后滑动对比 + 按住对比 */}
           {compareSourceUrl ? (
             <>
               <button
@@ -657,10 +662,10 @@ export function StudioArtboard({
                 disabled={inpaintActive}
                 onClick={() => setSplitCompareOpen((v) => !v)}
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs transition-colors shadow-[var(--ds-tool-card-shadow)] disabled:opacity-40",
+                  "inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs transition-colors disabled:opacity-40",
                   splitCompareOpen
-                    ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                    : "bg-[var(--ds-surface-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]",
+                    ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-brand-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
                 )}
               >
                 <Columns2 className="size-3.5" />
@@ -673,70 +678,32 @@ export function StudioArtboard({
                   onPointerDown={() => setHoldCompare(true)}
                   onPointerUp={() => setHoldCompare(false)}
                   onPointerLeave={() => setHoldCompare(false)}
+                  title={t("common:image_page.compare_hold")}
+                  aria-label={t("common:image_page.compare_hold")}
                   className={cn(
-                    "inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-xs transition-colors select-none",
+                    "flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] transition-colors select-none",
                     holdCompare
-                      ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
-                      : "bg-[var(--ds-on-surface)] text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
+                      ? "bg-[var(--ds-on-surface-active)] text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
                   )}
                 >
                   <Eye className="size-3.5" />
-                  <span className="hidden lg:inline">{t("common:image_page.compare_hold")}</span>
                 </button>
               ) : null}
             </>
           ) : null}
-        </div>
 
-        {/* 右簇：围绕当前画作的一键工作流流转 */}
-        {activeArtwork ? (
-          <div className="flex flex-wrap items-center gap-1">
-            {capability.canEdit ? (
-              <Button
-                type="button"
-                variant="tertiary"
-                size="compact"
-                onClick={() => onUseArtworkAsBase(activeArtwork)}
-                className="h-8 gap-1.5 rounded-full px-3 text-xs"
-              >
-                <ImagePlus className="size-3.5" />
-                <span>{t("common:image_page.set_as_base")}</span>
-              </Button>
-            ) : null}
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="compact"
-              onClick={() => onSendToChat(activeArtwork)}
-              className="h-8 gap-1.5 rounded-full bg-[var(--ds-surface-elevated)] px-2.5 text-xs shadow-[var(--ds-tool-card-shadow)] hover:bg-[var(--ds-on-surface-hover)]"
-            >
-              <MessageSquarePlus className="size-3.5" />
-              <span className="hidden md:inline">{t("common:image_page.send_to_chat")}</span>
-            </Button>
-
-            <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--ds-surface-elevated)] p-0.5 shadow-[var(--ds-tool-card-shadow)]">
+          {/* 3. 流转导出与收束菜单区 */}
+          {activeArtwork ? (
+            <>
+              <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--ds-divider)]" />
               <button
                 type="button"
-                onClick={() => onReuseParams(activeArtwork)}
-                title={t("common:image_page.reuse_params")}
-                aria-label={t("common:image_page.reuse_params")}
-                className="flex size-7 items-center justify-center rounded-full text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                onClick={() => onSendToChat(activeArtwork)}
+                className="inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
               >
-                <SlidersHorizontal className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void copyArtworkToClipboard(activeArtwork.url)
-                    .then(() => toast.success(t("common:image_page.image_copied")))
-                    .catch(() => toast.error(t("common:image_page.copy_image_failed")));
-                }}
-                title={t("common:image_page.copy_image")}
-                aria-label={t("common:image_page.copy_image")}
-                className="flex size-7 items-center justify-center rounded-full text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
-              >
-                <Copy className="size-3.5" />
+                <MessageSquarePlus className="size-3.5" />
+                <span className="hidden md:inline">{t("common:image_page.send_to_chat")}</span>
               </button>
               <button
                 type="button"
@@ -751,72 +718,115 @@ export function StudioArtboard({
                 }}
                 title={t("common:image_page.save_image")}
                 aria-label={t("common:image_page.save_image")}
-                className="flex size-7 items-center justify-center rounded-full text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
               >
                 <Download className="size-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={() => onDeleteArtwork(activeArtwork)}
-                title={t("common:image_page.delete")}
-                aria-label={t("common:image_page.delete")}
-                className="flex size-7 items-center justify-center rounded-full text-[var(--ds-text-tertiary)] transition-colors hover:bg-destructive/12 hover:text-destructive"
-              >
-                <Trash2 className="size-3.5" />
-              </button>
-            </div>
-          </div>
-        ) : null}
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t("settings:common.item_actions")}
+                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                  >
+                    <MoreHorizontal className="size-3.5" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void copyArtworkToClipboard(activeArtwork.url)
+                        .then(() => toast.success(t("common:image_page.image_copied")))
+                        .catch(() => toast.error(t("common:image_page.copy_image_failed")));
+                    }}
+                  >
+                    <Copy className="size-4" />
+                    <span>{t("common:image_page.copy_image")}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onReuseParams(activeArtwork)}>
+                    <SlidersHorizontal className="size-4" />
+                    <span>{t("common:image_page.reuse_params")}</span>
+                  </DropdownMenuItem>
+                  {activeArtwork.seed !== undefined ? (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        onLockArtworkSeed(activeArtwork.seed!);
+                        toast.success(`Seed: ${activeArtwork.seed}`);
+                      }}
+                    >
+                      <Lock className="size-4" />
+                      <span>
+                        {t("common:image_page.seed_lock")} ({activeArtwork.seed})
+                      </span>
+                    </DropdownMenuItem>
+                  ) : null}
+                  {activeArtwork.origin?.surface === "chat" &&
+                  activeArtwork.origin.conversationId ? (
+                    <DropdownMenuItem
+                      onSelect={() => onOpenSourceChat(activeArtwork.origin!.conversationId!)}
+                    >
+                      <ExternalLink className="size-4" />
+                      <span>{t("common:image_page.open_source_chat")}</span>
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => onDeleteArtwork(activeArtwork)}
+                  >
+                    <Trash2 className="size-4" />
+                    <span>{t("common:image_page.delete")}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          ) : null}
+        </div>
       </div>
 
-      {/* 画板内局部重绘二级悬浮笔刷条（无模态遮挡） */}
+      {/* 画板内局部重绘二级工具条（与主坞同材质同圆角，接入原生 SegmentedControl） */}
       {inpaintActive && capability.canMask ? (
-        <div className="relative z-20 mx-auto mt-1 flex flex-wrap items-center gap-2 rounded-full bg-[var(--ds-surface-elevated)] px-3 py-1.5 shadow-[var(--ds-elevation-200)]">
-          <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--ds-surface-300)] p-0.5">
-            <button
-              type="button"
-              onClick={() => setInpaintTool("brush")}
-              className={cn(
-                "inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs transition-colors",
-                inpaintTool === "brush"
-                  ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
-              )}
-            >
-              <Paintbrush className="size-3" />
-              <span>{t("common:image_page.mask_brush")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setInpaintTool("marquee")}
-              className={cn(
-                "inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs transition-colors",
-                inpaintTool === "marquee"
-                  ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
-              )}
-            >
-              <SquareDashed className="size-3" />
-              <span>{t("common:image_page.inpaint_marquee")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setInpaintTool("eraser")}
-              className={cn(
-                "inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs transition-colors",
-                inpaintTool === "eraser"
-                  ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
-                  : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
-              )}
-            >
-              <Eraser className="size-3" />
-              <span>{t("common:image_page.mask_eraser")}</span>
-            </button>
-          </div>
+        <div className="relative z-20 mx-auto mt-1 flex flex-wrap items-center gap-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)]/92 px-2.5 py-1.5 shadow-[var(--ds-elevation-100)] backdrop-blur-md">
+          <SegmentedControl<InpaintToolKind>
+            size="sm"
+            aria-label={t("common:image_page.inpaint_toggle")}
+            value={inpaintTool}
+            onChange={setInpaintTool}
+            items={[
+              {
+                value: "brush",
+                label: (
+                  <>
+                    <Paintbrush className="size-3" />
+                    <span>{t("common:image_page.mask_brush")}</span>
+                  </>
+                ),
+              },
+              {
+                value: "marquee",
+                label: (
+                  <>
+                    <SquareDashed className="size-3" />
+                    <span>{t("common:image_page.inpaint_marquee")}</span>
+                  </>
+                ),
+              },
+              {
+                value: "eraser",
+                label: (
+                  <>
+                    <Eraser className="size-3" />
+                    <span>{t("common:image_page.mask_eraser")}</span>
+                  </>
+                ),
+              },
+            ]}
+          />
 
           {inpaintTool !== "marquee" ? (
             <div className="flex items-center gap-2 px-1">
-              <span className="text-[0.6875rem] text-[var(--ds-text-secondary)]">
+              <span className="text-xs text-[var(--ds-text-secondary)]">
                 {t("common:image_page.mask_size")}
               </span>
               <Slider
@@ -830,12 +840,12 @@ export function StudioArtboard({
             </div>
           ) : null}
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
               disabled={!canUndoMask}
               onClick={handleMaskUndo}
-              className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
+              className="inline-flex h-7 items-center gap-1 rounded-[var(--ds-radius-sm)] px-2 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
             >
               <Undo2 className="size-3" />
               <span>{t("common:image_page.mask_undo")}</span>
@@ -844,7 +854,7 @@ export function StudioArtboard({
               type="button"
               disabled={!hasMaskStrokes && !maskAsset}
               onClick={handleMaskClear}
-              className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
+              className="inline-flex h-7 items-center gap-1 rounded-[var(--ds-radius-sm)] px-2 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
             >
               <RotateCcw className="size-3" />
               <span>{t("common:image_page.mask_clear")}</span>
@@ -852,7 +862,7 @@ export function StudioArtboard({
           </div>
 
           {syncingMask ? (
-            <span className="inline-flex items-center gap-1 text-[0.6875rem] text-[var(--ds-brand-primary)]">
+            <span className="inline-flex items-center gap-1 text-xs text-[var(--ds-brand-primary)]">
               <Loader2 className="size-3 animate-spin" />
               {t("common:image_page.inpaint_uploading")}
             </span>
@@ -964,10 +974,10 @@ export function StudioArtboard({
                 className="pointer-events-none absolute inset-0 size-full object-contain select-none"
               />
 
-              <span className="pointer-events-none absolute top-2.5 left-2.5 rounded-full bg-black/60 px-2 py-0.5 text-[0.6875rem] text-white backdrop-blur-md">
+              <span className="pointer-events-none absolute top-2.5 left-2.5 rounded-[var(--ds-radius-sm)] bg-black/60 px-2 py-0.5 text-mini text-white backdrop-blur-md">
                 {t("common:image_page.compare_before")}
               </span>
-              <span className="pointer-events-none absolute top-2.5 right-2.5 rounded-full bg-black/60 px-2 py-0.5 text-[0.6875rem] text-white backdrop-blur-md">
+              <span className="pointer-events-none absolute top-2.5 right-2.5 rounded-[var(--ds-radius-sm)] bg-black/60 px-2 py-0.5 text-mini text-white backdrop-blur-md">
                 {t("common:image_page.compare_after")}
               </span>
 
@@ -1059,9 +1069,9 @@ export function StudioArtboard({
         </div>
       </div>
 
-      {/* 画板底部极简静默元数据行（不抢画面重心，可一键锁 Seed / 跳回原对话） */}
+      {/* 画板底部静默无胶囊元数据行（统一界面字体 + tabular-nums，零 font-mono） */}
       {activeArtwork ? (
-        <div className="relative z-10 flex flex-wrap items-center justify-center gap-2 px-4 pb-1 text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+        <div className="relative z-10 flex flex-wrap items-center justify-center gap-1.5 px-4 pb-1 text-mini tabular-nums text-[var(--ds-text-tertiary)]">
           <span className="inline-flex items-center gap-1 text-[var(--ds-text-secondary)]">
             <AIIcon
               name={activeArtwork.model || activeArtwork.providerName || "auto"}
@@ -1072,7 +1082,7 @@ export function StudioArtboard({
           </span>
 
           {actualW && actualH ? (
-            <span className="font-mono tabular-nums">
+            <span>
               · {actualW} × {actualH}
             </span>
           ) : null}
@@ -1085,7 +1095,7 @@ export function StudioArtboard({
                 toast.success(`Seed: ${activeArtwork.seed}`);
               }}
               title={t("common:image_page.seed_lock")}
-              className="rounded px-1 font-mono tabular-nums transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              className="rounded-[var(--ds-radius-sm)] px-1 transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
             >
               · Seed {activeArtwork.seed}
             </button>
@@ -1095,9 +1105,9 @@ export function StudioArtboard({
             <button
               type="button"
               onClick={() => onOpenSourceChat(activeArtwork.origin!.conversationId!)}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-on-surface)] px-2 py-0.5 text-[var(--ds-brand-primary)] transition-colors hover:bg-[var(--ds-on-surface-hover)]"
+              className="text-[var(--ds-brand-primary)] transition-opacity hover:opacity-80"
             >
-              <span>{t("common:image_page.open_source_chat")}</span>
+              · {t("common:image_page.open_source_chat")}
             </button>
           ) : null}
         </div>
