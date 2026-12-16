@@ -2,13 +2,92 @@ import * as React from "react";
 import { Scissors } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { formatTokenCount, useCurrentContextLimit } from "~/components/message/chat-message";
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
+import { useCurrentModel } from "~/hooks/use-current-model";
+import { clearSharedModelSpecCache, fetchModelSpecShared } from "~/hooks/use-model-reasoning-spec";
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
 import { cn } from "~/lib/utils";
+import { useSettingsStore } from "~/stores";
 import { useConversationStore } from "~/stores/conversation-store";
-import type { MessageNodeDto } from "~/types";
+import type { MessageNodeDto, ProviderProfile } from "~/types";
+
+/** token 数简写:36k / 1M(整数位去掉 .0)。 */
+export function formatTokenCount(value: number): string {
+  const trim = (s: string) => s.replace(/\.0$/, "");
+  if (value >= 1_000_000) return `${trim((value / 1_000_000).toFixed(1))}M`;
+  if (value >= 1000) return `${trim((value / 1000).toFixed(1))}k`;
+  return String(value);
+}
+
+// 当前选中模型的 context limit。以单一 module 状态 + useSyncExternalStore 订阅:
+// 切换模型时复用 fetchModelSpecShared(/api/model-spec 单源缓存),避免与推理挡位滑杆重复往返。
+type ContextLimitState = {
+  modelKey: string;
+  limit: number | null | undefined;
+};
+let sharedContextLimit: ContextLimitState = { modelKey: "", limit: undefined };
+let lastProvidersRef: ProviderProfile[] | undefined;
+const contextLimitListeners = new Set<() => void>();
+function notifyContextLimit() {
+  for (const listener of contextLimitListeners) listener();
+}
+function ensureContextLimit(modelKey: string, providers: ProviderProfile[] | undefined) {
+  const providersChanged = providers !== lastProvidersRef;
+  if (providersChanged) {
+    lastProvidersRef = providers;
+    clearSharedModelSpecCache();
+  }
+  if (!providersChanged && sharedContextLimit.modelKey === modelKey) {
+    return;
+  }
+  let matchedProviderId: string | undefined;
+  // 若当前模型有用户显式配置的 contextLength,0ms 直接采用(免往返请求)。
+  if (modelKey && Array.isArray(providers)) {
+    for (const p of providers) {
+      const m = p.models?.find((item) => item.id === modelKey || item.modelId === modelKey);
+      if (m) {
+        matchedProviderId = p.id;
+        if (typeof m.contextLength === "number" && Number.isFinite(m.contextLength) && Math.round(m.contextLength) > 0) {
+          sharedContextLimit = { modelKey, limit: Math.round(m.contextLength) };
+          notifyContextLimit();
+          return;
+        }
+        break;
+      }
+    }
+  }
+  // 切到新模型:分母先回退到 undefined(调用方回退到 usage.contextLimit 快照),避免短暂显示上一个模型的 live 值。
+  sharedContextLimit = { modelKey, limit: undefined };
+  notifyContextLimit();
+  if (!modelKey) return;
+  void fetchModelSpecShared(modelKey, matchedProviderId)
+    .then((res) => res.contextLimit ?? null)
+    .catch(() => null)
+    .then((v) => {
+      if (sharedContextLimit.modelKey === modelKey) {
+        sharedContextLimit = { ...sharedContextLimit, limit: v };
+        notifyContextLimit();
+      }
+    });
+}
+export function useCurrentContextLimit(): number | null | undefined {
+  const { currentModelId } = useCurrentModel();
+  const providers = useSettingsStore((state) => state.settings?.providers);
+  const modelKey = currentModelId ?? "";
+  React.useEffect(() => {
+    ensureContextLimit(modelKey, providers);
+  }, [modelKey, providers]);
+  return React.useSyncExternalStore(
+    (onStoreChange) => {
+      contextLimitListeners.add(onStoreChange);
+      return () => {
+        contextLimitListeners.delete(onStoreChange);
+      };
+    },
+    () => sharedContextLimit.limit,
+  );
+}
 
 export interface LatestContextUsage {
   promptTokens: number;
@@ -161,13 +240,13 @@ export const ConversationContextPill = React.memo(function ConversationContextPi
         </Button>
       </PopoverTrigger>
 
-      <PopoverContent side="top" align="end" sideOffset={8} className="w-[236px] p-2">
-        <div className="space-y-2 px-1.5 py-1">
-          <div className="flex items-center justify-between gap-2 text-xs">
+      <PopoverContent side="top" align="end" sideOffset={8} className="w-[244px] p-2 text-xs">
+        <div className="space-y-2.5 px-1.5 py-1">
+          <div className="flex items-center justify-between gap-2 text-xs leading-4">
             <span className="font-medium text-[var(--ds-text-primary)]">
               {t("context_pill.title")}
             </span>
-            <span className="font-medium tabular-nums text-[var(--ds-text-secondary)]">
+            <span className="font-medium text-[var(--ds-text-primary)]">
               {displayPercent != null ? `${displayPercent}%` : formatTokenCount(usedTokens)}
             </span>
           </div>
@@ -181,25 +260,30 @@ export const ConversationContextPill = React.memo(function ConversationContextPi
             </div>
           ) : null}
 
-          <div className="space-y-1 text-mini tabular-nums text-[var(--ds-text-secondary)]">
+          <div className="space-y-1.5 text-xs leading-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--ds-text-tertiary)]">{t("context_pill.used_label")}</span>
-              <span>
+              <span className="font-normal text-[var(--ds-text-secondary)]">{t("context_pill.used_label")}</span>
+              <span className="font-medium text-[var(--ds-text-primary)]">
                 {limitTokens
                   ? `${formatTokenCount(usedTokens)} / ${formatTokenCount(limitTokens)}`
                   : `${formatTokenCount(usedTokens)} · ${t("context_pill.unknown_limit")}`}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--ds-text-tertiary)]">{t("context_pill.turn_io_label")}</span>
-              <span>
+              <span className="font-normal text-[var(--ds-text-secondary)]">{t("context_pill.turn_io_label")}</span>
+              <span className="font-normal text-[var(--ds-text-secondary)]">
                 {formatTokenCount(usage.promptTokens)} / {formatTokenCount(usage.completionTokens)}
               </span>
             </div>
             {usage.cachedTokens > 0 ? (
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[var(--ds-text-tertiary)]">{t("context_pill.cached_label")}</span>
-                <span>{formatTokenCount(usage.cachedTokens)}</span>
+                <span className="font-normal text-[var(--ds-text-secondary)]">{t("context_pill.cached_label")}</span>
+                <span className="font-normal text-[var(--ds-text-secondary)]">{formatTokenCount(usage.cachedTokens)}</span>
+              </div>
+            ) : null}
+            {!limitTokens ? (
+              <div className="pt-0.5 font-normal text-[var(--ds-text-secondary)]">
+                {t("context_pill.unknown_limit_hint")}
               </div>
             ) : null}
           </div>
@@ -217,7 +301,7 @@ export const ConversationContextPill = React.memo(function ConversationContextPi
                 setOpen(false);
                 onCompress();
               }}
-              className="ds-menu-item text-xs"
+              className="ds-menu-item text-xs font-medium"
             >
               <Scissors className="size-3.5" strokeWidth={1.75} />
               <span className="truncate">{t("context_pill.compact_action")}</span>

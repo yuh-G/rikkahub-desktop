@@ -220,6 +220,7 @@
     "turn_io_label": "输入 / 输出",
     "cached_label": "缓存命中",
     "unknown_limit": "未配置上限",
+    "unknown_limit_hint": "可在「设置 → 模型」中手动配置",
     "compact_action": "压缩上下文 (/compact)"
   }
 }

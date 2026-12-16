@@ -2,7 +2,7 @@ import * as React from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, Ellipsis, Gauge, GitFork, Languages, Pencil, RefreshCw, Share2, Volume2, VolumeX, Trash2, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Copy, Ellipsis, GitFork, Languages, Pencil, RefreshCw, Share2, Volume2, VolumeX, Trash2, Zap } from "lucide-react";
 import { useSettingsStore } from "~/stores";
 import { isNoticeOnly, type AssistantProfile, type MessageDto, type MessageNodeDto, type NoticePart, type ProviderProfile, type ProviderModel, type TokenUsage, type UIMessageAnnotation, type UIMessagePart } from "~/types";
 
@@ -17,9 +17,6 @@ import { COPY_FEEDBACK_MS } from "~/components/ui/copy-button";
 import { IconSwap } from "~/components/ui/motion";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
-import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
-import { useCurrentModel } from "~/hooks/use-current-model";
-import { clearSharedModelSpecCache, fetchModelSpecShared } from "~/hooks/use-model-reasoning-spec";
 import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
@@ -196,80 +193,6 @@ function formatNumber(value: number): string {
   return new Intl.NumberFormat().format(value);
 }
 
-// 当前选中模型的 context limit。提升为 module 级共享状态(useSyncExternalStore):
-// 原实现每条消息各自 useState + useEffect,切模型时 N 条消息 = N 个 effect 重跑 + 2N 次
-// setState(undefined→v)抖动。改为单一 module 状态 + 订阅:切模型只在第一个消费者触发时
-// 算一次,结果广播给所有 NerdLineRow,避免 N 条消息各自抖动。
-// 远程查询直接复用 fetchModelSpecShared(/api/model-spec 单源缓存),消除并行请求 /api/context-limit 的冗余往返。
-type ContextLimitState = {
-  modelKey: string;
-  limit: number | null | undefined;
-};
-let sharedContextLimit: ContextLimitState = { modelKey: "", limit: undefined };
-let lastProvidersRef: ProviderProfile[] | undefined;
-const contextLimitListeners = new Set<() => void>();
-function notifyContextLimit() {
-  for (const listener of contextLimitListeners) listener();
-}
-function ensureContextLimit(modelKey: string, providers: ProviderProfile[] | undefined) {
-  const providersChanged = providers !== lastProvidersRef;
-  if (providersChanged) {
-    lastProvidersRef = providers;
-    clearSharedModelSpecCache();
-  }
-  if (!providersChanged && sharedContextLimit.modelKey === modelKey) {
-    return;
-  }
-  let matchedProviderId: string | undefined;
-  // 若当前模型有用户显式配置的 contextLength，0ms 直接采用（免往返请求）。
-  if (modelKey && Array.isArray(providers)) {
-    for (const p of providers) {
-      const m = p.models?.find((item) => item.id === modelKey || item.modelId === modelKey);
-      if (m) {
-        matchedProviderId = p.id;
-        if (typeof m.contextLength === "number" && Number.isFinite(m.contextLength) && Math.round(m.contextLength) > 0) {
-          sharedContextLimit = { modelKey, limit: Math.round(m.contextLength) };
-          notifyContextLimit();
-          return;
-        }
-        break;
-      }
-    }
-  }
-  // 切到新模型:分母先回退到 undefined(getNerdStats 回退到 usage.contextLimit 快照),避免
-  // 短暂显示上一个模型的 live 值。然后经共享 model-spec Promise 异步取新模型的 limit。
-  sharedContextLimit = { modelKey, limit: undefined };
-  notifyContextLimit();
-  if (!modelKey) return;
-  void fetchModelSpecShared(modelKey, matchedProviderId)
-    .then((res) => res.contextLimit ?? null)
-    .catch(() => null)
-    .then((v) => {
-      // 结果到达时仍要确认没再切模型,否则会覆盖更新的查询。
-      if (sharedContextLimit.modelKey === modelKey) {
-        sharedContextLimit = { ...sharedContextLimit, limit: v };
-        notifyContextLimit();
-      }
-    });
-}
-export function useCurrentContextLimit(): number | null | undefined {
-  const { currentModelId } = useCurrentModel();
-  const providers = useSettingsStore((state) => state.settings?.providers);
-  const modelKey = currentModelId ?? "";
-  React.useEffect(() => {
-    ensureContextLimit(modelKey, providers);
-  }, [modelKey, providers]);
-  return React.useSyncExternalStore(
-    (onStoreChange) => {
-      contextLimitListeners.add(onStoreChange);
-      return () => {
-        contextLimitListeners.delete(onStoreChange);
-      };
-    },
-    () => sharedContextLimit.limit,
-  );
-}
-
 // finishedAt 缺失时只有 live(消息正在生成)才允许以"现在"为终点;孤儿消息(进程被杀
 // 遗留的 finishedAt=null)时长未知,返回 null——时长/速度项随之不显示,不对墙钟走表。
 function getDurationMs(createdAt: string, finishedAt?: string | null, live = true): number | null {
@@ -288,21 +211,13 @@ interface NerdStatItem {
   label: string;
 }
 
-// Context window 占用单独返回(渲染时推到行尾右对齐),与 token / 速度 / 时长那组左对齐分开。
-// H6:改为结构化数据,由 ContextGauge 渲染成进度环 + 悬停详情卡(参考项目对位)。
-interface NerdStats {
-  items: NerdStatItem[];
-  context: { usedTokens: number; limitTokens: number | null } | null;
-}
-
 function getNerdStats(
   usage: TokenUsage,
   createdAt: string,
   finishedAt: string | null | undefined,
   t: TFunction,
-  liveContextLimit?: number | null,
   live = true,
-): NerdStats {
+): NerdStatItem[] {
   const items: NerdStatItem[] = [];
 
   items.push({
@@ -353,88 +268,7 @@ function getNerdStats(
     });
   }
 
-  // Context window 占用:分子 = 累积上下文 = promptTokens(本轮输入,含全部历史 + 系统提示)
-  // + completionTokens(本轮输出)。这是"这条消息之后,对话窗口里一共有多少 token"——下一轮
-  // 发送时 prompt 会包含的总量。单看 promptTokens 会漏掉刚生成的回复,显得偏小(例如 17 而非
-  // 771)。分母 = 模型最大上下文(来自 models.dev 目录,后端按 modelId 匹配);匹配不到则只显示
-  // 分子。分母优先用当前选中模型的 contextLimit(切模型即更新),loading / 查不到时回退到该消息
-  // 生成时的快照(usage.contextLimit),避免切换瞬间分母闪烁/消失。
-  const contextTokens = usage.promptTokens + usage.completionTokens;
-  let context: NerdStats["context"] = null;
-  if (contextTokens > 0) {
-    const liveValue = liveContextLimit != null && liveContextLimit > 0 ? liveContextLimit : null;
-    const snapValue = usage.contextLimit && usage.contextLimit > 0 ? usage.contextLimit : null;
-    context = { usedTokens: contextTokens, limitTokens: liveValue ?? snapValue };
-  }
-
-  return { items, context };
-}
-
-/** token 数简写:36k / 1M(参考项目悬停卡口径,整数位去掉 .0)。 */
-export function formatTokenCount(value: number): string {
-  const trim = (s: string) => s.replace(/\.0$/, "");
-  if (value >= 1_000_000) return `${trim((value / 1_000_000).toFixed(1))}M`;
-  if (value >= 1000) return `${trim((value / 1000).toFixed(1))}k`;
-  return String(value);
-}
-
-/** 上下文占用进度环(H6,参考项目对位):环体填充 used/limit,悬停出详情卡;
-    模型上限未知时无法算百分比,退回 Gauge 图标 + 数字文本,悬停引导在模型设置里配置。 */
-function ContextGauge({ usedTokens, limitTokens }: { usedTokens: number; limitTokens: number | null }) {
-  const { t } = useTranslation("message");
-  if (limitTokens == null) {
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="inline-flex cursor-default items-center gap-1">
-            <Gauge className="size-3" />
-            <span>{formatTokenCount(usedTokens)}</span>
-          </span>
-        </TooltipTrigger>
-        <TooltipContent side="top" align="end" className="text-center">
-          <div>{t("chat_message.context_window_unknown_title")}</div>
-          <div className="mt-0.5 font-normal text-[var(--ds-text-secondary)]">
-            {t("chat_message.context_window_unknown_hint")}
-          </div>
-        </TooltipContent>
-      </Tooltip>
-    );
-  }
-  const percent = Math.min(100, (usedTokens / limitTokens) * 100);
-  const usedPct = Math.min(100, Math.max(percent > 0 ? 1 : 0, Math.round(percent)));
-  const radius = 5;
-  const circumference = 2 * Math.PI * radius;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="inline-flex cursor-default items-center">
-          <svg className="size-3.5 shrink-0 -rotate-90" viewBox="0 0 14 14">
-            <circle cx="7" cy="7" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-            <circle
-              cx="7"
-              cy="7"
-              r={radius}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeDasharray={`${(circumference * percent) / 100} ${circumference}`}
-              strokeLinecap="round"
-              className="transition-[stroke-dasharray] duration-(--ds-duration-base) ease-(--ds-ease-soft)"
-            />
-          </svg>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="top" align="end" className="text-center">
-        <div>{t("chat_message.context_window_title")}</div>
-        <div className="mt-0.5">
-          {t("chat_message.context_window_usage", { used: usedPct, left: 100 - usedPct })}
-        </div>
-        <div className="mt-0.5 font-normal text-[var(--ds-text-secondary)]">
-          {formatTokenCount(usedTokens)} / {formatTokenCount(limitTokens)} tokens
-        </div>
-      </TooltipContent>
-    </Tooltip>
-  );
+  return items;
 }
 
 function parseToolOutputJson(text: string): unknown {
@@ -1035,52 +869,33 @@ const ChatMessageNerdLineRow = React.memo(
   ({ message, alignRight, live = true }: { message: MessageDto; alignRight: boolean; live?: boolean }) => {
     const { t } = useTranslation("message");
     const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
-    // 分母跟随当前选中模型:切模型时这条统计行的分母立即更新(产品意图是"当下决策依据",
-    // 而非"生成时的历史快照")。loading/查不到时 getNerdStats 内部回退到 usage.contextLimit。
-    const liveContextLimit = useCurrentContextLimit();
 
     if (!displaySetting?.showTokenUsage || !message.usage) {
       return null;
     }
 
-    const { items, context } = getNerdStats(
+    const items = getNerdStats(
       message.usage,
       message.createdAt,
       message.finishedAt,
       t,
-      liveContextLimit,
       live,
     );
-    if (items.length === 0 && !context) return null;
-
-    const renderStat = (item: { key: string; icon: React.ReactNode; label: string }) => (
-      <div key={item.key} className="inline-flex items-center gap-1">
-        {item.icon}
-        <span>{item.label}</span>
-      </div>
-    );
-
-    // 上下文占用单独推到行尾右对齐,与 token / 速度 / 时长那组左对齐分开 —— 更易扫读"还剩多少额度"。
-    // 无上下文项时(items 有但 context 为空)退化为单组,保持 alignRight 的左右贴边行为。
-    if (!context) {
-      return (
-        <div
-          className={cn(
-            "flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-1 text-mini tabular-nums text-muted-foreground/50",
-            alignRight ? "justify-end" : "justify-start",
-          )}
-        >
-          {items.map(renderStat)}
-        </div>
-      );
-    }
+    if (items.length === 0) return null;
 
     return (
-      <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-mini tabular-nums text-muted-foreground/50">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-          {items.map(renderStat)}
-        </div>
-        <ContextGauge usedTokens={context.usedTokens} limitTokens={context.limitTokens} />
+      <div
+        className={cn(
+          "flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-1 text-mini tabular-nums text-muted-foreground/50",
+          alignRight ? "justify-end" : "justify-start",
+        )}
+      >
+        {items.map((item) => (
+          <div key={item.key} className="inline-flex items-center gap-1">
+            {item.icon}
+            <span>{item.label}</span>
+          </div>
+        ))}
       </div>
     );
   },

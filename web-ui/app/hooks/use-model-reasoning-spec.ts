@@ -131,7 +131,7 @@ export function clearSharedModelSpecCache(): void {
 
 /**
  * 进程内共享的 /api/model-spec 单源查询缓存:
- * 让推理挡位滑杆(useModelReasoningSpec)与上下文水位环/消息底栏统计(useCurrentContextLimit)
+ * 让推理挡位滑杆(useModelReasoningSpec)与输入框上下文水位环(useCurrentContextLimit)
  * 切换模型时共享同一个 in-flight / settled Promise,消除并行请求 /api/context-limit 的冗余往返。
  */
 export function fetchModelSpecShared(

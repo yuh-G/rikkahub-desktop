@@ -13,6 +13,7 @@ import {
 } from "~/components/input/attachment-chip";
 import {
   extractLatestContextUsage,
+  formatTokenCount,
   parseEncodedUsage,
 } from "~/components/input/conversation-context-pill";
 import { TooltipProvider } from "~/components/ui/tooltip";
@@ -21,6 +22,14 @@ import type { MessageNodeDto, UIMessagePart } from "~/types";
 const APP_CSS = readFileSync(join(import.meta.dir, "..", "app.css"), "utf8");
 const CHAT_INPUT_SRC = readFileSync(
   join(import.meta.dir, "..", "components", "input", "chat-input.tsx"),
+  "utf8",
+);
+const CHAT_MESSAGE_SRC = readFileSync(
+  join(import.meta.dir, "..", "components", "message", "chat-message.tsx"),
+  "utf8",
+);
+const CONTEXT_PILL_SRC = readFileSync(
+  join(import.meta.dir, "..", "components", "input", "conversation-context-pill.tsx"),
   "utf8",
 );
 
@@ -209,5 +218,19 @@ describe("专题六 Composer 工具栏、双行附件卡与上下文水位环契
       cachedTokens: 3200,
       snapLimit: 128000,
     });
+  });
+
+  test("上下文水位环统一收口至输入框 ConversationContextPill：消息尾移除冗余 ContextGauge 且 Popover 统一 text-xs 排版", () => {
+    expect(formatTokenCount(950)).toBe("950");
+    expect(formatTokenCount(2000)).toBe("2k");
+    expect(formatTokenCount(24500)).toBe("24.5k");
+    expect(formatTokenCount(1_000_000)).toBe("1M");
+
+    expect(CHAT_MESSAGE_SRC).not.toContain("ContextGauge");
+    expect(CHAT_MESSAGE_SRC).not.toContain("useCurrentContextLimit");
+    expect(CONTEXT_PILL_SRC).not.toContain("~/components/message/chat-message");
+    expect(CONTEXT_PILL_SRC).not.toContain("text-mini");
+    expect(CONTEXT_PILL_SRC).not.toContain("tabular-nums");
+    expect(CONTEXT_PILL_SRC).toContain("context_pill.unknown_limit_hint");
   });
 });

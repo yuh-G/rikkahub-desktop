@@ -220,6 +220,7 @@
     "turn_io_label": "Input / Output",
     "cached_label": "Cache hit",
     "unknown_limit": "Max window unknown",
+    "unknown_limit_hint": "Set it manually in Settings → Models",
     "compact_action": "Compact context (/compact)"
   }
 }
