@@ -39,11 +39,13 @@ export function ImageModelPicker({
   selectedModel,
   onSelectModel,
   disabled = false,
+  fullWidth = false,
 }: {
   models: readonly ImageModelOption[];
   selectedModel: ImageModelOption | undefined;
   onSelectModel: (modelUuid: string) => void;
   disabled?: boolean;
+  fullWidth?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = React.useState(false);
@@ -85,7 +87,10 @@ export function ImageModelPicker({
           size="sm"
           disabled={disabled}
           aria-label={t("common:image_page.select_image_model")}
-          className="group/imgmodel toolbar-btn h-8 max-w-[230px] gap-1.5 rounded-full px-2.5 text-[0.8125rem] font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface)]"
+          className={cn(
+            "group/imgmodel toolbar-btn h-8 gap-1.5 rounded-full px-2.5 text-[0.8125rem] font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface)]",
+            fullWidth ? "w-full justify-between rounded-[var(--ds-radius-sm)]" : "max-w-[230px]",
+          )}
         >
           {selectedModel ? (
             <AIIcon

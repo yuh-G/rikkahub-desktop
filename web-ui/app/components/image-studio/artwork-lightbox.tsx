@@ -6,12 +6,12 @@ import {
   Download,
   Eye,
   FlipHorizontal2,
-  ImagePlus,
   Maximize2,
+  MessageSquarePlus,
   PanelRight,
   RotateCw,
-  SlidersHorizontal,
   Trash2,
+  WandSparkles,
   X,
   ZoomIn,
   ZoomOut,
@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import {
   copyArtworkToClipboard,
   downloadArtworkBlob,
+  resolveArtworkSourceUrl,
   type GeneratedImage,
 } from "~/components/image-studio/types";
 import { AIIcon } from "~/components/ui/ai-icon";
@@ -45,16 +46,18 @@ export function ArtworkLightbox({
   galleryList,
   onSelectArtwork,
   onClose,
-  onUseAsReference,
-  onReuseParams,
+  onLoadIntoStudio,
+  onSendToChat,
+  onOpenSourceChat,
   onDelete,
 }: {
   artwork: GeneratedImage | null;
   galleryList: readonly GeneratedImage[];
   onSelectArtwork: (next: GeneratedImage) => void;
   onClose: () => void;
-  onUseAsReference: (target: GeneratedImage) => void;
-  onReuseParams: (target: GeneratedImage) => void;
+  onLoadIntoStudio: (target: GeneratedImage) => void;
+  onSendToChat?: (target: GeneratedImage) => void;
+  onOpenSourceChat?: (conversationId: string) => void;
   onDelete: (target: GeneratedImage) => void;
 }) {
   const { t } = useTranslation();
@@ -104,10 +107,13 @@ export function ArtworkLightbox({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [artwork, currentIndex, galleryList, hasNext, hasPrev, onSelectArtwork]);
 
-  const primarySourceId = active?.sourceFileIds?.[0];
+  const compareSourceUrl = React.useMemo(
+    () => resolveArtworkSourceUrl(active, galleryList),
+    [active, galleryList],
+  );
   const displayUrl =
-    comparingSource && typeof primarySourceId === "number"
-      ? appendWebAuthQuery(`/api/files/${primarySourceId}/content`)
+    comparingSource && compareSourceUrl
+      ? appendWebAuthQuery(compareSourceUrl)
       : active
         ? appendWebAuthQuery(active.url)
         : "";
@@ -200,7 +206,7 @@ export function ArtworkLightbox({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {typeof primarySourceId === "number" ? (
+                  {compareSourceUrl ? (
                     <button
                       type="button"
                       onPointerDown={() => setComparingSource(true)}
@@ -485,33 +491,52 @@ export function ArtworkLightbox({
                     type="button"
                     className="w-full justify-center rounded-full"
                     onClick={() => {
-                      onUseAsReference(active);
+                      onLoadIntoStudio(active);
                       onClose();
                     }}
                   >
-                    <ImagePlus className="size-4" />
-                    {t("common:image_page.use_as_reference")}
+                    <WandSparkles className="size-4" />
+                    {t("common:image_page.load_into_studio")}
                   </Button>
 
-                  <div className="grid grid-cols-2 gap-1.5">
+                  {active.origin?.surface === "chat" &&
+                  active.origin.conversationId &&
+                  onOpenSourceChat ? (
                     <Button
                       type="button"
                       variant="tertiary"
                       size="sm"
-                      className="rounded-full"
+                      className="w-full justify-center rounded-full"
                       onClick={() => {
-                        onReuseParams(active);
+                        onOpenSourceChat(active.origin!.conversationId!);
                         onClose();
                       }}
                     >
-                      <SlidersHorizontal className="size-3.5" />
-                      {t("common:image_page.reuse_params")}
+                      {t("common:image_page.open_source_chat")}
                     </Button>
+                  ) : null}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {onSendToChat ? (
+                      <Button
+                        type="button"
+                        variant="tertiary"
+                        size="sm"
+                        className="rounded-full"
+                        onClick={() => {
+                          onSendToChat(active);
+                          onClose();
+                        }}
+                      >
+                        <MessageSquarePlus className="size-3.5" />
+                        {t("common:image_page.send_to_chat")}
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       variant="tertiary"
                       size="sm"
-                      className="rounded-full"
+                      className={cn("rounded-full", !onSendToChat && "col-span-2")}
                       onClick={() => {
                         void copyArtworkToClipboard(active.url)
                           .then(() => toast.success(t("common:image_page.image_copied")))

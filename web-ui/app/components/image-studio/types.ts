@@ -1,4 +1,8 @@
-import type { GeneratedImage, ImageCreationSession } from "@server/foundation/types";
+import type {
+  GeneratedImage,
+  GeneratedImageOrigin,
+  ImageCreationSession,
+} from "@server/foundation/types";
 import type {
   ImageAspectRatio,
   ImageBackgroundOption,
@@ -15,6 +19,7 @@ import type { ProviderModel } from "~/types";
 
 export type {
   GeneratedImage,
+  GeneratedImageOrigin,
   ImageAspectRatio,
   ImageBackgroundOption,
   ImageCreationSession,
@@ -43,12 +48,14 @@ export type ImageModelOption = ProviderModel & {
   capability: ImageModelCapabilitySpec;
 };
 
+export type ImageStudioPrimaryMode = "studio" | "library";
 export type ImageStudioViewMode = "feed" | "gallery";
-export type ImageGalleryFilter = "all" | "generation" | "edit";
+export type ImageGalleryFilter = "all" | "studio" | "chat" | "edit" | "generation";
 
 export interface PendingImageBatch {
   batchId: string;
   sessionId?: string;
+  parentImageId?: string;
   prompt: string;
   modelUuid: string;
   modelLabel: string;
@@ -219,6 +226,26 @@ export function groupImagesIntoBatches(
  * 跨平台（Windows WebView2 / Linux WebKitGTK / 浏览器）稳健的 Blob 下载保存：
  * 先经受鉴权 URL 拉取字节生成同源 ObjectURL 再触发下载，彻底规避 WebKitGTK 对跨域/动态 API 路由忽略 download 属性的缺陷。
  */
+/**
+ * 查找某幅精修作品对应的直接前驱原图 URL（优先匹配 `parentImageId`，次选 `sourceFileIds[0]`），
+ * 供主画板「前后滑动分割对比 (Before/After Split Compare)」与灯箱原图比对同源调用。
+ */
+export function resolveArtworkSourceUrl(
+  artwork: GeneratedImage | null | undefined,
+  allImages: readonly GeneratedImage[],
+): string | null {
+  if (!artwork) return null;
+  if (artwork.parentImageId) {
+    const parent = allImages.find((it) => it.id === artwork.parentImageId);
+    if (parent?.url) return parent.url;
+  }
+  const firstSourceId = artwork.sourceFileIds?.[0];
+  if (typeof firstSourceId === "number" && Number.isFinite(firstSourceId)) {
+    return `/api/files/${firstSourceId}/content`;
+  }
+  return null;
+}
+
 export async function downloadArtworkBlob(
   rawUrl: string,
   preferredName?: string,

@@ -5,10 +5,12 @@ import {
   Download,
   ImagePlus,
   Loader2,
+  MessageSquarePlus,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  WandSparkles,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -602,7 +604,8 @@ export function GalleryArtworkCard({
   onToggleSelect,
   onBeginSelection,
   onPreview,
-  onUseAsReference,
+  onLoadIntoStudio,
+  onSendToChat,
   onDelete,
 }: {
   artwork: GeneratedImage;
@@ -611,10 +614,13 @@ export function GalleryArtworkCard({
   onToggleSelect: (id: string) => void;
   onBeginSelection: (id: string) => void;
   onPreview: (artwork: GeneratedImage) => void;
-  onUseAsReference: (artwork: GeneratedImage) => void;
+  onLoadIntoStudio: (artwork: GeneratedImage) => void;
+  onSendToChat?: (artwork: GeneratedImage) => void;
   onDelete: (artwork: GeneratedImage) => void;
 }) {
   const { t } = useTranslation();
+  const isFromChat = artwork.origin?.surface === "chat";
+  const isEdit = artwork.type === "image_edit" || Boolean(artwork.parentImageId);
 
   return (
     <article
@@ -628,7 +634,7 @@ export function GalleryArtworkCard({
         selected && "ring-2 ring-[var(--ds-brand-primary)]",
       )}
     >
-      {/* 上半部：自然比例画面 + 悬浮快捷操作 */}
+      {/* 上半部：自然比例画面 + 来源角标 + 悬浮快捷操作 */}
       <div
         style={{
           ...resolveTileAspectStyle(artwork),
@@ -649,6 +655,21 @@ export function GalleryArtworkCard({
           />
         </button>
 
+        {!selectionMode && (isFromChat || isEdit) ? (
+          <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1">
+            {isFromChat ? (
+              <span className="rounded-full bg-black/55 px-2 py-0.5 text-[0.6875rem] text-white/95 backdrop-blur-md">
+                {t("common:image_page.from_chat_badge")}
+              </span>
+            ) : null}
+            {isEdit ? (
+              <span className="rounded-full bg-black/55 px-2 py-0.5 text-[0.6875rem] text-white/95 backdrop-blur-md">
+                {t("common:image_page.badge_edit")}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
         {selectionMode ? (
           <button
             type="button"
@@ -659,20 +680,35 @@ export function GalleryArtworkCard({
             <SelectionBoxIcon checked={selected} className="size-4.5" />
           </button>
         ) : (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-1 bg-gradient-to-t from-black/60 to-transparent p-2.5 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-1 bg-gradient-to-t from-black/65 to-transparent p-2.5 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
             <div className="pointer-events-auto flex items-center gap-1">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onUseAsReference(artwork);
+                  onLoadIntoStudio(artwork);
                 }}
-                title={t("common:image_page.use_as_reference")}
-                aria-label={t("common:image_page.use_as_reference")}
-                className="flex size-7 items-center justify-center rounded-full bg-black/55 text-white/90 backdrop-blur-md transition-colors hover:bg-white/25 hover:text-white"
+                title={t("common:image_page.load_into_studio")}
+                aria-label={t("common:image_page.load_into_studio")}
+                className="inline-flex h-7 items-center gap-1 rounded-full bg-black/60 px-2.5 text-xs text-white/95 backdrop-blur-md transition-colors hover:bg-white/25 hover:text-white"
               >
-                <ImagePlus className="size-3.5" />
+                <WandSparkles className="size-3" />
+                <span>{t("common:image_page.load_into_studio")}</span>
               </button>
+              {onSendToChat ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSendToChat(artwork);
+                  }}
+                  title={t("common:image_page.send_to_chat")}
+                  aria-label={t("common:image_page.send_to_chat")}
+                  className="flex size-7 items-center justify-center rounded-full bg-black/55 text-white/90 backdrop-blur-md transition-colors hover:bg-white/25 hover:text-white"
+                >
+                  <MessageSquarePlus className="size-3.5" />
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={(e) => {
