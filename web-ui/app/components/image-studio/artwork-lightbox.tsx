@@ -1,0 +1,560 @@
+import * as React from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  Eye,
+  FlipHorizontal2,
+  ImagePlus,
+  Maximize2,
+  PanelRight,
+  RotateCw,
+  SlidersHorizontal,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+
+import {
+  copyArtworkToClipboard,
+  downloadArtworkBlob,
+  type GeneratedImage,
+} from "~/components/image-studio/types";
+import { AIIcon } from "~/components/ui/ai-icon";
+import { Button } from "~/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
+import { ScrollArea } from "~/components/ui/scroll-area";
+import { StatusBadge } from "~/components/ui/status-badge";
+import { useStableDialogData } from "~/lib/motion";
+import { cn } from "~/lib/utils";
+import { appendWebAuthQuery } from "~/services/api";
+
+const TRANSPARENT_CHECKERBOARD_STYLE: React.CSSProperties = {
+  backgroundImage:
+    "linear-gradient(45deg, rgba(255,255,255,0.06) 25%, transparent 25%), linear-gradient(-45deg, rgba(255,255,255,0.06) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.06) 75%), linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.06) 75%)",
+  backgroundSize: "20px 20px",
+  backgroundPosition: "0 0, 0 10px, 10px -10px, -10px 0",
+};
+
+export function ArtworkLightbox({
+  artwork,
+  galleryList,
+  onSelectArtwork,
+  onClose,
+  onUseAsReference,
+  onReuseParams,
+  onDelete,
+}: {
+  artwork: GeneratedImage | null;
+  galleryList: readonly GeneratedImage[];
+  onSelectArtwork: (next: GeneratedImage) => void;
+  onClose: () => void;
+  onUseAsReference: (target: GeneratedImage) => void;
+  onReuseParams: (target: GeneratedImage) => void;
+  onDelete: (target: GeneratedImage) => void;
+}) {
+  const { t } = useTranslation();
+  const active = useStableDialogData(artwork);
+
+  const [zoom, setZoom] = React.useState(1);
+  const [pan, setPan] = React.useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [rotation, setRotation] = React.useState(0);
+  const [flippedH, setFlippedH] = React.useState(false);
+  const [showInspector, setShowInspector] = React.useState(true);
+  const [comparingSource, setComparingSource] = React.useState(false);
+  const [measuredDim, setMeasuredDim] = React.useState<{ w: number; h: number } | null>(null);
+
+  const dragStartRef = React.useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+
+  const currentIndex = React.useMemo(
+    () => (active ? galleryList.findIndex((item) => item.id === active.id) : -1),
+    [active, galleryList],
+  );
+  const hasPrev = currentIndex > 0;
+  const hasNext = currentIndex >= 0 && currentIndex < galleryList.length - 1;
+
+  React.useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setRotation(0);
+    setFlippedH(false);
+    setComparingSource(false);
+    setMeasuredDim(null);
+  }, [active?.id]);
+
+  React.useEffect(() => {
+    if (!artwork) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft" && hasPrev) {
+        e.preventDefault();
+        onSelectArtwork(galleryList[currentIndex - 1]!);
+      } else if (e.key === "ArrowRight" && hasNext) {
+        e.preventDefault();
+        onSelectArtwork(galleryList[currentIndex + 1]!);
+      } else if (e.key === "0") {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [artwork, currentIndex, galleryList, hasNext, hasPrev, onSelectArtwork]);
+
+  const primarySourceId = active?.sourceFileIds?.[0];
+  const displayUrl =
+    comparingSource && typeof primarySourceId === "number"
+      ? appendWebAuthQuery(`/api/files/${primarySourceId}/content`)
+      : active
+        ? appendWebAuthQuery(active.url)
+        : "";
+
+  const actualWidth = active?.width ?? measuredDim?.w;
+  const actualHeight = active?.height ?? measuredDim?.h;
+
+  return (
+    <Dialog open={artwork !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        className="flex h-[90vh] max-h-[90vh] w-[94vw] max-w-[1320px] flex-col overflow-hidden rounded-[var(--ds-radius-lg)] border border-white/10 bg-[#121417]/96 p-0 text-white shadow-2xl backdrop-blur-xl sm:max-w-[1320px] md:flex-row"
+      >
+        <DialogTitle className="sr-only">
+          {active?.prompt || t("common:image_page.inspector_title")}
+        </DialogTitle>
+
+        {active ? (
+          <>
+            {/* 左侧沉浸式检视画板 */}
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              {/* 顶部画布工具栏 */}
+              <div className="relative z-20 flex items-center justify-between gap-2 px-4 py-3">
+                <div className="flex items-center gap-1 rounded-full bg-white/10 p-1 backdrop-blur-md">
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+                    aria-label="Zoom out"
+                    className="flex size-7 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+                  >
+                    <ZoomOut className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoom(1);
+                      setPan({ x: 0, y: 0 });
+                    }}
+                    title={t("common:image_page.zoom_fit")}
+                    className="min-w-12 rounded-full px-2 py-1 text-center font-mono text-xs tabular-nums text-white/90 transition-colors hover:bg-white/15"
+                  >
+                    {Math.round(zoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.min(5, Number((z + 0.25).toFixed(2))))}
+                    aria-label="Zoom in"
+                    className="flex size-7 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+                  >
+                    <ZoomIn className="size-3.5" />
+                  </button>
+                  <div className="mx-0.5 h-3.5 w-px bg-white/15" />
+                  <button
+                    type="button"
+                    onClick={() => setRotation((r) => (r + 90) % 360)}
+                    title={t("common:image_page.rotate_right")}
+                    aria-label={t("common:image_page.rotate_right")}
+                    className="flex size-7 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+                  >
+                    <RotateCw className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFlippedH((f) => !f)}
+                    title={t("common:image_page.flip_horizontal")}
+                    aria-label={t("common:image_page.flip_horizontal")}
+                    className={cn(
+                      "flex size-7 items-center justify-center rounded-full transition-colors",
+                      flippedH
+                        ? "bg-white/25 text-white"
+                        : "text-white/80 hover:bg-white/15 hover:text-white",
+                    )}
+                  >
+                    <FlipHorizontal2 className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoom(1);
+                      setPan({ x: 0, y: 0 });
+                      setRotation(0);
+                      setFlippedH(false);
+                    }}
+                    title={t("common:image_page.zoom_fit")}
+                    aria-label={t("common:image_page.zoom_fit")}
+                    className="flex size-7 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+                  >
+                    <Maximize2 className="size-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {typeof primarySourceId === "number" ? (
+                    <button
+                      type="button"
+                      onPointerDown={() => setComparingSource(true)}
+                      onPointerUp={() => setComparingSource(false)}
+                      onPointerLeave={() => setComparingSource(false)}
+                      className={cn(
+                        "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs transition-colors select-none",
+                        comparingSource
+                          ? "bg-white text-black"
+                          : "bg-white/12 text-white/90 hover:bg-white/20",
+                      )}
+                    >
+                      <Eye className="size-3.5" />
+                      {t("common:image_page.compare_hold")}
+                    </button>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowInspector((s) => !s)}
+                    title={t("common:image_page.inspector_toggle")}
+                    aria-label={t("common:image_page.inspector_toggle")}
+                    className={cn(
+                      "flex size-8 items-center justify-center rounded-full transition-colors",
+                      showInspector
+                        ? "bg-white/20 text-white"
+                        : "bg-white/10 text-white/75 hover:bg-white/20 hover:text-white",
+                    )}
+                  >
+                    <PanelRight className="size-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    title={t("common:image_page.close")}
+                    aria-label={t("common:image_page.close")}
+                    className="flex size-8 items-center justify-center rounded-full bg-white/10 text-white/80 transition-colors hover:bg-white/20 hover:text-white"
+                  >
+                    <X className="size-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* 主画布区(滚轮无极缩放 + 拖拽平移 + 透明棋盘格) */}
+              <div
+                onWheel={(e) => {
+                  e.preventDefault();
+                  const delta = e.deltaY < 0 ? 0.16 : -0.16;
+                  setZoom((z) => Math.min(5, Math.max(0.25, Number((z + delta).toFixed(2)))));
+                }}
+                onPointerDown={(e) => {
+                  if (zoom <= 1) return;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  dragStartRef.current = {
+                    x: e.clientX,
+                    y: e.clientY,
+                    panX: pan.x,
+                    panY: pan.y,
+                  };
+                }}
+                onPointerMove={(e) => {
+                  if (!dragStartRef.current) return;
+                  setPan({
+                    x: dragStartRef.current.panX + (e.clientX - dragStartRef.current.x),
+                    y: dragStartRef.current.panY + (e.clientY - dragStartRef.current.y),
+                  });
+                }}
+                onPointerUp={() => {
+                  dragStartRef.current = null;
+                }}
+                onPointerCancel={() => {
+                  dragStartRef.current = null;
+                }}
+                className={cn(
+                  "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-6 select-none",
+                  zoom > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-default",
+                )}
+              >
+                {hasPrev ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectArtwork(galleryList[currentIndex - 1]!)}
+                    aria-label="Previous artwork"
+                    className="absolute left-3 z-20 flex size-9 items-center justify-center rounded-full bg-white/10 text-white/85 backdrop-blur-md transition-colors hover:bg-white/20"
+                  >
+                    <ChevronLeft className="size-5" />
+                  </button>
+                ) : null}
+
+                <img
+                  src={displayUrl}
+                  alt={active.prompt}
+                  draggable={false}
+                  onLoad={(e) => {
+                    const el = e.currentTarget;
+                    if (el.naturalWidth && el.naturalHeight) {
+                      setMeasuredDim({ w: el.naturalWidth, h: el.naturalHeight });
+                    }
+                  }}
+                  style={{
+                    ...TRANSPARENT_CHECKERBOARD_STYLE,
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom}) rotate(${rotation}deg) scaleX(${flippedH ? -1 : 1})`,
+                  }}
+                  className="max-h-full max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-75 ease-out"
+                />
+
+                {hasNext ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectArtwork(galleryList[currentIndex + 1]!)}
+                    aria-label="Next artwork"
+                    className="absolute right-3 z-20 flex size-9 items-center justify-center rounded-full bg-white/10 text-white/85 backdrop-blur-md transition-colors hover:bg-white/20"
+                  >
+                    <ChevronRight className="size-5" />
+                  </button>
+                ) : null}
+
+                {galleryList.length > 1 && currentIndex >= 0 ? (
+                  <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/55 px-2.5 py-0.5 font-mono text-xs tabular-nums text-white/80 backdrop-blur-md">
+                    {currentIndex + 1} / {galleryList.length}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {/* 右侧元数据与快捷工作流面板 */}
+            {showInspector ? (
+              <aside className="flex w-full shrink-0 flex-col border-t border-white/10 bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] md:w-[320px] md:border-t-0 md:border-l md:border-[var(--ds-divider)]">
+                <div className="flex items-center justify-between border-b border-[var(--ds-divider)] px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AIIcon name={active.model || active.providerName || "auto"} role="model" size={20} />
+                    <div className="min-w-0">
+                      <div className="truncate text-compact font-medium">{active.model}</div>
+                      {active.providerName ? (
+                        <div className="truncate text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                          {active.providerName}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                  <StatusBadge tone={active.type === "image_edit" ? "brand" : "neutral"}>
+                    {active.type === "image_edit"
+                      ? t("common:image_page.badge_edit")
+                      : t("common:image_page.badge_generate")}
+                  </StatusBadge>
+                </div>
+
+                <ScrollArea className="min-h-0 flex-1">
+                  <div className="space-y-4 p-4">
+                    {/* 提示词卡片 */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                          Prompt
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(active.prompt);
+                            toast.success(t("common:image_page.prompt_copied"));
+                          }}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                        >
+                          <Copy className="size-3" />
+                          {t("common:image_page.copy_prompt")}
+                        </button>
+                      </div>
+                      <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] p-2.5 text-xs leading-relaxed text-[var(--ds-text-primary)] select-text">
+                        {active.prompt}
+                      </div>
+                    </div>
+
+                    {active.revisedPrompt ? (
+                      <div className="space-y-1">
+                        <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                          {t("common:image_page.inspector_revised_prompt")}
+                        </span>
+                        <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] p-2.5 text-xs leading-relaxed text-[var(--ds-text-secondary)] select-text">
+                          {active.revisedPrompt}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {active.negativePrompt ? (
+                      <div className="space-y-1">
+                        <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                          {t("common:image_page.negative_prompt")}
+                        </span>
+                        <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] p-2 text-xs text-[var(--ds-text-secondary)] select-text">
+                          {active.negativePrompt}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {/* 结构化参数矩阵 */}
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      {actualWidth && actualHeight ? (
+                        <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-2.5 py-2">
+                          <div className="text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                            {t("common:image_page.inspector_dimensions")}
+                          </div>
+                          <div className="mt-0.5 font-mono font-medium tabular-nums">
+                            {actualWidth} × {actualHeight}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {active.aspectRatio ? (
+                        <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-2.5 py-2">
+                          <div className="text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                            {t("common:image_page.ratio")}
+                          </div>
+                          <div className="mt-0.5 font-mono font-medium tabular-nums">
+                            {active.aspectRatio}
+                            {active.resolution ? ` · ${active.resolution}` : ""}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {active.seed !== undefined ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(String(active.seed));
+                            toast.success(`Seed: ${active.seed}`);
+                          }}
+                          className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-2.5 py-2 text-left transition-colors hover:bg-[var(--ds-on-surface-hover)]"
+                        >
+                          <div className="text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                            {t("common:image_page.seed")}
+                          </div>
+                          <div className="mt-0.5 truncate font-mono font-medium tabular-nums">
+                            {active.seed}
+                          </div>
+                        </button>
+                      ) : null}
+
+                      <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] px-2.5 py-2">
+                        <div className="text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                          {t("common:image_page.inspector_created_at")}
+                        </div>
+                        <div className="mt-0.5 truncate tabular-nums">
+                          {new Date(active.createdAt).toLocaleString([], {
+                            month: "2-digit",
+                            day: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 溯源参考图列表 */}
+                    {active.sourceFileIds && active.sourceFileIds.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                          {t("common:image_page.inspector_references")}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {active.sourceFileIds.map((fid) => (
+                            <div
+                              key={fid}
+                              className="size-14 overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)]"
+                            >
+                              <img
+                                src={appendWebAuthQuery(`/api/files/${fid}/content`)}
+                                alt={`Reference ${fid}`}
+                                className="size-full object-cover"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </ScrollArea>
+
+                {/* 底部一键工作流闭环按钮组 */}
+                <div className="space-y-2 border-t border-[var(--ds-divider)] p-3.5">
+                  <Button
+                    type="button"
+                    className="w-full justify-center rounded-full"
+                    onClick={() => {
+                      onUseAsReference(active);
+                      onClose();
+                    }}
+                  >
+                    <ImagePlus className="size-4" />
+                    {t("common:image_page.use_as_reference")}
+                  </Button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <Button
+                      type="button"
+                      variant="tertiary"
+                      size="sm"
+                      className="rounded-full"
+                      onClick={() => {
+                        onReuseParams(active);
+                        onClose();
+                      }}
+                    >
+                      <SlidersHorizontal className="size-3.5" />
+                      {t("common:image_page.reuse_params")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="tertiary"
+                      size="sm"
+                      className="rounded-full"
+                      onClick={() => {
+                        void copyArtworkToClipboard(active.url)
+                          .then(() => toast.success(t("common:image_page.image_copied")))
+                          .catch(() => toast.error(t("common:image_page.copy_image_failed")));
+                      }}
+                    >
+                      <Copy className="size-3.5" />
+                      {t("common:image_page.copy_image")}
+                    </Button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="rounded-full bg-[var(--ds-on-surface)] hover:bg-[var(--ds-on-surface-hover)]"
+                      onClick={() => {
+                        void downloadArtworkBlob(active.url, active.fileName, active.mime)
+                          .then(() => toast.success(t("common:image_page.image_saved")))
+                          .catch((err: Error) => toast.error(err.message));
+                      }}
+                    >
+                      <Download className="size-3.5" />
+                      {t("common:image_page.save_image")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="rounded-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      onClick={() => onDelete(active)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      {t("common:image_page.delete")}
+                    </Button>
+                  </div>
+                </div>
+              </aside>
+            ) : null}
+          </>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}

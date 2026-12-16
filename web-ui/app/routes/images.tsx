@@ -1,20 +1,80 @@
 import * as React from "react";
-
-import { ArrowLeft, Check, CheckSquare, Download, ImagePlus, Loader2, Palette, Trash2, WandSparkles, X } from "lucide-react";
-import { Link } from "react-router";
-import { SettingsLink } from "~/components/settings/settings-link";
+import {
+  ArrowLeft,
+  Check,
+  Download,
+  FolderClock,
+  ImagePlus,
+  LayoutGrid,
+  Loader2,
+  MoreHorizontal,
+  Pencil,
+  Rows3,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router";
 import { toast } from "sonner";
 
-import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
-import { SidebarBrandRow } from "~/components/sidebar-brand";
+import {
+  isImageCapableModel,
+  normalizeImageAspectRatio,
+  resolveImageModelCapability,
+  sanitizeParamsForCapability,
+  type ImageModelCapabilitySpec,
+} from "@server/media/image-capabilities";
 import { ThemeModeToggle } from "~/components/conversation-sidebar";
-import { AnimatePresence, motion } from "motion/react";
-
-import { AIIcon } from "~/components/ui/ai-icon";
+import { ArtworkLightbox } from "~/components/image-studio/artwork-lightbox";
+import {
+  CreationBatchCard,
+  GalleryArtworkCard,
+  PendingBatchCard,
+  StudioEmptyHero,
+} from "~/components/image-studio/creation-cards";
+import { MaskEditorDialog } from "~/components/image-studio/mask-editor-dialog";
+import { formatImageModelLabel } from "~/components/image-studio/studio-controls";
+import { StudioComposer } from "~/components/image-studio/studio-composer";
+import {
+  downloadArtworkBlob,
+  groupImagesIntoBatches,
+  type CreationBatchGroup,
+  type GeneratedImage,
+  type ImageCreationSession,
+  type ImageGalleryFilter,
+  type ImageGenerationParams,
+  type ImageModelOption,
+  type ImageStudioViewMode,
+  type PendingImageBatch,
+  type UploadedImageAsset,
+} from "~/components/image-studio/types";
+import { SettingsLink } from "~/components/settings/settings-link";
+import { SidebarBrandRow } from "~/components/sidebar-brand";
+import {
+  BUILTIN_COLOR_THEME_CATALOG,
+  ThemeSwatchCircle,
+  useActiveWallpaperMode,
+  useResolvedThemeMode,
+  useTheme,
+} from "~/components/theme-provider";
+import {
+  ChecklistSelectIcon,
+  ChromaticLensIcon,
+  ComposeNewIcon,
+  ImageCanvasIcon,
+  OpticalSearchIcon,
+  SelectionBoxIcon,
+  SettingsHexNutIcon,
+  SidebarToggleIcon,
+} from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
-import { Checkbox } from "~/components/ui/checkbox";
-import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "~/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,946 +83,1594 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
-import { IconSwap } from "~/components/ui/motion";
+import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "~/components/ui/select";
-import { Skeleton } from "~/components/ui/skeleton";
-import { StatusBadge } from "~/components/ui/status-badge";
-import { Textarea } from "~/components/ui/textarea";
-import {
-  BUILTIN_COLOR_THEME_CATALOG,
-  ThemeSwatchCircle,
-  useResolvedThemeMode,
-  useTheme,
-} from "~/components/theme-provider";
+import { WallpaperSettingsDialog } from "~/components/wallpaper-settings";
+import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
+import i18n from "~/i18n";
+import { extractErrorMessage } from "~/lib/error";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
-import { getModelDisplayName } from "~/lib/display";
-import { MOTION_DURATION, MOTION_EASE, MOTION_TRANSITION, useStableDialogData } from "~/lib/motion";
+import { patchSettingsLocal } from "~/lib/settings-patch";
+import { cn, serverNow } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
-import { cn } from "~/lib/utils";
 import { useSettingsStore } from "~/stores/app-store";
 import { confirmDialog } from "~/stores/confirm-store";
-import { useElapsedSeconds } from "~/hooks/use-elapsed-since";
-import { serverNow } from "~/lib/utils";
-import type { ProviderModel } from "~/types";
-import i18n from "~/i18n";
 
-interface UploadedFile {
-  id: number;
-  url: string;
-  fileName: string;
-  mime: string;
-  size: number;
-}
+type ActiveStudioBucket =
+  | { kind: "new" }
+  | { kind: "all" }
+  | { kind: "legacy" }
+  | { kind: "session"; sessionId: string };
 
-interface GeneratedImage {
-  id: string;
-  prompt: string;
-  fileId: number;
-  url: string;
-  fileName: string;
-  mime: string;
-  model: string;
-  modelId: string;
-  type: "image_generation" | "image_edit";
-  sourceFileIds: number[];
-  sourcePaths?: string;
-  createdAt: number;
-}
-
-type ImageModelOption = ProviderModel & {
-  providerId: string;
-  providerName: string;
-  providerType?: string;
-};
-
-const ASPECT_RATIOS = [
-  { value: "square", labelKey: "common:image_page.ratio_square", description: "1024x1024" },
-  {
-    value: "landscape",
-    labelKey: "common:image_page.ratio_landscape",
-    description: "1536x1024 / 16:9",
-  },
-  {
-    value: "portrait",
-    labelKey: "common:image_page.ratio_portrait",
-    description: "1024x1536 / 9:16",
-  },
-];
+const FALLBACK_CAPABILITY: ImageModelCapabilitySpec = resolveImageModelCapability(undefined, undefined);
 
 export function meta() {
   return [{ title: `${i18n.t("common:image_page.title")} - RikkaHub` }];
 }
 
-function modelLabel(model: ProviderModel, fallback: string) {
-  return getModelDisplayName(model?.displayName, model?.modelId) || fallback;
-}
-
-/** 域10-2:生成中的占位卡——骨架 + 已等待秒数(每秒 tick)+ 取消按钮。
- *  从骨架屏里直接取消,比去输入区找按钮更符合"等待中的注意力就在这里"。 */
-function GeneratingPlaceholderCard({
-  startedAt,
-  onCancel,
+/**
+ * 「通透画境」壁纸主舞台对齐层：通过 ResizeObserver 使主卡高清背景与全窗口毛玻璃底壳严格 1:1 像素对齐。
+ */
+const StudioWallpaperPaneUnderlay = React.memo(function StudioWallpaperPaneUnderlay({
+  isHero,
 }: {
-  startedAt: string;
-  onCancel: () => void;
+  isHero: boolean;
 }) {
-  const { t } = useTranslation();
-  const elapsedSeconds = useElapsedSeconds(startedAt, null);
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const sharpImgRef = React.useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    const box = containerRef.current;
+    const img = sharpImgRef.current;
+    if (!box || !img) return;
+
+    const shell = box.closest("[data-app-shell]") as HTMLElement | null;
+    const syncGeometry = () => {
+      const boxRect = box.getBoundingClientRect();
+      const shellRect = shell
+        ? shell.getBoundingClientRect()
+        : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+      if (shellRect.width <= 0 || shellRect.height <= 0) return;
+      img.style.width = `${shellRect.width.toFixed(2)}px`;
+      img.style.height = `${shellRect.height.toFixed(2)}px`;
+      img.style.left = `${(shellRect.left - boxRect.left).toFixed(2)}px`;
+      img.style.top = `${(shellRect.top - boxRect.top).toFixed(2)}px`;
+    };
+
+    syncGeometry();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncGeometry) : null;
+    ro?.observe(box);
+    if (shell) ro?.observe(shell);
+    window.addEventListener("resize", syncGeometry);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncGeometry);
+    };
+  }, []);
+
   return (
-    <article className="overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-tool-card-shadow)]">
-      <div className="relative">
-        <Skeleton className="aspect-square w-full rounded-none" />
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
-          <Loader2 className="size-5 animate-spin text-muted-foreground" />
-          {elapsedSeconds !== null ? (
-            <span className="font-mono text-xs tabular-nums text-muted-foreground">
-              {t("image_page.waiting_seconds", { seconds: elapsedSeconds })}
-            </span>
-          ) : null}
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={onCancel}
-            className="mt-1 rounded-full"
-          >
-            <X className="size-3.5" />
-            {t("image_page.cancel")}
-          </Button>
-        </div>
-      </div>
-      <div className="space-y-2 p-3">
-        <Skeleton className="h-4 w-3/4" />
-        <Skeleton className="h-3 w-1/2" />
-      </div>
-    </article>
+    <div
+      ref={containerRef}
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-0 overflow-clip"
+    >
+      <div
+        ref={sharpImgRef}
+        className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+        style={{ backgroundImage: "var(--ds-wallpaper-pane-image)" }}
+      />
+      <div
+        className="absolute inset-0"
+        style={{
+          background: isHero
+            ? "var(--ds-wallpaper-hero-cushion)"
+            : "var(--ds-wallpaper-reading-scrim)",
+        }}
+      />
+    </div>
   );
-}
+});
 
 export default function ImagesPage() {
   const { t } = useTranslation();
   const settings = useSettingsStore((state) => state.settings);
-  const setSettings = useSettingsStore((state) => state.setSettings);
+  const activeWallpaperMode = useActiveWallpaperMode();
   const { colorTheme, setColorTheme, userThemes } = useTheme();
   const resolvedThemeMode = useResolvedThemeMode();
-  const [prompt, setPrompt] = React.useState("");
-  const [numberOfImages, setNumberOfImages] = React.useState("1");
-  const [aspectRatio, setAspectRatio] = React.useState("square");
-  const [referenceImages, setReferenceImages] = React.useState<UploadedFile[]>([]);
-  const [images, setImages] = React.useState<GeneratedImage[]>([]);
-  const [generating, setGenerating] = React.useState(false);
-  // 域10-2:取消与耗时。startedAt 用服务器对齐时钟(serverNow),与全站耗时口径一致。
-  const [generatingStartedAt, setGeneratingStartedAt] = React.useState<string | null>(null);
-  const abortRef = React.useRef<AbortController | null>(null);
-  const inputRef = React.useRef<HTMLInputElement | null>(null);
 
-  // 图片多选(台账 §1.9):右键卡片进入选择模式,点选切换,Esc/取消退出。
-  // selectedIds 存图片 id(string,与服务端 GeneratedImage.id 一致),选择态与数据解耦。
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
+  const [wallpaperDialogOpen, setWallpaperDialogOpen] = React.useState(false);
+
+  // 数据源：作品与创作主题
+  const [images, setImages] = React.useState<GeneratedImage[]>([]);
+  const [sessions, setSessions] = React.useState<ImageCreationSession[]>([]);
+  const [activeBucket, setActiveBucket] = React.useState<ActiveStudioBucket>({ kind: "new" });
+  const [viewMode, setViewMode] = React.useState<ImageStudioViewMode>("feed");
+  const [galleryFilter, setGalleryFilter] = React.useState<ImageGalleryFilter>("all");
+  const [searchQuery, setSearchQuery] = React.useState("");
+
+  // 工作台输入状态
+  const [prompt, setPrompt] = React.useState("");
+  const [count, setCount] = React.useState(1);
+  const [params, setParams] = React.useState<ImageGenerationParams>({ aspectRatio: "1:1" });
+  const [referenceImages, setReferenceImages] = React.useState<UploadedImageAsset[]>([]);
+  const [maskAsset, setMaskAsset] = React.useState<UploadedImageAsset | null>(null);
+  const [maskDialogOpen, setMaskDialogOpen] = React.useState(false);
+  const [uploadingReferences, setUploadingReferences] = React.useState(false);
+
+  // 非阻塞并发生成批次队列
+  const [pendingBatches, setPendingBatches] = React.useState<PendingImageBatch[]>([]);
+
+  // 舞台交互态：拖拽上传、灯箱检视、批量管理、主题重命名
+  const [dragActive, setDragActive] = React.useState(false);
+  const dragDepthRef = React.useRef(0);
+  const [lightboxArtwork, setLightboxArtwork] = React.useState<GeneratedImage | null>(null);
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(new Set());
   const [batchBusy, setBatchBusy] = React.useState(false);
-  const [previewImage, setPreviewImage] = React.useState<GeneratedImage | null>(null);
-  const activePreview = useStableDialogData(previewImage);
+  const [renamingSession, setRenamingSession] = React.useState<ImageCreationSession | null>(null);
+  const [renameDraft, setRenameDraft] = React.useState("");
 
+  const composerTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const feedEndRef = React.useRef<HTMLDivElement | null>(null);
+
+  // 1. 单源生图模型发现（自动覆盖官方/国内厂商/第三方中转站的生图模型）
+  const imageModels = React.useMemo<ImageModelOption[]>(() => {
+    if (!settings) return [];
+    const out: ImageModelOption[] = [];
+    for (const provider of settings.providers) {
+      if (provider.enabled === false) continue;
+      for (const model of provider.models ?? []) {
+        if (!isImageCapableModel(model, provider)) continue;
+        const capability = resolveImageModelCapability(provider, model);
+        out.push({
+          ...model,
+          providerId: provider.id,
+          providerName: provider.name,
+          providerType: String(provider.type ?? ""),
+          providerBaseUrl: typeof provider.baseUrl === "string" ? provider.baseUrl : undefined,
+          providerOAuthFlow:
+            typeof provider.oauthFlow === "string" ? provider.oauthFlow : undefined,
+          capability,
+        });
+      }
+    }
+    return out;
+  }, [settings]);
+
+  const selectedModel = React.useMemo<ImageModelOption | undefined>(() => {
+    if (imageModels.length === 0) return undefined;
+    const configured = imageModels.find((m) => m.id === settings?.imageGenerationModelId);
+    return configured ?? imageModels[0];
+  }, [imageModels, settings?.imageGenerationModelId]);
+
+  const capability = selectedModel?.capability ?? FALLBACK_CAPABILITY;
+
+  // 模型切换时自动清洗不兼容的画幅、清晰度与张数参数
+  React.useEffect(() => {
+    setParams((prev) => sanitizeParamsForCapability(prev, capability));
+    setCount((prev) => Math.max(1, Math.min(capability.maxCount, prev)));
+    if (!capability.canMask) {
+      setMaskAsset(null);
+    }
+  }, [capability]);
+
+  // 2. 初始化拉取作品与主题，若已有最近创作主题则优雅保持「新建创作」就绪态同时侧栏展示全部主题
+  const refreshStudioData = React.useCallback(async () => {
+    const response = await api.get<{
+      images: GeneratedImage[];
+      sessions?: ImageCreationSession[];
+    }>("images");
+    setImages(response.images ?? []);
+    setSessions(response.sessions ?? []);
+  }, []);
+
+  React.useEffect(() => {
+    void refreshStudioData().catch((err) => {
+      toast.error(extractErrorMessage(err, t("common:image_page.generate_failed")));
+    });
+  }, [refreshStudioData, t]);
+
+  // 组件卸载时中止仍在飞行的请求句柄
+  const pendingRef = React.useRef<PendingImageBatch[]>([]);
+  pendingRef.current = pendingBatches;
+  React.useEffect(() => {
+    return () => {
+      for (const b of pendingRef.current) {
+        if (b.status === "running") b.controller.abort();
+      }
+    };
+  }, []);
+
+  // 3. 选择模型：仅增量提交 imageGenerationModelId，绝不以陈旧快照覆盖其他默认模型配置
+  const handleSelectModel = React.useCallback(
+    async (modelUuid: string) => {
+      patchSettingsLocal({ imageGenerationModelId: modelUuid });
+      try {
+        await api.post("settings/default-models", { imageGenerationModelId: modelUuid });
+      } catch (err) {
+        toast.error(extractErrorMessage(err, t("common:image_page.generate_failed")));
+      }
+    },
+    [t],
+  );
+
+  // 4. 参考图上传、剪贴板粘贴、直链导入与近期作品复用
+  const maxRefLimit = Math.max(1, capability.maxReferenceImages || 4);
+
+  const handleUploadFiles = React.useCallback(
+    async (inputFiles: File[] | FileList) => {
+      const list = Array.from(inputFiles).filter((f) => f.type.startsWith("image/"));
+      if (list.length === 0) return;
+      const remaining = Math.max(0, maxRefLimit - referenceImages.length);
+      if (remaining === 0) {
+        toast.info(
+          t("common:image_page.reference_limit_hint", {
+            count: referenceImages.length,
+            max: maxRefLimit,
+          }),
+        );
+        return;
+      }
+      setUploadingReferences(true);
+      try {
+        const form = new FormData();
+        for (const file of list.slice(0, remaining)) {
+          const normalized = await normalizeImageForModelUpload(file);
+          form.append("files", normalized, normalized.name);
+        }
+        const response = await api.postMultipart<{ files: UploadedImageAsset[] }>(
+          "files/upload",
+          form,
+          { timeout: false },
+        );
+        setReferenceImages((curr) => [...curr, ...response.files].slice(0, maxRefLimit));
+      } catch (err) {
+        toast.error(extractErrorMessage(err, t("common:errors.read_image_failed")));
+      } finally {
+        setUploadingReferences(false);
+      }
+    },
+    [maxRefLimit, referenceImages.length, t],
+  );
+
+  const handleImportReferenceUrl = React.useCallback(
+    async (rawUrl: string) => {
+      try {
+        const response = await api.post<{ file: UploadedImageAsset }>("images/import-url", {
+          url: rawUrl,
+        });
+        setReferenceImages((curr) => {
+          const deduped = curr.filter((it) => it.id !== response.file.id);
+          return [...deduped, response.file].slice(0, maxRefLimit);
+        });
+      } catch (err) {
+        toast.error(extractErrorMessage(err, t("common:errors.read_image_failed")));
+        throw err;
+      }
+    },
+    [maxRefLimit, t],
+  );
+
+  const handleUseArtworkAsReference = React.useCallback(
+    (artwork: GeneratedImage) => {
+      const asset: UploadedImageAsset = {
+        id: artwork.fileId,
+        url: artwork.url,
+        fileName: artwork.fileName,
+        mime: artwork.mime,
+      };
+      setReferenceImages((curr) => {
+        if (curr[0]?.id !== asset.id) {
+          setMaskAsset(null);
+        }
+        const without = curr.filter((it) => it.id !== asset.id);
+        return [asset, ...without].slice(0, maxRefLimit);
+      });
+      if (viewMode === "gallery") {
+        setViewMode("feed");
+        if (artwork.sessionId) {
+          setActiveBucket({ kind: "session", sessionId: artwork.sessionId });
+        } else {
+          setActiveBucket({ kind: "new" });
+        }
+      }
+      toast.success(t("common:image_page.added_as_reference"));
+      requestAnimationFrame(() => composerTextareaRef.current?.focus());
+    },
+    [maxRefLimit, t, viewMode],
+  );
+
+  const handleReuseArtworkParams = React.useCallback(
+    (artwork: GeneratedImage) => {
+      setPrompt(artwork.prompt);
+      const targetModel =
+        imageModels.find((m) => m.id === artwork.modelId || m.modelId === artwork.modelId) ??
+        selectedModel;
+      if (targetModel && targetModel.id !== selectedModel?.id) {
+        void handleSelectModel(targetModel.id);
+      }
+      const nextCap = targetModel?.capability ?? capability;
+      setParams(
+        sanitizeParamsForCapability(
+          {
+            aspectRatio: normalizeImageAspectRatio(artwork.aspectRatio ?? nextCap.defaultAspectRatio),
+            resolution: artwork.resolution as ImageGenerationParams["resolution"],
+            quality: artwork.quality as ImageGenerationParams["quality"],
+            background: artwork.background as ImageGenerationParams["background"],
+            style: artwork.style as ImageGenerationParams["style"],
+            negativePrompt: artwork.negativePrompt,
+            seed: artwork.seed ?? null,
+          },
+          nextCap,
+        ),
+      );
+      if (artwork.sourceFileIds && artwork.sourceFileIds.length > 0) {
+        setReferenceImages(
+          artwork.sourceFileIds.slice(0, nextCap.maxReferenceImages || 4).map((fid) => ({
+            id: fid,
+            url: `/api/files/${fid}/content`,
+            fileName: `ref-${fid}.png`,
+            mime: "image/png",
+          })),
+        );
+      }
+      if (viewMode === "gallery") {
+        setViewMode("feed");
+      }
+      toast.success(t("common:image_page.params_reused"));
+      requestAnimationFrame(() => composerTextareaRef.current?.focus());
+    },
+    [capability, handleSelectModel, imageModels, selectedModel, t, viewMode],
+  );
+
+  const handleRemoveReference = React.useCallback((fileId: number) => {
+    setReferenceImages((curr) => {
+      if (curr[0]?.id === fileId) {
+        setMaskAsset(null);
+      }
+      return curr.filter((it) => it.id !== fileId);
+    });
+  }, []);
+
+  // 5. 非阻塞并发生成调度器（支持同一主题或新建主题连续并发提交多组生图任务）
+  const dispatchGenerationBatch = React.useCallback(
+    async (spec: {
+      promptText: string;
+      modelOption: ImageModelOption;
+      batchCount: number;
+      batchParams: ImageGenerationParams;
+      refs: UploadedImageAsset[];
+      mask: UploadedImageAsset | null;
+      targetSessionId?: string;
+      reuseBatchId?: string;
+    }) => {
+      const trimmedPrompt = spec.promptText.trim();
+      if (!trimmedPrompt) {
+        toast.error(t("common:image_page.no_prompt"));
+        return;
+      }
+
+      // 若当前处于「新建创作」或「全部画廊」，自动为其开辟一个专属创作主题并切入
+      let sessionId = spec.targetSessionId;
+      if (!sessionId) {
+        try {
+          const created = await api.post<{ session: ImageCreationSession }>("images/sessions", {
+            title: trimmedPrompt.replace(/\s+/g, " ").slice(0, 28),
+          });
+          sessionId = created.session.id;
+          setSessions((prev) => [
+            created.session,
+            ...prev.filter((s) => s.id !== created.session.id),
+          ]);
+          setActiveBucket({ kind: "session", sessionId });
+          setViewMode("feed");
+        } catch {
+          // 即使离线/异常也允许退回服务端自动补建会话
+        }
+      }
+
+      const batchId =
+        spec.reuseBatchId ||
+        `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const controller = new AbortController();
+      const pendingItem: PendingImageBatch = {
+        batchId,
+        sessionId,
+        prompt: trimmedPrompt,
+        modelUuid: spec.modelOption.id,
+        modelLabel: formatImageModelLabel(spec.modelOption, spec.modelOption.modelId),
+        providerName: spec.modelOption.providerName,
+        count: spec.batchCount,
+        params: { ...spec.batchParams },
+        referenceImages: [...spec.refs],
+        maskAsset: spec.mask,
+        startedAtIso: new Date(serverNow()).toISOString(),
+        status: "running",
+        controller,
+      };
+
+      setPendingBatches((prev) => [...prev.filter((b) => b.batchId !== batchId), pendingItem]);
+      requestAnimationFrame(() => {
+        feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+      });
+
+      try {
+        const response = await api.post<{
+          images: GeneratedImage[];
+          sessions?: ImageCreationSession[];
+        }>(
+          "images/generate",
+          {
+            prompt: trimmedPrompt,
+            modelUuid: spec.modelOption.id,
+            numberOfImages: spec.batchCount,
+            aspectRatio: spec.batchParams.aspectRatio,
+            resolution: spec.batchParams.resolution,
+            quality: spec.batchParams.quality,
+            background: spec.batchParams.background,
+            style: spec.batchParams.style,
+            outputFormat: spec.batchParams.outputFormat,
+            negativePrompt: spec.batchParams.negativePrompt,
+            seed: spec.batchParams.seed,
+            referenceFileIds: spec.refs.map((r) => r.id),
+            maskFileId: spec.mask?.id,
+            sessionId,
+            batchId,
+          },
+          { timeout: false, signal: controller.signal },
+        );
+
+        setPendingBatches((prev) => prev.filter((b) => b.batchId !== batchId));
+        setImages((prev) => {
+          const incomingIds = new Set(response.images.map((img) => img.id));
+          return [...response.images, ...prev.filter((img) => !incomingIds.has(img.id))];
+        });
+        if (response.sessions) {
+          setSessions(response.sessions);
+        }
+        toast.success(
+          spec.refs.length > 0
+            ? t("common:image_page.edit_done")
+            : t("common:image_page.generate_done"),
+        );
+      } catch (err) {
+        const isAbort =
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError") ||
+          (err instanceof Error && err.name === "AbortError");
+        if (isAbort) {
+          setPendingBatches((prev) => prev.filter((b) => b.batchId !== batchId));
+          toast.info(t("common:image_page.cancelled"));
+        } else {
+          const msg = extractErrorMessage(err, t("common:image_page.generate_failed"));
+          setPendingBatches((prev) =>
+            prev.map((b) =>
+              b.batchId === batchId ? { ...b, status: "failed", error: msg } : b,
+            ),
+          );
+          toast.error(msg);
+        }
+      }
+    },
+    [t],
+  );
+
+  const handleSubmitFromComposer = React.useCallback(() => {
+    if (!selectedModel) {
+      toast.error(t("common:image_page.no_model"));
+      return;
+    }
+    const targetSessionId =
+      activeBucket.kind === "session" ? activeBucket.sessionId : undefined;
+    void dispatchGenerationBatch({
+      promptText: prompt,
+      modelOption: selectedModel,
+      batchCount: count,
+      batchParams: params,
+      refs: referenceImages,
+      mask: maskAsset,
+      targetSessionId,
+    });
+  }, [
+    activeBucket,
+    count,
+    dispatchGenerationBatch,
+    maskAsset,
+    params,
+    prompt,
+    referenceImages,
+    selectedModel,
+    t,
+  ]);
+
+  const handleRerunBatch = React.useCallback(
+    (batch: CreationBatchGroup) => {
+      const modelOpt =
+        imageModels.find((m) => m.id === batch.modelId || m.modelId === batch.modelId) ??
+        selectedModel;
+      if (!modelOpt) {
+        toast.error(t("common:image_page.no_model"));
+        return;
+      }
+      const refs: UploadedImageAsset[] = (batch.sourceFileIds ?? []).map((fid) => ({
+        id: fid,
+        url: `/api/files/${fid}/content`,
+        fileName: `ref-${fid}.png`,
+        mime: "image/png",
+      }));
+      void dispatchGenerationBatch({
+        promptText: batch.prompt,
+        modelOption: modelOpt,
+        batchCount: Math.max(1, Math.min(modelOpt.capability.maxCount, batch.images.length)),
+        batchParams: sanitizeParamsForCapability(
+          {
+            aspectRatio: normalizeImageAspectRatio(batch.aspectRatio),
+            resolution: batch.resolution as ImageGenerationParams["resolution"],
+            quality: batch.quality as ImageGenerationParams["quality"],
+            background: batch.background as ImageGenerationParams["background"],
+            style: batch.style as ImageGenerationParams["style"],
+            negativePrompt: batch.negativePrompt,
+          },
+          modelOpt.capability,
+        ),
+        refs,
+        mask: null,
+        targetSessionId:
+          activeBucket.kind === "session" ? activeBucket.sessionId : batch.sessionId,
+      });
+    },
+    [activeBucket, dispatchGenerationBatch, imageModels, selectedModel, t],
+  );
+
+  // 6. 删除与批量管理
   const clearSelection = React.useCallback(() => {
     setSelectionMode(false);
     setSelectedIds(new Set());
   }, []);
 
-  const toggleSelect = React.useCallback((imageId: string) => {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      if (next.has(imageId)) next.delete(imageId);
-      else next.add(imageId);
-      return next;
-    });
-  }, []);
-
-  const beginSelection = React.useCallback((imageId: string) => {
-    setSelectionMode(true);
-    setSelectedIds(new Set([imageId]));
-  }, []);
-
-  // Esc 退出选择模式(对齐 Android BackHandler);选择数据随列表刷新自动剔除已删项。
   React.useEffect(() => {
     if (!selectionMode) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") clearSelection();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") clearSelection();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selectionMode, clearSelection]);
 
-  const deleteSelected = React.useCallback(async () => {
-    const ids = [...selectedIds];
-    if (ids.length === 0 || batchBusy) return;
-    if (!(await confirmDialog({
-      title: t("image_page.delete_selected_confirm", { count: ids.length }),
-      danger: true, action: "delete",
-    }))) return;
-    setBatchBusy(true);
-    try {
-      await api.post("images/batch-delete", { ids });
-      setImages((current) => current.filter((item) => !selectedIds.has(item.id)));
-      toast.success(t("image_page.delete_selected_done", { count: ids.length }));
-      clearSelection();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("image_page.generate_failed"));
-    } finally {
-      setBatchBusy(false);
-    }
-  }, [selectedIds, batchBusy, t, clearSelection]);
+  const handleDeleteArtworks = React.useCallback(
+    async (targetIds: string[], confirmTitle: string) => {
+      if (targetIds.length === 0 || batchBusy) return;
+      if (
+        !(await confirmDialog({
+          title: confirmTitle,
+          danger: true,
+          action: "delete",
+        }))
+      ) {
+        return;
+      }
+      setBatchBusy(true);
+      try {
+        await api.post("images/batch-delete", { ids: targetIds });
+        const idSet = new Set(targetIds);
+        setImages((curr) => curr.filter((img) => !idSet.has(img.id)));
+        setLightboxArtwork((curr) => (curr && idSet.has(curr.id) ? null : curr));
+        setSelectedIds((curr) => {
+          const next = new Set(curr);
+          for (const id of targetIds) next.delete(id);
+          return next;
+        });
+        toast.success(
+          targetIds.length > 1
+            ? t("common:image_page.delete_selected_done", { count: targetIds.length })
+            : t("common:image_page.delete_done"),
+        );
+      } catch (err) {
+        toast.error(extractErrorMessage(err, t("common:image_page.delete_failed")));
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, t],
+  );
 
-  const downloadSelected = React.useCallback(() => {
+  const handleDownloadSelected = React.useCallback(async () => {
     const chosen = images.filter((item) => selectedIds.has(item.id));
     if (chosen.length === 0) return;
-    // 浏览器多文件下载:逐张触发 <a download>(同源 /api/files 走 web 鉴权,拼 access_token)。
-    chosen.forEach((item, index) => {
-      setTimeout(() => {
-        const anchor = document.createElement("a");
-        anchor.href = appendWebAuthQuery(item.url);
-        anchor.download = item.fileName || `image-${item.id}`;
-        anchor.rel = "noreferrer";
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-      }, index * 150);
-    });
-    toast.success(t("image_page.download_started", { count: chosen.length }));
+    toast.success(t("common:image_page.download_started", { count: chosen.length }));
+    for (const item of chosen) {
+      try {
+        await downloadArtworkBlob(item.url, item.fileName, item.mime);
+      } catch (err) {
+        toast.error(extractErrorMessage(err, t("common:image_page.generate_failed")));
+        break;
+      }
+    }
   }, [images, selectedIds, t]);
 
-  const imageModels = React.useMemo<ImageModelOption[]>(() => {
-    if (!settings) return [];
-    return settings.providers
-      .filter((provider) => provider.enabled !== false)
-      .flatMap((provider) =>
-        provider.models
-          .filter(
-            (model) =>
-              model.type === "IMAGE" ||
-              model.outputModalities?.includes("IMAGE") ||
-              model.tools?.some(
-                (tool) => String(tool.type ?? "").toLowerCase() === "image_generation",
-              ),
-          )
-          .map((model) => ({
-            ...model,
-            providerId: provider.id,
-            providerName: provider.name,
-            providerType: String(provider.type ?? ""),
-          })),
-      );
-  }, [settings]);
-
-  const selectedModel = imageModels.find((model) => model.id === settings?.imageGenerationModelId);
-  const selectedModelCanEdit = selectedModel?.providerType === "openai";
-  const editBlocked = referenceImages.length > 0 && selectedModel ? !selectedModelCanEdit : false;
-
-  const refreshImages = React.useCallback(async () => {
-    const response = await api.get<{ images: GeneratedImage[] }>("images");
-    setImages(response.images);
-  }, []);
-
-  React.useEffect(() => {
-    void refreshImages().catch((error: Error) => toast.error(error.message));
-  }, [refreshImages]);
-
-  const selectModel = React.useCallback(
-    async (modelId: string) => {
-      if (!settings) return;
-      const next = { ...settings, imageGenerationModelId: modelId };
-      setSettings(next);
-      await api.post("settings/default-models", {
-        chatModelId: settings.chatModelId,
-        fastModelId: settings.fastModelId,
-        translateModeId: settings.translateModeId,
-        imageGenerationModelId: modelId,
-        ocrModelId: settings.ocrModelId,
-        compressModelId: settings.compressModelId,
-        titlePrompt: settings.titlePrompt,
-        translatePrompt: settings.translatePrompt,
-        suggestionPrompt: settings.suggestionPrompt,
-        ocrPrompt: settings.ocrPrompt,
-        compressPrompt: settings.compressPrompt,
-      });
-    },
-    [setSettings, settings],
-  );
-
-  const uploadReferenceImages = React.useCallback(
-    async (files: FileList | null) => {
-      if (!files?.length) return;
-      const form = new FormData();
-      for (const file of Array.from(files).slice(0, 16 - referenceImages.length)) {
-        const normalized = await normalizeImageForModelUpload(file);
-        form.append("files", normalized, normalized.name);
+  const handleDeleteSession = React.useCallback(
+    async (session: ImageCreationSession) => {
+      if (
+        !(await confirmDialog({
+          title: t("common:image_page.delete_session_confirm", { title: session.title }),
+          danger: true,
+          action: "delete",
+        }))
+      ) {
+        return;
       }
-      const response = await api.postMultipart<{ files: UploadedFile[] }>("files/upload", form, {
-        timeout: false,
-      });
-      setReferenceImages((current) => [...current, ...response.files].slice(0, 16));
+      try {
+        await api.delete(`images/sessions/${encodeURIComponent(session.id)}`);
+        setSessions((prev) => prev.filter((s) => s.id !== session.id));
+        setImages((prev) => prev.filter((img) => img.sessionId !== session.id));
+        if (activeBucket.kind === "session" && activeBucket.sessionId === session.id) {
+          setActiveBucket({ kind: "new" });
+        }
+        toast.success(t("common:image_page.session_deleted"));
+      } catch (err) {
+        toast.error(extractErrorMessage(err, t("common:image_page.delete_failed")));
+      }
     },
-    [referenceImages.length],
+    [activeBucket, t],
   );
 
-  const generate = React.useCallback(async () => {
-    if (!prompt.trim()) {
-      toast.error(t("image_page.no_prompt"));
-      return;
-    }
-    if (!settings?.imageGenerationModelId) {
-      toast.error(t("image_page.no_model"));
-      return;
-    }
-    if (editBlocked) {
-      toast.error(t("image_page.edit_blocked_msg"));
-      return;
-    }
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setGeneratingStartedAt(new Date(serverNow()).toISOString());
-    setGenerating(true);
+  const handleConfirmRenameSession = React.useCallback(async () => {
+    if (!renamingSession) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
     try {
-      const response = await api.post<{ images: GeneratedImage[] }>(
-        "images/generate",
-        {
-          prompt: prompt.trim(),
-          numberOfImages: Number(numberOfImages),
-          aspectRatio,
-          referenceFileIds: referenceImages.map((image) => image.id),
-        },
-        { timeout: false, signal: controller.signal },
+      const res = await api.post<{ session: ImageCreationSession }>("images/sessions", {
+        id: renamingSession.id,
+        title: trimmed,
+      });
+      setSessions((prev) =>
+        prev.map((s) => (s.id === res.session.id ? res.session : s)),
       );
-      setImages((current) => [...response.images, ...current]);
-      toast.success(
-        referenceImages.length ? t("image_page.edit_done") : t("image_page.generate_done"),
-      );
-    } catch (error) {
-      // 主动取消:ky 抛 AbortError / 后端回 499;其余错误照常 toast。root.tsx 的
-      // unhandledrejection 已忽略 AbortError,这里再 toast.info 告诉用户取消了。
-      const isAbort =
-        (error instanceof DOMException && error.name === "AbortError") ||
-        (error instanceof Error && error.name === "AbortError");
-      if (isAbort || controller.signal.aborted) {
-        toast.info(t("image_page.cancelled"));
-      } else {
-        toast.error(error instanceof Error ? error.message : t("image_page.generate_failed"));
-      }
-    } finally {
-      abortRef.current = null;
-      setGenerating(false);
-      setGeneratingStartedAt(null);
+      setRenamingSession(null);
+    } catch (err) {
+      toast.error(extractErrorMessage(err, t("common:image_page.generate_failed")));
     }
-  }, [
-    aspectRatio,
-    editBlocked,
-    numberOfImages,
-    prompt,
-    referenceImages,
-    settings?.imageGenerationModelId,
-    t,
-  ]);
+  }, [renameDraft, renamingSession, t]);
 
-  const cancelGenerate = React.useCallback(() => {
-    abortRef.current?.abort();
-  }, []);
+  // 7. 派生视图过滤与分组
+  const legacyImages = React.useMemo(
+    () => images.filter((img) => !img.sessionId),
+    [images],
+  );
+
+  const sessionStats = React.useMemo(() => {
+    const map = new Map<string, { count: number; coverUrl?: string }>();
+    for (const img of images) {
+      if (!img.sessionId) continue;
+      const cur = map.get(img.sessionId);
+      if (!cur) {
+        map.set(img.sessionId, { count: 1, coverUrl: img.url });
+      } else {
+        cur.count += 1;
+      }
+    }
+    return map;
+  }, [images]);
+
+  const runningSessionIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const b of pendingBatches) {
+      if (b.status === "running" && b.sessionId) ids.add(b.sessionId);
+    }
+    return ids;
+  }, [pendingBatches]);
+
+  const runningBatchCount = React.useMemo(
+    () => pendingBatches.filter((b) => b.status === "running").length,
+    [pendingBatches],
+  );
+
+  const scopedImages = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return images.filter((img) => {
+      if (activeBucket.kind === "new") return false;
+      if (activeBucket.kind === "legacy" && img.sessionId) return false;
+      if (activeBucket.kind === "session" && img.sessionId !== activeBucket.sessionId) {
+        return false;
+      }
+      if (galleryFilter === "generation" && img.type !== "image_generation") return false;
+      if (galleryFilter === "edit" && img.type !== "image_edit") return false;
+      if (
+        q &&
+        !img.prompt.toLowerCase().includes(q) &&
+        !img.model.toLowerCase().includes(q) &&
+        !(img.providerName ?? "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [activeBucket, galleryFilter, images, searchQuery]);
+
+  const scopedPendingBatches = React.useMemo(() => {
+    return pendingBatches.filter((b) => {
+      if (activeBucket.kind === "all") return true;
+      if (activeBucket.kind === "session") return b.sessionId === activeBucket.sessionId;
+      if (activeBucket.kind === "new") return !b.sessionId;
+      return false;
+    });
+  }, [activeBucket, pendingBatches]);
+
+  // 创作流按时间升序排列（最新一轮紧挨底部工作台，符合连续改图心流）；画廊墙按最新优先展示
+  const feedBatches = React.useMemo(
+    () => groupImagesIntoBatches(scopedImages, "asc"),
+    [scopedImages],
+  );
+
+  const activeSessionObj =
+    activeBucket.kind === "session"
+      ? sessions.find((s) => s.id === activeBucket.sessionId)
+      : undefined;
+
+  const stageTitle =
+    activeBucket.kind === "new"
+      ? t("common:image_page.new_session")
+      : activeBucket.kind === "all"
+        ? t("common:image_page.all_gallery")
+        : activeBucket.kind === "legacy"
+          ? t("common:image_page.legacy_archive")
+          : activeSessionObj?.title || t("common:image_page.untitled_session");
+
+  const isFeedEmpty =
+    viewMode === "feed" && feedBatches.length === 0 && scopedPendingBatches.length === 0;
 
   return (
-    <div className="relative flex h-full overflow-clip bg-background text-foreground">
-      {/* 问题7(2.0.0 内测):镶边结构与主界面对齐——侧栏通顶(顶行兼窗口拖拽区),
-          窗控条只嵌在右侧内容列顶部,不再横贯全宽把侧栏压下一条。 */}
-      <aside
-        data-sidebar-surface=""
-        data-app-titlebar=""
-        className="hidden w-[300px] shrink-0 flex-col bg-sidebar px-4 pb-3 pt-1 md:flex"
-      >
-        <SidebarBrandRow />
-        <div className="mt-2 flex items-center justify-between" {...windowDragRegionProps()}>
-          <Button asChild size="icon-sm" variant="ghost" className="rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]">
-            <Link
-              to="/"
-              aria-label={t("image_page.back_to_chat")}
-              title={t("image_page.back_to_chat")}
-            >
-              <ArrowLeft className="size-4" strokeWidth={1.75} />
-            </Link>
-          </Button>
-          <Button asChild variant="tertiary" size="compact">
-            <SettingsLink search="?section=models&sub=scenes">{t("image_page.model_settings")}</SettingsLink>
-          </Button>
+    <div
+      data-app-shell=""
+      className="relative flex h-full flex-col overflow-clip bg-[var(--ds-app-shell-surface)] text-foreground"
+    >
+      {/* 全窗口自定义壁纸底壳（与主对话界面 1:1 连续） */}
+      {activeWallpaperMode ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 overflow-clip"
+        >
+          <div
+            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+            style={{ backgroundImage: "var(--ds-wallpaper-underlay-image)" }}
+          />
+          <div
+            className="absolute inset-0"
+            style={{ background: "var(--ds-wallpaper-underlay-wash)" }}
+          />
         </div>
-        <div className="mt-6 space-y-1">
-          <div className="flex items-center gap-2 text-xl font-medium tracking-[-0.03em] text-[var(--ds-text-primary)]">
-            <WandSparkles className="size-5 text-primary" strokeWidth={1.75} />
-            {t("image_page.title")}
-          </div>
-          <div className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">{t("image_page.description")}</div>
-        </div>
-        <div className="mt-6 space-y-4">
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("image_page.model")}</div>
-            <Select
-              value={settings?.imageGenerationModelId || ""}
-              onValueChange={(value) => void selectModel(value)}
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder={t("image_page.select_image_model")} />
-              </SelectTrigger>
-              <SelectContent>
-                {imageModels.map((model) => (
-                  <SelectItem key={model.id} value={model.id}>
-                    <span className="flex items-center gap-2">
-                      <AIIcon name={model.providerName || model.displayName} className="size-4" />
-                      {model.providerName ? `${model.providerName} / ` : ""}
-                      {modelLabel(model, t("image_page.not_selected"))}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {imageModels.length === 0 ? (
-              <div className="text-xs text-[var(--ds-text-tertiary)]">
-                {t("image_page.model_empty_hint")}
-              </div>
-            ) : null}
-            {selectedModel && !selectedModelCanEdit ? (
-              <div className="text-xs text-[var(--ds-text-tertiary)]">
-                {t("image_page.model_edit_only_hint")}
-              </div>
-            ) : null}
-          </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("image_page.count")}</div>
-              <Select value={numberOfImages} onValueChange={setNumberOfImages}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {[1, 2, 3, 4].map((value) => (
-                    <SelectItem key={value} value={String(value)}>
-                      {value}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-[var(--ds-text-secondary)]">{t("image_page.ratio")}</div>
-              <Select value={aspectRatio} onValueChange={setAspectRatio}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ASPECT_RATIOS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {t(item.labelKey)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-        </div>
+      ) : null}
 
-        <div className="mt-auto flex items-center justify-between pt-4">
-          <div className="flex items-center gap-1">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
+      {/* 顶带：品牌 Logo 与窗口控制钮与主对话页严格同坐标 */}
+      <div
+        data-app-titlebar=""
+        {...windowDragRegionProps()}
+        className="relative z-[1] flex h-[var(--app-band-h)] shrink-0 select-none items-start"
+      >
+        <SidebarBrandRow className="ml-4 mt-1" />
+        <WindowControlsBar className="ml-auto mt-1.5 mr-2" />
+      </div>
+
+      <WallpaperSettingsDialog
+        open={wallpaperDialogOpen}
+        onOpenChange={setWallpaperDialogOpen}
+      />
+
+      {/* 重命名创作主题模态框 */}
+      <Dialog
+        open={renamingSession !== null}
+        onOpenChange={(open) => !open && setRenamingSession(null)}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{t("common:image_page.rename_session")}</DialogTitle>
+          </DialogHeader>
+          <Input
+            autoFocus
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleConfirmRenameSession();
+              }
+            }}
+            placeholder={t("common:image_page.untitled_session")}
+          />
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setRenamingSession(null)}>
+              {t("common:image_page.cancel")}
+            </Button>
+            <Button
+              type="button"
+              disabled={!renameDraft.trim()}
+              onClick={() => void handleConfirmRenameSession()}
+            >
+              OK
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 双浮卡空间主体 */}
+      <div className="relative z-[1] flex min-h-0 flex-1 gap-2 overflow-clip px-2 pb-2">
+        {/* 左侧悬浮圆角工作室侧栏卡 */}
+        {!sidebarCollapsed ? (
+          <aside
+            data-sidebar-surface=""
+            className="hidden w-[256px] shrink-0 flex-col overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-sidebar-surface)] shadow-[var(--ds-sidebar-shadow)] md:flex"
+          >
+            {/* 侧栏顶栏：返回主对话 + 收起侧栏 */}
+            <div className="flex items-center justify-between px-3 pt-3 pb-2">
+              <Button
+                asChild
+                variant="ghost"
+                size="compact"
+                className="h-8 gap-1.5 rounded-full px-2.5 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              >
+                <Link to="/">
+                  <ArrowLeft className="size-3.5" />
+                  <span>{t("common:image_page.back_to_chat")}</span>
+                </Link>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setSidebarCollapsed(true)}
+                aria-label="Toggle sidebar"
+                className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              >
+                <SidebarToggleIcon className="size-4" />
+              </Button>
+            </div>
+
+            {/* 核心入口胶囊组 */}
+            <div className="mx-3 space-y-0.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBucket({ kind: "new" });
+                  setViewMode("feed");
+                  clearSelection();
+                  requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                }}
+                className={cn(
+                  "flex h-8 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-[0.8125rem] transition-colors",
+                  activeBucket.kind === "new" && viewMode === "feed"
+                    ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]",
+                )}
+              >
+                <ComposeNewIcon className="size-4 shrink-0 text-[var(--ds-icon)]" />
+                <span className="truncate">{t("common:image_page.new_session")}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBucket({ kind: "all" });
+                  setViewMode("gallery");
+                  clearSelection();
+                }}
+                className={cn(
+                  "flex h-8 w-full items-center justify-between gap-2 rounded-[10px] px-2.5 text-[0.8125rem] transition-colors",
+                  activeBucket.kind === "all"
+                    ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]",
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <LayoutGrid className="size-4 shrink-0 text-[var(--ds-icon)]" strokeWidth={1.6} />
+                  <span className="truncate">{t("common:image_page.all_gallery")}</span>
+                </span>
+                {images.length > 0 ? (
+                  <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
+                    {images.length}
+                  </span>
+                ) : null}
+              </button>
+            </div>
+
+            {/* 创作主题滚动列表 */}
+            <div className="mt-4 mb-1 flex items-center justify-between px-4">
+              <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                {t("common:image_page.sessions_heading")}
+              </span>
+            </div>
+
+            <ScrollArea className="min-h-0 flex-1 px-2">
+              <div className="space-y-0.5 px-1 pb-3">
+                {sessions.length === 0 && legacyImages.length === 0 ? (
+                  <p className="px-2 py-4 text-xs leading-relaxed text-[var(--ds-text-tertiary)]">
+                    {t("common:image_page.no_sessions")}
+                  </p>
+                ) : null}
+
+                {sessions.map((session) => {
+                  const selected =
+                    activeBucket.kind === "session" && activeBucket.sessionId === session.id;
+                  const stat = sessionStats.get(session.id);
+                  const isRunning = runningSessionIds.has(session.id);
+
+                  return (
+                    <div
+                      key={session.id}
+                      className={cn(
+                        "group/sess relative flex items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2 py-1.5 transition-colors",
+                        selected
+                          ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+                          : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface)]",
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveBucket({ kind: "session", sessionId: session.id });
+                          setViewMode("feed");
+                          clearSelection();
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        <div className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)]">
+                          {stat?.coverUrl ? (
+                            <img
+                              src={appendWebAuthQuery(stat.coverUrl)}
+                              alt=""
+                              className="size-full object-cover"
+                            />
+                          ) : (
+                            <ImageCanvasIcon className="size-3.5 text-[var(--ds-icon)]" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[0.8125rem]">{session.title}</div>
+                        </div>
+                      </button>
+
+                      {isRunning ? (
+                        <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--ds-brand-primary)]" />
+                      ) : stat?.count ? (
+                        <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)] group-hover/sess:opacity-0">
+                          {stat.count}
+                        </span>
+                      ) : null}
+
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label="Session menu"
+                            className="absolute right-1.5 flex size-6 items-center justify-center rounded-md text-[var(--ds-text-secondary)] opacity-0 transition-opacity group-hover/sess:opacity-100 data-[state=open]:opacity-100 hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
+                          >
+                            <MoreHorizontal className="size-3.5" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-40">
+                          <DropdownMenuItem
+                            onClick={() => {
+                              setRenamingSession(session);
+                              setRenameDraft(session.title);
+                            }}
+                          >
+                            <Pencil className="size-3.5" />
+                            <span>{t("common:image_page.rename_session")}</span>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            variant="destructive"
+                            onClick={() => void handleDeleteSession(session)}
+                          >
+                            <Trash2 className="size-3.5" />
+                            <span>{t("common:image_page.delete_session")}</span>
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  );
+                })}
+
+                {legacyImages.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveBucket({ kind: "legacy" });
+                      setViewMode("feed");
+                      clearSelection();
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2 py-1.5 text-left transition-colors",
+                      activeBucket.kind === "legacy"
+                        ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+                    )}
+                  >
+                    <div className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)]">
+                      {legacyImages[0]?.url ? (
+                        <img
+                          src={appendWebAuthQuery(legacyImages[0].url)}
+                          alt=""
+                          className="size-full object-cover"
+                        />
+                      ) : (
+                        <FolderClock className="size-3.5 text-[var(--ds-icon)]" />
+                      )}
+                    </div>
+                    <span className="min-w-0 flex-1 truncate text-[0.8125rem]">
+                      {t("common:image_page.legacy_archive")}
+                    </span>
+                    <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
+                      {legacyImages.length}
+                    </span>
+                  </button>
+                ) : null}
+              </div>
+            </ScrollArea>
+
+            {/* 侧栏底栏：与主对话侧栏保持完全一致的工具带 */}
+            <div className="flex items-center gap-1 border-t border-[var(--ds-divider)] px-3 py-2">
+              <Button
+                asChild
+                variant="ghost"
+                size="icon-sm"
+                className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+              >
+                <SettingsLink
+                  search="?section=models&sub=scenes"
+                  title={t("common:image_page.model_settings")}
+                  aria-label={t("common:image_page.model_settings")}
+                >
+                  <SettingsHexNutIcon className="size-4" />
+                </SettingsLink>
+              </Button>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+                    aria-label={t("common:conversation_sidebar.theme_color")}
+                  >
+                    <ChromaticLensIcon className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent className="w-56" side="top" align="start">
+                  <DropdownMenuLabel>
+                    {t("common:conversation_sidebar.theme_color")}
+                  </DropdownMenuLabel>
+                  {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
+                    const selected = option.id === colorTheme;
+                    const swatch = option.preview[resolvedThemeMode];
+                    return (
+                      <DropdownMenuItem
+                        key={option.id}
+                        onClick={() => setColorTheme(option.id)}
+                      >
+                        <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
+                        <span className="flex-1 truncate">
+                          {t(`common:conversation_sidebar.${option.labelKey}`)}
+                        </span>
+                        <Check
+                          className={
+                            selected
+                              ? "size-4 text-[var(--ds-brand-primary)]"
+                              : "size-4 opacity-0"
+                          }
+                        />
+                      </DropdownMenuItem>
+                    );
+                  })}
+                  {userThemes.length > 0 ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      {userThemes.map((ut) => (
+                        <DropdownMenuItem
+                          key={ut.id}
+                          onClick={() => setColorTheme(ut.id)}
+                        >
+                          <span className="flex-1 truncate">{ut.name}</span>
+                          <Check
+                            className={
+                              ut.id === colorTheme
+                                ? "size-4 text-[var(--ds-brand-primary)]"
+                                : "size-4 opacity-0"
+                            }
+                          />
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
+                    <ImageCanvasIcon className="size-4" />
+                    <span className="flex-1 truncate">
+                      {t("common:conversation_sidebar.custom_wallpaper")}
+                    </span>
+                    {activeWallpaperMode ? (
+                      <span className="size-1.5 shrink-0 rounded-full bg-[var(--ds-brand-primary)]" />
+                    ) : null}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <ThemeModeToggle />
+
+              <span className="ml-auto truncate text-xs text-[var(--ds-text-tertiary)] select-none">
+                Studio
+              </span>
+            </div>
+          </aside>
+        ) : null}
+
+        {/* 右侧主创作舞台圆角浮卡 */}
+        <main
+          data-primary-pane-frame=""
+          onDragEnter={(e) => {
+            if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+            e.preventDefault();
+            dragDepthRef.current += 1;
+            setDragActive(true);
+          }}
+          onDragOver={(e) => {
+            if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+            e.preventDefault();
+          }}
+          onDragLeave={(e) => {
+            if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+            e.preventDefault();
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+            if (dragDepthRef.current === 0) setDragActive(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            dragDepthRef.current = 0;
+            setDragActive(false);
+            if (e.dataTransfer?.files?.length) {
+              void handleUploadFiles(e.dataTransfer.files);
+            }
+          }}
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-primary-pane-surface)] shadow-[var(--ds-elevation-100)]"
+        >
+          {activeWallpaperMode === "pane" ? (
+            <StudioWallpaperPaneUnderlay isHero={isFeedEmpty} />
+          ) : null}
+
+          {/* 全局拖入参考图毛玻璃浮层 */}
+          {dragActive ? (
+            <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-[var(--ds-radius-lg)] border-2 border-dashed border-[var(--ds-brand-primary)] bg-[var(--ds-surface-elevated)]/88 backdrop-blur-md">
+              <ImagePlus className="size-8 text-[var(--ds-brand-primary)]" />
+              <div className="text-sm font-medium text-[var(--ds-text-primary)]">
+                {t("common:image_page.drop_overlay_title")}
+              </div>
+              <div className="text-xs text-[var(--ds-text-secondary)]">
+                {t("common:image_page.drop_overlay_desc")}
+              </div>
+            </div>
+          ) : null}
+
+          {/* 舞台顶栏：标题、运行状态、创作流/画廊墙切换、搜索与筛选 */}
+          <header className="relative z-[2] flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-divider)] px-4 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                asChild
+                variant="ghost"
+                size="icon-sm"
+                className="size-7 rounded-full text-[var(--ds-icon)] md:hidden"
+              >
+                <Link to="/" aria-label={t("common:image_page.back_to_chat")}>
+                  <ArrowLeft className="size-4" />
+                </Link>
+              </Button>
+
+              {sidebarCollapsed ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  className="rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-                  aria-label={t("conversation_sidebar.theme_color")}
+                  onClick={() => setSidebarCollapsed(false)}
+                  aria-label="Expand sidebar"
+                  className="hidden size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] md:inline-flex"
                 >
-                  <Palette className="size-4" strokeWidth={1.75} />
+                  <SidebarToggleIcon collapsed className="size-4" />
                 </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="top" align="start" className="w-52">
-                {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
-                  const active = option.id === colorTheme;
-                  const swatch = option.preview[resolvedThemeMode];
-                  return (
-                    <DropdownMenuItem
-                      key={option.id}
-                      data-active={active || undefined}
-                      onSelect={() => setColorTheme(option.id)}
+              ) : null}
+
+              <h1 className="truncate text-[0.9375rem] font-medium text-[var(--ds-text-primary)]">
+                {stageTitle}
+              </h1>
+
+              {activeSessionObj ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenamingSession(activeSessionObj);
+                    setRenameDraft(activeSessionObj.title);
+                  }}
+                  title={t("common:image_page.rename_session")}
+                  className="flex size-6 items-center justify-center rounded-full text-[var(--ds-text-tertiary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <Pencil className="size-3" />
+                </button>
+              ) : null}
+
+              {scopedImages.length > 0 ? (
+                <span className="rounded-full bg-[var(--ds-on-surface)] px-2 py-0.5 text-[0.6875rem] tabular-nums text-[var(--ds-text-secondary)]">
+                  {t("common:image_page.total_count", { count: scopedImages.length })}
+                </span>
+              ) : null}
+
+              {runningBatchCount > 0 ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-brand-primary)]/12 px-2.5 py-0.5 text-[0.6875rem] font-medium tabular-nums text-[var(--ds-brand-primary)]">
+                  <Loader2 className="size-3 animate-spin" />
+                  {t("common:image_page.running_batches", { count: runningBatchCount })}
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* 创作流 / 画廊墙 双模分段胶囊 */}
+              <div className="inline-flex items-center rounded-full bg-[var(--ds-on-surface)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("feed")}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors",
+                    viewMode === "feed"
+                      ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-2xs"
+                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
+                  )}
+                >
+                  <Rows3 className="size-3.5" />
+                  <span>{t("common:image_page.view_feed")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeBucket.kind === "new" && images.length > 0) {
+                      setActiveBucket({ kind: "all" });
+                    }
+                    setViewMode("gallery");
+                  }}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs transition-colors",
+                    viewMode === "gallery"
+                      ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-2xs"
+                      : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
+                  )}
+                >
+                  <LayoutGrid className="size-3.5" />
+                  <span>{t("common:image_page.view_gallery")}</span>
+                </button>
+              </div>
+
+              {/* 类型过滤 */}
+              {images.length > 0 ? (
+                <div className="hidden items-center rounded-full bg-[var(--ds-on-surface)] p-0.5 lg:inline-flex">
+                  {(
+                    [
+                      ["all", "common:image_page.filter_all"],
+                      ["generation", "common:image_page.filter_generate"],
+                      ["edit", "common:image_page.filter_edit"],
+                    ] as const
+                  ).map(([key, labelKey]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setGalleryFilter(key)}
+                      className={cn(
+                        "h-7 rounded-full px-2.5 text-xs transition-colors",
+                        galleryFilter === key
+                          ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-2xs"
+                          : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]",
+                      )}
                     >
-                      <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
-                      <span className="min-w-0 flex-1 truncate">{t(`conversation_sidebar.${option.labelKey}`)}</span>
-                      {active ? <Check className="size-3.5 text-[var(--ds-brand-primary)]" /> : null}
-                    </DropdownMenuItem>
-                  );
-                })}
-                {userThemes.length > 0 ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuLabel>{t("conversation_sidebar.user_themes")}</DropdownMenuLabel>
-                    {userThemes.map((ut) => {
-                      const active = ut.id === colorTheme;
-                      return (
-                        <DropdownMenuItem
-                          key={ut.id}
-                          data-active={active || undefined}
-                          onSelect={() => setColorTheme(ut.id)}
-                        >
-                          <span className="min-w-0 flex-1 truncate">{ut.name}</span>
-                          {active ? <Check className="size-3.5 text-[var(--ds-brand-primary)]" /> : null}
-                        </DropdownMenuItem>
-                      );
-                    })}
-                  </>
-                ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <ThemeModeToggle />
-          </div>
-          <span className="select-none text-xs text-[var(--ds-text-tertiary)]">RikkaHub</span>
-        </div>
-      </aside>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <WindowControlsBar className="mt-1.5 mr-2" data-app-titlebar="" />
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ds-surface-200)] md:mb-2 md:mr-2 md:rounded-[var(--ds-radius-lg)] md:shadow-[var(--ds-elevation-100)]">
-        <div className="space-y-2.5 border-b border-[var(--ds-divider)] px-4 py-3 md:hidden">
-          <div className="flex items-center justify-between">
-            <Link className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground" to="/">
-              <ArrowLeft className="size-4" />
-              {t("image_page.back_to_chat")}
-            </Link>
-            <SettingsLink className="text-sm text-muted-foreground transition-colors hover:text-foreground" search="?section=models&sub=scenes">
-              {t("image_page.model_settings")}
-            </SettingsLink>
-          </div>
-          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-2">
-            <Select
-              value={settings?.imageGenerationModelId || ""}
-              onValueChange={(value) => void selectModel(value)}
-            >
-              <SelectTrigger className="h-8 w-full min-w-0 text-xs">
-                <SelectValue placeholder={t("image_page.select_image_model")} />
-              </SelectTrigger>
-              <SelectContent>
-                {imageModels.map((model) => (
-                  <SelectItem key={model.id} value={model.id}>
-                    <span className="flex items-center gap-2">
-                      <AIIcon name={model.providerName || model.displayName} className="size-4" />
-                      {model.providerName ? `${model.providerName} / ` : ""}
-                      {modelLabel(model, t("image_page.not_selected"))}
-                    </span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={numberOfImages} onValueChange={setNumberOfImages}>
-              <SelectTrigger className="h-8 w-16 text-xs" aria-label={t("image_page.count")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {[1, 2, 3, 4].map((value) => (
-                  <SelectItem key={value} value={String(value)}>
-                    {value}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={aspectRatio} onValueChange={setAspectRatio}>
-              <SelectTrigger className="h-8 w-24 text-xs" aria-label={t("image_page.ratio")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {ASPECT_RATIOS.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {t(item.labelKey)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <ScrollArea className="rk-content-enter flex-1">
-          <div className="mx-auto max-w-6xl space-y-6 p-4 pb-8 md:px-6 md:pt-6">
-            <section className="chat-input-box rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-surface-input)] p-3.5">
-              <Textarea
-                autoFocus
-                value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
-                onKeyDown={(event) => {
-                  if (
-                    (event.metaKey || event.ctrlKey) &&
-                    event.key === "Enter" &&
-                    !event.nativeEvent.isComposing &&
-                    !generating &&
-                    prompt.trim() &&
-                    settings?.imageGenerationModelId &&
-                    !editBlocked
-                  ) {
-                    event.preventDefault();
-                    void generate();
-                  }
-                }}
-                placeholder={t("image_page.prompt_placeholder")}
-                className="min-h-24 resize-none border-0 bg-transparent p-1 text-sm leading-relaxed shadow-none hover:shadow-none focus-visible:shadow-none placeholder:text-muted-foreground/60 focus-visible:ring-0"
-              />
-              {referenceImages.length > 0 ? (
-                <div className="mt-3 flex flex-wrap gap-2.5 px-1">
-                  {referenceImages.map((image) => (
-                    <div
-                      key={image.id}
-                      className="group relative size-20 overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] shadow-[var(--ds-tool-card-shadow)]"
-                    >
-                      <img
-                        src={appendWebAuthQuery(image.url)}
-                        alt={image.fileName}
-                        className="size-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-[var(--ds-surface-elevated)] text-[var(--ds-text-secondary)] opacity-0 shadow-[var(--ds-elevation-100)] transition-[opacity,scale,color] duration-(--ds-duration-fast) ease-(--ds-ease-swift) group-hover:opacity-100 hover:text-[var(--ds-danger)] focus-visible:opacity-100 active:scale-90 [@media(hover:none)]:opacity-100"
-                        onClick={() =>
-                          setReferenceImages((current) =>
-                            current.filter((item) => item.id !== image.id),
-                          )
-                        }
-                        aria-label={t("image_page.remove_image")}
-                      >
-                        <X className="size-3" />
-                      </button>
-                    </div>
+                      {t(labelKey)}
+                    </button>
                   ))}
                 </div>
               ) : null}
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-1.5">
+
+              {/* 搜索提示词/模型 */}
+              {images.length > 0 ? (
+                <div className="relative hidden sm:block">
+                  <OpticalSearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ds-icon)]" />
                   <input
-                    ref={inputRef}
-                    className="sr-only"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    multiple
-                    onChange={(event) => {
-                      const files = event.target.files;
-                      void uploadReferenceImages(files);
-                      event.currentTarget.value = "";
-                    }}
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={t("common:image_page.search_placeholder")}
+                    className="h-8 w-40 rounded-full bg-[var(--ds-on-surface)] pr-3 pl-7 text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-tertiary)] focus:w-52 focus:outline-none focus:ring-1 focus:ring-[var(--ds-divider)] transition-[width]"
                   />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 rounded-full bg-[var(--ds-on-surface)] px-3 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
-                    onClick={() => inputRef.current?.click()}
-                    disabled={
-                      referenceImages.length >= 16 ||
-                      generating ||
-                      Boolean(selectedModel && !selectedModelCanEdit)
-                    }
-                  >
-                    <ImagePlus className="size-3.5 text-[var(--ds-icon)]" strokeWidth={1.75} />
-                    {t("image_page.reference_image")}
-                  </Button>
-                  <Select value={aspectRatio} onValueChange={setAspectRatio}>
-                    <SelectTrigger
-                      aria-label={t("image_page.ratio")}
-                      className="h-8 w-auto gap-1.5 rounded-full bg-[var(--ds-on-surface)] px-3 text-xs shadow-none hover:bg-[var(--ds-on-surface-hover)] hover:shadow-none"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {ASPECT_RATIOS.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {t(item.labelKey)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select value={numberOfImages} onValueChange={setNumberOfImages}>
-                    <SelectTrigger
-                      aria-label={t("image_page.count")}
-                      className="h-8 w-auto gap-1 rounded-full bg-[var(--ds-on-surface)] px-2.5 text-xs tabular-nums shadow-none hover:bg-[var(--ds-on-surface-hover)] hover:shadow-none"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {[1, 2, 3, 4].map((value) => (
-                        <SelectItem key={value} value={String(value)}>
-                          {value} ×
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {referenceImages.length > 0 ? (
-                    <span className="px-1 text-xs tabular-nums text-[var(--ds-text-tertiary)]">
-                      {t("image_page.reference_kept", { count: referenceImages.length })}
-                    </span>
-                  ) : null}
-                  {editBlocked ? (
-                    <span className="px-1 text-xs text-destructive">
-                      {t("image_page.reference_edit_blocked")}
-                    </span>
-                  ) : null}
-                </div>
-                <Button
-                  type="button"
-                  onClick={() => (generating ? cancelGenerate() : void generate())}
-                  variant={generating ? "tertiary" : "default"}
-                  className="h-8 rounded-full px-4"
-                  disabled={
-                    !generating &&
-                    (!prompt.trim() || !settings?.imageGenerationModelId || editBlocked)
-                  }
-                >
-                  <IconSwap activeKey={generating ? "cancel" : "generate"}>
-                    {generating ? (
-                      <X className="size-4" />
-                    ) : (
-                      <WandSparkles className="size-4" strokeWidth={1.75} />
-                    )}
-                  </IconSwap>
-                  {generating
-                    ? t("image_page.cancel")
-                    : referenceImages.length
-                      ? t("image_page.edit")
-                      : t("image_page.generate")}
-                </Button>
-              </div>
-            </section>
-
-            {images.length > 0 ? (
-              selectionMode ? (
-                <div className="flex items-center gap-2 rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] px-3.5 py-2 shadow-[var(--ds-elevation-100)]">
-                  <Button type="button" variant="ghost" size="sm" className="rounded-full" onClick={clearSelection} disabled={batchBusy}>
-                    <X className="size-4" />
-                    {t("image_page.cancel")}
-                  </Button>
-                  <span className="text-sm font-medium tabular-nums">
-                    {t("image_page.selected_count", { count: selectedIds.size })}
-                  </span>
-                  <div className="ml-auto flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="tertiary"
-                      size="compact"
-                      disabled={batchBusy || selectedIds.size === images.length}
-                      onClick={() => setSelectedIds(new Set(images.map((item) => item.id)))}
-                    >
-                      <CheckSquare className="size-4" />
-                      {t("image_page.select_all")}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="tertiary"
-                      size="compact"
-                      disabled={batchBusy || selectedIds.size === 0}
-                      onClick={downloadSelected}
-                    >
-                      <Download className="size-4" />
-                      {t("image_page.download_selected")}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      size="compact"
-                      disabled={batchBusy || selectedIds.size === 0}
-                      onClick={() => void deleteSelected()}
-                    >
-                      {batchBusy ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                      {t("image_page.delete_selected")}
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between">
-                  <span className="text-xs tabular-nums text-[var(--ds-text-tertiary)]">
-                    {t("image_page.total_count", { count: images.length })}
-                  </span>
-                  <Button type="button" variant="tertiary" size="compact" onClick={() => setSelectionMode(true)}>
-                    <CheckSquare className="size-3.5" />
-                    {t("image_page.select")}
-                  </Button>
-                </div>
-              )
-            ) : null}
-
-            <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {generating &&
-                generatingStartedAt &&
-                Array.from({ length: Number(numberOfImages) }).map((_, index) => (
-                  <GeneratingPlaceholderCard
-                    key={`skeleton-${index}`}
-                    startedAt={generatingStartedAt}
-                    onCancel={cancelGenerate}
-                  />
-                ))}
-              <AnimatePresence mode="popLayout">
-              {images.map((image, index) => {
-                const selected = selectedIds.has(image.id);
-                return (
-                <motion.article
-                  key={image.id}
-                  layout="position"
-                  initial={{ opacity: 0, scale: 0.96, y: 8 }}
-                  animate={{
-                    opacity: 1,
-                    scale: 1,
-                    y: 0,
-                    // 错峰封顶 8 张(约 0.24s):仅作用于入场,退场立即响应不继承延迟。
-                    transition: {
-                      duration: MOTION_DURATION.base,
-                      delay: Math.min(index, 8) * 0.03,
-                      ease: MOTION_EASE.soft,
-                    },
-                  }}
-                  exit={{ opacity: 0, scale: 0.96, transition: MOTION_TRANSITION.exitFast }}
-                  transition={{ layout: MOTION_TRANSITION.layout }}
-                  className={cn(
-                    "group overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-tool-card-shadow)] transition-shadow duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:shadow-[var(--ds-elevation-200)]",
-                    selectionMode && "cursor-pointer",
-                    selected && "ring-2 ring-primary/60",
-                  )}
-                  onContextMenu={(event) => {
-                    // 桌面端「长按」等价物:右键进入选择模式并选中该张。
-                    event.preventDefault();
-                    if (!selectionMode) beginSelection(image.id);
-                  }}
-                  onClick={() => {
-                    if (selectionMode) toggleSelect(image.id);
-                  }}
-                >
-                  <div className="relative block bg-[var(--ds-surface-300)]">
-                    {selectionMode ? (
-                      <div className="pointer-events-none absolute inset-0 z-10">
-                        <Checkbox
-                          checked={selected}
-                          className="absolute right-2.5 top-2.5 size-5 bg-background/90 shadow"
-                          aria-label={t("image_page.select")}
-                        />
-                      </div>
-                    ) : (
-                      <div className="pointer-events-none absolute top-2 right-2 z-10 flex items-center gap-1 rounded-full bg-black/55 p-1 text-white opacity-0 backdrop-blur-md transition-opacity duration-(--ds-duration-fast) group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
-                        <a
-                          href={appendWebAuthQuery(image.url)}
-                          download={image.fileName || `image-${image.id}`}
-                          rel="noreferrer"
-                          onClick={(event) => event.stopPropagation()}
-                          className="flex size-7 items-center justify-center rounded-full transition-colors hover:bg-white/20"
-                          aria-label={t("image_page.download_selected")}
-                        >
-                          <Download className="size-3.5" />
-                        </a>
-                        <button
-                          type="button"
-                          onClick={async (event) => {
-                            event.stopPropagation();
-                            if (!(await confirmDialog({ title: t("image_page.delete_confirm"), danger: true, action: "delete" }))) return;
-                            try {
-                              await api.delete(`images/${image.id}`);
-                              setImages((current) => current.filter((item) => item.id !== image.id));
-                              toast.success(t("image_page.delete_done"));
-                            } catch (err) {
-                              toast.error(err instanceof Error ? err.message : t("image_page.delete_failed"));
-                            }
-                          }}
-                          className="flex size-7 items-center justify-center rounded-full transition-colors hover:bg-red-500/80"
-                          aria-label={t("image_page.delete")}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
-                      </div>
-                    )}
-                    {selectionMode ? (
-                      <img
-                        src={appendWebAuthQuery(image.url)}
-                        alt={image.prompt}
-                        className="aspect-square w-full object-contain"
-                      />
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewImage(image)}
-                        className="block w-full cursor-zoom-in overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                      >
-                        <img
-                          src={appendWebAuthQuery(image.url)}
-                          alt={image.prompt}
-                          className="aspect-square w-full object-contain transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft) group-hover:scale-[1.02]"
-                        />
-                      </button>
-                    )}
-                  </div>
-                  <div className="space-y-2 p-3.5">
-                    <div className="line-clamp-2 text-compact leading-relaxed text-[var(--ds-text-primary)]">{image.prompt}</div>
-                    <div className="flex items-center justify-between gap-2 text-xs text-[var(--ds-text-tertiary)]">
-                      <span className="truncate">{image.model}</span>
-                      <StatusBadge tone={image.type === "image_edit" ? "brand" : "neutral"}>
-                        {image.type === "image_edit"
-                          ? t("image_page.badge_edit")
-                          : t("image_page.badge_generate")}
-                      </StatusBadge>
-                    </div>
-                  </div>
-                </motion.article>
-                );
-              })}
-              </AnimatePresence>
-            </section>
-            {images.length === 0 && !generating ? (
-              <div className="rounded-[var(--ds-radius-lg)] border border-dashed border-[var(--ds-divider)] p-10 text-center text-sm text-[var(--ds-text-secondary)]">
-                {t("image_page.empty")}
-              </div>
-            ) : null}
-          </div>
-        </ScrollArea>
-      </main>
-      </div>
-      <Dialog open={previewImage !== null} onOpenChange={(open) => { if (!open) setPreviewImage(null); }}>
-        <DialogContent
-          className="max-h-[90vh] max-w-[90vw] w-fit overflow-hidden border-0 bg-transparent p-0 shadow-none sm:max-w-[90vw]"
-          showCloseButton={false}
-        >
-          <DialogTitle className="sr-only">{activePreview?.prompt || t("image_page.title")}</DialogTitle>
-          {activePreview ? (
-            <div className="relative flex flex-col items-center">
-              <div className="absolute right-2 top-2 z-10 flex items-center gap-1.5">
-                <a
-                  href={appendWebAuthQuery(activePreview.url)}
-                  download={activePreview.fileName || `image-${activePreview.id}`}
-                  rel="noreferrer"
-                  className="flex size-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-[background-color,scale] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-black/75 active:scale-95"
-                  aria-label={t("image_page.download_selected")}
-                >
-                  <Download className="size-4" />
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setPreviewImage(null)}
-                  aria-label={t("image_page.close")}
-                  className="flex size-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-[background-color,scale] duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-black/75 active:scale-95"
-                >
-                  <X className="size-4" />
-                </button>
-              </div>
-              <img
-                src={appendWebAuthQuery(activePreview.url)}
-                alt={activePreview.prompt}
-                className="max-h-[82vh] max-w-[88vw] rounded-lg object-contain shadow-[var(--ds-elevation-300)]"
-              />
-              {activePreview.prompt ? (
-                <div className="mt-2 max-w-2xl rounded-lg bg-black/65 px-3 py-1.5 text-center text-xs text-white/90 backdrop-blur-sm">
-                  {activePreview.prompt}
                 </div>
               ) : null}
+
+              {/* 批量多选开关 */}
+              {scopedImages.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="compact"
+                  onClick={() => (selectionMode ? clearSelection() : setSelectionMode(true))}
+                  className={cn(
+                    "h-8 gap-1.5 rounded-full px-2.5 text-xs",
+                    selectionMode
+                      ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+                  )}
+                >
+                  <ChecklistSelectIcon className="size-3.5" />
+                  <span className="hidden sm:inline">{t("common:image_page.select")}</span>
+                </Button>
+              ) : null}
+            </div>
+          </header>
+
+          {/* 批量管理悬浮横栏 */}
+          {selectionMode ? (
+            <div className="relative z-[2] flex flex-wrap items-center gap-2 border-b border-[var(--ds-divider)] bg-[var(--ds-surface-elevated)] px-4 py-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="compact"
+                onClick={clearSelection}
+                disabled={batchBusy}
+                className="rounded-full"
+              >
+                <X className="size-3.5" />
+                <span>{t("common:image_page.cancel")}</span>
+              </Button>
+              <span className="text-xs font-medium tabular-nums text-[var(--ds-text-primary)]">
+                {t("common:image_page.selected_count", { count: selectedIds.size })}
+              </span>
+              <div className="ml-auto flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="tertiary"
+                  size="compact"
+                  disabled={batchBusy || selectedIds.size === scopedImages.length}
+                  onClick={() => setSelectedIds(new Set(scopedImages.map((it) => it.id)))}
+                  className="rounded-full"
+                >
+                  <SelectionBoxIcon
+                    checked={
+                      scopedImages.length > 0 && selectedIds.size === scopedImages.length
+                    }
+                    className="size-3.5"
+                  />
+                  <span>{t("common:image_page.select_all")}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="tertiary"
+                  size="compact"
+                  disabled={batchBusy || selectedIds.size === 0}
+                  onClick={() => void handleDownloadSelected()}
+                  className="rounded-full"
+                >
+                  <Download className="size-3.5" />
+                  <span>{t("common:image_page.download_selected")}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="compact"
+                  disabled={batchBusy || selectedIds.size === 0}
+                  onClick={() =>
+                    void handleDeleteArtworks(
+                      [...selectedIds],
+                      t("common:image_page.delete_selected_confirm", {
+                        count: selectedIds.size,
+                      }),
+                    )
+                  }
+                  className="rounded-full"
+                >
+                  {batchBusy ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="size-3.5" />
+                  )}
+                  <span>{t("common:image_page.delete_selected")}</span>
+                </Button>
+              </div>
             </div>
           ) : null}
-        </DialogContent>
-      </Dialog>
+
+          {/* 主内容滚动舞台 */}
+          <ScrollArea className="relative z-[1] min-h-0 flex-1">
+            {viewMode === "feed" ? (
+              isFeedEmpty ? (
+                <StudioEmptyHero
+                  onPickTemplate={({ prompt: tplPrompt, aspectRatio }) => {
+                    setPrompt(tplPrompt);
+                    setParams((prev) =>
+                      sanitizeParamsForCapability({ ...prev, aspectRatio }, capability),
+                    );
+                    requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                  }}
+                />
+              ) : (
+                <div className="mx-auto max-w-4xl space-y-4 px-4 py-5">
+                  {feedBatches.map((batch) => (
+                    <CreationBatchCard
+                      key={batch.batchId}
+                      batch={batch}
+                      selectionMode={selectionMode}
+                      selectedIds={selectedIds}
+                      onToggleSelect={(id) =>
+                        setSelectedIds((curr) => {
+                          const next = new Set(curr);
+                          if (next.has(id)) next.delete(id);
+                          else next.add(id);
+                          return next;
+                        })
+                      }
+                      onBeginSelection={(id) => {
+                        setSelectionMode(true);
+                        setSelectedIds(new Set([id]));
+                      }}
+                      onPreview={setLightboxArtwork}
+                      onUseAsReference={handleUseArtworkAsReference}
+                      onReuseParams={handleReuseArtworkParams}
+                      onRerunBatch={handleRerunBatch}
+                      onDeleteSingle={(art) =>
+                        void handleDeleteArtworks(
+                          [art.id],
+                          t("common:image_page.delete_selected_confirm", { count: 1 }),
+                        )
+                      }
+                      onDeleteBatch={(b) =>
+                        void handleDeleteArtworks(
+                          b.images.map((it) => it.id),
+                          t("common:image_page.delete_batch_confirm", {
+                            count: b.images.length,
+                          }),
+                        )
+                      }
+                    />
+                  ))}
+
+                  {scopedPendingBatches.map((pending) => (
+                    <PendingBatchCard
+                      key={pending.batchId}
+                      batch={pending}
+                      onCancel={(bid) => {
+                        const target = pendingBatches.find((b) => b.batchId === bid);
+                        target?.controller.abort();
+                      }}
+                      onRetry={(failed) => {
+                        const modelOpt =
+                          imageModels.find((m) => m.id === failed.modelUuid) ?? selectedModel;
+                        if (!modelOpt) return;
+                        void dispatchGenerationBatch({
+                          promptText: failed.prompt,
+                          modelOption: modelOpt,
+                          batchCount: failed.count,
+                          batchParams: failed.params,
+                          refs: failed.referenceImages,
+                          mask: failed.maskAsset ?? null,
+                          targetSessionId: failed.sessionId,
+                          reuseBatchId: failed.batchId,
+                        });
+                      }}
+                      onDismiss={(bid) =>
+                        setPendingBatches((prev) => prev.filter((b) => b.batchId !== bid))
+                      }
+                    />
+                  ))}
+                  <div ref={feedEndRef} className="h-1" />
+                </div>
+              )
+            ) : scopedImages.length === 0 ? (
+              <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 px-4 py-16 text-center">
+                <ImageCanvasIcon className="size-8 text-[var(--ds-text-tertiary)]" />
+                <p className="text-sm text-[var(--ds-text-secondary)]">
+                  {t("common:image_page.empty_gallery")}
+                </p>
+              </div>
+            ) : (
+              <div className="mx-auto max-w-6xl px-4 py-5">
+                <div className="columns-1 gap-3 sm:columns-2 lg:columns-3 xl:columns-4">
+                  {scopedImages.map((artwork) => (
+                    <GalleryArtworkCard
+                      key={artwork.id}
+                      artwork={artwork}
+                      selectionMode={selectionMode}
+                      selected={selectedIds.has(artwork.id)}
+                      onToggleSelect={(id) =>
+                        setSelectedIds((curr) => {
+                          const next = new Set(curr);
+                          if (next.has(id)) next.delete(id);
+                          else next.add(id);
+                          return next;
+                        })
+                      }
+                      onBeginSelection={(id) => {
+                        setSelectionMode(true);
+                        setSelectedIds(new Set([id]));
+                      }}
+                      onPreview={setLightboxArtwork}
+                      onUseAsReference={handleUseArtworkAsReference}
+                      onDelete={(art) =>
+                        void handleDeleteArtworks(
+                          [art.id],
+                          t("common:image_page.delete_selected_confirm", { count: 1 }),
+                        )
+                      }
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </ScrollArea>
+
+          {/* 底部常驻悬浮创作工作台（创作流模式下停靠底部） */}
+          {viewMode === "feed" ? (
+            <div className="relative z-[2] shrink-0">
+              <StudioComposer
+                prompt={prompt}
+                onPromptChange={setPrompt}
+                models={imageModels}
+                selectedModel={selectedModel}
+                onSelectModel={(uuid) => void handleSelectModel(uuid)}
+                capability={capability}
+                params={params}
+                count={count}
+                onPatchParams={(patch) =>
+                  setParams((prev) => sanitizeParamsForCapability({ ...prev, ...patch }, capability))
+                }
+                onChangeCount={(n) => setCount(Math.max(1, Math.min(capability.maxCount, n)))}
+                onResetParams={() => {
+                  setCount(1);
+                  setParams(sanitizeParamsForCapability({}, capability));
+                }}
+                referenceImages={referenceImages}
+                maskAsset={maskAsset}
+                uploadingReferences={uploadingReferences}
+                recentArtworks={images}
+                onUploadFiles={handleUploadFiles}
+                onAddRecentArtworkAsReference={handleUseArtworkAsReference}
+                onImportReferenceUrl={handleImportReferenceUrl}
+                onRemoveReference={handleRemoveReference}
+                onClearReferences={() => {
+                  setReferenceImages([]);
+                  setMaskAsset(null);
+                }}
+                onOpenMaskEditor={() => setMaskDialogOpen(true)}
+                onClearMask={() => setMaskAsset(null)}
+                onSubmit={handleSubmitFromComposer}
+                textareaRef={composerTextareaRef}
+              />
+            </div>
+          ) : null}
+        </main>
+      </div>
+
+      {/* 局部涂抹重绘遮罩编辑器 */}
+      <MaskEditorDialog
+        open={maskDialogOpen}
+        onOpenChange={setMaskDialogOpen}
+        sourceImage={referenceImages[0] ?? null}
+        onApplyMask={(uploadedMask) => setMaskAsset(uploadedMask)}
+      />
+
+      {/* 双栏沉浸式灯箱与作品元数据检视器 */}
+      <ArtworkLightbox
+        artwork={lightboxArtwork}
+        galleryList={scopedImages.length > 0 ? scopedImages : images}
+        onSelectArtwork={setLightboxArtwork}
+        onClose={() => setLightboxArtwork(null)}
+        onUseAsReference={handleUseArtworkAsReference}
+        onReuseParams={handleReuseArtworkParams}
+        onDelete={(art) =>
+          void handleDeleteArtworks(
+            [art.id],
+            t("common:image_page.delete_selected_confirm", { count: 1 }),
+          )
+        }
+      />
     </div>
   );
 }
