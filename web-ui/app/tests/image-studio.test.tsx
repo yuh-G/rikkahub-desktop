@@ -369,4 +369,21 @@ describe("Image Creation Studio 前端核心契约", () => {
     );
     expect(editRequiredHtml).toContain("disabled");
   });
+
+  test("跨路由同源架构契约：主对话页与图像工作台共用壁纸空间底衬与主题配色菜单，无内联重复实现", () => {
+    const appDir = join(import.meta.dir, "..");
+    const conversationsSrc = readFileSync(join(appDir, "routes", "conversations.tsx"), "utf8");
+    const imagesSrc = readFileSync(join(appDir, "routes", "images.tsx"), "utf8");
+    const sidebarSrc = readFileSync(join(appDir, "components", "conversation-sidebar.tsx"), "utf8");
+
+    expect(conversationsSrc).toContain("AppShellWallpaperUnderlay");
+    expect(conversationsSrc).toContain("WallpaperPaneStageUnderlay");
+    expect(imagesSrc).toContain("AppShellWallpaperUnderlay");
+    expect(imagesSrc).toContain("WallpaperPaneStageUnderlay");
+    expect(imagesSrc).not.toContain("StudioWallpaperPaneUnderlay");
+
+    expect(sidebarSrc).toContain("export function ThemePaletteMenu");
+    expect(imagesSrc).toContain("ThemePaletteMenu");
+    expect(sidebarSrc).toContain("hasRunningImageGeneration");
+  });
 });

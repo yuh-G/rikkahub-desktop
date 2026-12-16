@@ -99,6 +99,7 @@ import { clearWebAuthToken } from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import { useConversationEngineStatus } from "~/stores/conversation-store";
 import { warmConversationStream } from "~/stores/conversation-stream";
+import { useImageStudioStore } from "~/stores/image-studio-store";
 import api from "~/services/api";
 import type { AssistantAvatar, AssistantProfile, AssistantTag, ConversationListDto } from "~/types";
 
@@ -652,6 +653,212 @@ export function ThemeModeToggle() {
   );
 }
 
+/**
+ * 主题色与自定义壁纸同源菜单（主对话侧栏与图像创作工作台共用）：
+ * 内置配色、用户自定义配色新建/编辑/删除与自定义壁纸弹窗全部单源收敛。
+ */
+export function ThemePaletteMenu({
+  align = "end",
+  triggerClassName,
+}: {
+  align?: "start" | "center" | "end";
+  triggerClassName?: string;
+} = {}) {
+  const { t } = useTranslation();
+  const {
+    colorTheme,
+    setColorTheme,
+    userThemes,
+    addUserTheme,
+    updateUserTheme,
+    deleteUserTheme,
+  } = useTheme();
+  const resolvedThemeMode = useResolvedThemeMode();
+  const activeWallpaperMode = useActiveWallpaperMode();
+
+  const [themeMenuOpen, setThemeMenuOpen] = React.useState(false);
+  const [wallpaperDialogOpen, setWallpaperDialogOpen] = React.useState(false);
+  const [themeEditor, setThemeEditor] = React.useState<{
+    open: boolean;
+    mode: "create" | "edit";
+    editing: UserTheme | null;
+  }>({ open: false, mode: "create", editing: null });
+
+  const currentColorThemeOption = BUILTIN_COLOR_THEME_CATALOG.find(
+    (option) => option.id === colorTheme,
+  );
+  const currentColorLabel = currentColorThemeOption
+    ? t(`conversation_sidebar.${currentColorThemeOption.labelKey}`)
+    : (userThemes.find((ut) => ut.id === colorTheme)?.name ??
+      t("conversation_sidebar.color_default"));
+
+  const handleThemeEditorSave = React.useCallback(
+    ({ name, css }: { name: string; css: CustomThemeCss }) => {
+      if (themeEditor.mode === "edit" && themeEditor.editing) {
+        updateUserTheme(themeEditor.editing.id, { name, css });
+        toast.success(t("conversation_sidebar.theme_updated"));
+      } else {
+        const created = addUserTheme({ name, css });
+        setColorTheme(created.id);
+        toast.success(t("conversation_sidebar.theme_created"));
+      }
+    },
+    [addUserTheme, setColorTheme, themeEditor.editing, themeEditor.mode, updateUserTheme, t],
+  );
+
+  const openCreateTheme = React.useCallback(() => {
+    setThemeEditor({ open: true, mode: "create", editing: null });
+  }, []);
+
+  const openEditTheme = React.useCallback((userTheme: UserTheme) => {
+    setThemeEditor({ open: true, mode: "edit", editing: userTheme });
+  }, []);
+
+  const handleDeleteTheme = React.useCallback(
+    (id: string) => {
+      const target = userThemes.find((ut) => ut.id === id);
+      const wasActive = colorTheme === id;
+      deleteUserTheme(id);
+      toast.success(t("conversation_sidebar.theme_deleted"), {
+        action: target
+          ? {
+              label: t("conversation_sidebar.undo"),
+              onClick: () => {
+                const restored = addUserTheme({ name: target.name, css: target.css });
+                if (wasActive) setColorTheme(restored.id);
+              },
+            }
+          : undefined,
+      });
+    },
+    [addUserTheme, colorTheme, deleteUserTheme, setColorTheme, t, userThemes],
+  );
+
+  return (
+    <>
+      <CustomThemeDialog
+        open={themeEditor.open}
+        onOpenChange={(open) => setThemeEditor((prev) => ({ ...prev, open }))}
+        mode={themeEditor.mode}
+        editing={themeEditor.editing}
+        onSave={handleThemeEditorSave}
+      />
+
+      <WallpaperSettingsDialog
+        open={wallpaperDialogOpen}
+        onOpenChange={setWallpaperDialogOpen}
+      />
+
+      <DropdownMenu open={themeMenuOpen} onOpenChange={setThemeMenuOpen}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className={cn(
+              "text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]",
+              triggerClassName,
+            )}
+            type="button"
+            aria-label={t("conversation_sidebar.theme_color_label", {
+              label: currentColorLabel,
+            })}
+            title={t("conversation_sidebar.theme_color_label", {
+              label: currentColorLabel,
+            })}
+          >
+            <ChromaticLensIcon className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="w-56" side="top" align={align}>
+          <DropdownMenuLabel>{t("conversation_sidebar.theme_color")}</DropdownMenuLabel>
+          {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
+            const selected = option.id === colorTheme;
+            const swatch = option.preview[resolvedThemeMode];
+            return (
+              <DropdownMenuItem
+                key={option.id}
+                onClick={() => {
+                  setColorTheme(option.id);
+                }}
+              >
+                <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
+                <span className="flex-1 truncate">
+                  {t(`conversation_sidebar.${option.labelKey}`)}
+                </span>
+                <Check className={selected ? "size-4 text-[var(--ds-accent)]" : "size-4 opacity-0"} />
+              </DropdownMenuItem>
+            );
+          })}
+
+          {userThemes.length > 0 ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>{t("conversation_sidebar.user_themes")}</DropdownMenuLabel>
+              {userThemes.map((ut) => {
+                const selected = ut.id === colorTheme;
+                return (
+                  <div
+                    key={ut.id}
+                    role="menuitem"
+                    tabIndex={-1}
+                    data-active={selected || undefined}
+                    className="ds-menu-item group relative outline-none"
+                    onClick={() => {
+                      setColorTheme(ut.id);
+                    }}
+                  >
+                    <span className="flex-1 truncate">{ut.name}</span>
+                    <Check className={selected ? "size-4 !text-current" : "size-4 opacity-0"} />
+                    <span className="absolute right-1.5 flex items-center gap-0.5 rounded-[8px] bg-[var(--ds-menu-bg)] px-1 opacity-0 transition-opacity group-hover:opacity-100">
+                      <button
+                        type="button"
+                        className="rounded p-1 text-muted-foreground hover:text-foreground"
+                        title={t("conversation_sidebar.edit_theme")}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setThemeMenuOpen(false);
+                          openEditTheme(ut);
+                        }}
+                      >
+                        <Pencil className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded p-1 text-muted-foreground hover:text-destructive"
+                        title={t("conversation_sidebar.delete_theme")}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setThemeMenuOpen(false);
+                          handleDeleteTheme(ut.id);
+                        }}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    </span>
+                  </div>
+                );
+              })}
+            </>
+          ) : null}
+
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={openCreateTheme}>
+            <HairlinePlusIcon className="size-4" />
+            <span>{t("conversation_sidebar.new_custom_theme")}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
+            <ImageCanvasIcon className="size-4" />
+            <span className="flex-1 truncate">{t("conversation_sidebar.custom_wallpaper")}</span>
+            {activeWallpaperMode ? (
+              <span className="size-1.5 shrink-0 rounded-full bg-[var(--ds-brand-primary)]" />
+            ) : null}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
+  );
+}
+
 export const ConversationSidebar = React.memo(
   ({
     conversations,
@@ -678,24 +885,11 @@ export const ConversationSidebar = React.memo(
     webAuthEnabled = false,
   }: ConversationSidebarProps) => {
     const { t, i18n } = useTranslation();
-    const {
-      colorTheme,
-      setColorTheme,
-      userThemes,
-      addUserTheme,
-      updateUserTheme,
-      deleteUserTheme,
-    } = useTheme();
+    const hasRunningImageGeneration = useImageStudioStore((s) =>
+      s.pendingBatches.some((b) => b.status === "running"),
+    );
 
     const [pickerOpen, setPickerOpen] = React.useState(false);
-    const [themeMenuOpen, setThemeMenuOpen] = React.useState(false);
-    const [wallpaperDialogOpen, setWallpaperDialogOpen] = React.useState(false);
-    const activeWallpaperMode = useActiveWallpaperMode();
-    const [themeEditor, setThemeEditor] = React.useState<{
-      open: boolean;
-      mode: "create" | "edit";
-      editing: UserTheme | null;
-    }>({ open: false, mode: "create", editing: null });
     const [selectedTagIds, setSelectedTagIds] = React.useState<string[]>([]);
     const [switchingAssistantId, setSwitchingAssistantId] = React.useState<string | null>(null);
     const [switchError, setSwitchError] = React.useState<string | null>(null);
@@ -716,57 +910,6 @@ export const ConversationSidebar = React.memo(
       name: userName,
       avatar: userAvatar ?? { type: "dummy" },
     });
-
-    const resolvedThemeMode = useResolvedThemeMode();
-    const currentColorThemeOption = BUILTIN_COLOR_THEME_CATALOG.find(
-      (option) => option.id === colorTheme,
-    );
-    const currentColorLabel = currentColorThemeOption
-      ? t(`conversation_sidebar.${currentColorThemeOption.labelKey}`)
-      : (userThemes.find((ut) => ut.id === colorTheme)?.name ??
-        t("conversation_sidebar.color_default"));
-
-    const handleThemeEditorSave = React.useCallback(
-      ({ name, css }: { name: string; css: CustomThemeCss }) => {
-        if (themeEditor.mode === "edit" && themeEditor.editing) {
-          updateUserTheme(themeEditor.editing.id, { name, css });
-          toast.success(t("conversation_sidebar.theme_updated"));
-        } else {
-          const created = addUserTheme({ name, css });
-          setColorTheme(created.id);
-          toast.success(t("conversation_sidebar.theme_created"));
-        }
-      },
-      [addUserTheme, setColorTheme, themeEditor.editing, themeEditor.mode, updateUserTheme, t],
-    );
-
-    const openCreateTheme = React.useCallback(() => {
-      setThemeEditor({ open: true, mode: "create", editing: null });
-    }, []);
-
-    const openEditTheme = React.useCallback((userTheme: UserTheme) => {
-      setThemeEditor({ open: true, mode: "edit", editing: userTheme });
-    }, []);
-
-    const handleDeleteTheme = React.useCallback(
-      (id: string) => {
-        const target = userThemes.find((ut) => ut.id === id);
-        const wasActive = colorTheme === id;
-        deleteUserTheme(id);
-        toast.success(t("conversation_sidebar.theme_deleted"), {
-          action: target
-            ? {
-                label: t("conversation_sidebar.undo"),
-                onClick: () => {
-                  const restored = addUserTheme({ name: target.name, css: target.css });
-                  if (wasActive) setColorTheme(restored.id);
-                },
-              }
-            : undefined,
-        });
-      },
-      [addUserTheme, colorTheme, deleteUserTheme, setColorTheme, t, userThemes],
-    );
 
     const currentAssistant = React.useMemo(
       () =>
@@ -1329,19 +1472,6 @@ export const ConversationSidebar = React.memo(
             </PopoverContent>
           </Popover>
 
-          <CustomThemeDialog
-            open={themeEditor.open}
-            onOpenChange={(open) => setThemeEditor((prev) => ({ ...prev, open }))}
-            mode={themeEditor.mode}
-            editing={themeEditor.editing}
-            onSave={handleThemeEditorSave}
-          />
-
-          <WallpaperSettingsDialog
-            open={wallpaperDialogOpen}
-            onOpenChange={setWallpaperDialogOpen}
-          />
-
           <div className="flex flex-wrap items-center gap-1">
             {webAuthEnabled && (
               <Button
@@ -1375,116 +1505,23 @@ export const ConversationSidebar = React.memo(
               asChild
               variant="ghost"
               size="icon-sm"
-              className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+              className="relative text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               type="button"
               aria-label={t("conversation_sidebar.image_generation")}
               title={t("conversation_sidebar.image_generation")}
             >
               <Link to="/images">
                 <ImageCanvasIcon className="size-4" />
+                {hasRunningImageGeneration ? (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1 right-1 size-1.5 animate-pulse rounded-full bg-[var(--ds-brand-primary)]"
+                  />
+                ) : null}
               </Link>
             </Button>
 
-            <DropdownMenu open={themeMenuOpen} onOpenChange={setThemeMenuOpen}>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-                  type="button"
-                  aria-label={t("conversation_sidebar.theme_color_label", {
-                    label: currentColorLabel,
-                  })}
-                >
-                  <ChromaticLensIcon className="size-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-56" side="top" align="end">
-                <DropdownMenuLabel>{t("conversation_sidebar.theme_color")}</DropdownMenuLabel>
-                {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
-                  const selected = option.id === colorTheme;
-                  const swatch = option.preview[resolvedThemeMode];
-                  return (
-                    <DropdownMenuItem
-                      key={option.id}
-                      onClick={() => {
-                        setColorTheme(option.id);
-                      }}
-                    >
-                      <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
-                      <span className="flex-1 truncate">
-                        {t(`conversation_sidebar.${option.labelKey}`)}
-                      </span>
-                      <Check className={selected ? "size-4 text-[var(--ds-accent)]" : "size-4 opacity-0"} />
-                    </DropdownMenuItem>
-                  );
-                })}
-
-                {userThemes.length > 0 ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuLabel>{t("conversation_sidebar.user_themes")}</DropdownMenuLabel>
-                    {userThemes.map((ut) => {
-                      const selected = ut.id === colorTheme;
-                      return (
-                        <div
-                          key={ut.id}
-                          role="menuitem"
-                          tabIndex={-1}
-                          data-active={selected || undefined}
-                          className="ds-menu-item group relative outline-none"
-                          onClick={() => {
-                            setColorTheme(ut.id);
-                          }}
-                        >
-                          <span className="flex-1 truncate">{ut.name}</span>
-                          <Check className={selected ? "size-4 !text-current" : "size-4 opacity-0"} />
-                          <span className="absolute right-1.5 flex items-center gap-0.5 rounded-[8px] bg-[var(--ds-menu-bg)] px-1 opacity-0 transition-opacity group-hover:opacity-100">
-                            <button
-                              type="button"
-                              className="rounded p-1 text-muted-foreground hover:text-foreground"
-                              title={t("conversation_sidebar.edit_theme")}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setThemeMenuOpen(false);
-                                openEditTheme(ut);
-                              }}
-                            >
-                              <Pencil className="size-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              className="rounded p-1 text-muted-foreground hover:text-destructive"
-                              title={t("conversation_sidebar.delete_theme")}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setThemeMenuOpen(false);
-                                handleDeleteTheme(ut.id);
-                              }}
-                            >
-                              <Trash2 className="size-3.5" />
-                            </button>
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </>
-                ) : null}
-
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={openCreateTheme}>
-                  <HairlinePlusIcon className="size-4" />
-                  <span>{t("conversation_sidebar.new_custom_theme")}</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
-                  <ImageCanvasIcon className="size-4" />
-                  <span className="flex-1 truncate">{t("conversation_sidebar.custom_wallpaper")}</span>
-                  {activeWallpaperMode ? (
-                    <span className="size-1.5 shrink-0 rounded-full bg-[var(--ds-brand-primary)]" />
-                  ) : null}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <ThemePaletteMenu align="end" />
 
             <ThemeModeToggle />
 

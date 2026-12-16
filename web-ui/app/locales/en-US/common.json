@@ -276,6 +276,8 @@
     "prompt_history_empty": "No matching past prompts",
     "prompt_expand": "Show full prompt",
     "prompt_collapse": "Collapse",
+    "toggle_sidebar": "Toggle sidebar",
+    "session_menu": "Session options",
     "generate": "Generate",
     "edit": "Edit image",
     "generate_done": "Artwork generated",

@@ -1,6 +1,6 @@
 [package]
 name = "rikkahub"
-version = "2.0.0-preview-s15-brand-logo-v2"
+version = "2.0.0-preview-v7"
 description = "Rikkahub — a native desktop LLM chat & agent client."
 authors = ["yuh-G"]
 edition = "2021"

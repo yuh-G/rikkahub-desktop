@@ -1,7 +1,6 @@
 import * as React from "react";
 import {
   ArrowLeft,
-  Check,
   Download,
   FolderClock,
   ImagePlus,
@@ -25,7 +24,7 @@ import {
   sanitizeParamsForCapability,
   type ImageModelCapabilitySpec,
 } from "@server/media/image-capabilities";
-import { ThemeModeToggle } from "~/components/conversation-sidebar";
+import { ThemeModeToggle, ThemePaletteMenu } from "~/components/conversation-sidebar";
 import { ArtworkLightbox } from "~/components/image-studio/artwork-lightbox";
 import {
   CreationBatchCard,
@@ -48,16 +47,9 @@ import {
 } from "~/components/image-studio/types";
 import { SettingsLink } from "~/components/settings/settings-link";
 import { SidebarBrandRow } from "~/components/sidebar-brand";
-import {
-  BUILTIN_COLOR_THEME_CATALOG,
-  ThemeSwatchCircle,
-  useActiveWallpaperMode,
-  useResolvedThemeMode,
-  useTheme,
-} from "~/components/theme-provider";
+import { useActiveWallpaperMode } from "~/components/theme-provider";
 import {
   ChecklistSelectIcon,
-  ChromaticLensIcon,
   ComposeNewIcon,
   ImageCanvasIcon,
   OpticalSearchIcon,
@@ -77,14 +69,15 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
-import { WallpaperSettingsDialog } from "~/components/wallpaper-settings";
+import {
+  AppShellWallpaperUnderlay,
+  WallpaperPaneStageUnderlay,
+} from "~/components/wallpaper-underlay";
 import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
 import i18n from "~/i18n";
 import { extractErrorMessage } from "~/lib/error";
@@ -109,79 +102,13 @@ export function meta() {
   return [{ title: `${i18n.t("common:image_page.title")} - RikkaHub` }];
 }
 
-/**
- * 「通透画境」壁纸主舞台对齐层：通过 ResizeObserver 使主卡高清背景与全窗口毛玻璃底壳严格 1:1 像素对齐。
- */
-const StudioWallpaperPaneUnderlay = React.memo(function StudioWallpaperPaneUnderlay({
-  isHero,
-}: {
-  isHero: boolean;
-}) {
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const sharpImgRef = React.useRef<HTMLDivElement>(null);
-
-  React.useLayoutEffect(() => {
-    const box = containerRef.current;
-    const img = sharpImgRef.current;
-    if (!box || !img) return;
-
-    const shell = box.closest("[data-app-shell]") as HTMLElement | null;
-    const syncGeometry = () => {
-      const boxRect = box.getBoundingClientRect();
-      const shellRect = shell
-        ? shell.getBoundingClientRect()
-        : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-      if (shellRect.width <= 0 || shellRect.height <= 0) return;
-      img.style.width = `${shellRect.width.toFixed(2)}px`;
-      img.style.height = `${shellRect.height.toFixed(2)}px`;
-      img.style.left = `${(shellRect.left - boxRect.left).toFixed(2)}px`;
-      img.style.top = `${(shellRect.top - boxRect.top).toFixed(2)}px`;
-    };
-
-    syncGeometry();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncGeometry) : null;
-    ro?.observe(box);
-    if (shell) ro?.observe(shell);
-    window.addEventListener("resize", syncGeometry);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", syncGeometry);
-    };
-  }, []);
-
-  return (
-    <div
-      ref={containerRef}
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 z-0 overflow-clip"
-    >
-      <div
-        ref={sharpImgRef}
-        className="absolute inset-0 bg-cover bg-center bg-no-repeat"
-        style={{ backgroundImage: "var(--ds-wallpaper-pane-image)" }}
-      />
-      <div
-        className="absolute inset-0"
-        style={{
-          background: isHero
-            ? "var(--ds-wallpaper-hero-cushion)"
-            : "var(--ds-wallpaper-reading-scrim)",
-        }}
-      />
-    </div>
-  );
-});
-
 export default function ImagesPage() {
   const { t } = useTranslation();
   const settings = useSettingsStore((state) => state.settings);
   const activeWallpaperMode = useActiveWallpaperMode();
-  const { colorTheme, setColorTheme, userThemes } = useTheme();
-  const resolvedThemeMode = useResolvedThemeMode();
 
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = React.useState(false);
-  const [wallpaperDialogOpen, setWallpaperDialogOpen] = React.useState(false);
 
   // 常驻全局生图工作室状态：跨路由切回主对话时不断流、不丢草稿与参考图
   const images = useImageStudioStore((s) => s.images);
@@ -793,7 +720,8 @@ export default function ImagesPage() {
             variant="ghost"
             size="icon-sm"
             onClick={() => setSidebarCollapsed(true)}
-            aria-label="Toggle sidebar"
+            aria-label={t("common:image_page.toggle_sidebar")}
+            title={t("common:image_page.toggle_sidebar")}
             className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
           >
             <SidebarToggleIcon className="size-4" />
@@ -911,7 +839,7 @@ export default function ImagesPage() {
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      aria-label="Session menu"
+                      aria-label={t("common:image_page.session_menu")}
                       className="absolute right-1.5 flex size-6 items-center justify-center rounded-md text-[var(--ds-text-secondary)] opacity-0 transition-opacity group-hover/sess:opacity-100 data-[state=open]:opacity-100 hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
                     >
                       <MoreHorizontal className="size-3.5" />
@@ -990,72 +918,19 @@ export default function ImagesPage() {
           </SettingsLink>
         </Button>
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-              aria-label={t("common:conversation_sidebar.theme_color")}
-            >
-              <ChromaticLensIcon className="size-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-56" side="top" align="start">
-            <DropdownMenuLabel>{t("common:conversation_sidebar.theme_color")}</DropdownMenuLabel>
-            {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
-              const selected = option.id === colorTheme;
-              const swatch = option.preview[resolvedThemeMode];
-              return (
-                <DropdownMenuItem key={option.id} onClick={() => setColorTheme(option.id)}>
-                  <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
-                  <span className="flex-1 truncate">
-                    {t(`common:conversation_sidebar.${option.labelKey}`)}
-                  </span>
-                  <Check
-                    className={
-                      selected ? "size-4 text-[var(--ds-brand-primary)]" : "size-4 opacity-0"
-                    }
-                  />
-                </DropdownMenuItem>
-              );
-            })}
-            {userThemes.length > 0 ? (
-              <>
-                <DropdownMenuSeparator />
-                {userThemes.map((ut) => (
-                  <DropdownMenuItem key={ut.id} onClick={() => setColorTheme(ut.id)}>
-                    <span className="flex-1 truncate">{ut.name}</span>
-                    <Check
-                      className={
-                        ut.id === colorTheme
-                          ? "size-4 text-[var(--ds-brand-primary)]"
-                          : "size-4 opacity-0"
-                      }
-                    />
-                  </DropdownMenuItem>
-                ))}
-              </>
-            ) : null}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
-              <ImageCanvasIcon className="size-4" />
-              <span className="flex-1 truncate">
-                {t("common:conversation_sidebar.custom_wallpaper")}
-              </span>
-              {activeWallpaperMode ? (
-                <span className="size-1.5 shrink-0 rounded-full bg-[var(--ds-brand-primary)]" />
-              ) : null}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <ThemePaletteMenu align="start" triggerClassName="size-8 rounded-full" />
 
         <ThemeModeToggle />
 
-        <span className="ml-auto truncate text-xs text-[var(--ds-text-tertiary)] select-none">
-          Studio
-        </span>
+        <a
+          href="https://rikkahub-desktop.pages.dev/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="ml-auto truncate whitespace-nowrap text-xs font-normal text-foreground/80 transition-colors hover:text-foreground"
+          title="RikkaHub"
+        >
+          RikkaHub
+        </a>
       </div>
     </>
   );
@@ -1065,22 +940,8 @@ export default function ImagesPage() {
       data-app-shell=""
       className="relative flex h-full flex-col overflow-clip bg-[var(--ds-app-shell-surface)] text-foreground"
     >
-      {/* 全窗口自定义壁纸底壳（与主对话界面 1:1 连续） */}
-      {activeWallpaperMode ? (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-0 overflow-clip"
-        >
-          <div
-            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
-            style={{ backgroundImage: "var(--ds-wallpaper-underlay-image)" }}
-          />
-          <div
-            className="absolute inset-0"
-            style={{ background: "var(--ds-wallpaper-underlay-wash)" }}
-          />
-        </div>
-      ) : null}
+      {/* 全窗口自定义壁纸底壳（与主对话界面同源组件 1:1 连续） */}
+      <AppShellWallpaperUnderlay />
 
       {/* 顶带：品牌 Logo 与窗口控制钮与主对话页严格同坐标 */}
       <div
@@ -1091,11 +952,6 @@ export default function ImagesPage() {
         <SidebarBrandRow className="ml-4 mt-1" />
         <WindowControlsBar className="ml-auto mt-1.5 mr-2" />
       </div>
-
-      <WallpaperSettingsDialog
-        open={wallpaperDialogOpen}
-        onOpenChange={setWallpaperDialogOpen}
-      />
 
       {/* 窄窗口 / 半屏分屏响应式侧栏抽屉 */}
       <Sheet open={mobileDrawerOpen} onOpenChange={setMobileDrawerOpen}>
@@ -1139,7 +995,7 @@ export default function ImagesPage() {
               disabled={!renameDraft.trim()}
               onClick={() => void handleConfirmRenameSession()}
             >
-              OK
+              {t("common:conversation_sidebar.save")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1187,7 +1043,7 @@ export default function ImagesPage() {
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-primary-pane-surface)] shadow-[var(--ds-elevation-100)]"
         >
           {activeWallpaperMode === "pane" ? (
-            <StudioWallpaperPaneUnderlay isHero={isFeedEmpty} />
+            <WallpaperPaneStageUnderlay isHero={isFeedEmpty} />
           ) : null}
 
           {/* 全局拖入参考图毛玻璃浮层 */}
@@ -1212,7 +1068,8 @@ export default function ImagesPage() {
                 variant="ghost"
                 size="icon-sm"
                 onClick={() => setMobileDrawerOpen(true)}
-                aria-label="Open studio sidebar"
+                aria-label={t("common:image_page.toggle_sidebar")}
+                title={t("common:image_page.toggle_sidebar")}
                 className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] md:hidden"
               >
                 <SidebarToggleIcon collapsed className="size-4" />
@@ -1224,7 +1081,8 @@ export default function ImagesPage() {
                   variant="ghost"
                   size="icon-sm"
                   onClick={() => setSidebarCollapsed(false)}
-                  aria-label="Expand sidebar"
+                  aria-label={t("common:image_page.toggle_sidebar")}
+                  title={t("common:image_page.toggle_sidebar")}
                   className="hidden size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] md:inline-flex"
                 >
                   <SidebarToggleIcon collapsed className="size-4" />

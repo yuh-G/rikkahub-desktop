@@ -276,6 +276,8 @@
     "prompt_history_empty": "暂无匹配的历史提示词",
     "prompt_expand": "展开完整提示词",
     "prompt_collapse": "收起",
+    "toggle_sidebar": "切换侧边栏",
+    "session_menu": "创作组操作",
     "generate": "开始生成",
     "edit": "开始改图",
     "generate_done": "作品生成完成",

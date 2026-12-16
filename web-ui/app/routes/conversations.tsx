@@ -83,6 +83,10 @@ import { ContainerPlusMenu } from "~/components/workspace/container-plus-menu";
 import { ContainerTabBar } from "~/components/workspace/container-tab-bar";
 import { SidebarBrandRow } from "~/components/sidebar-brand";
 import { useActiveWallpaperMode } from "~/components/theme-provider";
+import {
+  AppShellWallpaperUnderlay,
+  WallpaperPaneStageUnderlay,
+} from "~/components/wallpaper-underlay";
 import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
 import { ConversationTabStrip } from "~/components/workspace/conversation-tab-strip";
 import { EngineStatusBar } from "~/components/workspace/engine-status-bar";
@@ -1700,71 +1704,6 @@ interface ConversationPaneViewProps {
   onFocusPane: (container: ContainerKey, index: number) => void;
 }
 
-/** 「通透画境」主卡高清背景层:通过 ResizeObserver 直接写 DOM 坐标使主卡内的清晰原图与外层全窗口毛玻璃底壳严格 1:1 像素对齐(零 React 重渲染、零顶边白雾漏光);当用户开启「显示助手气泡」时自动关闭整列阅读纱层露出 100% 清澈原图。 */
-const WallpaperPaneStageUnderlay = React.memo(function WallpaperPaneStageUnderlay({
-  isNewChat,
-  showAssistantBubble,
-}: {
-  isNewChat: boolean;
-  showAssistantBubble: boolean;
-}) {
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const sharpImgRef = React.useRef<HTMLDivElement>(null);
-
-  React.useLayoutEffect(() => {
-    const box = containerRef.current;
-    const img = sharpImgRef.current;
-    if (!box || !img) return;
-
-    const shell = box.closest("[data-app-shell]") as HTMLElement | null;
-    const syncGeometry = () => {
-      const boxRect = box.getBoundingClientRect();
-      const shellRect = shell
-        ? shell.getBoundingClientRect()
-        : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-      if (shellRect.width <= 0 || shellRect.height <= 0) return;
-      img.style.width = `${shellRect.width.toFixed(2)}px`;
-      img.style.height = `${shellRect.height.toFixed(2)}px`;
-      img.style.left = `${(shellRect.left - boxRect.left).toFixed(2)}px`;
-      img.style.top = `${(shellRect.top - boxRect.top).toFixed(2)}px`;
-    };
-
-    syncGeometry();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncGeometry) : null;
-    ro?.observe(box);
-    if (shell) ro?.observe(shell);
-    window.addEventListener("resize", syncGeometry);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", syncGeometry);
-    };
-  }, []);
-
-  const overlayBg = isNewChat
-    ? "var(--ds-wallpaper-hero-cushion)"
-    : showAssistantBubble
-      ? "transparent"
-      : "var(--ds-wallpaper-reading-scrim)";
-
-  return (
-    <div
-      ref={containerRef}
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 z-0 overflow-clip"
-    >
-      <div
-        ref={sharpImgRef}
-        className="absolute inset-0 bg-cover bg-center bg-no-repeat"
-        style={{ backgroundImage: "var(--ds-wallpaper-pane-image)" }}
-      />
-      <div
-        className="absolute inset-0"
-        style={{ background: overlayBg }}
-      />
-    </div>
-  );
-});
-
 const ConversationPaneView = React.memo(function ConversationPaneView({
   container,
   paneIndex,
@@ -2549,8 +2488,8 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     >
       {activeWallpaperMode === "pane" ? (
         <WallpaperPaneStageUnderlay
-          isNewChat={isNewChat}
-          showAssistantBubble={settings?.displaySetting.showAssistantBubble === true}
+          isHero={isNewChat}
+          clearStage={settings?.displaySetting.showAssistantBubble === true}
         />
       ) : null}
       <div className="relative z-[1] shrink-0">
@@ -3319,21 +3258,7 @@ function ConversationsPageInner() {
 
   return (
     <div data-app-shell="" className="relative flex h-full flex-col overflow-clip bg-[var(--ds-app-shell-surface)]">
-      {activeWallpaperMode ? (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-0 overflow-clip"
-        >
-          <div
-            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
-            style={{ backgroundImage: "var(--ds-wallpaper-underlay-image)" }}
-          />
-          <div
-            className="absolute inset-0"
-            style={{ background: "var(--ds-wallpaper-underlay-wash)" }}
-          />
-        </div>
-      ) : null}
+      <AppShellWallpaperUnderlay />
       {/* 顶带(用户产品决策):Logo 品牌行 + 窗口控制钮直接坐在画布上,不属于任何卡片;
           侧栏卡片自其下方(头像行)起。整带即窗口拖拽区,双击最大化行为不变。
           data-app-titlebar:窗口 chrome 的标记——设置模态遮罩从带下缘起算,模态打开时
