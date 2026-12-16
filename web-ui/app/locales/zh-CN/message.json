@@ -146,7 +146,22 @@
     "deny_dialog_desc": "可以填写拒绝原因（可选），会一并反馈给 AI，帮助它调整后续做法。",
     "deny_dialog_placeholder": "拒绝原因（可选）",
     "deny_dialog_confirm": "确认拒绝",
-    "deny_dialog_cancel": "取消"
+    "deny_dialog_cancel": "取消",
+    "generate_image_title": "图像生成",
+    "generate_image_with_prompt": "图像生成：{{prompt}}",
+    "image_unconfigured_title": "尚未指定图像生成模型",
+    "image_unconfigured_desc": "AI 已构思好画面提示词。选择一个生图模型即可在当前消息原地出图，无需重新生成整条回复。",
+    "image_unconfigured_no_model_desc": "AI 已构思好画面提示词。请先在设置中启用一个图像生成模型，随后即可原地补画。",
+    "image_select_model_placeholder": "选择图像生成模型…",
+    "image_set_default_and_generate": "设为默认并出图",
+    "image_open_settings": "前往设置",
+    "image_open_prompt_in_studio": "在画室中打开",
+    "image_failed_title": "图像生成未完成",
+    "image_retry_now": "重试出图",
+    "image_copy_prompt": "复制提示词",
+    "image_prompt_copied": "已复制提示词",
+    "image_download": "下载图片",
+    "image_preview_title": "生成图像预览"
   },
   "media_part": {
     "video_load_failed": "加载视频失败：{{url}}",

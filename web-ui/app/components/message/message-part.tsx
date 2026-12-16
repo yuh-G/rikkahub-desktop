@@ -1,12 +1,14 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
+import { GENERATE_IMAGE_TOOL_NAME } from "@server/tools/generate-image-contract";
 import type { UIMessagePart } from "~/types";
 import type { AssistantProfile } from "~/types";
 
 import { ChainOfThought, type ChainOfThoughtProps } from "./chain-of-thought";
 import { AudioPart } from "./parts/audio-part";
 import { DocumentPart } from "./parts/document-part";
+import { GenerateImageToolCard } from "./parts/generate-image-tool-card";
 import { ImagePart } from "./parts/image-part";
 import { NoticeStepPart } from "./parts/notice-part";
 import { ReasoningStepPart } from "./parts/reasoning-step-part";
@@ -46,6 +48,8 @@ function ThinkingChainBlock({
 
 interface MessagePartsProps {
   parts: UIMessagePart[];
+  conversationId?: string;
+  activeChatModelId?: string | null;
   /** 展开态 store 键的命名空间;缺省时块身份仍稳定,仅跨消息撞键风险略升。 */
   messageId?: string;
   /** 域3-1 耗时计时基准:消息级时间戳(起点=首个内容到达,终点=协调器终局收口)。 */
@@ -117,6 +121,8 @@ function renderContentPart(
 export const MessageParts = React.memo(
   ({
     parts,
+    conversationId,
+    activeChatModelId,
     messageId,
     messageCreatedAt,
     messageFinishedAt,
@@ -139,6 +145,7 @@ export const MessageParts = React.memo(
             return part.url.trim().length > 0;
           if (part.type === "document")
             return part.url.trim().length > 0 || part.fileName.trim().length > 0;
+          if (part.type === "tool" && part.toolName === GENERATE_IMAGE_TOOL_NAME) return true;
           if (part.type === "loading") return false;
           return false;
         }),
@@ -171,6 +178,19 @@ export const MessageParts = React.memo(
                 messageFinishedAt={messageFinishedAt}
                 awaitingApproval={awaitingApproval}
                 onToolApproval={onToolApproval}
+              />
+            );
+          }
+
+          if (block.type === "imageTool") {
+            return (
+              <GenerateImageToolCard
+                key={`image-tool-${block.tool.toolCallId || block.index}`}
+                tool={block.tool}
+                loading={loading && block.tool.output.length === 0}
+                conversationId={conversationId}
+                activeChatModelId={activeChatModelId}
+                messageCreatedAt={messageCreatedAt}
               />
             );
           }

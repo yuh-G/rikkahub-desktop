@@ -848,7 +848,7 @@
       },
       "image": {
         "title": "Image generation",
-        "desc": "Entry point for models with image generation capability. Image generation is unavailable until a model is set."
+        "desc": "Default model used by the conversation image tool and Studio. When unset, follows the active chat model if it natively supports image generation."
       }
     },
     "reset_default_done": "Restored the default prompt"

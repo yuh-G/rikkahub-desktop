@@ -29,6 +29,7 @@ import { toast } from "sonner";
 import { confirmDialog } from "~/stores/confirm-store";
 
 interface ChatMessageProps {
+  conversationId?: string;
   node: MessageNodeDto;
   message: MessageDto;
   loading?: boolean;
@@ -940,6 +941,7 @@ function NoticeMessage({
 
 export const ChatMessage = React.memo(
   ({
+    conversationId,
     node,
     message,
     loading = false,
@@ -1069,6 +1071,8 @@ export const ChatMessage = React.memo(
             >
               <MessageParts
                 parts={message.parts}
+                conversationId={conversationId}
+                activeChatModelId={message.modelId ?? model?.id ?? null}
                 messageId={message.id}
                 messageCreatedAt={message.createdAt}
                 messageFinishedAt={message.finishedAt}

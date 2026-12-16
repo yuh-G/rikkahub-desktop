@@ -1372,6 +1372,7 @@ const ConversationTimeline = React.memo(
                     className={cn("mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24", contentClassName)}
                   >
                     <ChatMessage
+                      conversationId={activeId ?? undefined}
                       node={node}
                       message={message}
                       loading={isGenerating && isLastLoaded}
