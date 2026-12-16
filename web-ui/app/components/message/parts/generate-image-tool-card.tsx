@@ -165,6 +165,7 @@ export interface GenerateImageToolCardProps {
   conversationId?: string;
   activeChatModelId?: string | null;
   messageCreatedAt?: string;
+  settingsOverride?: import("~/types").Settings | null;
 }
 
 export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
@@ -173,10 +174,12 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
   conversationId,
   activeChatModelId,
   messageCreatedAt,
+  settingsOverride,
 }: GenerateImageToolCardProps) {
   const { t } = useTranslation("message");
   const inRouter = useInRouterContext();
-  const settings = useSettingsStore((s) => s.settings);
+  const storeSettings = useSettingsStore((s) => s.settings);
+  const settings = settingsOverride !== undefined ? settingsOverride : storeSettings;
 
   const [localOutput, setLocalOutput] = React.useState<UIToolPart["output"] | null>(null);
   const [isRetrying, setIsRetrying] = React.useState(false);
@@ -218,21 +221,19 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
     return list;
   }, [settings?.providers]);
 
-  React.useEffect(() => {
-    if (!selectedSetupModelId && availableImageModels.length > 0) {
-      setSelectedSetupModelId(availableImageModels[0]!.id);
-    } else if (
+  const effectiveSelectedModelId = React.useMemo(() => {
+    if (
       selectedSetupModelId &&
-      availableImageModels.length > 0 &&
-      !availableImageModels.some((m) => m.id === selectedSetupModelId)
+      availableImageModels.some((m) => m.id === selectedSetupModelId)
     ) {
-      setSelectedSetupModelId(availableImageModels[0]!.id);
+      return selectedSetupModelId;
     }
+    return availableImageModels[0]?.id ?? "";
   }, [availableImageModels, selectedSetupModelId]);
 
   const activeGeneratingModel = React.useMemo(() => {
-    if (isRetrying && selectedSetupModelId) {
-      const picked = availableImageModels.find((m) => m.id === selectedSetupModelId);
+    if (isRetrying && effectiveSelectedModelId) {
+      const picked = availableImageModels.find((m) => m.id === effectiveSelectedModelId);
       if (picked) return picked;
     }
     const sceneId = settings?.imageGenerationModelId?.trim() || "";
@@ -249,8 +250,8 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
   }, [
     activeChatModelId,
     availableImageModels,
+    effectiveSelectedModelId,
     isRetrying,
-    selectedSetupModelId,
     settings?.chatModelId,
     settings?.imageGenerationModelId,
   ]);
@@ -568,7 +569,7 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
           {hasModels && conversationId ? (
             <>
               <div className="min-w-44 flex-1">
-                <Select value={selectedSetupModelId} onValueChange={setSelectedSetupModelId}>
+                <Select value={effectiveSelectedModelId} onValueChange={setSelectedSetupModelId}>
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue placeholder={t("tool_part.image_select_model_placeholder")} />
                   </SelectTrigger>
@@ -590,8 +591,8 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
               <Button
                 type="button"
                 size="compact"
-                disabled={!selectedSetupModelId}
-                onClick={() => void handleInPlaceGenerate(selectedSetupModelId)}
+                disabled={!effectiveSelectedModelId}
+                onClick={() => void handleInPlaceGenerate(effectiveSelectedModelId)}
               >
                 <Sparkles className="size-3.5" />
                 <span>{t("tool_part.image_set_default_and_generate")}</span>

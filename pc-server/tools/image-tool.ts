@@ -245,21 +245,45 @@ export async function executeGenerateImageCore(options: {
     };
   }
 
-  const conv =
-    options.conversation ??
-    (options.conversationId ? getConversation(options.conversationId) : null);
-
   let referenceFileIds: number[] = [];
-  try {
-    const refOutcome = await resolveConversationReferenceFileIds(conv, options.sourceImage, {
-      upToNodeId: options.messageNodeId,
-      excludeToolCallId: options.toolCallId,
-      signal: options.signal,
-    });
-    if (refOutcome.missingUserImage) {
+  if (options.sourceImage !== "none") {
+    const conv =
+      options.conversation ??
+      (options.conversationId
+        ? (() => {
+            try {
+              return getConversation(options.conversationId!);
+            } catch {
+              return null;
+            }
+          })()
+        : null);
+    try {
+      const refOutcome = await resolveConversationReferenceFileIds(conv, options.sourceImage, {
+        upToNodeId: options.messageNodeId,
+        excludeToolCallId: options.toolCallId,
+        signal: options.signal,
+      });
+      if (refOutcome.missingUserImage) {
+        const failed = buildGenerateImageFailedPayload({
+          code: "REFERENCE_IMAGE_NOT_FOUND",
+          error: "No user-attached image was found in this conversation.",
+          prompt,
+          aspectRatio: options.aspectRatio,
+          sourceImage: options.sourceImage,
+        });
+        return {
+          payload: failed,
+          images: [],
+          output: buildGenerateImageToolOutputEntries(failed, [], options.preserveTextMetadata),
+        };
+      }
+      referenceFileIds = refOutcome.fileIds;
+    } catch (err) {
+      if (isAbortError(err, options.signal)) throw err;
       const failed = buildGenerateImageFailedPayload({
-        code: "REFERENCE_IMAGE_NOT_FOUND",
-        error: "No user-attached image was found in this conversation.",
+        code: "UPSTREAM_GENERATION_ERROR",
+        error: err instanceof Error ? err.message : String(err),
         prompt,
         aspectRatio: options.aspectRatio,
         sourceImage: options.sourceImage,
@@ -270,21 +294,6 @@ export async function executeGenerateImageCore(options: {
         output: buildGenerateImageToolOutputEntries(failed, [], options.preserveTextMetadata),
       };
     }
-    referenceFileIds = refOutcome.fileIds;
-  } catch (err) {
-    if (isAbortError(err, options.signal)) throw err;
-    const failed = buildGenerateImageFailedPayload({
-      code: "UPSTREAM_GENERATION_ERROR",
-      error: err instanceof Error ? err.message : String(err),
-      prompt,
-      aspectRatio: options.aspectRatio,
-      sourceImage: options.sourceImage,
-    });
-    return {
-      payload: failed,
-      images: [],
-      output: buildGenerateImageToolOutputEntries(failed, [], options.preserveTextMetadata),
-    };
   }
 
   try {
