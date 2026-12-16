@@ -19,19 +19,28 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } {
   };
 }
 
-function readIcoFrameSizes(buf: Buffer): number[] {
+function readIcoFrames(buf: Buffer): Array<{ size: number; isPng: boolean; isDib: boolean }> {
   expect(buf.readUInt16LE(0)).toBe(0);
   expect(buf.readUInt16LE(2)).toBe(1);
   const count = buf.readUInt16LE(4);
-  const sizes: number[] = [];
+  const frames: Array<{ size: number; isPng: boolean; isDib: boolean }> = [];
   for (let i = 0; i < count; i++) {
     const off = 6 + i * 16;
     const w = buf[off] || 256;
     const h = buf[off + 1] || 256;
+    const dataSize = buf.readUInt32LE(off + 8);
+    const dataOff = buf.readUInt32LE(off + 12);
     expect(w).toBe(h);
-    sizes.push(w);
+    expect(dataOff + dataSize).toBeLessThanOrEqual(buf.length);
+    const isPng =
+      buf[dataOff] === 0x89 &&
+      buf[dataOff + 1] === 0x50 &&
+      buf[dataOff + 2] === 0x4e &&
+      buf[dataOff + 3] === 0x47;
+    const isDib = buf.readUInt32LE(dataOff) === 40 && buf.readInt32LE(dataOff + 4) === w;
+    frames.push({ size: w, isPng, isDib });
   }
-  return sizes;
+  return frames;
 }
 
 describe("RikkaHub 14-A Brand Logo & Asset Archive", () => {
@@ -89,12 +98,35 @@ describe("RikkaHub 14-A Brand Logo & Asset Archive", () => {
       height: 32,
     });
 
-    expect(readIcoFrameSizes(readFileSync(resolve(repoRoot, "web-ui/src-tauri/icons/icon.ico")))).toEqual([
-      16, 24, 32, 48, 64, 128, 256,
-    ]);
-    expect(readIcoFrameSizes(readFileSync(resolve(repoRoot, "web-ui/public/favicon.ico")))).toEqual([
-      16, 32, 48,
-    ]);
+    const appIcoFrames = readIcoFrames(
+      readFileSync(resolve(repoRoot, "web-ui/src-tauri/icons/icon.ico")),
+    );
+    expect(appIcoFrames.map((f) => f.size)).toEqual([256, 128, 64, 48, 32, 24, 16]);
+    expect(appIcoFrames[0]?.isPng).toBe(true);
+    for (const f of appIcoFrames.slice(1)) {
+      expect(f.isDib).toBe(true);
+      expect(f.isPng).toBe(false);
+    }
+
+    const favFrames = readIcoFrames(readFileSync(resolve(repoRoot, "web-ui/public/favicon.ico")));
+    expect(favFrames.map((f) => f.size)).toEqual([48, 32, 16]);
+    for (const f of favFrames) {
+      expect(f.isDib).toBe(true);
+    }
+  });
+
+  test("Windows 运行时窗口图标与 NSIS 覆盖升级图标缓存刷新链路完整", () => {
+    const tauriLib = readFileSync(resolve(repoRoot, "web-ui/src-tauri/src/lib.rs"), "utf8");
+    const nsisTpl = readFileSync(
+      resolve(repoRoot, "web-ui/src-tauri/nsis/installer.template.nsi"),
+      "utf8",
+    );
+
+    expect(tauriLib).toContain("window.set_icon(icon)");
+    expect(nsisTpl).toContain("Call RikkahubRefreshShellIcons");
+    expect(nsisTpl).toContain("SHChangeNotify(i 0x00002000, i 0x0005");
+    expect(nsisTpl).toContain("SHChangeNotify(i 0x08000000, i 0x3000");
+    expect(nsisTpl).toContain('ie4uinit.exe" -show');
   });
 
   test("7 套精选品牌视觉储备方案与初代归档在 brand-assets/ 下完整保存", () => {
