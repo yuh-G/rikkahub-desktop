@@ -363,6 +363,7 @@ export function WaterRippleWaitingFrame({
 export function WaterRippleMiniThumb({ className }: { className?: string }) {
   return (
     <div
+      data-testid="water-ripple-mini-thumb"
       aria-hidden="true"
       className={cn(
         "relative size-full overflow-hidden bg-[var(--ds-surface-300)]",

@@ -12,16 +12,26 @@ import {
   PendingBatchCard,
   StudioEmptyHero,
 } from "~/components/image-studio/creation-cards";
+import { StudioArtboard } from "~/components/image-studio/studio-artboard";
 import { StudioComposer } from "~/components/image-studio/studio-composer";
-import { TooltipProvider } from "~/components/ui/tooltip";
+import { StudioFilmstrip } from "~/components/image-studio/studio-filmstrip";
+import { StudioInspector } from "~/components/image-studio/studio-inspector";
 import {
   groupImagesIntoBatches,
+  resolveArtworkSourceUrl,
   STUDIO_INSPIRATION_TEMPLATES,
   type GeneratedImage,
   type ImageModelOption,
   type PendingImageBatch,
 } from "~/components/image-studio/types";
+import {
+  WaterRippleMiniThumb,
+  WaterRippleWaitingFrame,
+} from "~/components/image-studio/water-ripple-surface";
+import { ImagePart } from "~/components/message/parts/image-part";
+import { TooltipProvider } from "~/components/ui/tooltip";
 import "~/i18n";
+import { useImageStudioStore } from "~/stores/image-studio-store";
 
 function makeSampleImage(overrides: Partial<GeneratedImage> & { id: string }): GeneratedImage {
   return {
@@ -88,9 +98,9 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(tall.h).toBeGreaterThan(tall.w);
   });
 
-  test("StudioEmptyHero、CreationBatchCard、PendingBatchCard 与 GalleryArtworkCard 保持自然宽高比与失败可重试闭环", () => {
+  test("StudioEmptyHero、CreationBatchCard、PendingBatchCard 与 GalleryArtworkCard 保持自然宽高比、来源徽标与失败可重试闭环", () => {
     const heroHtml = renderToStaticMarkup(<StudioEmptyHero onPickTemplate={() => {}} />);
-    expect( STUDIO_INSPIRATION_TEMPLATES.length).toBe(6);
+    expect(STUDIO_INSPIRATION_TEMPLATES.length).toBe(6);
     expect(heroHtml.match(/<button/g)?.length).toBe(6);
 
     const widescreenImg = makeSampleImage({
@@ -99,6 +109,7 @@ describe("Image Creation Studio 前端核心契约", () => {
       height: 1024,
       aspectRatio: "16:9",
       background: "transparent",
+      origin: { surface: "chat", conversationId: "conv-77", conversationTitle: "海报设计会话" },
     });
     const [batch] = groupImagesIntoBatches([widescreenImg], "asc");
     const batchHtml = renderToStaticMarkup(
@@ -116,10 +127,8 @@ describe("Image Creation Studio 前端核心契约", () => {
         onDeleteBatch={() => {}}
       />,
     );
-    // 必须采用真实图像宽高比而非僵硬的 aspect-square
     expect(batchHtml).toContain("aspect-ratio:1792 / 1024");
     expect(batchHtml).not.toContain("aspect-square");
-    // 透明通道作品自动铺设棋盘格底衬
     expect(batchHtml).toContain("linear-gradient(45deg");
 
     const failedPending: PendingImageBatch = {
@@ -154,12 +163,170 @@ describe("Image Creation Studio 前端核心契约", () => {
         onToggleSelect={() => {}}
         onBeginSelection={() => {}}
         onPreview={() => {}}
-        onUseAsReference={() => {}}
+        onLoadIntoStudio={() => {}}
+        onSendToChat={() => {}}
         onDelete={() => {}}
       />,
     );
     expect(galleryHtml).toContain("aspect-ratio:1792 / 1024");
     expect(galleryHtml).toContain("A sunlit Nordic fjord cabin");
+  });
+
+  test("谷歌风格流体水波纹等待动画：主画板等待框与胶片缩略等待块支持无头 SSR 渲染、比例锁定与一键中止", () => {
+    const waitingHtml = renderToStaticMarkup(
+      <WaterRippleWaitingFrame
+        aspectRatioNum={16 / 9}
+        aspectRatioLabel="16:9"
+        modelLabel="Gemini 3 Pro Image"
+        providerName="Google"
+        prompt="Bioluminescent coral reef under moonlight"
+        count={2}
+        startedAtIso={new Date().toISOString()}
+        onCancel={() => {}}
+      />,
+    );
+    expect(waitingHtml).toContain('data-testid="water-ripple-waiting-frame"');
+    expect(waitingHtml).toContain('data-testid="google-water-ripple-canvas"');
+    expect(waitingHtml).toContain("rk-water-ring");
+    expect(waitingHtml).toContain("Bioluminescent coral reef under moonlight");
+    expect(waitingHtml).toContain("2×");
+
+    const miniHtml = renderToStaticMarkup(<WaterRippleMiniThumb />);
+    expect(miniHtml).toContain('data-testid="water-ripple-mini-thumb"');
+    expect(miniHtml).toContain("rk-water-ring");
+  });
+
+  test("StudioInspector、StudioArtboard 与 StudioFilmstrip：场景默认徽标、Seed 锁定、直操局部重绘与原图滑动对比联动", () => {
+    const gptCap = resolveImageModelCapability(
+      { type: "openai", baseUrl: "https://api.openai.com/v1" },
+      { modelId: "gpt-image-1.5" },
+    );
+    const gptModel: ImageModelOption = {
+      id: "uuid-gpt",
+      modelId: "gpt-image-1.5",
+      displayName: "GPT Image 1.5",
+      type: "IMAGE",
+      providerId: "p-openai",
+      providerName: "OpenAI",
+      capability: gptCap,
+    };
+
+    const parentArt = makeSampleImage({
+      id: "art-parent",
+      fileId: 201,
+      url: "/api/files/201/content",
+      prompt: "Original cabin",
+    });
+    const editedArt = makeSampleImage({
+      id: "art-edited",
+      fileId: 202,
+      url: "/api/files/202/content",
+      type: "image_edit",
+      parentImageId: "art-parent",
+      sourceFileIds: [201],
+      seed: 8848,
+      prompt: "Add northern lights in the sky",
+    });
+
+    expect(resolveArtworkSourceUrl(editedArt, [editedArt, parentArt])).toBe(
+      "/api/files/201/content",
+    );
+
+    const fluxSeedCap = resolveImageModelCapability(
+      { type: "openai", baseUrl: "https://api.siliconflow.cn/v1" },
+      { modelId: "black-forest-labs/FLUX.1-Kontext-pro" },
+    );
+    expect(fluxSeedCap.canSeed).toBe(true);
+    const fluxSeedModel: ImageModelOption = {
+      id: "uuid-flux-kontext",
+      modelId: "black-forest-labs/FLUX.1-Kontext-pro",
+      displayName: "FLUX.1 Kontext Pro",
+      type: "IMAGE",
+      providerId: "p-sf",
+      providerName: "SiliconFlow",
+      capability: fluxSeedCap,
+    };
+
+    const inspectorHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <StudioInspector
+          models={[fluxSeedModel, gptModel]}
+          selectedModel={fluxSeedModel}
+          modelResolutionBadge="override"
+          onSelectModel={() => {}}
+          onSaveAsSceneDefault={() => {}}
+          capability={fluxSeedCap}
+          params={{ aspectRatio: "16:9", seed: 8848 }}
+          count={2}
+          seedLocked={true}
+          onToggleSeedLock={() => {}}
+          onPatchParams={() => {}}
+          onChangeCount={() => {}}
+          onResetParams={() => {}}
+          referenceImages={[
+            { id: 201, url: "/api/files/201/content", fileName: "base.png", mime: "image/png" },
+          ]}
+          maskAsset={null}
+          uploadingReferences={false}
+          recentArtworks={[editedArt, parentArt]}
+          onUploadFiles={async () => {}}
+          onAddRecentArtworkAsReference={() => {}}
+          onImportReferenceUrl={async () => {}}
+          onRemoveReference={() => {}}
+          onClearReferences={() => {}}
+          onClearMask={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    expect(inspectorHtml).toContain('data-testid="studio-inspector"');
+    expect(inspectorHtml).toContain("设为默认生图模型");
+    expect(inspectorHtml).toContain("8848");
+
+    const artboardEditedHtml = renderToStaticMarkup(
+      <StudioArtboard
+        activeArtwork={editedArt}
+        allArtworks={[editedArt, parentArt]}
+        activePendingBatch={null}
+        primaryReference={null}
+        maskAsset={null}
+        capability={gptCap}
+        targetAspectRatio="16:9"
+        newlyRevealedIds={new Set(["art-edited"])}
+        onCancelPending={() => {}}
+        onRetryPending={() => {}}
+        onDismissPending={() => {}}
+        onUseArtworkAsBase={() => {}}
+        onEnsureAssetAsPrimaryBase={() => {}}
+        onApplyMaskAsset={() => {}}
+        onReuseParams={() => {}}
+        onLockArtworkSeed={() => {}}
+        onSendToChat={() => {}}
+        onOpenSourceChat={() => {}}
+        onDeleteArtwork={() => {}}
+        onPickUploadFiles={() => {}}
+        onSwitchToLibrary={() => {}}
+      />,
+    );
+    expect(artboardEditedHtml).toContain('data-testid="studio-artboard"');
+    expect(artboardEditedHtml).toContain("rk-artwork-emerge");
+    // 支持遮罩的模型直接露出画板直操重绘钮，有父图血缘的作品露出前后滑动对比钮
+    expect(artboardEditedHtml).toContain("lucide-paintbrush");
+    expect(artboardEditedHtml).toContain("lucide-columns-2");
+
+    const filmstripHtml = renderToStaticMarkup(
+      <StudioFilmstrip
+        artworks={[editedArt, parentArt]}
+        pendingBatches={[]}
+        selectedArtworkId="art-edited"
+        selectedPendingBatchId={null}
+        isBlankCanvas={false}
+        onNewBlankCanvas={() => {}}
+        onSelectArtwork={() => {}}
+        onSelectPendingBatch={() => {}}
+        onDeleteArtwork={() => {}}
+      />,
+    );
+    expect(filmstripHtml).toContain('data-testid="studio-filmstrip"');
   });
 
   test("ScrollArea 滚轮滑动契约与历史提示词回看入口：Root 必带 overflow-hidden 且 Viewport 继承 max-h，历史提示词按钮在有作品时自动挂载", () => {
@@ -214,7 +381,6 @@ describe("Image Creation Studio 前端核心契约", () => {
           onImportReferenceUrl={async () => {}}
           onRemoveReference={() => {}}
           onClearReferences={() => {}}
-          onOpenMaskEditor={() => {}}
           onClearMask={() => {}}
           onSubmit={() => {}}
         />
@@ -223,7 +389,7 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(composerWithHistoryHtml).toContain("lucide-history");
   });
 
-  test("StudioComposer：按模型能力动态暴露局部涂抹重绘入口与纯文生图模型参考图阻断提示", () => {
+  test("StudioComposer：按模型能力动态暴露纯文生图模型参考图阻断提示与专用改图模型参考图必填守卫", () => {
     const gptCap = resolveImageModelCapability(
       { type: "openai", baseUrl: "https://api.openai.com/v1" },
       { modelId: "gpt-image-1.5" },
@@ -261,69 +427,66 @@ describe("Image Creation Studio 前端核心契约", () => {
     const editableHtml = renderToStaticMarkup(
       <TooltipProvider>
         <StudioComposer
-        prompt="Replace the sky with aurora"
-        onPromptChange={() => {}}
-        models={[gptModel, dalle3Model]}
-        selectedModel={gptModel}
-        onSelectModel={() => {}}
-        capability={gptCap}
-        params={{ aspectRatio: "1:1" }}
-        count={1}
-        onPatchParams={() => {}}
-        onChangeCount={() => {}}
-        onResetParams={() => {}}
-        referenceImages={[refAsset]}
-        maskAsset={null}
-        uploadingReferences={false}
-        recentArtworks={[]}
-        onUploadFiles={async () => {}}
-        onAddRecentArtworkAsReference={() => {}}
-        onImportReferenceUrl={async () => {}}
-        onRemoveReference={() => {}}
-        onClearReferences={() => {}}
-        onOpenMaskEditor={() => {}}
-        onClearMask={() => {}}
-        onSubmit={() => {}}
+          prompt="Replace the sky with aurora"
+          onPromptChange={() => {}}
+          models={[gptModel, dalle3Model]}
+          selectedModel={gptModel}
+          onSelectModel={() => {}}
+          capability={gptCap}
+          params={{ aspectRatio: "1:1" }}
+          count={1}
+          onPatchParams={() => {}}
+          onChangeCount={() => {}}
+          onResetParams={() => {}}
+          referenceImages={[refAsset]}
+          maskAsset={null}
+          uploadingReferences={false}
+          recentArtworks={[]}
+          inspectorVisible={false}
+          onUploadFiles={async () => {}}
+          onAddRecentArtworkAsReference={() => {}}
+          onImportReferenceUrl={async () => {}}
+          onRemoveReference={() => {}}
+          onClearReferences={() => {}}
+          onClearMask={() => {}}
+          onSubmit={() => {}}
         />
       </TooltipProvider>,
     );
-    // GPT Image 支持局部遮罩重绘，应渲染涂抹重绘入口且不报阻断警告
-    expect(editableHtml).toContain("1 / 16");
+    expect(editableHtml).toContain("(1)");
     expect(editableHtml).not.toContain("amber-500");
 
     const blockedHtml = renderToStaticMarkup(
       <TooltipProvider>
         <StudioComposer
-        prompt="Edit with DALL-E 3"
-        onPromptChange={() => {}}
-        models={[gptModel, dalle3Model]}
-        selectedModel={dalle3Model}
-        onSelectModel={() => {}}
-        capability={dalle3Cap}
-        params={{ aspectRatio: "1:1" }}
-        count={1}
-        onPatchParams={() => {}}
-        onChangeCount={() => {}}
-        onResetParams={() => {}}
-        referenceImages={[refAsset]}
-        maskAsset={null}
-        uploadingReferences={false}
-        recentArtworks={[]}
-        onUploadFiles={async () => {}}
-        onAddRecentArtworkAsReference={() => {}}
-        onImportReferenceUrl={async () => {}}
-        onRemoveReference={() => {}}
-        onClearReferences={() => {}}
-        onOpenMaskEditor={() => {}}
-        onClearMask={() => {}}
-        onSubmit={() => {}}
+          prompt="Edit with DALL-E 3"
+          onPromptChange={() => {}}
+          models={[gptModel, dalle3Model]}
+          selectedModel={dalle3Model}
+          onSelectModel={() => {}}
+          capability={dalle3Cap}
+          params={{ aspectRatio: "1:1" }}
+          count={1}
+          onPatchParams={() => {}}
+          onChangeCount={() => {}}
+          onResetParams={() => {}}
+          referenceImages={[refAsset]}
+          maskAsset={null}
+          uploadingReferences={false}
+          recentArtworks={[]}
+          inspectorVisible={false}
+          onUploadFiles={async () => {}}
+          onAddRecentArtworkAsReference={() => {}}
+          onImportReferenceUrl={async () => {}}
+          onRemoveReference={() => {}}
+          onClearReferences={() => {}}
+          onClearMask={() => {}}
+          onSubmit={() => {}}
         />
       </TooltipProvider>,
     );
-    // DALL·E 3 仅支持文生图，挂载参考图时必须清晰提示切换模型或一键清空参考图，并禁用提交按钮
     expect(blockedHtml).toContain("amber-500");
 
-    // Qwen-Image-Edit 为专用改图模型(requiresReferenceImages=true)，0 张参考图时友好引导先添加参考图并锁住提交按钮
     const qwenEditCap = resolveImageModelCapability(
       { type: "openai", baseUrl: "https://api.siliconflow.cn/v1" },
       { modelId: "Qwen/Qwen-Image-Edit" },
@@ -356,12 +519,12 @@ describe("Image Creation Studio 前端核心契约", () => {
           maskAsset={null}
           uploadingReferences={false}
           recentArtworks={[]}
+          inspectorVisible={false}
           onUploadFiles={async () => {}}
           onAddRecentArtworkAsReference={() => {}}
           onImportReferenceUrl={async () => {}}
           onRemoveReference={() => {}}
           onClearReferences={() => {}}
-          onOpenMaskEditor={() => {}}
           onClearMask={() => {}}
           onSubmit={() => {}}
         />
@@ -370,17 +533,68 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(editRequiredHtml).toContain("disabled");
   });
 
-  test("跨路由同源架构契约：主对话页与图像工作台共用壁纸空间底衬与主题配色菜单，无内联重复实现", () => {
+  test("useImageStudioStore 与跨端双向桥接契约：正交视图状态、Seed 锁定保护、对话回传单次消费与无 Router 静态渲染兼容", () => {
+    const cap = resolveImageModelCapability(
+      { type: "openai", baseUrl: "https://api.siliconflow.cn/v1" },
+      { modelId: "black-forest-labs/FLUX.1-Kontext-pro" },
+    );
+    const sample = makeSampleImage({
+      id: "art-bridge",
+      fileId: 333,
+      url: "/api/files/333/content",
+      prompt: "Studio crystal lighthouse",
+      aspectRatio: "16:9",
+      seed: 2048,
+    });
+
+    useImageStudioStore.getState().setSeedLocked(true);
+    useImageStudioStore.getState().setParams({ aspectRatio: "1:1", seed: 9999 });
+    useImageStudioStore.getState().loadArtworkIntoStudio(sample, cap, true);
+
+    const afterLoad = useImageStudioStore.getState();
+    expect(afterLoad.primaryMode).toBe("studio");
+    expect(afterLoad.selectedArtworkId).toBe("art-bridge");
+    expect(afterLoad.prompt).toBe("Studio crystal lighthouse");
+    expect(afterLoad.referenceImages[0]?.id).toBe(333);
+    // 已锁定 Seed 时载入其他作品不得冲掉当前锁定的种子值
+    expect(afterLoad.params.seed).toBe(9999);
+
+    useImageStudioStore.getState().setPendingChatHandoff({
+      id: 333,
+      url: "/api/files/333/content",
+      fileName: "lighthouse.png",
+      mime: "image/png",
+    });
+    const consumed = useImageStudioStore.getState().consumePendingChatHandoff();
+    expect(consumed?.id).toBe(333);
+    expect(useImageStudioStore.getState().consumePendingChatHandoff()).toBeNull();
+
+    // ImagePart 在脱离 React Router 的静态渲染环境下（如单元测试/离线导出）不得因 useNavigate 抛错
+    const standaloneImagePartHtml = renderToStaticMarkup(
+      <ImagePart url="/api/files/333/content" />,
+    );
+    expect(standaloneImagePartHtml).toContain("/api/files/333/content");
+  });
+
+  test("跨路由同源架构与反腐败门禁：主对话页与图像工作台共用壁纸底衬与主题菜单，且彻底清退旧四象限分类与二级涂抹弹窗", () => {
     const appDir = join(import.meta.dir, "..");
     const conversationsSrc = readFileSync(join(appDir, "routes", "conversations.tsx"), "utf8");
     const imagesSrc = readFileSync(join(appDir, "routes", "images.tsx"), "utf8");
-    const sidebarSrc = readFileSync(join(appDir, "components", "conversation-sidebar.tsx"), "utf8");
+    const sidebarSrc = readFileSync(
+      join(appDir, "components", "conversation-sidebar.tsx"),
+      "utf8",
+    );
 
     expect(conversationsSrc).toContain("AppShellWallpaperUnderlay");
     expect(conversationsSrc).toContain("WallpaperPaneStageUnderlay");
     expect(imagesSrc).toContain("AppShellWallpaperUnderlay");
     expect(imagesSrc).toContain("WallpaperPaneStageUnderlay");
     expect(imagesSrc).not.toContain("StudioWallpaperPaneUnderlay");
+
+    // 反腐败门禁：旧伪聊天会话分类与弹窗涂抹组件不得回潮
+    expect(imagesSrc).not.toContain("legacy_archive");
+    expect(imagesSrc).not.toContain("view_feed");
+    expect(imagesSrc).not.toContain("MaskEditorDialog");
 
     expect(sidebarSrc).toContain("export function ThemePaletteMenu");
     expect(imagesSrc).toContain("ThemePaletteMenu");

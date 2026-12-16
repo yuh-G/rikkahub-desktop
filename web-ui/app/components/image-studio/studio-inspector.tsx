@@ -171,7 +171,7 @@ export function StudioInspector({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div data-testid="studio-inspector" className="flex h-full min-h-0 flex-col">
       <input
         ref={fileInputRef}
         type="file"

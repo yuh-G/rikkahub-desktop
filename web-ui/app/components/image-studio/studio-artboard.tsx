@@ -441,7 +441,10 @@ export function StudioArtboard({
     }
 
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-5">
+      <div
+        data-testid="studio-artboard"
+        className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-5"
+      >
         <WaterRippleWaitingFrame
           aspectRatioNum={ratioNum}
           aspectRatioLabel={pendingRatio}
@@ -468,7 +471,10 @@ export function StudioArtboard({
   if (!canvasTargetAsset) {
     const blankRatioNum = aspectRatioNumericValue(normalizeImageAspectRatio(targetAspectRatio));
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-5">
+      <div
+        data-testid="studio-artboard"
+        className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-5"
+      >
         <div
           style={{ aspectRatio: `${blankRatioNum}` }}
           className={cn(
@@ -536,7 +542,10 @@ export function StudioArtboard({
     activeArtwork?.background === "transparent" || canvasTargetAsset.mime === "image/png";
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div
+      data-testid="studio-artboard"
+      className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
       {/* 顶部浮动毛玻璃画布操控栏 */}
       <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-1.5">
         {/* 左簇：缩放/旋转 + 画板内局部重绘 + 前后对比 */}
