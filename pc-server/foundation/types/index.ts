@@ -510,6 +510,13 @@ export interface StoredFile {
   backupName?: string;
 }
 
+export interface ImageCreationSession {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface GeneratedImage {
   id: string;
   prompt: string;
@@ -519,9 +526,24 @@ export interface GeneratedImage {
   mime: string;
   model: string;
   modelId: string;
+  providerId?: string;
+  providerName?: string;
   type: "image_generation" | "image_edit";
   sourceFileIds: number[];
   sourcePaths?: string;
+  maskFileId?: number | null;
+  sessionId?: string;
+  batchId?: string;
+  aspectRatio?: string;
+  resolution?: string;
+  width?: number;
+  height?: number;
+  quality?: string;
+  background?: string;
+  style?: string;
+  negativePrompt?: string;
+  seed?: number;
+  revisedPrompt?: string;
   createdAt: number;
 }
 
@@ -538,6 +560,7 @@ export interface State {
   pcEngineTables?: PcEngineTablesRows;
   files: StoredFile[];
   generatedImages: GeneratedImage[];
+  imageSessions?: ImageCreationSession[];
   logs: RequestLog[];
   stats: RequestStats;
   // 1.3.2 起,记忆由 memoryStore 管理(memory/ 目录),不再落进 state.json。这两个字段

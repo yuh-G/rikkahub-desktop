@@ -106,6 +106,7 @@ export function backupPayloadMetadataOnly(settingsOverride?: Settings, backupNam
       // 只带描述设置数据形状的迁移标记(BACKUP_CARRIED_MIGRATIONS 头注);本机安装史的标记不随备份跨机(import.ts R4-1)。
       appliedMigrations: (state.appliedMigrations ?? []).filter((marker) => BACKUP_CARRIED_MIGRATIONS.includes(marker)),
       generatedImages: state.generatedImages,
+      imageSessions: state.imageSessions ?? [],
       // backupName = zip 内 upload/ 实际文件名(去重/重名规避后),恢复端据此回链原 id(批5)。
       files: state.files.map((file) =>
         backupNameById?.has(file.id) ? { ...file, backupName: backupNameById.get(file.id) } : file,
@@ -799,6 +800,12 @@ export function collectReferencedFileIds(): Set<number> {
   collectPcFileRefs(safeJsonStringify(state), ids);
   for (const img of state.generatedImages ?? []) {
     if (typeof img.fileId === "number") ids.add(img.fileId);
+    if (typeof img.maskFileId === "number") ids.add(img.maskFileId);
+    if (Array.isArray(img.sourceFileIds)) {
+      for (const sid of img.sourceFileIds) {
+        if (typeof sid === "number") ids.add(sid);
+      }
+    }
   }
   const db = getConversationsDb();
   if (db) {

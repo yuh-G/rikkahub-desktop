@@ -105,7 +105,8 @@ export function useHotkeys(): void {
         else navigateRef.current("/settings");
       } else if (matched === "openImageGeneration") {
         closeSettingsDialog();
-        navigateRef.current("/images");
+        const atImages = typeof window !== "undefined" && window.location.pathname === "/images";
+        navigateRef.current(atImages ? "/" : "/images");
       }
       // zoomInOut 无 keys,keydown 永远匹配不到;缩放在 onWheel 里处理。
     };

@@ -38,6 +38,7 @@ import { retryMcpServerNow } from "../../tools/mcp-health";
 import { listSkills } from "../../tools/skills";
 import { testSearchService } from "../../search/index";
 import { callImageGeneration } from "../../media/image-gen";
+import { isImageCapableModel } from "../../media/image-capabilities";
 import { memoryStore } from "../../memory/index";
 import { invalidateContextSnapshots } from "../../inference-engine/context-snapshots";
 import { addLog } from "../logs";
@@ -1199,14 +1200,20 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     if (!providerItem) return error("Provider not found", 404);
     const requestedModelId = String(body.modelId ?? "").trim();
     const modelItem = (providerItem.models ?? []).find((item) => item.modelId === requestedModelId)
-      ?? (providerItem.models ?? []).find((item) => (item.type as string) === "IMAGE")
+      ?? (providerItem.models ?? []).find((item) => isImageCapableModel(item, providerItem))
       ?? null;
     if (!modelItem) return error("No image model available for this provider", 400);
     // 4-4:显式 modelId 覆盖复用生图管线;此前临时改写全局 imageGenerationModelId
     // 再 finally 还原,测试期间的真实生图/并发的另一个测试会读到被测模型(多标签页下必现)。
     try {
       const prompt = String(body.prompt ?? "A red apple on a white background").trim() || "A red apple on a white background";
-      const images = await callImageGeneration({ prompt, numberOfImages: 1, aspectRatio: "square", overrideModelUuid: modelItem.id });
+      const images = await callImageGeneration({
+        prompt,
+        numberOfImages: 1,
+        aspectRatio: "square",
+        overrideModelUuid: modelItem.id,
+        ephemeralTest: true,
+      });
       const generated = images[0];
       if (!generated) return error("Image generation returned no images", 502);
       return json({

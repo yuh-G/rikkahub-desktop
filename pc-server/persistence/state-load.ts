@@ -139,6 +139,17 @@ export function normalizeState(input: Partial<State>): State {
       : [],
     files: Array.isArray(input.files) ? input.files : [],
     generatedImages: Array.isArray(input.generatedImages) ? input.generatedImages : [],
+    imageSessions: Array.isArray(input.imageSessions)
+      ? input.imageSessions
+          .filter(isRecord)
+          .map((session) => ({
+            id: String(session.id ?? "").trim(),
+            title: String(session.title ?? "").trim() || "未命名创作",
+            createdAt: Number(session.createdAt ?? Date.now()),
+            updatedAt: Number(session.updatedAt ?? session.createdAt ?? Date.now()),
+          }))
+          .filter((session) => session.id.length > 0)
+      : [],
     logs: [],  // 内存态:启动清空,对齐移动端(performStateSave 写盘排除)
     stats: normalizeRequestStats(input.stats, Array.isArray(input.logs) ? input.logs : []),
     memories: Array.isArray(input.memories) ? input.memories.filter(isRecord).map((memory, index) => {
@@ -849,11 +860,26 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
           stateObj.generatedImages as unknown as JsonValue,
           idMap,
         ) as unknown as typeof stateObj.generatedImages;
-        stateObj.generatedImages = rewritten.map((img) =>
-          typeof img.fileId === "number" && idMap.has(img.fileId)
-            ? { ...img, fileId: idMap.get(img.fileId)! }
-            : img,
-        );
+        stateObj.generatedImages = rewritten.map((img) => {
+          const nextFileId =
+            typeof img.fileId === "number" && idMap.has(img.fileId)
+              ? idMap.get(img.fileId)!
+              : img.fileId;
+          const nextSourceIds = Array.isArray(img.sourceFileIds)
+            ? img.sourceFileIds.map((sid) => (idMap.has(sid) ? idMap.get(sid)! : sid))
+            : [];
+          const nextMaskId =
+            typeof img.maskFileId === "number" && idMap.has(img.maskFileId)
+              ? idMap.get(img.maskFileId)!
+              : img.maskFileId;
+          return {
+            ...img,
+            fileId: nextFileId,
+            sourceFileIds: nextSourceIds,
+            sourcePaths: nextSourceIds.length ? nextSourceIds.join(",") : "",
+            ...(nextMaskId !== undefined ? { maskFileId: nextMaskId } : {}),
+          };
+        });
       }
       const dupIds = new Set(idMap.keys());
       stateObj.files = stateObj.files.filter((f) => !dupIds.has(f.id));

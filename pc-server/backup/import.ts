@@ -655,11 +655,26 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
           state.generatedImages as unknown as JsonValue,
           oldIdToNewId,
         ) as unknown as typeof state.generatedImages;
-        state.generatedImages = rewritten.map((img) =>
-          typeof img.fileId === "number" && oldIdToNewId.has(img.fileId)
-            ? { ...img, fileId: oldIdToNewId.get(img.fileId)! }
-            : img,
-        );
+        state.generatedImages = rewritten.map((img) => {
+          const nextFileId =
+            typeof img.fileId === "number" && oldIdToNewId.has(img.fileId)
+              ? oldIdToNewId.get(img.fileId)!
+              : img.fileId;
+          const nextSourceIds = Array.isArray(img.sourceFileIds)
+            ? img.sourceFileIds.map((sid) => (oldIdToNewId.has(sid) ? oldIdToNewId.get(sid)! : sid))
+            : [];
+          const nextMaskId =
+            typeof img.maskFileId === "number" && oldIdToNewId.has(img.maskFileId)
+              ? oldIdToNewId.get(img.maskFileId)!
+              : img.maskFileId;
+          return {
+            ...img,
+            fileId: nextFileId,
+            sourceFileIds: nextSourceIds,
+            sourcePaths: nextSourceIds.length ? nextSourceIds.join(",") : "",
+            ...(nextMaskId !== undefined ? { maskFileId: nextMaskId } : {}),
+          };
+        });
       }
     }
     // Skills are restored via importSkills() above; count them from the skills array if present.

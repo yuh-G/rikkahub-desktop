@@ -2,44 +2,31 @@
 // 纪律：纯搬迁自 server.ts routeApi()；TTS/ASR provider 契约冻结。
 
 import type { AsrProvider, TtsProvider } from "../../foundation/types";
+import type {
+  ImageBackgroundOption,
+  ImageOutputFormat,
+  ImageQualityOption,
+  ImageResolutionTier,
+  ImageStyleOption,
+} from "../../media/image-capabilities";
 import { upsertOrderedById } from "../../foundation/list-insert";
-import { saveState, state } from "../../persistence/json-store";
+import { state } from "../../persistence/json-store";
 import { friendlyRequestError } from "../../foundation/net";
 import { cancelAllSystemTts } from "../../tools/platform";
-import { unlinkSync } from "node:fs";
-import { callImageGeneration } from "../../media/image-gen";
+import {
+  callImageGeneration,
+  deleteGeneratedImagesById,
+  deleteImageSession,
+  importReferenceImageFromUrl,
+  optimizeImagePrompt,
+  upsertImageSession,
+} from "../../media/image-gen";
 import { defaultAsrProvider, isPcKnownAsrType, normalizeAsrProviders, transcribeAudioWithAsrProvider } from "../../media/asr";
 import { DEFAULT_SYSTEM_TTS_ID, defaultTtsProvider, generateSpeechWithTtsProvider, normalizeTtsProviders } from "../../media/tts";
 import { TTS_PROVIDER_TYPES } from "../../media/tts-providers/registry";
 import { RetryableHttpError } from "../../foundation/retry";
-import { extractedTextPath } from "../../files/index";
 import { error, json, readJson } from "../request";
 import { updateSettings } from "../../app-config";
-
-/**
- * 删除一组生成图(账本 generatedImages + 关联 StoredFile + 磁盘字节 + 抽取旁车)。
- * 修复既有缺口:原单删只摘 generatedImages 条目,文件字节与 files 账本永久残留(磁盘泄漏)。
- * 与 files.ts 删除纪律一致:历史去重条目共享同一路径时,仅当无其余引用才删字节。
- * 返回实际删除的图片数(已不存在的幂等跳过)。
- */
-function deleteGeneratedImagesById(ids: string[]): number {
-  const idSet = new Set(ids.map(String));
-  const targets = state.generatedImages.filter((image) => idSet.has(image.id));
-  if (targets.length === 0) return 0;
-  state.generatedImages = state.generatedImages.filter((image) => !idSet.has(image.id));
-  for (const target of targets) {
-    if (target.fileId == null) continue;
-    // 先取路径再摘账本条目——顺序反了会查不到路径,字节就删不掉。
-    const filePath = state.files.find((file) => file.id === target.fileId)?.path;
-    state.files = state.files.filter((file) => file.id !== target.fileId);
-    if (filePath && !state.files.some((file) => file.path === filePath)) {
-      try { unlinkSync(filePath); } catch { /* 不存在/被锁,忽略 */ }
-    }
-    try { unlinkSync(extractedTextPath(target.fileId)); } catch { /* 无旁车 */ }
-  }
-  saveState();
-  return targets.length;
-}
 
 export async function handleMediaRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
   if (path === "settings/asr-provider/detail" && request.method === "POST") {
@@ -191,28 +178,121 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
   }
 
   if (path === "images" && request.method === "GET") {
-    return json({ images: state.generatedImages });
+    return json({
+      images: state.generatedImages,
+      sessions: state.imageSessions ?? [],
+    });
+  }
+  if (path === "images/sessions" && request.method === "POST") {
+    const body = await readJson<{ id?: string; title?: string }>(request);
+    const session = upsertImageSession({
+      id: body.id,
+      title: body.title,
+    });
+    return json({ status: "ok", session, sessions: state.imageSessions ?? [] });
+  }
+  const sessionDeleteMatch = path.match(/^images\/sessions\/([^/]+)$/);
+  if (sessionDeleteMatch && request.method === "DELETE") {
+    const sessionId = decodeURIComponent(sessionDeleteMatch[1]!);
+    const outcome = deleteImageSession(sessionId, true);
+    if (!outcome.deletedSession && outcome.deletedImages === 0) {
+      return error("Session not found", 404);
+    }
+    return json({
+      status: "deleted",
+      deletedImages: outcome.deletedImages,
+      sessions: state.imageSessions ?? [],
+    });
+  }
+  if (path === "images/import-url" && request.method === "POST") {
+    const body = await readJson<{ url?: string }>(request);
+    const rawUrl = String(body.url ?? "").trim();
+    if (!rawUrl) return error("图片链接不能为空", 400);
+    try {
+      const stored = await importReferenceImageFromUrl(rawUrl, request.signal);
+      return json({
+        file: {
+          id: stored.id,
+          url: `/api/files/${stored.id}/content`,
+          fileName: stored.fileName,
+          mime: stored.mime,
+          size: stored.size,
+        },
+      });
+    } catch (err) {
+      return error(err instanceof Error ? err.message : String(err), 400);
+    }
+  }
+  if (path === "images/optimize-prompt" && request.method === "POST") {
+    const body = await readJson<{ prompt?: string; hasReferences?: boolean }>(request);
+    const rawPrompt = String(body.prompt ?? "").trim();
+    if (!rawPrompt) return error("提示词不能为空", 400);
+    try {
+      const optimized = await optimizeImagePrompt(rawPrompt, body.hasReferences === true, request.signal);
+      return json({ status: "ok", prompt: optimized });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return error("Client cancelled", 499);
+      }
+      if (err instanceof Error && err.message.includes("未配置")) {
+        return error(err.message, 400);
+      }
+      return error(friendlyRequestError(err, state.settings.proxyConfig), 502);
+    }
   }
   if (path === "images/generate" && request.method === "POST") {
-    const body = await readJson<{ prompt: string; numberOfImages?: number; aspectRatio?: string; referenceFileIds?: number[] }>(request);
+    const body = await readJson<{
+      prompt: string;
+      modelUuid?: string;
+      sessionId?: string;
+      sessionTitle?: string;
+      batchId?: string;
+      numberOfImages?: number;
+      aspectRatio?: string;
+      resolution?: ImageResolutionTier;
+      quality?: ImageQualityOption;
+      background?: ImageBackgroundOption;
+      style?: ImageStyleOption;
+      outputFormat?: ImageOutputFormat;
+      negativePrompt?: string;
+      seed?: number | null;
+      referenceFileIds?: number[];
+      maskFileId?: number | null;
+    }>(request);
     if (!String(body.prompt ?? "").trim()) return error("Prompt is required", 400);
     try {
       const images = await callImageGeneration({
         prompt: String(body.prompt).trim(),
+        overrideModelUuid: typeof body.modelUuid === "string" && body.modelUuid.trim() ? body.modelUuid.trim() : undefined,
+        sessionId: typeof body.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : undefined,
+        sessionTitle: typeof body.sessionTitle === "string" && body.sessionTitle.trim() ? body.sessionTitle.trim() : undefined,
+        batchId: typeof body.batchId === "string" && body.batchId.trim() ? body.batchId.trim() : undefined,
         numberOfImages: Number(body.numberOfImages ?? 1),
-        aspectRatio: String(body.aspectRatio ?? "square"),
+        aspectRatio: String(body.aspectRatio ?? "1:1"),
+        resolution: body.resolution,
+        quality: body.quality,
+        background: body.background,
+        style: body.style,
+        outputFormat: body.outputFormat,
+        negativePrompt: typeof body.negativePrompt === "string" ? body.negativePrompt : undefined,
+        seed: typeof body.seed === "number" && Number.isFinite(body.seed) ? body.seed : null,
         referenceFileIds: Array.isArray(body.referenceFileIds) ? body.referenceFileIds.map(Number).filter(Number.isFinite) : [],
+        maskFileId: typeof body.maskFileId === "number" && Number.isFinite(body.maskFileId) ? body.maskFileId : null,
         // 域10-2:客户端取消/断开即中止上游生成,不再空转到自然超时。
         signal: request.signal,
       });
-      return json({ status: "ok", images });
+      return json({
+        status: "ok",
+        images,
+        sessions: state.imageSessions ?? [],
+      });
     } catch (err) {
       // 客户端主动取消(AbortError)/断开:不算失败,回 499 与压缩中止同款口径,前端静默忽略。
       if (err instanceof DOMException && err.name === "AbortError") {
         return error("Client cancelled", 499);
       }
-      // 未配置生图模型:400 引导去配置,不是上游故障(502 会误导用户以为服务坏了)。
-      if (err instanceof Error && err.message.includes("未配置图像生成模型")) {
+      // 未配置生图模型或当前模型不支持参考图编辑:400 引导用户调整,非上游 502 故障。
+      if (err instanceof Error && (err.message.includes("未配置图像生成模型") || err.message.includes("不支持参考图编辑"))) {
         return error(err.message, 400);
       }
       return error(friendlyRequestError(err, state.settings.proxyConfig), 502);

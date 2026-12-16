@@ -10,6 +10,7 @@ import { Button } from "~/components/ui/button";
 import { Notice } from "~/components/ui/notice";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { getModelDisplayName } from "~/lib/display";
+import { isImageCapableModel } from "@server/media/image-capabilities";
 import api, { appendWebAuthQuery } from "~/services/api";
 import type { ProviderModel, ProviderProfile, Settings } from "~/types";
 import { SettingsGroup, SettingsRow, SettingsRows } from "~/components/settings/shared";
@@ -100,12 +101,11 @@ export function ProviderTestPanel({
       : mergedTestModels[0]?.modelId) || "";
   // The selected test model's persisted record drives whether we run the image-gen test path
   // (and hide the 3-mode chat panel) vs the chat test path.
-  const effectiveTestModelType = (() => {
-    const persisted = (draft.models ?? []).find((item) => item.modelId === effectiveTestModelId);
-    const merged = mergedTestModels.find((item) => item.modelId === effectiveTestModelId);
-    return String(persisted?.type ?? merged?.type ?? "CHAT").toUpperCase();
-  })();
-  const isImageTestMode = effectiveTestModelType === "IMAGE";
+  const selectedTestModelRecord =
+    (draft.models ?? []).find((item) => item.modelId === effectiveTestModelId) ??
+    mergedTestModels.find((item) => item.modelId === effectiveTestModelId) ??
+    null;
+  const isImageTestMode = isImageCapableModel(selectedTestModelRecord, draft);
   const testModeLabels: Record<ProviderTestMode, string> = {
     non_stream: t("settings:providers.mode_non_stream"),
     stream: t("settings:providers.mode_stream"),
@@ -123,7 +123,7 @@ export function ProviderTestPanel({
       (draft.models ?? []).find((item) => item.modelId === requestedModelId) ??
       mergedTestModels.find((item) => item.modelId === requestedModelId) ??
       null;
-    if (selectedTestModel && (selectedTestModel.type as string) === "IMAGE") {
+    if (selectedTestModel && isImageCapableModel(selectedTestModel, draft)) {
       setTestResult(t("settings:providers.test_img_starting"));
       try {
         await onBeforeTest();

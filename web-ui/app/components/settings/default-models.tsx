@@ -31,6 +31,7 @@ import { Textarea } from "~/components/ui/textarea";
 import { useAutosaveDraft } from "~/hooks/use-autosave-draft";
 import { patchSettingsLocal } from "~/lib/settings-patch";
 import { AutosaveStatusRow } from "~/components/settings/autosave-status";
+import { isImageCapableModel } from "@server/media/image-capabilities";
 import api from "~/services/api";
 import type { ProviderModel, ProviderProfile, Settings } from "~/types";
 import {
@@ -234,12 +235,7 @@ export function DefaultModelsSection({
             providerName: provider.name,
           });
         }
-        if (
-          provider.enabled !== false &&
-          (model.type === "IMAGE" ||
-            model.outputModalities?.includes("IMAGE") ||
-            model.tools?.some((tool) => String(tool.type ?? "").toLowerCase() === "image_generation"))
-        ) {
+        if (provider.enabled !== false && isImageCapableModel(model, provider)) {
           images.push({
             id: model.id,
             modelId: model.modelId,
