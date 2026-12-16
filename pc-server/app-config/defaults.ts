@@ -213,6 +213,7 @@ export function defaultState(): State {
     conversations: [],
     files: [],
     generatedImages: [],
+    imageSessions: [],
     logs: [],
     stats: defaultRequestStats(),
     nextFileId: 1,

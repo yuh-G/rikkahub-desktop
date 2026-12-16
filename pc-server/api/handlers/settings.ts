@@ -38,6 +38,7 @@ import { retryMcpServerNow } from "../../tools/mcp-health";
 import { listSkills } from "../../tools/skills";
 import { testSearchService } from "../../search/index";
 import { callImageGeneration } from "../../media/image-gen";
+import { isImageCapableModel } from "../../media/image-capabilities";
 import { memoryStore } from "../../memory/index";
 import { invalidateContextSnapshots } from "../../inference-engine/context-snapshots";
 import { addLog } from "../logs";
@@ -1199,7 +1200,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     if (!providerItem) return error("Provider not found", 404);
     const requestedModelId = String(body.modelId ?? "").trim();
     const modelItem = (providerItem.models ?? []).find((item) => item.modelId === requestedModelId)
-      ?? (providerItem.models ?? []).find((item) => (item.type as string) === "IMAGE")
+      ?? (providerItem.models ?? []).find((item) => isImageCapableModel(item, providerItem))
       ?? null;
     if (!modelItem) return error("No image model available for this provider", 400);
     // 4-4:显式 modelId 覆盖复用生图管线;此前临时改写全局 imageGenerationModelId
