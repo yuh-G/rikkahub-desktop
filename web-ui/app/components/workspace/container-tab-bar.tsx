@@ -573,7 +573,7 @@ function ContainerTab({
           "group relative flex h-7 w-full items-center gap-1.5 pl-2.5 pr-1.5 text-compact font-medium transition-[color,background-color,opacity] active:opacity-80 active:duration-0",
           active
             ? "rounded-t-[10px] bg-[var(--ds-active-tab-surface)] text-[var(--ds-text-primary)]"
-            : "rounded-[10px] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
+            : "rounded-[10px] text-[var(--ds-tab-band-text)] hover:bg-[var(--ds-on-surface)]",
         )}
       >
         <Icon className="size-4 shrink-0" strokeWidth={1.75} />

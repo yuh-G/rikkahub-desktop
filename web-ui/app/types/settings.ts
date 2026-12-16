@@ -105,9 +105,14 @@ export interface WallpaperPalette {
   centerStd: number;
   /** 中央标题区亮度 P90-P10 极差(识别黑白高频动漫线稿/强反差照片,自动启用标题光晕与文件夹微晶衬底)。 */
   centerSpread?: number;
+  /** 顶栏左上品牌区与右上窗控区独立亮度采样(解决斜向阴阳分割壁纸顶栏左右明暗悬殊导致单侧隐形)。 */
+  topLeftLuminance?: number;
+  topRightLuminance?: number;
 }
 
 export interface WallpaperSetting {
+  /** 配置契约版本(v3 起默认启用智能同调 + 48% 高透空间光学 + 纯环境底色去粉染修复)。 */
+  schemaVersion?: number;
   id: string;
   name: string;
   enabled: boolean;

@@ -1243,11 +1243,10 @@ export const ChatMessage = React.memo(
           <div className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
             <div
               data-message-bubble
-              data-bare-assistant-prose={!isUser && !showAssistantBubble ? "" : undefined}
               className={cn(
                 "flex flex-col gap-2 text-sm leading-[1.72]",
                 isUser
-                  ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble-surface)] px-4 py-2.5 text-[var(--ds-text-primary)]"
+                  ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble-surface)] px-4 py-2.5 text-[var(--ds-text-primary)] shadow-[var(--ds-user-bubble-shadow)]"
                   : showAssistantBubble
                     ? "w-fit max-w-[92%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-assistant-bubble-surface)] px-3.5 py-2.5 shadow-[var(--ds-assistant-bubble-shadow)]"
                     : "w-full",

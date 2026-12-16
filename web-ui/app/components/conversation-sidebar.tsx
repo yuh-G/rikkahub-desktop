@@ -623,21 +623,25 @@ const ConversationListRow = React.memo(
 
 // 明暗切换(前端重构A1):自主副标题卡迁入侧栏底部,与主题色入口相邻。
 export function ThemeModeToggle() {
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, wallpaper, commitWallpaperPatch } = useTheme();
+  const resolvedThemeMode = useResolvedThemeMode();
   const { t } = useTranslation("page");
-  // "system" 先落成具体明暗,保证点击总是切到相反模式。
-  const isDark =
-    theme === "dark" ||
-    (theme === "system" &&
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  const isDark = resolvedThemeMode === "dark";
   return (
     <Button
       type="button"
       variant="ghost"
       size="icon-sm"
       className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-      onClick={() => setTheme(isDark ? "light" : "dark")}
+      onClick={() => {
+        const nextMode = isDark ? "light" : "dark";
+        if (wallpaper?.enabled && wallpaper.autoThemeSync) {
+          commitWallpaperPatch({ autoThemeSync: false });
+        }
+        if (theme !== nextMode) {
+          setTheme(nextMode);
+        }
+      }}
       aria-label={
         isDark ? t("conversations.theme_toggle.to_light") : t("conversations.theme_toggle.to_dark")
       }

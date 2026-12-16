@@ -150,6 +150,7 @@ export function ConversationTabStrip({
 
   return (
     <div
+      data-conversation-tab-strip=""
       className="flex h-9 shrink-0 items-center gap-1 px-2"
       onDragOver={(event) => {
         // 只接同容器的会话标签:跨容器拖动等于改会话归属,不是布局操作。
@@ -184,6 +185,7 @@ export function ConversationTabStrip({
                     // 要让开它:否则 mousedown 先切到本列旧会话、click 再切到目标会话,
                     // 中间闪一帧别的内容。
                     data-tab-nav="1"
+                    data-active={active ? "true" : undefined}
                     className={cn(
                       "group relative flex h-[26px] min-w-14 shrink basis-44 cursor-pointer select-none items-center gap-1 rounded-lg px-2.5 text-compact transition-[color,background-color,opacity] active:opacity-80 active:duration-0",
                       active
