@@ -400,6 +400,8 @@ export function ThemeProvider({
   const { mode: theme, colorTheme, userThemes, wallpaper } = prefs;
   const wallpaperRef = useRef<WallpaperSetting | null>(wallpaper);
   wallpaperRef.current = wallpaper;
+  // 滑杆连续拖拽实时预览窗口内屏蔽在途旧 SSE 快照对 wallpaper 的回弹覆盖;松手 commit 时立即归零解封。
+  const wallpaperPreviewGuardUntilRef = useRef(0);
 
   // 权威快照(或其他窗口的改动)到达 → 跟随。本组件自己的改动经 persistDisplayPatch
   // 乐观写入 store,回到这里是等值 no-op,不会成环。
@@ -407,14 +409,16 @@ export function ThemeProvider({
   useEffect(() => {
     const next = prefsFromDisplaySetting(displaySetting, { mode: defaultTheme, colorTheme: defaultColorTheme });
     if (!next) return;
-    setPrefs((prev) =>
-      prev.mode === next.mode &&
-      prev.colorTheme === next.colorTheme &&
-      JSON.stringify(prev.userThemes) === JSON.stringify(next.userThemes) &&
-      JSON.stringify(prev.wallpaper) === JSON.stringify(next.wallpaper)
+    const preserveLiveWallpaper = Date.now() < wallpaperPreviewGuardUntilRef.current;
+    setPrefs((prev) => {
+      const effectiveWallpaper = preserveLiveWallpaper ? prev.wallpaper : next.wallpaper;
+      return prev.mode === next.mode &&
+        prev.colorTheme === next.colorTheme &&
+        JSON.stringify(prev.userThemes) === JSON.stringify(next.userThemes) &&
+        JSON.stringify(prev.wallpaper) === JSON.stringify(effectiveWallpaper)
         ? prev
-        : next,
-    );
+        : { ...next, wallpaper: effectiveWallpaper };
+    });
   }, [displaySetting, defaultTheme, defaultColorTheme]);
 
   // 一次性迁移:旧版数据还躺在本 origin 的 localStorage 里 → 若后端尚无主题记录,
@@ -554,6 +558,18 @@ export function ThemeProvider({
   }, [userThemes]);
 
   const setTheme = useCallback((next: ThemeMode) => {
+    const currentWallpaper = wallpaperRef.current;
+    if (next !== "system" && currentWallpaper?.enabled && currentWallpaper.autoThemeSync) {
+      const updatedWallpaper = sanitizeWallpaperSetting({
+        ...currentWallpaper,
+        autoThemeSync: false,
+      });
+      wallpaperPreviewGuardUntilRef.current = 0;
+      wallpaperRef.current = updatedWallpaper;
+      setPrefs((prev) => ({ ...prev, mode: next, wallpaper: updatedWallpaper }));
+      void persistDisplayPatch({ themeMode: next, wallpaper: updatedWallpaper });
+      return;
+    }
     setPrefs((prev) => ({ ...prev, mode: next }));
     void persistDisplayPatch({ themeMode: next });
   }, []);
@@ -610,18 +626,20 @@ export function ThemeProvider({
 
   const setWallpaper = useCallback((next: WallpaperSetting | null) => {
     const sanitized = next ? sanitizeWallpaperSetting(next) : null;
+    wallpaperPreviewGuardUntilRef.current = 0;
     wallpaperRef.current = sanitized;
     setPrefs((prev) => ({ ...prev, wallpaper: sanitized }));
     void persistDisplayPatch({ wallpaper: sanitized });
   }, []);
 
   const previewWallpaperPatch = useCallback((patch: Partial<WallpaperSetting>) => {
-    setPrefs((prev) => {
-      if (!prev.wallpaper) return prev;
-      const merged = sanitizeWallpaperSetting({ ...prev.wallpaper, ...patch });
-      wallpaperRef.current = merged;
-      return merged ? { ...prev, wallpaper: merged } : prev;
-    });
+    const base = wallpaperRef.current;
+    if (!base) return;
+    const merged = sanitizeWallpaperSetting({ ...base, ...patch });
+    if (!merged) return;
+    wallpaperPreviewGuardUntilRef.current = Date.now() + 1_500;
+    wallpaperRef.current = merged;
+    setPrefs((prev) => ({ ...prev, wallpaper: merged }));
   }, []);
 
   const commitWallpaperPatch = useCallback((patch: Partial<WallpaperSetting>) => {
@@ -629,6 +647,7 @@ export function ThemeProvider({
     if (!base) return;
     const merged = sanitizeWallpaperSetting({ ...base, ...patch });
     if (!merged) return;
+    wallpaperPreviewGuardUntilRef.current = 0;
     wallpaperRef.current = merged;
     setPrefs((prev) => ({ ...prev, wallpaper: merged }));
     void persistDisplayPatch({ wallpaper: merged });

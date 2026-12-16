@@ -353,7 +353,7 @@ export function SearchSection({
   // 之前的遗留(测试一个服务不应劫持全局选中),一并去除。
   const save = () => autosave.saveNow({ force: true });
   // 与语音、供应商目录一致：已有同 type 实例视为「新建多开副本」（原名-2 紧跟同族末尾）；
-  // 首次添加则插在内置 Bing / RikkaHub 紧后面（最新在前），不劫持对话正在用的搜索服务。
+  // 首次添加则插在内置 Bing 紧后面（最新在前），不劫持对话正在用的搜索服务。
   const addService = (type?: string) => {
     const service = createSearchService(type);
     const normalizedType = String(service.type ?? "").trim().toLowerCase();

@@ -2,7 +2,7 @@
 // 纪律：纯搬迁自 server.ts routeApi()。
 
 import type { ExtractionStatusDto, UploadFilesResponseDto, UploadedFileDto } from "../../foundation/types";
-import { existsSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { safeDataFilePath } from "../../files";
 import { extname, join } from "node:path";
 import type { StoredFile } from "../../foundation/types";
@@ -10,16 +10,15 @@ import { filesDir } from "../../foundation/paths";
 import { saveState, state } from "../../persistence/json-store";
 import { extractedTextPath, isExtractableDocument } from "../../files/index";
 import { ensureExtractedTextAsync, getExtractionStatus } from "../../files/extraction";
+import {
+  purgeWallpapersExcept,
+  resolveWallpapersDir,
+  WALLPAPER_FILE_RE,
+} from "../../files/wallpapers";
 import { error, json, mime } from "../request";
 
-const WALLPAPERS_SUBDIR = "wallpapers";
-const WALLPAPER_FILE_RE = /^([a-z0-9_-]+\.(?:webp|jpg|jpeg|png))$/i;
 const WALLPAPER_SHARP_MAX_BYTES = 16 * 1024 * 1024;
 const WALLPAPER_BLUR_MAX_BYTES = 2 * 1024 * 1024;
-
-function resolveWallpapersDir(): string {
-  return join(filesDir, WALLPAPERS_SUBDIR);
-}
 
 function resolveSafeImageExt(file: File): string | null {
   const type = (file.type || "").toLowerCase();
@@ -32,26 +31,9 @@ function resolveSafeImageExt(file: File): string | null {
   return null;
 }
 
-function purgeWallpapersExcept(keepPrefix: string | null): void {
-  const dir = resolveWallpapersDir();
-  if (!existsSync(dir)) return;
-  try {
-    for (const entry of readdirSync(dir)) {
-      if (keepPrefix && entry.startsWith(keepPrefix)) continue;
-      try {
-        unlinkSync(join(dir, entry));
-      } catch {
-        /* 单文件占用或已删除:静默跳过 */
-      }
-    }
-  } catch {
-    /* 目录不可读:忽略 */
-  }
-}
-
 export async function handleFileRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
   // 桌面端独立背景壁纸资源通道(与聊天附件账本 state.files 完全隔离,不污染 APP 端备份):
-  // 上传时保存离线预烘焙的 sharp 高清图 + 480p 预模糊底图,自动回收旧壁纸文件零磁盘泄漏。
+  // 上传时保存离线预烘焙的 sharp 高清图 + 960p 预模糊底图,自动回收旧壁纸文件零磁盘泄漏。
   if (path === "wallpapers" && request.method === "POST") {
     const form = await request.formData();
     const sharp = form.get("sharp");

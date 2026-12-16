@@ -7,9 +7,13 @@ import { rootDir } from "../foundation/paths";
 import {
   ASSISTANT_BAUHAUS_PRESET_COUNT,
   assistantBauhausPresetFromSeed,
+  iconRules,
+  MONOCHROME_INK_ICON_FILES,
   pickNonRepeatingAssistantId,
   resolveAssistantBauhausPresets,
+  SQUARE_FULLBLEED_ICON_FILES,
 } from "./icon-rules";
+import { BUNDLED_DOMAIN_ICONS } from "./favicons";
 import { fallbackRoleSvg, iconForName } from "./icons";
 
 describe("iconForName", () => {
@@ -39,10 +43,9 @@ describe("iconForName", () => {
     expect(iconForName("月之暗面")).toBe("moonshot.svg");
   });
 
-  test("全量 20 类搜索引擎服务全部命中真实在盘的矢量 SVG 图标", () => {
+  test("全量 19 类搜索引擎服务与 Rikka 品牌标全部命中真实在盘的矢量 SVG 图标", () => {
     const searchLabels = [
       "Bing",
-      "RikkaHub",
       "智谱",
       "豆包",
       "Tavily",
@@ -62,11 +65,29 @@ describe("iconForName", () => {
       "DeepSeek",
       "Custom JS",
     ];
-    for (const label of searchLabels) {
+    for (const label of [...searchLabels, "Rikka", "auto"]) {
       const iconFile = iconForName(label);
       expect(iconFile).not.toBeNull();
       expect(iconFile!.endsWith(".svg")).toBe(true);
       expect(existsSync(resolve(rootDir, "icons", iconFile!))).toBe(true);
+    }
+  });
+
+  test("iconRules / MONOCHROME / SQUARE_FULLBLEED / BUNDLED_DOMAIN_ICONS 引用的每一个在盘文件 100% 存在(防拼写漂移)", () => {
+    for (const [, file] of iconRules) {
+      expect(existsSync(resolve(rootDir, "icons", file))).toBe(true);
+    }
+    for (const file of MONOCHROME_INK_ICON_FILES) {
+      expect(existsSync(resolve(rootDir, "icons", file))).toBe(true);
+    }
+    for (const file of SQUARE_FULLBLEED_ICON_FILES) {
+      expect(existsSync(resolve(rootDir, "icons", file))).toBe(true);
+    }
+    for (const [, file, fromPublic] of BUNDLED_DOMAIN_ICONS) {
+      const target = fromPublic
+        ? resolve(rootDir, "web-ui", "public", file)
+        : resolve(rootDir, "icons", file);
+      expect(existsSync(target)).toBe(true);
     }
   });
 

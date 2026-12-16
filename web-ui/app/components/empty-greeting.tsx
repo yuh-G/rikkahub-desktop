@@ -108,7 +108,6 @@ export function EmptyGreeting({ scope = "chat", seedKey, className }: EmptyGreet
 
   return (
     <h1
-      data-empty-hero-title=""
       style={{ textShadow: "var(--ds-hero-text-shadow)" }}
       className={cn(
         "ds-cjk-no-orphan text-xl font-medium tracking-[-0.03em] text-[var(--ds-hero-text)] transition-colors",

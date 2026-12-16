@@ -4,6 +4,12 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { writeExtractedTextSidecar } from "../files/index";
+import {
+  purgeWallpapersExcept,
+  resolveWallpapersDir,
+  WALLPAPER_FILE_RE,
+  WALLPAPERS_SUBDIR,
+} from "../files/wallpapers";
 import { dirname, extname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { AssistantMemory, Conversation, JsonValue, Message, MessageNode, MessagePart, PcWorkspaceRow, State, StoredFile } from "../foundation/types";
@@ -1134,23 +1140,26 @@ function importFontsDirIfPresent(extractDir: string): void {
   }
 }
 
-/** 桌面端自定义背景壁纸资源恢复(PC→PC 备份携带 wallpapers/,仅拷贝合法图像文件名防路径穿越)。 */
+/** 桌面端自定义背景壁纸资源恢复(PC→PC 备份替换语义:恢复合法图像文件并清理本机旧壁纸残留,防路径穿越与磁盘泄漏)。 */
 function importWallpapersDirIfPresent(extractDir: string): void {
-  const src = join(extractDir, "wallpapers");
-  if (!existsSync(src)) return;
-  const safeNameRe = /^([a-z0-9_-]+\.(?:webp|jpg|jpeg|png))$/i;
+  const src = join(extractDir, WALLPAPERS_SUBDIR);
+  if (!existsSync(src)) {
+    purgeWallpapersExcept(null);
+    return;
+  }
   try {
-    const dest = join(filesDir, "wallpapers");
+    const dest = resolveWallpapersDir();
     mkdirSync(dest, { recursive: true });
-    let copied = 0;
+    const restoredNames = new Set<string>();
     for (const entry of readdirSync(src)) {
-      if (!safeNameRe.test(entry)) continue;
+      if (!WALLPAPER_FILE_RE.test(entry)) continue;
       const srcFile = join(src, entry);
       if (!statSync(srcFile).isFile()) continue;
       copyFileSync(srcFile, join(dest, entry));
-      copied += 1;
+      restoredNames.add(entry);
     }
-    if (copied > 0) console.log(`[import] wallpapers/ 恢复 ${copied} 个文件`);
+    purgeWallpapersExcept(restoredNames);
+    if (restoredNames.size > 0) console.log(`[import] wallpapers/ 恢复 ${restoredNames.size} 个文件`);
   } catch (err) {
     console.warn("[import] wallpapers/ 恢复失败(不影响其他数据)", err);
   }

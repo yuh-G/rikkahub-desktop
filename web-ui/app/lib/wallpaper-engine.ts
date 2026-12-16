@@ -1,5 +1,5 @@
 // lib/wallpaper-engine.ts — V3.1 全窗口连续空间光学壁纸引擎(零滚动实时滤镜):
-// 1. 上传时一次性通过离屏 Canvas 生成高清原图(<=2560px)与 960p 鲜活保形绸缎折射层(blur(11px) saturate(1.26)),运行时滚动区 0 backdrop-filter;
+// 1. 上传时一次性通过离屏 Canvas 生成高清原图(<=2560px)与 960p 鲜活保形绸缎折射层(blur(11px) saturate(1.32),不支持 Canvas 2D filter 的 Linux WebKitGTK 自动走分离盒式模糊兜底),运行时滚动区 0 backdrop-filter;
 // 2. 32x32x32 3D 体素聚类分离「环境主底色簇」(严禁高饱和点睛红/粉劫持玻璃底色导致粉染)与「鲜活点睛色」(专供发送钮/品牌强调);
 // 3. 全窗口 1:1 同坐标系双范式:「通透画境」(侧栏/顶栏流光毛玻璃 + 主卡 1:1 高清画境 + 同调无柔焦轻纱/微晶浮岛双阅读态)与「全景琉璃」(全屏保形高透磨砂)。
 
@@ -21,18 +21,18 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-export function srgbToLinear(channel: number): number {
+function srgbToLinear(channel: number): number {
   const c = clamp(channel, 0, 255) / 255;
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-export function linearToSrgb(linear: number): number {
+function linearToSrgb(linear: number): number {
   const v = Math.max(0, Math.min(1, linear));
   const c = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
   return Math.round(clamp(c * 255, 0, 255));
 }
 
-export function relLuminance(rgb: readonly [number, number, number]): number {
+function relLuminance(rgb: readonly [number, number, number]): number {
   return (
     0.2126 * srgbToLinear(rgb[0]) +
     0.7152 * srgbToLinear(rgb[1]) +
@@ -81,7 +81,7 @@ export function oklchToRgb(L: number, C: number, H: number): [number, number, nu
   ];
 }
 
-export function rgbaCss(rgb: readonly [number, number, number], alpha = 1): string {
+function rgbaCss(rgb: readonly [number, number, number], alpha = 1): string {
   const r = Math.round(clamp(rgb[0], 0, 255));
   const g = Math.round(clamp(rgb[1], 0, 255));
   const b = Math.round(clamp(rgb[2], 0, 255));
@@ -98,7 +98,7 @@ export function rgbToHex(rgb: readonly [number, number, number]): string {
   );
 }
 
-export function compositeRgb(
+function compositeRgb(
   fg: readonly [number, number, number],
   bg: readonly [number, number, number],
   alpha: number,
@@ -456,7 +456,6 @@ export const WALLPAPER_MANAGED_CSS_VARS = [
   "--ds-surface-400",
   "--ds-surface-elevated",
   "--ds-surface-input",
-  "--ds-popover",
   "--ds-menu-bg",
   "--ds-text-primary",
   "--ds-text-secondary",
@@ -479,7 +478,6 @@ export const WALLPAPER_MANAGED_CSS_VARS = [
   "--ds-action-primary",
   "--ds-action-primary-text",
   "--ds-accent",
-  "--ds-accent-text",
   "--primary",
   "--primary-foreground",
   "--sidebar-primary",
@@ -714,7 +712,6 @@ export function computeWallpaperCssVariables(
     "--ds-surface-400": s400Hex,
     "--ds-surface-elevated": isDark ? s400Hex : s100Hex,
     "--ds-surface-input": isDark ? s300Hex : s100Hex,
-    "--ds-popover": popoverHex,
     "--ds-menu-bg": menuHex,
     "--ds-text-primary": bodyTextHex,
     "--ds-text-secondary": rgbaCss(bodyTextRgb, preferLightText ? 0.74 : 0.68),
@@ -738,7 +735,6 @@ export function computeWallpaperCssVariables(
     "--ds-action-primary": brandHex,
     "--ds-action-primary-text": brandTextHex,
     "--ds-accent": brandHex,
-    "--ds-accent-text": brandTextHex,
     "--primary": brandHex,
     "--primary-foreground": brandTextHex,
     "--sidebar-primary": brandHex,
@@ -893,6 +889,127 @@ function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality: numb
   });
 }
 
+let cachedCanvasFilterSupport: boolean | null = null;
+
+function supportsCanvas2dFilter(): boolean {
+  if (cachedCanvasFilterSupport !== null) return cachedCanvasFilterSupport;
+  if (typeof document === "undefined") return false;
+  try {
+    const probe = document.createElement("canvas");
+    probe.width = 5;
+    probe.height = 1;
+    const ctx = probe.getContext("2d", { willReadFrequently: true });
+    if (!ctx || typeof ctx.filter !== "string") {
+      cachedCanvasFilterSupport = false;
+      return false;
+    }
+    ctx.filter = "blur(1px)";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(2, 0, 1, 1);
+    const neighborAlpha = ctx.getImageData(1, 0, 1, 1).data[3] ?? 0;
+    probe.width = 0;
+    probe.height = 0;
+    cachedCanvasFilterSupport = neighborAlpha > 0;
+    return cachedCanvasFilterSupport;
+  } catch {
+    cachedCanvasFilterSupport = false;
+    return false;
+  }
+}
+
+/**
+ * 纯类型化数组实现的 3 遍可分离滑动窗口盒式模糊 + 饱和度补偿：
+ * 在不支持 `CanvasRenderingContext2D.filter` 的 Linux WebKitGTK 构建上提供等价的近似高斯平滑与色彩鲜活度。
+ */
+export function applySoftwareBlurAndSaturate(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  radius: number,
+  saturate: number,
+): void {
+  if (width <= 0 || height <= 0) return;
+  const r = Math.max(1, Math.round(radius));
+  const total = width * height;
+  const src = new Float32Array(total * 3);
+  const tmp = new Float32Array(total * 3);
+
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    const s = i * 3;
+    src[s] = pixels[p]!;
+    src[s + 1] = pixels[p + 1]!;
+    src[s + 2] = pixels[p + 2]!;
+  }
+
+  const invWindow = 1 / (r * 2 + 1);
+  for (let pass = 0; pass < 3; pass++) {
+    // 水平滑动均值
+    for (let y = 0; y < height; y++) {
+      const rowOffset = y * width;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      for (let k = -r; k <= r; k++) {
+        const cx = Math.max(0, Math.min(width - 1, k));
+        const idx = (rowOffset + cx) * 3;
+        sumR += src[idx]!;
+        sumG += src[idx + 1]!;
+        sumB += src[idx + 2]!;
+      }
+      for (let x = 0; x < width; x++) {
+        const outIdx = (rowOffset + x) * 3;
+        tmp[outIdx] = sumR * invWindow;
+        tmp[outIdx + 1] = sumG * invWindow;
+        tmp[outIdx + 2] = sumB * invWindow;
+        const leftIdx = (rowOffset + Math.max(0, x - r)) * 3;
+        const rightIdx = (rowOffset + Math.min(width - 1, x + r + 1)) * 3;
+        sumR += src[rightIdx]! - src[leftIdx]!;
+        sumG += src[rightIdx + 1]! - src[leftIdx + 1]!;
+        sumB += src[rightIdx + 2]! - src[leftIdx + 2]!;
+      }
+    }
+
+    // 垂直滑动均值
+    for (let x = 0; x < width; x++) {
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      for (let k = -r; k <= r; k++) {
+        const cy = Math.max(0, Math.min(height - 1, k));
+        const idx = (cy * width + x) * 3;
+        sumR += tmp[idx]!;
+        sumG += tmp[idx + 1]!;
+        sumB += tmp[idx + 2]!;
+      }
+      for (let y = 0; y < height; y++) {
+        const outIdx = (y * width + x) * 3;
+        src[outIdx] = sumR * invWindow;
+        src[outIdx + 1] = sumG * invWindow;
+        src[outIdx + 2] = sumB * invWindow;
+        const topIdx = (Math.max(0, y - r) * width + x) * 3;
+        const bottomIdx = (Math.min(height - 1, y + r + 1) * width + x) * 3;
+        sumR += tmp[bottomIdx]! - tmp[topIdx]!;
+        sumG += tmp[bottomIdx + 1]! - tmp[topIdx + 1]!;
+        sumB += tmp[bottomIdx + 2]! - tmp[topIdx + 2]!;
+      }
+    }
+  }
+
+  for (let i = 0; i < total; i++) {
+    const s = i * 3;
+    const p = i * 4;
+    const cr = src[s]!;
+    const cg = src[s + 1]!;
+    const cb = src[s + 2]!;
+    const luma = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+    pixels[p] = clamp(Math.round(luma + (cr - luma) * saturate), 0, 255);
+    pixels[p + 1] = clamp(Math.round(luma + (cg - luma) * saturate), 0, 255);
+    pixels[p + 2] = clamp(Math.round(luma + (cb - luma) * saturate), 0, 255);
+    pixels[p + 3] = 255;
+  }
+}
+
 /** 上传时一次性离线烘焙:48x48 3D 体素聚类取色 + <=2560px 高清原图 + 960p 鲜活保形绸缎折射层。 */
 export async function bakeAndUploadWallpaper(
   file: File,
@@ -902,9 +1019,12 @@ export async function bakeAndUploadWallpaper(
       "schemaVersion" | "mode" | "tintStrength" | "cardOpacity" | "autoThemeSync"
     >
   >,
+  signal?: AbortSignal,
 ): Promise<WallpaperSetting> {
+  signal?.throwIfAborted();
   const decoded = await decodeBrowserImage(file);
   try {
+    signal?.throwIfAborted();
     // 1. 48x48 采样计算 3D 体素主色簇、鲜活点睛色与中心反差极差
     const sampleCanvas = document.createElement("canvas");
     sampleCanvas.width = 48;
@@ -936,30 +1056,43 @@ export async function bakeAndUploadWallpaper(
     }
     sharpCanvas.width = 0;
     sharpCanvas.height = 0;
+    signal?.throwIfAborted();
 
-    // 3. 960p 保形鲜活绸缎折射层(blur(11px) saturate(1.26),保留流光与剪影轮廓并补偿饱和度)
+    // 3. 960p 保形鲜活绸缎折射层(blur(11px) saturate(1.32),保留流光与剪影轮廓并补偿饱和度)
     const blurScale = Math.min(1, BLUR_MAX_SIDE / Math.max(1, decoded.width, decoded.height));
     const blurW = Math.max(64, Math.round(decoded.width * blurScale));
     const blurH = Math.max(64, Math.round(decoded.height * blurScale));
     const blurCanvas = document.createElement("canvas");
     blurCanvas.width = blurW;
     blurCanvas.height = blurH;
-    const blurCtx = blurCanvas.getContext("2d");
+    const useNativeFilter = supportsCanvas2dFilter();
+    const blurCtx = blurCanvas.getContext(
+      "2d",
+      useNativeFilter ? undefined : { willReadFrequently: true },
+    );
     if (!blurCtx) throw new Error("Canvas 2D context unavailable");
     blurCtx.imageSmoothingEnabled = true;
     blurCtx.imageSmoothingQuality = "high";
-    blurCtx.filter = `blur(${BLUR_RADIUS_PX}px) saturate(${BLUR_SATURATE})`;
-    blurCtx.drawImage(
-      decoded.source,
-      -BLUR_OVERSCAN_PX,
-      -BLUR_OVERSCAN_PX,
-      blurW + BLUR_OVERSCAN_PX * 2,
-      blurH + BLUR_OVERSCAN_PX * 2,
-    );
-    blurCtx.filter = "none";
+    if (useNativeFilter) {
+      blurCtx.filter = `blur(${BLUR_RADIUS_PX}px) saturate(${BLUR_SATURATE})`;
+      blurCtx.drawImage(
+        decoded.source,
+        -BLUR_OVERSCAN_PX,
+        -BLUR_OVERSCAN_PX,
+        blurW + BLUR_OVERSCAN_PX * 2,
+        blurH + BLUR_OVERSCAN_PX * 2,
+      );
+      blurCtx.filter = "none";
+    } else {
+      blurCtx.drawImage(decoded.source, 0, 0, blurW, blurH);
+      const imgData = blurCtx.getImageData(0, 0, blurW, blurH);
+      applySoftwareBlurAndSaturate(imgData.data, blurW, blurH, BLUR_RADIUS_PX, BLUR_SATURATE);
+      blurCtx.putImageData(imgData, 0, 0);
+    }
     const blurBlob = await canvasToBlob(blurCanvas, "image/jpeg", 0.86);
     blurCanvas.width = 0;
     blurCanvas.height = 0;
+    signal?.throwIfAborted();
 
     const form = new FormData();
     form.append("sharp", new File([sharpBlob], `wallpaper-sharp.${sharpExt}`, { type: sharpBlob.type }));
@@ -968,7 +1101,9 @@ export async function bakeAndUploadWallpaper(
     const uploaded = await api.postMultipart<{ id: string; sharpFile: string; blurFile: string }>(
       "wallpapers",
       form,
+      signal ? { signal } : undefined,
     );
+    signal?.throwIfAborted();
 
     const cleanName = file.name.replace(/\.[^.]+$/, "").trim() || "Wallpaper";
     const isV3Prev = previous?.schemaVersion === WALLPAPER_SCHEMA_VERSION;

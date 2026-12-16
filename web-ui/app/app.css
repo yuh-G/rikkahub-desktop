@@ -1556,12 +1556,13 @@
   height: 13px !important;
 }
 /* 壁纸空间玻璃作用域(仅作用于主窗口侧栏与主画境卡内部，不污染 Portal 浮出的设置弹窗/下拉菜单实体表面):
-   消除侧栏选中药丸、思考链/工具内联卡、代码块与回底悬浮钮在壁纸上的 100% 纯白死块。 */
+   消除侧栏选中药丸、思考链/工具内联卡、代码块与回底悬浮钮在壁纸上的 100% 纯白死块。
+   [data-sidebar-surface] 重复两次属性选择器达 (0,4,0) 特异性，确保压过用户自定义主题的 (0,3,0) 规则。 */
 :root[data-wallpaper-mode][data-wallpaper-mode] [data-sidebar-surface] {
   --ds-surface-elevated: var(--ds-wallpaper-sidebar-active-bg);
   --ds-elevation-100: var(--ds-wallpaper-glass-rim);
 }
-:root[data-wallpaper-mode][data-wallpaper-mode] [data-primary-pane-frame] {
+:root[data-wallpaper-mode] [data-primary-pane-frame] {
   --card: var(--ds-wallpaper-inline-card-bg);
   --muted: var(--ds-wallpaper-inline-muted-bg);
   --ds-code-bg: var(--ds-wallpaper-code-bg);

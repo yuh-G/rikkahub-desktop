@@ -50,8 +50,9 @@ export function UIAvatar({
 }: UIAvatarProps) {
   const imageUrl = getAvatarImage(avatar);
   const emoji = getEmojiContent(avatar);
+  const needsAssistantPreset = role === "assistant" && !imageUrl && !emoji;
   const assistantPreset = useAssistantBauhausPreset(
-    role === "assistant" ? assistantId : null,
+    needsAssistantPreset ? assistantId : null,
     name,
   );
 

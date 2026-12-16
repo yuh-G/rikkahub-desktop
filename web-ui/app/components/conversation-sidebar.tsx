@@ -623,7 +623,7 @@ const ConversationListRow = React.memo(
 
 // 明暗切换(前端重构A1):自主副标题卡迁入侧栏底部,与主题色入口相邻。
 export function ThemeModeToggle() {
-  const { theme, setTheme, wallpaper, commitWallpaperPatch } = useTheme();
+  const { setTheme } = useTheme();
   const resolvedThemeMode = useResolvedThemeMode();
   const { t } = useTranslation("page");
   const isDark = resolvedThemeMode === "dark";
@@ -634,13 +634,7 @@ export function ThemeModeToggle() {
       size="icon-sm"
       className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
       onClick={() => {
-        const nextMode = isDark ? "light" : "dark";
-        if (wallpaper?.enabled && wallpaper.autoThemeSync) {
-          commitWallpaperPatch({ autoThemeSync: false });
-        }
-        if (theme !== nextMode) {
-          setTheme(nextMode);
-        }
+        setTheme(isDark ? "light" : "dark");
       }}
       aria-label={
         isDark ? t("conversations.theme_toggle.to_light") : t("conversations.theme_toggle.to_dark")
@@ -948,8 +942,6 @@ export const ConversationSidebar = React.memo(
             <DialogTrigger asChild>
               <button
                 type="button"
-                data-sidebar-profile-trigger=""
-                data-subtitle-active={resolvedProfileSubtitle ? "true" : "false"}
                 className={cn(
                   "group/profile flex min-w-0 flex-1 items-center rounded-[var(--ds-radius-sm)] px-2 text-left transition-colors hover:bg-sidebar-accent active:opacity-70 active:duration-0",
                   resolvedProfileSubtitle ? "gap-2.5 py-2" : "h-9 gap-2.5 py-1.5",

@@ -29,14 +29,18 @@ export function fallbackRoleSvg(role: AIIconRole = "model"): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 48 48" fill="none"><defs><clipPath id="rk-mdl-c"><circle cx="24" cy="24" r="24"/></clipPath></defs><g clip-path="url(#rk-mdl-c)"><rect width="48" height="48" fill="${paper1}"/><path d="M-1 31.5 L15.5 26.5 L15.5 29.3 L-1 34.3 Z" fill="${ink}" fill-opacity="0.38"/><path d="M29.2 23.2 L49 16.2 L49 22.8 L32.2 29.2 Z" fill="${accent}"/><path d="M6 49 L23.5 14.5 L41 49 Z" fill="${ink}"/></g><circle cx="24" cy="24" r="23.625" stroke="${rim}" stroke-width="0.75"/></svg>`;
 }
 
+export function resolveBundledIconPath(iconFile: string): string | null {
+  const candidates = [
+    resolve(executableDir, "icons", iconFile),
+    resolve(rootDir, "icons", iconFile),
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
 export async function serveAIIcon(name: string, role: AIIconRole = "model") {
   const iconName = iconForName(name);
   if (iconName) {
-    const candidates = [
-      resolve(executableDir, "icons", iconName),
-      resolve(rootDir, "icons", iconName),
-    ];
-    const target = candidates.find((candidate) => existsSync(candidate));
+    const target = resolveBundledIconPath(iconName);
     if (target) {
       return new Response(Bun.file(target), {
         headers: { "Content-Type": mime(target), "Cache-Control": "public, max-age=86400" },

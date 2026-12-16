@@ -14,6 +14,7 @@ import {
 } from "../foundation/types/android-contract";
 import { isRecord, safeJsonStringify } from "../foundation/utils";
 import { dataDir, filesDir, skillsDir } from "../foundation/paths";
+import { resolveWallpapersDir, WALLPAPERS_SUBDIR } from "../files/wallpapers";
 import { isWindowsReservedName } from "../foundation/windows-names";
 import { reportError } from "../observability/app-errors";
 import { tempDir } from "../foundation/platform";
@@ -1011,9 +1012,9 @@ export function createSettingsBackupZipToPath(targetZipPath: string, onProgress?
       mkdirSync(fontsStage, { recursive: true });
       copyDirRecursive(fontsDir, fontsStage);
     }
-    const wallpapersDir = join(filesDir, "wallpapers");
+    const wallpapersDir = resolveWallpapersDir();
     if (existsSync(wallpapersDir)) {
-      const wallpapersStage = join(stageDir, "wallpapers");
+      const wallpapersStage = join(stageDir, WALLPAPERS_SUBDIR);
       mkdirSync(wallpapersStage, { recursive: true });
       copyDirRecursive(wallpapersDir, wallpapersStage);
     }

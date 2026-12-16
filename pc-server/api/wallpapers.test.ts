@@ -123,5 +123,15 @@ describe("api/wallpapers & 跨端备份剥离保护", () => {
     );
     expect(delRes?.status).toBe(200);
     expect(readdirSync(wallpapersDir)).toEqual([]);
+
+    // PC→PC 备份替换恢复契约:purgeWallpapersExcept(Set) 仅保留备份中的新壁纸并清扫本机旧壁纸
+    const { purgeWallpapersExcept } = await import("../files/wallpapers");
+    await Bun.write(join(wallpapersDir, "wp-old-sharp.webp"), new Uint8Array([1]));
+    await Bun.write(join(wallpapersDir, "wp-old-blur.jpg"), new Uint8Array([2]));
+    await Bun.write(join(wallpapersDir, "wp-restored-sharp.webp"), new Uint8Array([3]));
+    purgeWallpapersExcept(new Set(["wp-restored-sharp.webp"]));
+    expect(readdirSync(wallpapersDir)).toEqual(["wp-restored-sharp.webp"]);
+    purgeWallpapersExcept(null);
+    expect(readdirSync(wallpapersDir)).toEqual([]);
   });
 });

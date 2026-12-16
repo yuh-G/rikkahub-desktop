@@ -149,7 +149,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
   const searchEnabled = settings?.enableWebSearch ?? false;
   const rawSelectedService = settings?.searchServices?.[settings.searchServiceSelected] ?? null;
   // Only use the selected service for the trigger button's logo when it's actually usable —
-  // i.e. it's a preset (Bing/RikkaHub) or it has passed connection test. Otherwise rendering
+  // i.e. it's a preset (Bing) or it has passed connection test. Otherwise rendering
   // the unverified provider's logo on the button is misleading: that service won't be used
   // during chat (isServiceUsable filters it out of the chat picker too). Fallback to the
   // generic Earth icon. Mirrors the chat picker's own usable-only filter.

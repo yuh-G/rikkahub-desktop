@@ -20,17 +20,30 @@ const PERSONA_TOKEN_SETS = [
   { bg: "var(--ds-persona-5-bg)", main: "var(--ds-persona-5-main)", sub: "var(--ds-persona-5-sub)" },
 ] as const;
 
+const assistantPresetsCache = new WeakMap<readonly { id: string }[], Map<string, number>>();
+
+function getCachedAssistantBauhausPresets(list: readonly { id: string }[]): Map<string, number> {
+  let cached = assistantPresetsCache.get(list);
+  if (!cached) {
+    cached = resolveAssistantBauhausPresets(list.map((item) => item.id));
+    assistantPresetsCache.set(list, cached);
+  }
+  return cached;
+}
+
 /** 读取某助手稳定的包豪斯预设号(0..5)。返回值是原始数值,Zustand Object.is 短路不引起多余重绘。 */
 export function useAssistantBauhausPreset(assistantId?: string | null, fallbackSeed?: string): number {
+  const targetId = assistantId?.trim();
   return useSettingsStore((state) => {
-    const targetId = assistantId?.trim();
+    if (!targetId) {
+      return assistantBauhausPresetFromSeed(fallbackSeed || "default");
+    }
     const list = state.settings?.assistants;
-    if (targetId && list && list.length > 0) {
-      const resolved = resolveAssistantBauhausPresets(list.map((item) => item.id));
-      const hit = resolved.get(targetId);
+    if (list && list.length > 0) {
+      const hit = getCachedAssistantBauhausPresets(list).get(targetId);
       if (typeof hit === "number") return hit;
     }
-    return assistantBauhausPresetFromSeed(targetId || fallbackSeed || "default");
+    return assistantBauhausPresetFromSeed(targetId);
   });
 }
 

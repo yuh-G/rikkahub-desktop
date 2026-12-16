@@ -11,6 +11,7 @@ import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { mime } from "../api/request";
 import { executableDir, rootDir } from "../foundation/paths";
+import { resolveBundledIconPath } from "./icons";
 
 const MAX_FAVICON_BYTES = 128 * 1024;
 const SOURCE_TIMEOUT_MS = 2_500;
@@ -62,7 +63,7 @@ const MULTI_TENANT_OR_PUBLIC_SLD_SUFFIXES = [
 ] as const;
 
 // 精确域名（含其子域）到本地内置图标的映射。更具体的子域须排在父域之前。
-const BUNDLED_DOMAIN_ICONS: ReadonlyArray<readonly [domain: string, file: string, fromPublic?: boolean]> = [
+export const BUNDLED_DOMAIN_ICONS: ReadonlyArray<readonly [domain: string, file: string, fromPublic?: boolean]> = [
   ["rikkahub-desktop.pages.dev", "app-icon.png", true],
   ["rikkahub.com", "rikkahub.svg"],
   ["rikkahub.ai", "rikkahub.svg"],
@@ -277,18 +278,14 @@ function resolveBundledIconPayload(domain: string): FaviconPayload | null {
   );
   if (!matched) return null;
   const [, fileName, fromPublic] = matched;
-  const candidates = fromPublic
+  const target = fromPublic
     ? [
         resolve(executableDir, "web-ui", "build", "client", fileName),
         resolve(executableDir, "web-ui", "build", fileName),
         resolve(rootDir, "web-ui", "public", fileName),
         resolve(rootDir, "web-ui", "build", "client", fileName),
-      ]
-    : [
-        resolve(executableDir, "icons", fileName),
-        resolve(rootDir, "icons", fileName),
-      ];
-  const target = candidates.find((candidate) => existsSync(candidate));
+      ].find((candidate) => existsSync(candidate))
+    : resolveBundledIconPath(fileName);
   if (!target) return null;
 
   try {

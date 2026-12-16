@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   analyzeWallpaperRgbaPixels,
+  applySoftwareBlurAndSaturate,
   applyWallpaperVariablesToRoot,
   clearWallpaperVariablesFromRoot,
   computeWallpaperCssVariables,
@@ -318,5 +319,28 @@ describe("V3.1 全窗口连续空间光学壁纸引擎 (wallpaper-engine)", () =
     clearWallpaperVariablesFromRoot(fakeRoot);
     expect(fakeRoot.dataset.wallpaperMode).toBeUndefined();
     expect(map.size).toBe(0);
+  });
+
+  test("Linux WebKitGTK 软件模糊与饱和度补偿兜底:阶跃边缘平滑扩散且提升色度", () => {
+    const w = 16;
+    const h = 8;
+    const pixels = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const bright = x >= 8;
+        pixels[idx] = bright ? 220 : 20;
+        pixels[idx + 1] = bright ? 100 : 20;
+        pixels[idx + 2] = bright ? 80 : 20;
+        pixels[idx + 3] = 255;
+      }
+    }
+    applySoftwareBlurAndSaturate(pixels, w, h, 3, 1.32);
+    // 边界两侧(x=7 与 x=8)应形成平滑过渡梯度，不再是 20 -> 220 阶跃断崖
+    const leftEdgeR = pixels[(4 * w + 7) * 4]!;
+    const rightEdgeR = pixels[(4 * w + 8) * 4]!;
+    expect(leftEdgeR).toBeGreaterThan(60);
+    expect(rightEdgeR).toBeLessThan(195);
+    expect(rightEdgeR).toBeGreaterThan(leftEdgeR);
   });
 });

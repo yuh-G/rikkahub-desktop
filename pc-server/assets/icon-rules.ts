@@ -108,7 +108,7 @@ export function iconForName(name: string): string | null {
 }
 
 /** 仅含纯黑(currentColor / black)路径的单色品牌标:去底托后在 .dark 深色画布下自动反色为柔亮银白。 */
-const MONOCHROME_INK_ICON_FILES: ReadonlySet<string> = new Set([
+export const MONOCHROME_INK_ICON_FILES: ReadonlySet<string> = new Set([
   "anthropic.svg",
   "elevenlabs.svg",
   "fish-audio.svg",
@@ -129,7 +129,7 @@ const MONOCHROME_INK_ICON_FILES: ReadonlySet<string> = new Set([
 ]);
 
 /** 满出血方形底图/矢量块图标:去圆底后赋予温和圆角避免直角生硬刺眼。 */
-const SQUARE_FULLBLEED_ICON_FILES: ReadonlySet<string> = new Set([
+export const SQUARE_FULLBLEED_ICON_FILES: ReadonlySet<string> = new Set([
   "302ai.svg",
   "custom-js.svg",
   "juhenext.png",

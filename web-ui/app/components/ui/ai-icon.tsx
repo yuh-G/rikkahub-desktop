@@ -9,6 +9,7 @@ import {
 
 import { RoleDefaultAvatar } from "~/components/ui/role-default-avatar";
 import { cn } from "~/lib/utils";
+import { appendWebAuthQuery } from "~/services/api";
 
 export interface AIIconProps {
   name: string;
@@ -33,7 +34,7 @@ export function AIIcon({
   const isMonochrome = isMonochromeBrandIcon(matchedIcon);
   const isSquareFullBleed = isSquareFullBleedBrandIcon(matchedIcon);
   const src = React.useMemo(
-    () => `/api/ai-icon?name=${encodeURIComponent(normalizedName)}&role=${role}&v=4`,
+    () => appendWebAuthQuery(`/api/ai-icon?name=${encodeURIComponent(normalizedName)}&role=${role}&v=4`),
     [normalizedName, role],
   );
   const [loadFailed, setLoadFailed] = React.useState(false);
