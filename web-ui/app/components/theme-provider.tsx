@@ -1,8 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import i18n from "~/i18n";
+import {
+  applyWallpaperVariablesToRoot,
+  clearWallpaperVariablesFromRoot,
+  resolveWallpaperEffectiveDark,
+  sanitizeWallpaperSetting,
+} from "~/lib/wallpaper-engine";
 import api from "~/services/api";
 import { useSettingsStore } from "~/stores/app-store";
-import type { DisplaySetting } from "~/types";
+import type { DisplaySetting, WallpaperMode, WallpaperSetting } from "~/types";
 
 export type ThemeMode = "dark" | "light" | "system";
 export type Theme = ThemeMode;
@@ -149,6 +155,10 @@ type ThemeProviderState = {
   addUserTheme: (data: { name: string; css: CustomThemeCss }) => UserTheme;
   updateUserTheme: (id: string, patch: { name?: string; css?: CustomThemeCss }) => void;
   deleteUserTheme: (id: string) => void;
+  wallpaper: WallpaperSetting | null;
+  setWallpaper: (next: WallpaperSetting | null) => void;
+  previewWallpaperPatch: (patch: Partial<WallpaperSetting>) => void;
+  commitWallpaperPatch: (patch: Partial<WallpaperSetting>) => void;
 };
 
 const initialState: ThemeProviderState = {
@@ -160,9 +170,14 @@ const initialState: ThemeProviderState = {
   addUserTheme: () => ({ id: "", name: "", css: { light: "", dark: "" } }),
   updateUserTheme: () => null,
   deleteUserTheme: () => null,
+  wallpaper: null,
+  setWallpaper: () => null,
+  previewWallpaperPatch: () => null,
+  commitWallpaperPatch: () => null,
 };
 
 const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
+const ActiveWallpaperModeContext = createContext<WallpaperMode | null>(null);
 
 const COLOR_THEME_STORAGE_SUFFIX = "-color";
 const USER_THEMES_STORAGE_SUFFIX = "-user-themes";
@@ -240,6 +255,7 @@ type ThemePrefs = {
   mode: ThemeMode;
   colorTheme: ColorTheme;
   userThemes: UserTheme[];
+  wallpaper: WallpaperSetting | null;
 };
 
 function sanitizeUserThemes(raw: unknown): UserTheme[] | null {
@@ -271,18 +287,21 @@ export function resolveColorTheme(stored: unknown, userThemes: UserTheme[], fall
   return BUILTIN_COLOR_THEMES.includes(stored) ? stored : fallback;
 }
 
-/** displaySetting 里存过主题(三键任一存在)才返回值;全缺 = 后端尚无记录(触发迁移)。 */
+/** displaySetting 里存过主题或壁纸(四键任一存在)才返回值;全缺 = 后端尚无记录(触发迁移)。 */
 function prefsFromDisplaySetting(
   ds: DisplaySetting | undefined,
   defaults: { mode: ThemeMode; colorTheme: ColorTheme },
 ): ThemePrefs | null {
   if (!ds) return null;
-  if (!("themeMode" in ds) && !("colorTheme" in ds) && !("userThemes" in ds)) return null;
+  if (!("themeMode" in ds) && !("colorTheme" in ds) && !("userThemes" in ds) && !("wallpaper" in ds)) {
+    return null;
+  }
   const userThemes = sanitizeUserThemes(ds.userThemes) ?? [];
   return {
     mode: isThemeMode(ds.themeMode) ? ds.themeMode : defaults.mode,
     colorTheme: resolveColorTheme(ds.colorTheme, userThemes, defaults.colorTheme),
     userThemes,
+    wallpaper: sanitizeWallpaperSetting(ds.wallpaper),
   };
 }
 
@@ -325,6 +344,7 @@ function readLegacyPrefs(
     mode: isThemeMode(modeRaw) ? modeRaw : defaults.mode,
     colorTheme: resolveColorTheme(colorRaw, userThemes, defaults.colorTheme),
     userThemes,
+    wallpaper: null,
   };
 }
 
@@ -374,10 +394,12 @@ export function ThemeProvider({
     const defaults = { mode: defaultTheme, colorTheme: defaultColorTheme };
     return (
       prefsFromDisplaySetting(useSettingsStore.getState().settings?.displaySetting, defaults) ??
-      readLegacyPrefs(storageKey, defaults) ?? { ...defaults, userThemes: [] }
+      readLegacyPrefs(storageKey, defaults) ?? { ...defaults, userThemes: [], wallpaper: null }
     );
   });
-  const { mode: theme, colorTheme, userThemes } = prefs;
+  const { mode: theme, colorTheme, userThemes, wallpaper } = prefs;
+  const wallpaperRef = useRef<WallpaperSetting | null>(wallpaper);
+  wallpaperRef.current = wallpaper;
 
   // 权威快照(或其他窗口的改动)到达 → 跟随。本组件自己的改动经 persistDisplayPatch
   // 乐观写入 store,回到这里是等值 no-op,不会成环。
@@ -388,7 +410,8 @@ export function ThemeProvider({
     setPrefs((prev) =>
       prev.mode === next.mode &&
       prev.colorTheme === next.colorTheme &&
-      JSON.stringify(prev.userThemes) === JSON.stringify(next.userThemes)
+      JSON.stringify(prev.userThemes) === JSON.stringify(next.userThemes) &&
+      JSON.stringify(prev.wallpaper) === JSON.stringify(next.wallpaper)
         ? prev
         : next,
     );
@@ -440,14 +463,34 @@ export function ThemeProvider({
     const root = window.document.documentElement;
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
-    const applyMode = (mode: ThemeMode) => {
-      const resolved = mode === "system" ? (mediaQuery.matches ? "dark" : "light") : mode;
-      if (!root.classList.contains(resolved)) {
-        withTransitionsSuppressed(root, () => {
+    const applyModeAndWallpaper = (mode: ThemeMode) => {
+      const baseDark = mode === "system" ? mediaQuery.matches : mode === "dark";
+      const activeWallpaper = wallpaper?.enabled ? wallpaper : null;
+      const effectiveDark = activeWallpaper
+        ? resolveWallpaperEffectiveDark(activeWallpaper, baseDark)
+        : baseDark;
+      const resolved = effectiveDark ? "dark" : "light";
+      const classChanged = !root.classList.contains(resolved);
+      const modeChanged = (root.dataset.wallpaperMode ?? null) !== (activeWallpaper?.mode ?? null);
+
+      const syncDom = () => {
+        if (activeWallpaper) {
+          applyWallpaperVariablesToRoot(root, activeWallpaper, baseDark);
+        } else {
+          clearWallpaperVariablesFromRoot(root);
+        }
+        if (classChanged) {
           root.classList.remove("light", "dark");
           root.classList.add(resolved);
-        });
+        }
+      };
+
+      if (classChanged || modeChanged) {
+        withTransitionsSuppressed(root, syncDom);
+      } else {
+        syncDom();
       }
+
       // 【预绘制·写侧】把解析后的明暗值持久化,供 root.tsx <head> 内联脚本
       // (读侧,搜同键名)在下次启动首帧前重放,消除暗色用户冷启动白闪。
       try {
@@ -457,14 +500,14 @@ export function ThemeProvider({
       }
     };
 
-    applyMode(theme);
+    applyModeAndWallpaper(theme);
 
     if (theme !== "system") {
       return;
     }
 
     const onSystemThemeChange = () => {
-      applyMode("system");
+      applyModeAndWallpaper("system");
     };
 
     mediaQuery.addEventListener("change", onSystemThemeChange);
@@ -472,7 +515,7 @@ export function ThemeProvider({
     return () => {
       mediaQuery.removeEventListener("change", onSystemThemeChange);
     };
-  }, [theme]);
+  }, [theme, wallpaper]);
 
   useEffect(() => {
     const root = window.document.documentElement;
@@ -565,6 +608,32 @@ export function ThemeProvider({
     [userThemes, colorTheme],
   );
 
+  const setWallpaper = useCallback((next: WallpaperSetting | null) => {
+    const sanitized = next ? sanitizeWallpaperSetting(next) : null;
+    wallpaperRef.current = sanitized;
+    setPrefs((prev) => ({ ...prev, wallpaper: sanitized }));
+    void persistDisplayPatch({ wallpaper: sanitized });
+  }, []);
+
+  const previewWallpaperPatch = useCallback((patch: Partial<WallpaperSetting>) => {
+    setPrefs((prev) => {
+      if (!prev.wallpaper) return prev;
+      const merged = sanitizeWallpaperSetting({ ...prev.wallpaper, ...patch });
+      wallpaperRef.current = merged;
+      return merged ? { ...prev, wallpaper: merged } : prev;
+    });
+  }, []);
+
+  const commitWallpaperPatch = useCallback((patch: Partial<WallpaperSetting>) => {
+    const base = wallpaperRef.current;
+    if (!base) return;
+    const merged = sanitizeWallpaperSetting({ ...base, ...patch });
+    if (!merged) return;
+    wallpaperRef.current = merged;
+    setPrefs((prev) => ({ ...prev, wallpaper: merged }));
+    void persistDisplayPatch({ wallpaper: merged });
+  }, []);
+
   // value 用 useMemo 聚合稳定的 handler,避免 ThemeProvider 内部 state 变化时
   // 重建 value 对象、导致所有 useTheme() 消费者无差别重渲染。
   const value = useMemo<ThemeProviderState>(
@@ -577,6 +646,10 @@ export function ThemeProvider({
       addUserTheme,
       updateUserTheme,
       deleteUserTheme,
+      wallpaper,
+      setWallpaper,
+      previewWallpaperPatch,
+      commitWallpaperPatch,
     }),
     [
       theme,
@@ -587,12 +660,20 @@ export function ThemeProvider({
       addUserTheme,
       updateUserTheme,
       deleteUserTheme,
+      wallpaper,
+      setWallpaper,
+      previewWallpaperPatch,
+      commitWallpaperPatch,
     ],
   );
 
+  const activeWallpaperMode: WallpaperMode | null = wallpaper?.enabled ? wallpaper.mode : null;
+
   return (
     <ThemeProviderContext.Provider {...props} value={value}>
-      {children}
+      <ActiveWallpaperModeContext.Provider value={activeWallpaperMode}>
+        {children}
+      </ActiveWallpaperModeContext.Provider>
     </ThemeProviderContext.Provider>
   );
 }
@@ -605,9 +686,14 @@ export const useTheme = () => {
   return context;
 };
 
+/** 仅订阅壁纸激活范式("glass" | "pane" | null):拖动浸染度/透明度滑块时此值不变,主对话路由与虚拟列表零重渲染。 */
+export function useActiveWallpaperMode(): WallpaperMode | null {
+  return useContext(ActiveWallpaperModeContext);
+}
+
 /** 解析当前实际生效的明暗态("light" | "dark")，供主题色卡双色预览圆实时同步。 */
 export function useResolvedThemeMode(): "light" | "dark" {
-  const { theme } = useTheme();
+  const { theme, wallpaper } = useTheme();
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== "undefined" && window.matchMedia
       ? window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -623,9 +709,11 @@ export function useResolvedThemeMode(): "light" | "dark" {
     return () => mq.removeEventListener("change", sync);
   }, [theme]);
 
-  if (theme === "dark") return "dark";
-  if (theme === "light") return "light";
-  return systemDark ? "dark" : "light";
+  const baseDark = theme === "dark" ? true : theme === "light" ? false : systemDark;
+  if (wallpaper?.enabled) {
+    return resolveWallpaperEffectiveDark(wallpaper, baseDark) ? "dark" : "light";
+  }
+  return baseDark ? "dark" : "light";
 }
 
 /** 双色偏心预览圆:外圈承载画布底色，内圆偏心展示品牌/强调色，一眼分辨主题性格。 */

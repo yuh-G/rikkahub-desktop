@@ -1045,13 +1045,15 @@ export const ChatMessage = React.memo(
           </div>
         ) : null}
         <div className="flex w-full flex-col gap-2">
-          <ChatMessageAvatarRow
-            message={message}
-            hasMessageContent={hasMessageContent}
-            loading={loading}
-            assistant={assistant}
-            model={model}
-          />
+          <div className="[text-shadow:var(--ds-wallpaper-bare-text-shadow)]">
+            <ChatMessageAvatarRow
+              message={message}
+              hasMessageContent={hasMessageContent}
+              loading={loading}
+              assistant={assistant}
+              model={model}
+            />
+          </div>
 
           <div className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
             <div
@@ -1059,9 +1061,9 @@ export const ChatMessage = React.memo(
               className={cn(
                 "flex flex-col gap-2 text-sm leading-[1.72]",
                 isUser
-                  ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble)] px-4 py-2.5 text-[var(--ds-text-primary)]"
+                  ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble-surface)] px-4 py-2.5 text-[var(--ds-text-primary)] shadow-[var(--ds-user-bubble-shadow)]"
                   : showAssistantBubble
-                    ? "w-fit max-w-[92%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-300)] px-3.5 py-2.5 shadow-[var(--ds-tool-card-shadow)]"
+                    ? "w-fit max-w-[92%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-assistant-bubble-surface)] px-3.5 py-2.5 shadow-[var(--ds-assistant-bubble-shadow)]"
                     : "w-full",
               )}
             >

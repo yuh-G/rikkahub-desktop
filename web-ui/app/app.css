@@ -34,8 +34,6 @@
   /* 板块分界线专用:比 --border 更淡,用于侧边栏边界、正文顶栏下沿等"区域分隔",
      让大区块之间的界线退到背景里,不抢视觉。 */
   --divider: rgba(45, 71, 57, 0.07);
-  /* AI 图标底色:固定中性底,不被花色主题染色,只随明暗模式切换。 */
-  --ai-icon-bg: #f2efe8;
   --chart-1: oklch(0.81 0.1 252);
   --chart-2: oklch(0.62 0.19 260);
   --chart-3: oklch(0.55 0.22 263);
@@ -101,10 +99,42 @@
   --ds-surface-elevated: var(--ds-surface-100);
   --ds-surface-input: var(--ds-surface-100);
   --ds-user-bubble: #ece8de;
+  /* 卡片式应用五大布局表面语义槽位 + 空态标题护眼对比槽位:
+     常态 100% 映射原生实体色(零额外开销);自定义壁纸激活时由此组语义槽位集中接管浸染云母与内景图层。 */
+  --ds-app-shell-surface: var(--background);
+  --ds-sidebar-surface: var(--sidebar);
+  --ds-primary-pane-surface: var(--ds-surface-200);
+  --ds-active-tab-surface: var(--ds-primary-pane-surface);
+  --ds-chat-composer-surface: var(--ds-surface-input);
+  --ds-user-bubble-surface: var(--ds-user-bubble);
+  --ds-user-bubble-shadow: none;
+  --ds-assistant-bubble-surface: var(--ds-surface-300);
+  --ds-assistant-bubble-shadow: var(--ds-tool-card-shadow);
+  --ds-hero-text: var(--ds-text-primary);
+  --ds-hero-subtext: var(--ds-text-secondary);
+  --ds-hero-text-shadow: none;
+  --ds-hero-pill-bg: transparent;
+  --ds-hero-pill-shadow: none;
+  --ds-composer-hint-text: color-mix(in srgb, var(--ds-text-tertiary) 70%, transparent);
+  --ds-composer-hint-shadow: none;
+  --ds-titlebar-text: var(--ds-text-primary);
+  --ds-window-controls-text: var(--ds-titlebar-text);
+  --ds-tab-band-text: var(--ds-text-secondary);
+  --ds-wallpaper-underlay-image: none;
+  --ds-wallpaper-underlay-wash: transparent;
+  --ds-wallpaper-pane-image: none;
+  --ds-wallpaper-hero-cushion: transparent;
+  --ds-wallpaper-reading-scrim: transparent;
+  --ds-wallpaper-bare-text-shadow: none;
+  --ds-wallpaper-sidebar-active-bg: var(--ds-surface-elevated);
+  --ds-wallpaper-glass-rim: var(--ds-elevation-100);
+  --ds-wallpaper-inline-card-bg: var(--card);
+  --ds-wallpaper-inline-muted-bg: var(--muted);
+  --ds-wallpaper-code-bg: var(--ds-code-bg);
+  --ds-wallpaper-floating-btn-bg: var(--background);
   --ds-code-bg: var(--ds-surface-300);
   --ds-code-header-bg: color-mix(in srgb, var(--ds-text-primary) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: rgba(45, 71, 57, 0.055);
-  --sidebar-module-card-bg: rgba(45, 71, 57, 0.045);
   --ds-on-surface: rgba(45, 71, 57, 0.06);
   --ds-on-surface-hover: rgba(45, 71, 57, 0.085);
   --ds-on-surface-active: rgba(45, 71, 57, 0.115);
@@ -226,6 +256,32 @@
   --ds-menu-bg: color-mix(in oklch, var(--popover) 96%, white);
   --ds-divider: var(--divider);
   --ds-overlay: rgba(15, 18, 16, 0.32);
+
+  /* ===== 包豪斯全出血角色默认头像令牌(纸底 / 炭墨 / 矿物点睛色 / 6 款助手灵眸三色板) ===== */
+  --ds-avatar-paper-1: var(--ds-surface-300);
+  --ds-avatar-paper-2: var(--ds-surface-400);
+  --ds-avatar-ink: var(--ds-text-primary);
+  --ds-avatar-accent: #295941;
+  --ds-avatar-rim: color-mix(in srgb, var(--ds-text-primary) 14%, transparent);
+  --ds-persona-eye: #ffffff;
+  --ds-persona-0-bg: #eae6dc;
+  --ds-persona-0-main: #254f3e;
+  --ds-persona-0-sub: #c97a57;
+  --ds-persona-1-bg: #efe7de;
+  --ds-persona-1-main: #211f1d;
+  --ds-persona-1-sub: #d46946;
+  --ds-persona-2-bg: #e8ecf2;
+  --ds-persona-2-main: #1e3a6e;
+  --ds-persona-2-sub: #d99b43;
+  --ds-persona-3-bg: #ece8f2;
+  --ds-persona-3-main: #3b2863;
+  --ds-persona-3-sub: #c96f82;
+  --ds-persona-4-bg: #f0eadc;
+  --ds-persona-4-main: #2b251c;
+  --ds-persona-4-sub: #c48d36;
+  --ds-persona-5-bg: #e5ecec;
+  --ds-persona-5-main: #1b464a;
+  --ds-persona-5-sub: #cf7659;
 }
 
 /* ===== 非默认主题(预置花色主题 & 用户自定义主题)亮色兜底派生 =====
@@ -242,7 +298,6 @@
   --ds-code-bg: color-mix(in srgb, var(--foreground) 4.5%, var(--ds-surface-200));
   --ds-code-header-bg: color-mix(in srgb, var(--foreground) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: color-mix(in srgb, var(--foreground) 6%, transparent);
-  --sidebar-module-card-bg: color-mix(in srgb, var(--foreground) 4.5%, transparent);
   --ds-on-surface: color-mix(in srgb, var(--foreground) 6%, transparent);
   --ds-on-surface-hover: color-mix(in srgb, var(--foreground) 8.5%, transparent);
   --ds-on-surface-active: color-mix(in srgb, var(--foreground) 11%, transparent);
@@ -255,6 +310,11 @@
   --ds-action-subtle-text: var(--ds-text-secondary);
   --ds-accent: var(--primary);
   --ds-accent-text: var(--primary-foreground);
+  --ds-avatar-paper-1: var(--ds-surface-300);
+  --ds-avatar-paper-2: var(--ds-surface-400);
+  --ds-avatar-ink: var(--ds-text-primary);
+  --ds-avatar-accent: var(--ds-accent);
+  --ds-avatar-rim: color-mix(in srgb, var(--ds-text-primary) 14%, transparent);
   --ds-pill-bg: color-mix(in srgb, var(--ds-brand-primary) 11%, transparent);
   --ds-icon: color-mix(in srgb, var(--foreground) 56%, var(--background));
   --ds-popover: var(--popover);
@@ -335,7 +395,6 @@
   --input: rgba(202, 224, 211, 0.1);
   --ring: color-mix(in srgb, #78ba98 56%, transparent);
   --divider: rgba(202, 224, 211, 0.08);
-  --ai-icon-bg: #262a28;
   --chart-1: oklch(0.81 0.1 252);
   --chart-2: oklch(0.62 0.19 260);
   --chart-3: oklch(0.55 0.22 263);
@@ -386,7 +445,6 @@
   --ds-code-bg: #171a18;
   --ds-code-header-bg: rgba(255, 255, 255, 0.025);
   --ds-tab-band-bg: rgba(255, 255, 255, 0.04);
-  --sidebar-module-card-bg: rgba(168, 184, 176, 0.055);
   --ds-on-surface: rgba(168, 184, 176, 0.08);
   --ds-on-surface-hover: rgba(168, 184, 176, 0.12);
   --ds-on-surface-active: rgba(168, 184, 176, 0.16);
@@ -445,6 +503,32 @@
   --ds-popover: var(--popover);
   --ds-menu-bg: var(--ds-surface-400);
   --ds-overlay: rgba(0, 0, 0, 0.62);
+
+  /* ===== 包豪斯全出血角色默认头像暗色令牌 ===== */
+  --ds-avatar-paper-1: var(--ds-surface-400);
+  --ds-avatar-paper-2: var(--ds-surface-300);
+  --ds-avatar-ink: var(--ds-text-primary);
+  --ds-avatar-accent: var(--ds-brand-primary);
+  --ds-avatar-rim: rgba(255, 255, 255, 0.16);
+  --ds-persona-eye: #141413;
+  --ds-persona-0-bg: #282c2a;
+  --ds-persona-0-main: #78bfa0;
+  --ds-persona-0-sub: #d9845f;
+  --ds-persona-1-bg: #292522;
+  --ds-persona-1-main: #e88968;
+  --ds-persona-1-sub: #f0dec8;
+  --ds-persona-2-bg: #232833;
+  --ds-persona-2-main: #75a8f2;
+  --ds-persona-2-sub: #e3b162;
+  --ds-persona-3-bg: #282333;
+  --ds-persona-3-main: #b398eb;
+  --ds-persona-3-sub: #e38da0;
+  --ds-persona-4-bg: #2b2720;
+  --ds-persona-4-main: #deb05d;
+  --ds-persona-4-sub: #9eb8a8;
+  --ds-persona-5-bg: #212b2c;
+  --ds-persona-5-main: #6ec2c9;
+  --ds-persona-5-sub: #e08b6e;
 }
 
 /* ===== 非默认主题(预置花色主题 & 用户自定义主题)暗色兜底派生 =====
@@ -461,7 +545,6 @@
   --ds-code-bg: color-mix(in srgb, var(--card) 86%, black);
   --ds-code-header-bg: color-mix(in srgb, var(--foreground) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: color-mix(in srgb, var(--foreground) 5%, transparent);
-  --sidebar-module-card-bg: color-mix(in srgb, var(--foreground) 5.5%, transparent);
   --ds-on-surface: color-mix(in srgb, var(--foreground) 8%, transparent);
   --ds-on-surface-hover: color-mix(in srgb, var(--foreground) 11%, transparent);
   --ds-on-surface-active: color-mix(in srgb, var(--foreground) 15%, transparent);
@@ -474,6 +557,11 @@
   --ds-action-subtle-text: var(--ds-text-secondary);
   --ds-accent: var(--primary);
   --ds-accent-text: var(--primary-foreground);
+  --ds-avatar-paper-1: var(--ds-surface-400);
+  --ds-avatar-paper-2: var(--ds-surface-300);
+  --ds-avatar-ink: var(--ds-text-primary);
+  --ds-avatar-accent: var(--ds-accent);
+  --ds-avatar-rim: color-mix(in srgb, var(--foreground) 16%, transparent);
   --ds-pill-bg: color-mix(in srgb, var(--ds-brand-primary) 13%, transparent);
   --ds-icon: color-mix(in srgb, var(--foreground) 58%, var(--background));
   --ds-popover: var(--popover);
@@ -534,7 +622,6 @@
   --ds-surface-200: color-mix(in srgb, var(--sidebar) 86%, var(--sidebar-foreground));
   --ds-surface-elevated: color-mix(in srgb, var(--sidebar) 88%, var(--sidebar-foreground));
   --ds-surface-400: color-mix(in srgb, var(--sidebar) 94%, var(--sidebar-foreground));
-  --sidebar-module-card-bg: color-mix(in srgb, var(--sidebar-foreground) 5%, transparent);
   --ds-on-surface: color-mix(in srgb, var(--sidebar-foreground) 7%, transparent);
   --ds-on-surface-hover: color-mix(in srgb, var(--sidebar-foreground) 9.5%, transparent);
   --ds-on-surface-active: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
@@ -573,7 +660,6 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-divider: var(--divider);
-  --color-ai-icon-bg: var(--ai-icon-bg);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
@@ -1461,6 +1547,41 @@
   width: 24px;
   background-color: var(--ds-workbench-right-surface);
   pointer-events: none;
+}
+:root[data-wallpaper-mode] .rk-workbench-sheet::before {
+  display: none;
+}
+:root[data-wallpaper-mode] [data-container-tab-ear] {
+  bottom: 0 !important;
+  height: 13px !important;
+}
+/* 壁纸空间玻璃作用域(仅作用于主窗口侧栏与主画境卡内部，不污染 Portal 浮出的设置弹窗/下拉菜单实体表面):
+   消除侧栏选中药丸、思考链/工具内联卡、代码块与回底悬浮钮在壁纸上的 100% 纯白死块。 */
+:root[data-wallpaper-mode][data-wallpaper-mode] [data-sidebar-surface] {
+  --ds-surface-elevated: var(--ds-wallpaper-sidebar-active-bg);
+  --ds-elevation-100: var(--ds-wallpaper-glass-rim);
+}
+:root[data-wallpaper-mode][data-wallpaper-mode] [data-primary-pane-frame] {
+  --card: var(--ds-wallpaper-inline-card-bg);
+  --muted: var(--ds-wallpaper-inline-muted-bg);
+  --ds-code-bg: var(--ds-wallpaper-code-bg);
+  --background: var(--ds-wallpaper-floating-btn-bg);
+  --ds-surface-elevated: var(--ds-wallpaper-sidebar-active-bg);
+  --ds-elevation-100: var(--ds-wallpaper-glass-rim);
+}
+:root[data-wallpaper-mode] [data-conversation-tab-strip] [data-tab-nav][data-active="true"] {
+  background-color: var(--ds-wallpaper-sidebar-active-bg);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-wallpaper-mode] .chat-input-box {
+    backdrop-filter: blur(16px) saturate(1.16);
+    -webkit-backdrop-filter: blur(16px) saturate(1.16);
+  }
+  :root[data-wallpaper-mode="pane"] [data-empty-hero-subpill],
+  :root[data-wallpaper-mode="pane"] [data-conversation-tab-strip] [data-tab-nav][data-active="true"] {
+    backdrop-filter: blur(12px) saturate(1.12);
+    -webkit-backdrop-filter: blur(12px) saturate(1.12);
+  }
 }
 
 /* ── 语音模式(Siri 风)────────────────────────────────────────────── */

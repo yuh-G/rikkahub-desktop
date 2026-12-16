@@ -2,7 +2,7 @@ import * as React from "react";
 
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { Check, ChevronDown, Earth, ExternalLink, LoaderCircle, Sparkles } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, LoaderCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
@@ -14,6 +14,7 @@ import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import type { BuiltInTool, ProviderModel, SearchServiceOption } from "~/types";
 import { AIIcon } from "~/components/ui/ai-icon";
+import { GlobeMeridianIcon, PromptSparkleIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
 import { IconSwap } from "~/components/ui/motion";
@@ -225,13 +226,16 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
         <Button
           type="button"
           variant="ghost"
-          size="sm"
+          size={checked ? "sm" : "icon-sm"}
           disabled={!canUse || loading}
-          aria-label={t("search.title")}
+          aria-label={
+            checked && currentService && !builtInSearchEnabled
+              ? `${t("search.title")} · ${getServiceLabel(currentService, t)}`
+              : t("search.title")
+          }
           className={cn(
-            "group/search h-8 gap-1 rounded-full px-2 text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
-            checked &&
-              "bg-[color-mix(in_srgb,var(--ds-brand-primary)_10%,transparent)] text-[var(--ds-brand-primary)] hover:bg-[color-mix(in_srgb,var(--ds-brand-primary)_15%,transparent)] hover:text-[var(--ds-brand-primary)]",
+            "group/search toolbar-btn rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+            checked ? "h-8 gap-1 px-1.5" : "size-8 gap-0 px-0",
             className,
           )}
         >
@@ -243,27 +247,32 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                   ? "builtin"
                   : searchEnabled && currentService
                     ? `svc-${currentService.id}`
-                    : "earth"
+                    : searchEnabled
+                      ? "earth-on"
+                      : "earth-off"
             }
           >
             {toggleSearchEnabledMutation.isPending || toggleBuiltInSearchMutation.isPending ? (
               <LoaderCircle className="size-4 animate-spin" />
             ) : builtInSearchEnabled ? (
-              <Sparkles className="size-4" strokeWidth={1.75} />
+              <PromptSparkleIcon className="size-4 text-[var(--ds-brand-primary)]" />
             ) : searchEnabled && currentService ? (
               <AIIcon
                 name={getServiceLabel(currentService, t)}
-                size={16}
-                className="bg-transparent"
-                imageClassName="h-full w-full"
+                role="search"
+                size={20}
               />
+            ) : searchEnabled ? (
+              <GlobeMeridianIcon className="size-4 text-[var(--ds-brand-primary)]" />
             ) : (
-              <Earth className="size-4" strokeWidth={1.75} />
+              <GlobeMeridianIcon className="size-4" />
             )}
           </IconSwap>
-          <span className="@max-2xl/composer:hidden">
-            <ChevronDown className="size-3 opacity-65 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/search:rotate-180 group-data-[state=open]/search:duration-(--ds-duration-base)" />
-          </span>
+          {checked ? (
+            <span className="inline-flex shrink-0 items-center">
+              <ChevronDown className="size-3 opacity-65 transition-transform duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-data-[state=open]/search:rotate-180 group-data-[state=open]/search:duration-(--ds-duration-base)" />
+            </span>
+          ) : null}
         </Button>
       </PopoverTrigger>
 
@@ -277,7 +286,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
 
           {canUseBuiltInSearch ? (
             <div className="flex min-h-[34px] items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2.5 py-1.5">
-              <Sparkles className="size-4 shrink-0 text-[var(--ds-icon)]" />
+              <PromptSparkleIcon className="size-4 shrink-0 text-[var(--ds-icon)]" />
               <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
                 {t("search.builtin_title")}
               </span>
@@ -300,7 +309,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
           <Collapse open={!builtInSearchEnabled}>
             <div className="flex flex-col gap-0.5">
               <div className="flex min-h-[34px] items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2.5 py-1.5">
-                <Earth className="size-4 shrink-0 text-[var(--ds-icon)]" />
+                <GlobeMeridianIcon className="size-4 shrink-0 text-[var(--ds-icon)]" />
                 <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-[var(--ds-text-primary)]">
                   {t("search.web_title")}
                 </span>
@@ -343,9 +352,9 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                         >
                           <AIIcon
                             name={serviceLabel}
-                            size={16}
-                            className="shrink-0 bg-transparent"
-                            imageClassName="h-full w-full"
+                            role="search"
+                            size={18}
+                            className="shrink-0"
                           />
                           <span className="min-w-0 flex-1 truncate">{serviceLabel}</span>
                           {switching ? (

@@ -19,7 +19,7 @@ const MERMAID_SRC = readFileSync(join(ROOT, "components", "markdown", "mermaid-d
 describe("Issue #67 全局浮层视口边界保护、窄屏原位钻取与 Toast 界面字体一致性契约", () => {
   test("根文档 html/body 与全站顶层路由壳锁死视口滚动，防止滚轮或 body 挂载物带动顶带与画布整体上移", () => {
     expect(APP_CSS).toMatch(/html,\s*body\s*\{[\s\S]*?height:\s*100%;[\s\S]*?overflow:\s*hidden;[\s\S]*?overscroll-behavior:\s*none;/);
-    expect(CONVERSATIONS_SRC).toContain('className="relative flex h-full flex-col overflow-clip bg-background"');
+    expect(CONVERSATIONS_SRC).toContain('className="relative flex h-full flex-col overflow-clip bg-[var(--ds-app-shell-surface)]"');
     expect(IMAGES_SRC).toContain('className="relative flex h-full overflow-clip bg-background text-foreground"');
     expect(SETTINGS_ROUTE_SRC).toContain('className="relative flex h-full overflow-clip bg-background"');
     expect(EXPOSED_BANNER_SRC).toContain('className="fixed inset-x-0 top-0 z-40 shadow-sm"');

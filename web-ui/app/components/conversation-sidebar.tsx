@@ -4,26 +4,17 @@ import dayjs from "dayjs";
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
 import {
+  ArrowUp,
   Check,
-  CheckSquare,
   ChevronLeft,
   ChevronRight,
-  Images,
   LoaderCircle,
-  Moon,
   MoreHorizontal,
   MoveRight,
-  Palette,
-  ArrowUp,
   Pencil,
   Pin,
   PinOff,
-  Plus,
   RefreshCw,
-  LogOut,
-  Settings,
-  Square,
-  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -35,6 +26,19 @@ import { useTranslation } from "react-i18next";
 import { InfiniteScrollArea } from "~/components/extended/infinite-scroll-area";
 import { AvatarCropper } from "~/components/avatar-cropper";
 import { RenameConversationDialog } from "~/components/rename-conversation-dialog";
+import { WallpaperSettingsDialog } from "~/components/wallpaper-settings";
+import {
+  ChecklistSelectIcon,
+  ChromaticLensIcon,
+  ComposeNewIcon,
+  HairlinePlusIcon,
+  ImageCanvasIcon,
+  MoonCrescentIcon,
+  SelectionBoxIcon,
+  SettingsHexNutIcon,
+  SignOutPortalIcon,
+  SunMicroRayIcon,
+} from "~/components/ui/app-icons";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
@@ -79,6 +83,7 @@ import { UIAvatar } from "~/components/ui/ui-avatar";
 import {
   BUILTIN_COLOR_THEME_CATALOG,
   ThemeSwatchCircle,
+  useActiveWallpaperMode,
   useResolvedThemeMode,
   useTheme,
   type CustomThemeCss,
@@ -148,6 +153,46 @@ function groupConversations(
   return items;
 }
 
+export type SidebarProfileSubtitleSpec =
+  | { mode: "none" }
+  | { mode: "status"; text: string; tone?: "idle" | "running" | "warning" }
+  | { mode: "bio"; bio?: string | null }
+  | { mode: "calendar"; date?: Date; locale?: string };
+
+export interface ResolvedSidebarProfileSubtitle {
+  text: string;
+  tone?: "idle" | "running" | "warning";
+  tabular?: boolean;
+}
+
+export function resolveSidebarProfileSubtitle(
+  spec: SidebarProfileSubtitleSpec | undefined,
+  defaultLocale?: string,
+): ResolvedSidebarProfileSubtitle | null {
+  if (!spec || spec.mode === "none") return null;
+  if (spec.mode === "status") {
+    const trimmed = spec.text.trim();
+    return trimmed ? { text: trimmed, tone: spec.tone ?? "idle" } : null;
+  }
+  if (spec.mode === "bio") {
+    const trimmed = spec.bio?.trim() ?? "";
+    return trimmed ? { text: trimmed } : null;
+  }
+  if (spec.mode === "calendar") {
+    const target = spec.date ?? new Date();
+    const locale = spec.locale || defaultLocale || undefined;
+    const datePart = new Intl.DateTimeFormat(locale, {
+      month: "short",
+      day: "numeric",
+    }).format(target);
+    const weekdayPart = new Intl.DateTimeFormat(locale, {
+      weekday: "short",
+    }).format(target);
+    return { text: `${datePart} · ${weekdayPart}`, tabular: true };
+  }
+  return null;
+}
+
 export interface ConversationSidebarProps {
   conversations: ConversationListDto[];
   activeId: string | null;
@@ -157,6 +202,8 @@ export interface ConversationSidebarProps {
   loadMore: () => void;
   userName: string;
   userAvatar?: AssistantAvatar | null;
+  /** 用户头像下方副标题插槽(默认 mode:"none" 采用 U-A 单行纯粹极简;预留 status / bio / calendar 零侵入扩展)。 */
+  profileSubtitle?: SidebarProfileSubtitleSpec;
   assistants: AssistantProfile[];
   assistantTags: AssistantTag[];
   currentAssistantId: string | null;
@@ -295,11 +342,11 @@ const ConversationListRow = React.memo(
             <span className="flex w-full items-center gap-2">
               {selectionMode && (
                 <span className="rikkahub-animate-scale-in shrink-0 text-primary">
-                  {selected ? (
-                    <CheckSquare key="checked" className="rikkahub-icon-in size-4" />
-                  ) : (
-                    <Square key="unchecked" className="size-4" />
-                  )}
+                  <SelectionBoxIcon
+                    key={selected ? "checked" : "unchecked"}
+                    checked={selected}
+                    className={cn("size-4", selected && "rikkahub-icon-in")}
+                  />
                 </span>
               )}
               <span className="flex-1 truncate">
@@ -576,21 +623,25 @@ const ConversationListRow = React.memo(
 
 // 明暗切换(前端重构A1):自主副标题卡迁入侧栏底部,与主题色入口相邻。
 export function ThemeModeToggle() {
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, wallpaper, commitWallpaperPatch } = useTheme();
+  const resolvedThemeMode = useResolvedThemeMode();
   const { t } = useTranslation("page");
-  // "system" 先落成具体明暗,保证点击总是切到相反模式。
-  const isDark =
-    theme === "dark" ||
-    (theme === "system" &&
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  const isDark = resolvedThemeMode === "dark";
   return (
     <Button
       type="button"
       variant="ghost"
       size="icon-sm"
-      className="text-muted-foreground hover:text-foreground"
-      onClick={() => setTheme(isDark ? "light" : "dark")}
+      className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+      onClick={() => {
+        const nextMode = isDark ? "light" : "dark";
+        if (wallpaper?.enabled && wallpaper.autoThemeSync) {
+          commitWallpaperPatch({ autoThemeSync: false });
+        }
+        if (theme !== nextMode) {
+          setTheme(nextMode);
+        }
+      }}
       aria-label={
         isDark ? t("conversations.theme_toggle.to_light") : t("conversations.theme_toggle.to_dark")
       }
@@ -599,9 +650,9 @@ export function ThemeModeToggle() {
       }
     >
       {isDark ? (
-        <Moon key="moon" className="rikkahub-icon-in size-4" />
+        <MoonCrescentIcon key="moon" className="rikkahub-icon-in size-4" />
       ) : (
-        <Sun key="sun" className="rikkahub-icon-in size-4" />
+        <SunMicroRayIcon key="sun" className="rikkahub-icon-in size-4" />
       )}
     </Button>
   );
@@ -617,6 +668,7 @@ export const ConversationSidebar = React.memo(
     loadMore,
     userName,
     userAvatar,
+    profileSubtitle,
     assistants,
     assistantTags,
     currentAssistantId,
@@ -643,6 +695,8 @@ export const ConversationSidebar = React.memo(
 
     const [pickerOpen, setPickerOpen] = React.useState(false);
     const [themeMenuOpen, setThemeMenuOpen] = React.useState(false);
+    const [wallpaperDialogOpen, setWallpaperDialogOpen] = React.useState(false);
+    const activeWallpaperMode = useActiveWallpaperMode();
     const [themeEditor, setThemeEditor] = React.useState<{
       open: boolean;
       mode: "create" | "edit";
@@ -878,33 +932,69 @@ export const ConversationSidebar = React.memo(
       };
     }, [conversations.length]);
 
+    const resolvedProfileSubtitle = React.useMemo(
+      () => resolveSidebarProfileSubtitle(profileSubtitle, i18n.resolvedLanguage),
+      [profileSubtitle, i18n.resolvedLanguage],
+    );
+
     return (
       <Sidebar collapsible="offcanvas" variant="sidebar">
-        <SidebarHeader className="p-2 pt-3">
+        <SidebarHeader className="p-2 pt-2.5">
           {/* 品牌行已上移到画布顶带(conversations.tsx),此处只余头像行。
-              用户资料行(F1:按用户要求保持顶部,不做归底布局);
-              I5:折叠钮居其右侧垂直居中。 */}
+              默认采用 U-A 单行纯粹极简(28px 头像与右侧折叠钮同轴居中,悬停轻浮编辑微标);
+              当传入 profileSubtitle(B/C/D 扩展槽位)且解析出有效文案时平滑展开为双行。 */}
           <div className="flex items-center gap-1">
           <Dialog open={profileOpen} onOpenChange={setProfileOpen}>
             <DialogTrigger asChild>
               <button
                 type="button"
-                className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors hover:bg-sidebar-accent active:opacity-70 active:duration-0"
+                data-sidebar-profile-trigger=""
+                data-subtitle-active={resolvedProfileSubtitle ? "true" : "false"}
+                className={cn(
+                  "group/profile flex min-w-0 flex-1 items-center rounded-[var(--ds-radius-sm)] px-2 text-left transition-colors hover:bg-sidebar-accent active:opacity-70 active:duration-0",
+                  resolvedProfileSubtitle ? "gap-2.5 py-2" : "h-9 gap-2.5 py-1.5",
+                )}
               >
                 <UIAvatar
-                  size="default"
+                  role="user"
+                  size="sm"
                   name={localProfile.name}
                   avatar={localProfile.avatar}
-                  className="ring-1 ring-sidebar-border/70"
+                  className={cn(
+                    "ring-1 ring-sidebar-border/70",
+                    resolvedProfileSubtitle ? "size-8" : "size-7",
+                  )}
                 />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium leading-none">
-                    {localProfile.name}
+                {resolvedProfileSubtitle ? (
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium leading-none">
+                      {localProfile.name}
+                    </div>
+                    <div
+                      className={cn(
+                        "mt-1 flex items-center gap-1.5 truncate text-xs text-muted-foreground",
+                        resolvedProfileSubtitle.tabular && "tabular-nums",
+                      )}
+                    >
+                      {resolvedProfileSubtitle.tone === "running" ? (
+                        <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+                      ) : resolvedProfileSubtitle.tone === "warning" ? (
+                        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-warning" aria-hidden />
+                      ) : null}
+                      <span className="truncate">{resolvedProfileSubtitle.text}</span>
+                    </div>
                   </div>
-                  <div className="mt-1 truncate text-xs text-muted-foreground">
-                    {t("conversation_sidebar.welcome_back")}
-                  </div>
-                </div>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium leading-none">
+                      {localProfile.name}
+                    </span>
+                    <Pencil
+                      aria-hidden
+                      className="size-3 shrink-0 text-[var(--ds-icon)] opacity-0 transition-opacity group-hover/profile:opacity-60"
+                    />
+                  </>
+                )}
               </button>
             </DialogTrigger>
             <DialogContent className="max-w-md">
@@ -915,6 +1005,7 @@ export const ConversationSidebar = React.memo(
               <div className="space-y-4">
                 <div className="flex items-center gap-3">
                   <AvatarCropper
+                    role="user"
                     hint={false}
                     fallbackName={profileName || userName}
                     value={profileAvatar}
@@ -954,24 +1045,21 @@ export const ConversationSidebar = React.memo(
               </DialogFooter>
             </DialogContent>
           </Dialog>
-          <SidebarTrigger className="mr-0.5 shrink-0 text-muted-foreground hover:text-foreground" />
+          <SidebarTrigger className="mr-0.5 shrink-0 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]" />
           </div>
         </SidebarHeader>
         <SidebarContent className="min-h-0">
-          <SidebarGroup>
-            {/* 分组面板(SidebarSection 配方):radius-md 圆角 +
-                6px 内边距,常态无阴影;卡面色是 --sidebar-module-card-bg 单一切换点
-                (app.css):显色=surface-400(恰比侧栏卡面 surface-300 深一档),未来
-                褪色只改那个变量为 transparent——形态保留,视觉退平。 */}
-            <div className="space-y-1 rounded-[var(--ds-radius-md)] bg-[var(--sidebar-module-card-bg)] p-1.5">
+          <SidebarGroup className="pb-1">
+            {/* 顶部主操作组:去除压抑灰底卡片,采用无框通透列表 + 底部极细分割线 */}
+            <div className="space-y-0.5 border-b border-sidebar-border/60 px-0.5 pb-2.5">
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
+                className="group/new-btn h-8.5 w-full justify-start gap-2.5 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
                 onClick={onCreateConversation}
               >
-                <Plus className="size-[18px] text-[var(--ds-icon)]" strokeWidth={1.75} />
-                {t("conversation_sidebar.new_conversation")}
+                <ComposeNewIcon className="size-[17px] text-[var(--ds-icon)] transition-colors group-hover/new-btn:text-[var(--ds-text-primary)]" />
+                <span className="truncate">{t("conversation_sidebar.new_conversation")}</span>
               </Button>
 
               <ConversationSearchButton onSelect={onSelect} />
@@ -980,7 +1068,7 @@ export const ConversationSidebar = React.memo(
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-9 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact tabular-nums"
+                    className="h-8.5 flex-1 justify-start rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact tabular-nums"
                     onClick={() => void handleBatchDelete()}
                     disabled={batchDeleting || selectedConversationIds.length === 0}
                   >
@@ -996,7 +1084,7 @@ export const ConversationSidebar = React.memo(
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-9 shrink-0 rounded-[var(--ds-radius-sm)] px-2 text-xs"
+                    className="h-8.5 shrink-0 rounded-[var(--ds-radius-sm)] px-2 text-xs"
                     onClick={() => {
                       const allSelected =
                         conversations.length > 0 && selectedConversationIds.length === conversations.length;
@@ -1022,12 +1110,12 @@ export const ConversationSidebar = React.memo(
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-9 w-full justify-start gap-3 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
+                  className="group/multi-btn h-8.5 w-full justify-start gap-2.5 rounded-[var(--ds-radius-sm)] px-2 font-medium text-compact text-[var(--ds-text-primary)]"
                   onClick={() => setSelectionMode(true)}
                   disabled={!onDeleteMany || conversations.length === 0}
                 >
-                  <CheckSquare className="size-[18px] text-[var(--ds-icon)]" strokeWidth={1.75} />
-                  {t("conversation_sidebar.multi_select_delete")}
+                  <ChecklistSelectIcon className="size-[17px] text-[var(--ds-icon)] transition-colors group-hover/multi-btn:text-[var(--ds-text-primary)]" />
+                  <span className="truncate">{t("conversation_sidebar.multi_select_delete")}</span>
                 </Button>
               )}
             </div>
@@ -1145,6 +1233,8 @@ export const ConversationSidebar = React.memo(
                   <>
                     <UIAvatar
                       key={currentAssistant.id}
+                      role="assistant"
+                      assistantId={currentAssistant.id}
                       size="sm"
                       name={getAssistantDisplayName(currentAssistant.name)}
                       avatar={currentAssistant.avatar}
@@ -1209,7 +1299,13 @@ export const ConversationSidebar = React.memo(
                           onClick={() => void handleAssistantSelect(assistant.id)}
                           disabled={switchingAssistantId !== null}
                         >
-                          <UIAvatar size="sm" name={displayName} avatar={assistant.avatar} />
+                          <UIAvatar
+                            role="assistant"
+                            assistantId={assistant.id}
+                            size="sm"
+                            name={displayName}
+                            avatar={assistant.avatar}
+                          />
                           <span className="min-w-0 flex-1 truncate">{displayName}</span>
                           {switching ? (
                             <LoaderCircle className="size-3.5 shrink-0 animate-spin text-[var(--ds-icon)]" />
@@ -1234,7 +1330,7 @@ export const ConversationSidebar = React.memo(
                   onClick={() => setPickerOpen(false)}
                   className="ds-menu-item text-[var(--ds-text-secondary)]"
                 >
-                  <Settings className="size-3.5" />
+                  <SettingsHexNutIcon className="size-3.5" />
                   <span className="min-w-0 flex-1 truncate">{t("conversation_sidebar.manage_assistants")}</span>
                 </SettingsLink>
               </div>
@@ -1249,18 +1345,23 @@ export const ConversationSidebar = React.memo(
             onSave={handleThemeEditorSave}
           />
 
-          <div className="flex flex-wrap items-center gap-2">
+          <WallpaperSettingsDialog
+            open={wallpaperDialogOpen}
+            onOpenChange={setWallpaperDialogOpen}
+          />
+
+          <div className="flex flex-wrap items-center gap-1">
             {webAuthEnabled && (
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="text-muted-foreground hover:text-foreground"
+                className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                 type="button"
                 onClick={handleWebLogout}
                 aria-label={t("conversation_sidebar.sign_out_web")}
                 title={t("conversation_sidebar.sign_out_web")}
               >
-                <LogOut className="size-4" />
+                <SignOutPortalIcon className="size-4" />
               </Button>
             )}
 
@@ -1268,13 +1369,13 @@ export const ConversationSidebar = React.memo(
               asChild
               variant="ghost"
               size="icon-sm"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               type="button"
               aria-label={t("conversation_sidebar.settings", "Settings")}
               title={t("conversation_sidebar.settings", "Settings")}
             >
               <SettingsLink>
-                <Settings className="size-4" />
+                <SettingsHexNutIcon className="size-4" />
               </SettingsLink>
             </Button>
 
@@ -1282,13 +1383,13 @@ export const ConversationSidebar = React.memo(
               asChild
               variant="ghost"
               size="icon-sm"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
               type="button"
               aria-label={t("conversation_sidebar.image_generation")}
               title={t("conversation_sidebar.image_generation")}
             >
               <Link to="/images">
-                <Images className="size-4" />
+                <ImageCanvasIcon className="size-4" />
               </Link>
             </Button>
 
@@ -1297,13 +1398,13 @@ export const ConversationSidebar = React.memo(
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  className="text-muted-foreground hover:text-foreground"
+                  className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                   type="button"
                   aria-label={t("conversation_sidebar.theme_color_label", {
                     label: currentColorLabel,
                   })}
                 >
-                  <Palette className="size-4" />
+                  <ChromaticLensIcon className="size-4" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-56" side="top" align="end">
@@ -1380,8 +1481,15 @@ export const ConversationSidebar = React.memo(
 
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={openCreateTheme}>
-                  <Plus className="size-4" />
+                  <HairlinePlusIcon className="size-4" />
                   <span>{t("conversation_sidebar.new_custom_theme")}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
+                  <ImageCanvasIcon className="size-4" />
+                  <span className="flex-1 truncate">{t("conversation_sidebar.custom_wallpaper")}</span>
+                  {activeWallpaperMode ? (
+                    <span className="size-1.5 shrink-0 rounded-full bg-[var(--ds-brand-primary)]" />
+                  ) : null}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

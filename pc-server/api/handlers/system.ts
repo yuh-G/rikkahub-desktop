@@ -205,7 +205,9 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
   if (path === "ai-icon" && request.method === "GET") {
     const name = url.searchParams.get("name")?.trim();
     if (!name) return error("Missing name", 400);
-    return serveAIIcon(name);
+    const rawRole = url.searchParams.get("role");
+    const role = rawRole === "provider" || rawRole === "search" ? rawRole : "model";
+    return serveAIIcon(name, role);
   }
   if (path === "site-favicon" && request.method === "GET") {
     const domain = url.searchParams.get("domain")?.trim();

@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { ArrowUp, File, FileDown, Image, LoaderCircle, Mic, PhoneCall, Plus, Scissors, Sparkles, Square, Undo2, X, Zap } from "lucide-react";
+import { File, FileDown, Image, LoaderCircle, Scissors, Square, Undo2, X } from "lucide-react";
 import { startMicCapture } from "~/lib/voice/mic-capture";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -18,6 +18,14 @@ import { useSlashCommand } from "~/hooks/use-slash-command";
 import type { ComposerPicker, ComposerPickerRequest, SlashCommandComposer } from "~/lib/client-commands";
 import { parseSlashCommand, type SlashCommandDto } from "~/lib/slash-commands";
 import { useChatInputStore, useSettingsStore } from "~/stores";
+import {
+  CapsuleMicIcon,
+  HairlinePlusIcon,
+  PromptSparkleIcon,
+  QuickBoltIcon,
+  SendArrowUpIcon,
+  VoiceWaveformIcon,
+} from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
@@ -792,7 +800,7 @@ function ChatInputInner({
         {/* @container/composer:输入卡自身作为容器查询基准。分栏时窗格变窄,工具条要按
             「卡片实际宽度」而非视口宽度收起标签——视口断点(sm:/lg:)在分栏下永远为真,
             正是「元素挤在一起」的根因(issue:分栏排版元素重叠)。 */}
-        <div className="chat-input-box @container/composer relative flex flex-col gap-2 rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-surface-input)] p-3">
+        <div className="chat-input-box @container/composer relative flex flex-col gap-2 rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-chat-composer-surface)] p-3">
           {/* 斜杠指令推荐列表:锚定输入卡片上方,随输入实时过滤(方案 §4.2),进退场均平滑。 */}
           <PresenceSurface
             show={slash.menuOpen && slash.matches.length > 0}
@@ -951,8 +959,7 @@ function ChatInputInner({
                     aria-label={t("chat.add_menu")}
                     className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
                   >
-                    <Plus
-                      strokeWidth={1.75}
+                    <HairlinePlusIcon
                       className={cn("size-4 transition-transform duration-(--ds-duration-base) ease-(--ds-ease-spring)", uploadMenuOpen && "rotate-45")}
                     />
                   </Button>
@@ -1028,7 +1035,7 @@ function ChatInputInner({
                   aria-label={voiceModeActive ? t("voice.end_title") : t("voice.start")}
                   aria-pressed={voiceModeActive}
                 >
-                  <PhoneCall className="size-4" strokeWidth={1.75} />
+                  <VoiceWaveformIcon className="size-4" />
                 </Button>
               ) : null}
               <SearchPickerButton disabled={!canSwitchModel} />
@@ -1068,7 +1075,7 @@ function ChatInputInner({
                   {optimizing ? (
                     <LoaderCircle className="size-4 animate-spin" />
                   ) : (
-                    <Sparkles className="size-4" strokeWidth={1.75} />
+                    <PromptSparkleIcon className="size-4" />
                   )}
                 </IconSwap>
               </Button>
@@ -1180,15 +1187,15 @@ function ChatInputInner({
                   </span>
                 ) : isEmpty && asrConfigured ? (
                   <span className="cpd-icon-enter" key="mic">
-                    <Mic className="size-4" strokeWidth={1.75} />
+                    <CapsuleMicIcon className="size-4" />
                   </span>
                 ) : isEmpty ? (
                   <span className="flex" key="send">
-                    <ArrowUp className="size-4" strokeWidth={1.75} />
+                    <SendArrowUpIcon className="size-4" />
                   </span>
                 ) : (
                   <span className="cpd-icon-enter" key="send">
-                    <ArrowUp className="size-4" strokeWidth={1.75} />
+                    <SendArrowUpIcon className="size-4" />
                   </span>
                 )}
               </Button>
@@ -1213,7 +1220,7 @@ function ChatInputInner({
             ))}
           </div>
         ) : null}
-        <p className="mt-1.5 select-none text-center text-mini text-[var(--ds-text-tertiary)]/70">{sendHint}</p>
+        <p className="mt-1.5 select-none text-center text-mini text-[var(--ds-composer-hint-text)] [text-shadow:var(--ds-composer-hint-shadow)]">{sendHint}</p>
         {error ? <p className="rikkahub-animate-fade-in mt-1 text-center text-xs text-destructive">{error}</p> : null}
       </div>
     </div>
@@ -1255,7 +1262,7 @@ function QuickMessageButton({
           aria-label={t("chat.quick_message_default_title")}
           className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
         >
-          <Zap className="size-4" strokeWidth={1.75} />
+          <QuickBoltIcon className="size-4" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-64" side="top" align="start" sideOffset={8}>

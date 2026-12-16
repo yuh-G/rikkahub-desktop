@@ -9,6 +9,7 @@ import { AvatarCropper } from "~/components/avatar-cropper";
 import { CustomThemeDialog } from "~/components/custom-theme-dialog";
 import { FontPickerPair } from "~/components/font-picker";
 import { MarkdownEntityLink, parseEntityLink } from "~/components/markdown/entity-link";
+import { WallpaperSettingsPanel } from "~/components/wallpaper-settings";
 import { CHAT_CJK_OVERRIDE_FAMILY, UI_CJK_OVERRIDE_FAMILY } from "~/lib/font-chain";
 import { KeybindingSettings } from "~/components/keybinding-settings";
 import {
@@ -115,6 +116,7 @@ export function ProfileSection({ settings }: PageProps) {
       <SettingsGroup title={t("settings:general.avatar")}>
         <div className="flex items-center gap-4 pt-1">
           <AvatarCropper
+            role="user"
             value={display.userAvatar ?? { type: "dummy" }}
             fallbackName={nickname || t("settings:general.nickname")}
             onChange={(avatar: AssistantAvatar) => saveDisplayPatch({ userAvatar: avatar })}
@@ -577,6 +579,10 @@ export function AppearanceSection({ settings }: PageProps) {
               );
             })}
           </div>
+        </SettingsField>
+
+        <SettingsField label={t("settings:general.wallpaper_label")}>
+          <WallpaperSettingsPanel />
         </SettingsField>
       </SettingsGroup>
 

@@ -214,7 +214,7 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
       //   (从 localStorage 迁来,防端口变更导致 origin 隔离丢失)
       const pcOnlyDisplayFields = [
         "chatFontFamilyCss", "uiFontSize", "chatFontSize", "chatInputHeight",
-        "themeMode", "colorTheme", "userThemes", "language",
+        "themeMode", "colorTheme", "userThemes", "language", "wallpaper",
         "githubStarPromptDismissed", "showMessageLinkIcons",
       ];
       for (const field of pcOnlyDisplayFields) {
@@ -1010,6 +1010,12 @@ export function createSettingsBackupZipToPath(targetZipPath: string, onProgress?
       const fontsStage = join(stageDir, "fonts");
       mkdirSync(fontsStage, { recursive: true });
       copyDirRecursive(fontsDir, fontsStage);
+    }
+    const wallpapersDir = join(filesDir, "wallpapers");
+    if (existsSync(wallpapersDir)) {
+      const wallpapersStage = join(stageDir, "wallpapers");
+      mkdirSync(wallpapersStage, { recursive: true });
+      copyDirRecursive(wallpapersDir, wallpapersStage);
     }
     // 全局工作区指引(pc-data/AGENTS.md,引擎中立,对齐 APP 2689e753 的 ~/.agents 层):
     // 用户亲写的指令,PC→PC 迁移必须带上。只搬四个候选名(AGENTS.MD/CLAUDE.MD 大小写

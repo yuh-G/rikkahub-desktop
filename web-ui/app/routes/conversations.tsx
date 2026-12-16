@@ -82,6 +82,7 @@ import { WorkspaceFilesButton } from "~/components/input/workspace-files-button"
 import { ContainerPlusMenu } from "~/components/workspace/container-plus-menu";
 import { ContainerTabBar } from "~/components/workspace/container-tab-bar";
 import { SidebarBrandRow } from "~/components/sidebar-brand";
+import { useActiveWallpaperMode } from "~/components/theme-provider";
 import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
 import { ConversationTabStrip } from "~/components/workspace/conversation-tab-strip";
 import { EngineStatusBar } from "~/components/workspace/engine-status-bar";
@@ -1699,6 +1700,71 @@ interface ConversationPaneViewProps {
   onFocusPane: (container: ContainerKey, index: number) => void;
 }
 
+/** 「通透画境」主卡高清背景层:通过 ResizeObserver 直接写 DOM 坐标使主卡内的清晰原图与外层全窗口毛玻璃底壳严格 1:1 像素对齐(零 React 重渲染、零顶边白雾漏光);当用户开启「显示助手气泡」时自动关闭整列阅读纱层露出 100% 清澈原图。 */
+const WallpaperPaneStageUnderlay = React.memo(function WallpaperPaneStageUnderlay({
+  isNewChat,
+  showAssistantBubble,
+}: {
+  isNewChat: boolean;
+  showAssistantBubble: boolean;
+}) {
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const sharpImgRef = React.useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    const box = containerRef.current;
+    const img = sharpImgRef.current;
+    if (!box || !img) return;
+
+    const shell = box.closest("[data-app-shell]") as HTMLElement | null;
+    const syncGeometry = () => {
+      const boxRect = box.getBoundingClientRect();
+      const shellRect = shell
+        ? shell.getBoundingClientRect()
+        : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+      if (shellRect.width <= 0 || shellRect.height <= 0) return;
+      img.style.width = `${shellRect.width.toFixed(2)}px`;
+      img.style.height = `${shellRect.height.toFixed(2)}px`;
+      img.style.left = `${(shellRect.left - boxRect.left).toFixed(2)}px`;
+      img.style.top = `${(shellRect.top - boxRect.top).toFixed(2)}px`;
+    };
+
+    syncGeometry();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncGeometry) : null;
+    ro?.observe(box);
+    if (shell) ro?.observe(shell);
+    window.addEventListener("resize", syncGeometry);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncGeometry);
+    };
+  }, []);
+
+  const overlayBg = isNewChat
+    ? "var(--ds-wallpaper-hero-cushion)"
+    : showAssistantBubble
+      ? "transparent"
+      : "var(--ds-wallpaper-reading-scrim)";
+
+  return (
+    <div
+      ref={containerRef}
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-0 overflow-clip"
+    >
+      <div
+        ref={sharpImgRef}
+        className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+        style={{ backgroundImage: "var(--ds-wallpaper-pane-image)" }}
+      />
+      <div
+        className="absolute inset-0"
+        style={{ background: overlayBg }}
+      />
+    </div>
+  );
+});
+
 const ConversationPaneView = React.memo(function ConversationPaneView({
   container,
   paneIndex,
@@ -1719,6 +1785,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   onFocusPane,
 }: ConversationPaneViewProps) {
   const { t } = useTranslation("page");
+  const activeWallpaperMode = useActiveWallpaperMode();
   const activeId = conversationId;
   // 非聚焦列永远有会话(多窗格不变量:空窗格即收起),"新对话"态只属于聚焦列。
   const paneIsHome = focused && isHomeRoute;
@@ -2467,7 +2534,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   return (
     <PaneContainerProvider container={container}>
     <div
-      className="relative flex h-full min-h-0 flex-1 flex-col"
+      className="relative flex h-full min-h-0 flex-1 flex-col overflow-clip"
       // 点击非焦点列任意处 → 聚焦并把路由切到它的激活会话。会话标签自己会导航到它指定
       // 的会话(data-tab-nav),不能让这里先抢一次焦点切换,否则先跳本列旧会话、
       // 再跳目标会话,中间闪一帧。
@@ -2480,6 +2547,13 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             }
       }
     >
+      {activeWallpaperMode === "pane" ? (
+        <WallpaperPaneStageUnderlay
+          isNewChat={isNewChat}
+          showAssistantBubble={settings?.displaySetting.showAssistantBubble === true}
+        />
+      ) : null}
+      <div className="relative z-[1] shrink-0">
       <ConversationTabStrip
         container={container}
         paneIndex={paneIndex}
@@ -2516,10 +2590,11 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           </div>
         }
       />
+      </div>
 
       <div
         className={cn(
-          "relative flex flex-1 flex-col min-h-0 overflow-hidden",
+          "relative z-[1] flex flex-1 flex-col min-h-0 overflow-hidden",
           isNewChat && "justify-center",
         )}
       >
@@ -2548,10 +2623,10 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           {isNewChat ? (
             <div className="rk-content-enter rk-content-enter--conversation">
               {activeWorkspace ? (
-                <WorkspaceEmptyState workspace={activeWorkspace} onPrompt={handleClickSuggestion} />
+                <WorkspaceEmptyState workspace={activeWorkspace} seedKey={draftKey} />
               ) : (
                 <div className="mb-6 text-center">
-                  <EmptyGreeting />
+                  <EmptyGreeting scope="chat" seedKey={draftKey} />
                 </div>
               )}
             </div>
@@ -2860,6 +2935,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
 
 function ConversationsPageInner() {
   const { t } = useTranslation("page");
+  const activeWallpaperMode = useActiveWallpaperMode();
   const navigate = useNavigate();
   const { id: routeId } = useParams();
   const isHomeRoute = !routeId;
@@ -3242,7 +3318,22 @@ function ConversationsPageInner() {
   };
 
   return (
-    <div className="relative flex h-full flex-col overflow-clip bg-background">
+    <div data-app-shell="" className="relative flex h-full flex-col overflow-clip bg-[var(--ds-app-shell-surface)]">
+      {activeWallpaperMode ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 overflow-clip"
+        >
+          <div
+            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+            style={{ backgroundImage: "var(--ds-wallpaper-underlay-image)" }}
+          />
+          <div
+            className="absolute inset-0"
+            style={{ background: "var(--ds-wallpaper-underlay-wash)" }}
+          />
+        </div>
+      ) : null}
       {/* 顶带(用户产品决策):Logo 品牌行 + 窗口控制钮直接坐在画布上,不属于任何卡片;
           侧栏卡片自其下方(头像行)起。整带即窗口拖拽区,双击最大化行为不变。
           data-app-titlebar:窗口 chrome 的标记——设置模态遮罩从带下缘起算,模态打开时
@@ -3250,7 +3341,7 @@ function ConversationsPageInner() {
       <div
         data-app-titlebar=""
         {...windowDragRegionProps()}
-        className="flex h-[var(--app-band-h)] shrink-0 select-none items-start"
+        className="relative z-[1] flex h-[var(--app-band-h)] shrink-0 select-none items-start"
       >
         {/* 三页同源坐标:品牌行左 16px/距顶 4px(= 设置/图像页的 px-4 pt-1),窗控
             mt-1.5/mr-2 与两页逐字相同(距顶 6px/右 8px)——顶带只是换了宿主,Logo 与
@@ -3258,7 +3349,7 @@ function ConversationsPageInner() {
         <SidebarBrandRow className="ml-4 mt-1" />
         <WindowControlsBar className="ml-auto mt-1.5 mr-2" />
       </div>
-      <SidebarProvider defaultOpen className="relative min-h-0 flex-1 overflow-clip">
+      <SidebarProvider defaultOpen className="relative z-[1] min-h-0 flex-1 overflow-clip">
         <GlobalDropZone
           draftKey={focusedDraftKey}
           disabled={focusedDetailLoading || Boolean(focusedDetailError)}
@@ -3332,11 +3423,14 @@ function ConversationsPageInner() {
                   elevation-100 投影(z-[2]),右侧工作台经 .rk-workbench-sheet 向左垫入主卡圆角下方,
                   中间由隐形拖拽缝(variant="seam")连接,零 1px 静态分割线与 6 点灰块。 */}
               <div
+                data-primary-pane-frame=""
                 className={cn(
                   "relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
-                  hasWorkbenchPanel && !isMobile
-                    ? "bg-[var(--ds-workbench-right-surface)]"
-                    : "bg-[var(--ds-surface-200)]",
+                  isMobile
+                    ? "bg-[var(--ds-primary-pane-surface)]"
+                    : hasWorkbenchPanel && !activeWallpaperMode
+                      ? "bg-[var(--ds-workbench-right-surface)]"
+                      : "bg-transparent",
                 )}
               >
                 {!isMobile ? (
@@ -3350,7 +3444,7 @@ function ConversationsPageInner() {
                             id={`conversation-column-${column.container}-${column.paneIndex}`}
                             minSize="18%"
                             className={cn(
-                              "flex min-h-0 flex-col bg-[var(--ds-surface-200)]",
+                              "flex min-h-0 flex-col bg-[var(--ds-primary-pane-surface)]",
                               hasWorkbenchPanel &&
                                 isRightmostColumn &&
                                 "relative z-[2] overflow-hidden rounded-r-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
@@ -3447,7 +3541,10 @@ function ConversationsPageInner() {
                             />
                           </div>
                         </div>
-                        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
+                        <div
+                          data-primary-pane-frame=""
+                          className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] bg-[var(--ds-primary-pane-surface)] shadow-[var(--ds-elevation-100)]"
+                        >
                           <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
                             {groupColumns.map((column, index) => (
                               <React.Fragment key={`${column.container}:${column.paneIndex}`}>

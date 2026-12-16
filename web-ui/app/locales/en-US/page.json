@@ -133,13 +133,95 @@
     },
     "scroll_to_bottom": "Scroll to bottom",
     "greeting": {
-      "morning": "Good morning",
-      "noon": "Good afternoon",
-      "afternoon": "Good afternoon",
-      "evening": "Good evening",
-      "night": "Up late"
+      "chat": {
+        "dawn": {
+          "0": "Good morning — take your time sorting through ideas.",
+          "1": "A new day can start with a small question.",
+          "2": "Good morning — share your stray thoughts whenever you're ready.",
+          "3": "Early morning — what's on your mind today?",
+          "named": "Good morning, {{name}} — what's on your mind today?"
+        },
+        "morning": {
+          "0": "Good morning — want to talk something through or untangle a problem?",
+          "1": "An idea or a rough draft can start right here.",
+          "2": "Send over whatever has you stuck — we'll unpack it together.",
+          "3": "Good morning — at your own pace.",
+          "named": "Good morning, {{name}} — at your own pace."
+        },
+        "noon": {
+          "0": "Good afternoon — even a quick question is welcome.",
+          "1": "Midday thoughts beyond work are welcome too.",
+          "2": "Anything you'd like to explore or verify together?",
+          "3": "Say whatever comes to mind.",
+          "named": "Good afternoon, {{name}} — say whatever comes to mind."
+        },
+        "afternoon": {
+          "0": "Good afternoon — we can start with a small question.",
+          "1": "No rush — walk me through what you're thinking.",
+          "2": "A thought or a question is welcome anytime.",
+          "3": "Need to research, reason through, or draft something?",
+          "named": "Good afternoon, {{name}} — need to research, reason, or draft?"
+        },
+        "evening": {
+          "0": "Good evening — leave a little room to think.",
+          "1": "As the evening settles, share your thoughts at your own pace.",
+          "2": "Drop today's notes or open questions right here.",
+          "3": "Good evening — focused work, or just thinking out loud?",
+          "named": "Good evening, {{name}} — focused work, or thinking out loud?"
+        },
+        "lateNight": {
+          "0": "Up late — take your time sharing what's on your mind.",
+          "1": "Even at this hour, a small question is welcome.",
+          "2": "Quiet hours — no rush, speak at your own pace.",
+          "3": "Up late — I'm here whenever you're ready.",
+          "named": "Up late, {{name}} — I'm here whenever you're ready."
+        }
+      },
+      "workspace": {
+        "dawn": {
+          "0": "Good morning — where would you like to begin?",
+          "1": "Ready whenever you want to dive in.",
+          "2": "Good morning — hand over the tedious steps.",
+          "3": "Start with a clear idea.",
+          "named": "Good morning, {{name}} — start with a clear idea."
+        },
+        "morning": {
+          "0": "Good morning — what would you like to build or untangle today?",
+          "1": "Workspace ready — describe what you have in mind.",
+          "2": "Start with the idea; leave the heavy lifting to me.",
+          "3": "Where should we start?",
+          "named": "Good morning, {{name}} — where should we start?"
+        },
+        "noon": {
+          "0": "Good afternoon — anything to inspect or verify?",
+          "1": "Ready whenever you are.",
+          "2": "Share the goal and we'll cut straight to it.",
+          "3": "Even a small change is worth trying out.",
+          "named": "Good afternoon, {{name}} — even a small change is worth trying."
+        },
+        "afternoon": {
+          "0": "Good afternoon — which thread should we untangle first?",
+          "1": "Ready to build, debug, or organize docs?",
+          "2": "Complex structures are easier when laid out together.",
+          "3": "Tell me what you're envisioning.",
+          "named": "Good afternoon, {{name}} — tell me what you're envisioning."
+        },
+        "evening": {
+          "0": "Good evening — leave a little room for clear design.",
+          "1": "Let me handle the time-consuming steps tonight.",
+          "2": "Ready — at your own pace.",
+          "3": "Wrapping something up, or starting a new idea?",
+          "named": "Good evening, {{name}} — wrapping up, or starting something new?"
+        },
+        "lateNight": {
+          "0": "Up late — share your idea at your own pace.",
+          "1": "Quiet hours — a good time to clarify a key detail.",
+          "2": "At this hour, testing one small idea works too.",
+          "3": "Let me take care of the finishing touches.",
+          "named": "Up late, {{name}} — let me handle the finishing touches."
+        }
+      }
     },
-    "greeting_line": "{{greeting}} — how can I help?",
     "commands": {
       "fork_nothing": "There is no reply to fork yet",
       "compact_nothing": "There are no messages to compact yet",
@@ -200,11 +282,6 @@
       "failed": "Operation failed"
     },
     "empty": {
-      "managed_intro": "Files here are maintained by you and the AI together — let it read, write and run commands to turn ideas into results",
-      "folder_intro": "The AI can read, write and run commands in this directory. Start with a single sentence",
-      "example_1": "Look around this directory and give me a structural overview",
-      "example_2": "Create a TODO.md and break my upcoming tasks into a checklist",
-      "example_3": "Organize what I paste next into a note and save it as a file",
       "missing_title": "Project folder not found",
       "missing_desc": "The folder this workspace is bound to no longer exists or was moved. The AI can't read or write files until you rebind it to a folder (its conversations are kept as-is).",
       "missing_rebind": "Rebind folder"

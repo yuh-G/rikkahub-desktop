@@ -86,10 +86,45 @@ export interface DisplaySetting {
   colorTheme?: string;
   userThemes?: { id: string; name: string; css: { light: string; dark: string } }[];
   language?: string;
+  /** PC-only:离线预烘焙背景壁纸配置(仅存轻量文件名与 OKLCH 色彩基因,位图存 files/wallpapers/)。 */
+  wallpaper?: WallpaperSetting | null;
   /** PC-only:GitHub Star 邀请 Toast 的永久已处理标记(关闭/已点亮/预检已 Star 均写 true),
    *  已在 pcOnlyDisplayFields 剥离清单,导出安卓不可见。 */
   githubStarPromptDismissed?: boolean;
   [key: string]: unknown;
+}
+
+export type WallpaperMode = "glass" | "pane";
+
+export interface WallpaperPalette {
+  avgRgb: [number, number, number];
+  hue: number;
+  chroma: number;
+  accentHue: number;
+  accentChroma: number;
+  globalLuminance: number;
+  centerLuminance: number;
+  centerStd: number;
+  /** 中央标题区亮度 P90-P10 极差(识别黑白高频动漫线稿/强反差照片,自动启用标题光晕与文件夹微晶衬底)。 */
+  centerSpread?: number;
+  /** 顶栏左上品牌区与右上窗控区独立亮度采样(解决斜向阴阳分割壁纸顶栏左右明暗悬殊导致单侧隐形)。 */
+  topLeftLuminance?: number;
+  topRightLuminance?: number;
+}
+
+export interface WallpaperSetting {
+  /** 配置契约版本(v3 起默认启用智能同调 + 48% 高透空间光学 + 纯环境底色去粉染修复)。 */
+  schemaVersion?: number;
+  id: string;
+  name: string;
+  enabled: boolean;
+  mode: WallpaperMode;
+  sharpFile: string;
+  blurFile: string;
+  tintStrength: number;
+  cardOpacity: number;
+  autoThemeSync: boolean;
+  palette: WallpaperPalette;
 }
 
 export interface AssistantTag {

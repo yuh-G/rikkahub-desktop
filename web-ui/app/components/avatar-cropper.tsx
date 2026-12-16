@@ -31,6 +31,8 @@ export function AvatarCropper({
   value,
   fallbackName,
   onChange,
+  role = "assistant",
+  assistantId,
   avatarClassName,
   hint = true,
   bare = false,
@@ -38,6 +40,8 @@ export function AvatarCropper({
   value?: AssistantAvatar | null;
   fallbackName: string;
   onChange: (avatar: AssistantAvatar) => void | Promise<void>;
+  role?: "user" | "assistant";
+  assistantId?: string | null;
   avatarClassName?: string;
   /** 是否在头像旁显示「点击更换头像」说明(空间紧时关掉,悬停提示仍在)。 */
   hint?: boolean;
@@ -166,7 +170,13 @@ export function AvatarCropper({
           {/* 自定义尺寸走 avatarClassName + size="default":Avatar 的 lg/sm 档是
               data-[size=*] 变体类,与普通的 size-* 伪类共存时特异性压过后者,
               传进来的尺寸会被档位的 40px 悄悄吃掉——一律用 default(32px 档)再覆写。 */}
-          <UIAvatar name={fallbackName} avatar={value} className={cn("size-14", avatarClassName)} />
+          <UIAvatar
+            role={role}
+            assistantId={assistantId}
+            name={fallbackName}
+            avatar={value}
+            className={cn("size-14", avatarClassName)}
+          />
           <span
             aria-hidden
             className="absolute inset-0 flex items-center justify-center rounded-full bg-black/40 text-white opacity-0 transition-opacity duration-(--ds-duration-fast) ease-(--ds-ease-swift) group-hover/avatar-pick:opacity-100 group-focus-visible/avatar-pick:opacity-100"

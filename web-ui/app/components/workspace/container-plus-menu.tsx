@@ -195,7 +195,7 @@ export function ContainerPlusMenu() {
           <button
             type="button"
             aria-label={t("workspace.tabs.new_container")}
-            className="mb-[5px] flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--ds-icon)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-foreground"
+            className="mb-[5px] flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--ds-tab-band-text)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-titlebar-text)]"
           >
             <Plus className="size-[18px]" strokeWidth={1.75} />
           </button>

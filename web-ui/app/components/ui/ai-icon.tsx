@@ -1,36 +1,40 @@
 import * as React from "react";
 
+import {
+  type AIIconRole,
+  iconForName,
+  isMonochromeBrandIcon,
+  isSquareFullBleedBrandIcon,
+} from "@server/assets/icon-rules";
+
+import { RoleDefaultAvatar } from "~/components/ui/role-default-avatar";
 import { cn } from "~/lib/utils";
 
 export interface AIIconProps {
   name: string;
+  role?: AIIconRole;
   size?: number;
   loading?: boolean;
   className?: string;
   imageClassName?: string;
 }
 
-function toFallbackText(name: string): string {
-  const trimmed = name.trim();
-  if (trimmed.length === 0) {
-    return "A";
-  }
-
-  return trimmed.slice(0, 1).toUpperCase();
-}
-
 export function AIIcon({
   name,
+  role = "model",
   size = 24,
   loading = false,
   className,
   imageClassName,
 }: AIIconProps) {
   const normalizedName = name.trim() || "auto";
-  const fallbackText = toFallbackText(normalizedName);
+  const matchedIcon = React.useMemo(() => iconForName(normalizedName), [normalizedName]);
+  const hasPresetBrandIcon = matchedIcon !== null;
+  const isMonochrome = isMonochromeBrandIcon(matchedIcon);
+  const isSquareFullBleed = isSquareFullBleedBrandIcon(matchedIcon);
   const src = React.useMemo(
-    () => `/api/ai-icon?name=${encodeURIComponent(normalizedName)}&v=3`,
-    [normalizedName],
+    () => `/api/ai-icon?name=${encodeURIComponent(normalizedName)}&role=${role}&v=4`,
+    [normalizedName, role],
   );
   const [loadFailed, setLoadFailed] = React.useState(false);
 
@@ -38,10 +42,17 @@ export function AIIcon({
     setLoadFailed(false);
   }, [src]);
 
+  const useRoleDefault = !hasPresetBrandIcon || loadFailed;
+
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-ai-icon-bg",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden bg-transparent",
+        useRoleDefault
+          ? "rounded-full"
+          : isSquareFullBleed
+            ? "rounded-[22%]"
+            : "rounded-none",
         loading && "animate-pulse",
         className,
       )}
@@ -49,13 +60,18 @@ export function AIIcon({
       aria-label={normalizedName}
       title={normalizedName}
     >
-      {loadFailed ? (
-        <span className="text-micro font-medium text-muted-foreground">{fallbackText}</span>
+      {useRoleDefault ? (
+        <RoleDefaultAvatar role={role} compact={size <= 24} />
       ) : (
         <img
           src={src}
           alt={normalizedName}
-          className={cn("h-[72%] w-[72%] object-contain", imageClassName)}
+          data-monochrome-brand={isMonochrome ? "true" : undefined}
+          className={cn(
+            "h-[92%] w-[92%] object-contain",
+            isMonochrome && "dark:invert dark:opacity-90",
+            imageClassName,
+          )}
           loading="lazy"
           decoding="async"
           onError={() => {

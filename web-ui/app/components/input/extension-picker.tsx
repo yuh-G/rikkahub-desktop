@@ -3,7 +3,7 @@
 // 此刻可用的条目数之和。插件只对工作区会话生效,所在列是聊天时「插件」页签只给一句说明、不计数。
 
 import * as React from "react";
-import { ExternalLink, PackageIcon } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 
@@ -14,6 +14,7 @@ import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import { CHAT_CONTAINER } from "~/stores/container-tabs-store";
 import type { Settings } from "~/types";
+import { ExtensionBentoIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import {
   Popover,
@@ -93,10 +94,6 @@ function ExtensionPickerButtonImpl({
   const firstAvailable = EXTENSION_CATEGORIES.find((item) => available[item.id] > 0)?.id;
   if (!firstAvailable) return null;
   const activeTab = tab ?? firstAvailable;
-  const selectedCount = EXTENSION_CATEGORIES.reduce(
-    (sum, item) => sum + SELECTION_COUNTS[item.id]({ settings, skills, selection, chatConversation }),
-    0,
-  );
   const List = SELECTION_LISTS[activeTab];
   const handleChange = (patch: Partial<ExtensionSelection>) => {
     setError(null);
@@ -109,20 +106,15 @@ function ExtensionPickerButtonImpl({
         <Button
           type="button"
           variant="ghost"
-          size="sm"
+          size="icon-sm"
           disabled={!canUse}
           aria-label={t("integrations.title")}
           className={cn(
-            "h-8 gap-1 rounded-full px-2 text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
-            selectedCount > 0 &&
-              "bg-[color-mix(in_srgb,var(--ds-brand-primary)_10%,transparent)] text-[var(--ds-brand-primary)] hover:bg-[color-mix(in_srgb,var(--ds-brand-primary)_15%,transparent)] hover:text-[var(--ds-brand-primary)]",
+            "toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
             className,
           )}
         >
-          <PackageIcon className="size-4" strokeWidth={1.75} />
-          {selectedCount > 0 ? (
-            <span className="text-micro font-medium tabular-nums">{selectedCount}</span>
-          ) : null}
+          <ExtensionBentoIcon className="size-4" />
         </Button>
       </PopoverTrigger>
 
