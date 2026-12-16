@@ -133,7 +133,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               "#rikkahub-splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:44px;background:#f0ece3;color:#181b19}",
               ".dark #rikkahub-splash{background:#141615;color:#ebedea}",
               "#rikkahub-splash .sp-brand{display:flex;align-items:center;gap:16px;transform:translateY(-6%)}",
-              "#rikkahub-splash .sp-brand svg{width:45px;height:48px}",
+              "#rikkahub-splash .sp-brand svg{width:44px;height:48px}",
               '#rikkahub-splash .sp-brand span{font:650 48px/1 system-ui,"Segoe UI",-apple-system,sans-serif;letter-spacing:-.02em}',
               "#rikkahub-splash .sp-dots{display:flex;gap:7px}",
               "#rikkahub-splash .sp-dots i{width:7px;height:7px;border-radius:9999px;background:rgba(24,27,25,.42);animation:rikkahub-splash-pulse 1.6s ease-in-out infinite backwards}",
@@ -456,9 +456,9 @@ export function HydrateFallback() {
   return (
     <div id="rikkahub-splash">
       <div className="sp-brand">
-        {/* viewBox 紧贴 14-A 锋刃双轨墨迹边界(x100 y87 w310 h330),
+        {/* viewBox 紧贴 N2 双翼交织锋刃墨迹边界(x99 y73 w314 h345),
             SVG 盒 = 徽标可见边界,flex 垂直居中即墨迹居中,文字对齐才有可靠基准 */}
-        <Logo aria-hidden viewBox="100 87 310 330" />
+        <Logo aria-hidden viewBox="99 73 314 345" />
         <span>RikkaHub</span>
       </div>
       <div className="sp-dots">

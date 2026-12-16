@@ -394,13 +394,39 @@ void CleanStaleWebUiClientDir(const std::wstring& instDirClean) {
 
   const std::wstring targetLong = ToWin32LongPath(targetDir);
   DWORD attrs = GetFileAttributesW(targetLong.c_str());
-  if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-    return;
+  if (attrs != INVALID_FILE_ATTRIBUTES &&
+      (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+      (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+    DeleteDirectoryTreeContents(targetDir);
   }
-  if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-    return;
+
+  // Also purge legacy pre-2.0 root-level frontend remnants (<instDir>\app-icon.png, favicon.ico,
+  // index.html, assets\) left behind by older installers before static assets moved under
+  // web-ui\build\client — preventing third-party Docks / launchers from picking up stale icons.
+  static const WCHAR* const kLegacyRootFiles[] = {
+      L"app-icon.png",
+      L"favicon.ico",
+      L"index.html",
+  };
+  for (const WCHAR* name : kLegacyRootFiles) {
+    const std::wstring fPath = ToWin32LongPath(instDirClean + L"\\" + name);
+    DWORD fAttrs = GetFileAttributesW(fPath.c_str());
+    if (fAttrs != INVALID_FILE_ATTRIBUTES && (fAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      if ((fAttrs & FILE_ATTRIBUTE_READONLY) != 0) {
+        SetFileAttributesW(fPath.c_str(), fAttrs & ~FILE_ATTRIBUTE_READONLY);
+      }
+      DeleteFileW(fPath.c_str());
+    }
   }
-  DeleteDirectoryTreeContents(targetDir);
+  const std::wstring legacyAssetsDir = instDirClean + L"\\assets";
+  const std::wstring legacyAssetsLong = ToWin32LongPath(legacyAssetsDir);
+  DWORD aAttrs = GetFileAttributesW(legacyAssetsLong.c_str());
+  if (aAttrs != INVALID_FILE_ATTRIBUTES &&
+      (aAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+      (aAttrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+    DeleteDirectoryTreeContents(legacyAssetsDir);
+    RemoveDirectoryW(legacyAssetsLong.c_str());
+  }
 }
 
 bool EnsureDirectoryChain(const std::wstring& dirAbsPath,
@@ -653,7 +679,10 @@ void ApplyMtimeUnixMs(HANDLE hFile, int64_t mtimeUnixMs) {
   FILETIME ft{};
   ft.dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFFFFFFULL);
   ft.dwHighDateTime = static_cast<DWORD>(ticks >> 32);
-  SetFileTime(hFile, nullptr, nullptr, &ft);
+  // Advance BOTH CreationTime and LastWriteTime so NTFS CREATE_ALWAYS / tunneling never
+  // keeps an old CreationTime on overwritten PE binaries (third-party Docks such as
+  // MyDockFinder fingerprint cached icons using CreationTime).
+  SetFileTime(hFile, &ft, nullptr, &ft);
 }
 
 std::wstring RunUnpackPipeline(const std::wstring& exePathRaw,

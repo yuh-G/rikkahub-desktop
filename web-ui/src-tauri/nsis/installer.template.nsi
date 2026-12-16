@@ -1263,11 +1263,12 @@ Function RikkahubRefreshShellIcons
   ${EndIf}
   !insertmacro SetContext
 
-  ; 2. Global shell icon/association cache flush (SHCNE_ASSOCCHANGED = 0x08000000, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT = 0x3000)
-  System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0x3000, p 0, p 0)'
+  ; 2. Global shell icon/association cache flush (SHCNE_ASSOCCHANGED = 0x08000000, SHCNF_IDLIST | SHCNF_FLUSH = 0x1000)
+  System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
 
   ; 3. Windows 10/11 built-in non-disruptive icon cache refresh (GUI subsystem, zero console flash, async)
   ${If} ${FileExists} "$SYSDIR\ie4uinit.exe"
+    Exec '"$SYSDIR\ie4uinit.exe" -ClearIconCache'
     Exec '"$SYSDIR\ie4uinit.exe" -show'
   ${EndIf}
 FunctionEnd

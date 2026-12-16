@@ -102,7 +102,7 @@ void DrawWelcomeContent() {
   const float cx = kWinWidthDip * 0.5f;
 
   float logoH = 50.0f;
-  float logoW = logoH * (310.0f / 330.0f);
+  float logoW = logoH * (314.0f / 345.0f);
   d2d.DrawRikkaLogo(cx - logoW * 0.5f, 44.0f, logoH, ToD2D(p.textPrimary));
 
   d2d.DrawText(g_ui.heroTitle, d2d.fmtHero,

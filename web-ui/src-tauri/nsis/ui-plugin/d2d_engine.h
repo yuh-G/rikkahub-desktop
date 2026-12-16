@@ -128,7 +128,6 @@ class D2DEngine {
   HANDLE gdiFontHandle_ = nullptr;
 
   ID2D1PathGeometry* logoMainBlade_ = nullptr;
-  ID2D1PathGeometry* logoInnerRib_ = nullptr;
   ID2D1PathGeometry* logoRearBlade_ = nullptr;
 };
 

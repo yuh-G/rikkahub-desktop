@@ -373,24 +373,20 @@ bool D2DEngine::BuildTextFormats() {
 }
 
 void D2DEngine::BuildLogoGeometry() {
-  // Exact RikkaHub 14-A Tapered Aerodynamic Crest vector geometry from web-ui/public/splash.html
-  // Tight ink viewBox="100 87 310 330"
+  // Exact RikkaHub N2 Duo-Blade Swoop vector geometry from web-ui/public/splash.html
+  // Tight ink viewBox="99 73 314 345"
   static const char* kPathRearBlade =
-      "M 166 88 C 214 100, 266 138, 302 190 C 305 195, 299 200, 294 196"
-      " C 256 150, 208 116, 162 98 C 156 95, 159 86, 166 88 Z";
-  static const char* kPathInnerRib =
-      "M 158 148 C 204 172, 248 210, 268 244 C 278 260, 274 278, 258 298"
-      " C 230 330, 204 368, 186 408 C 183 414, 177 412, 178 404 C 192 362, 214 324, 240 292"
-      " C 252 276, 254 262, 246 248 C 228 218, 192 184, 154 156 C 150 153, 153 146, 158 148 Z";
+      "M 144 418 C 162 356, 200 302, 246 254 C 266 232, 270 210, 252 184"
+      " C 222 142, 184 108, 152 90 C 142 84, 148 70, 164 74"
+      " C 214 88, 270 132, 304 188 C 320 214, 314 246, 286 276"
+      " C 240 324, 202 368, 178 418 Z";
   static const char* kPathMainBlade =
-      "M 142 414 C 158 358, 186 314, 212 282 C 219 273, 218 265, 209 257"
-      " C 162 216, 118 168, 102 126 C 95 108, 108 94, 128 100 C 182 117, 244 162, 288 209"
-      " C 295 216, 304 217, 316 218 C 362 222, 400 250, 408 288 C 415 320, 392 348, 350 352"
-      " C 328 354, 324 360, 334 380 C 340 392, 344 404, 342 414 C 340 418, 334 416, 328 406"
-      " C 314 384, 300 362, 304 344 C 308 330, 324 326, 346 326 C 374 326, 386 308, 380 288"
-      " C 372 260, 336 240, 286 237 C 278 236, 272 232, 266 225 C 228 180, 178 140, 132 122"
-      " C 152 162, 196 212, 244 256 C 255 266, 254 281, 242 294 C 208 328, 174 368, 150 414"
-      " C 147 418, 141 418, 142 414 Z";
+      "M 102 122 C 94 106, 108 92, 128 98 C 188 118, 252 166, 298 216"
+      " C 354 220, 400 248, 410 288 C 418 322, 392 350, 346 352"
+      " C 326 353, 322 362, 332 384 C 338 398, 342 410, 338 418"
+      " L 302 418 C 296 386, 288 352, 298 332 C 306 316, 326 314, 348 312"
+      " C 368 310, 376 298, 370 282 C 360 258, 324 242, 274 240"
+      " C 216 198, 146 156, 102 122 Z";
 
   auto buildGeom = [&](const char* d, ID2D1PathGeometry** out) {
     if (SUCCEEDED(d2dFactory_->CreatePathGeometry(out))) {
@@ -403,7 +399,6 @@ void D2DEngine::BuildLogoGeometry() {
     }
   };
   buildGeom(kPathRearBlade, &logoRearBlade_);
-  buildGeom(kPathInnerRib, &logoInnerRib_);
   buildGeom(kPathMainBlade, &logoMainBlade_);
 }
 
@@ -421,7 +416,6 @@ void D2DEngine::Shutdown() {
   SafeRelease(shimmerStops_);
   shimmerAlpha_ = -1.0f;
   SafeRelease(logoMainBlade_);
-  SafeRelease(logoInnerRib_);
   SafeRelease(logoRearBlade_);
   SafeRelease(fmtHero);
   SafeRelease(fmtPageTitle);
@@ -690,25 +684,20 @@ float D2DEngine::MeasureTextWidth(const std::wstring& text, IDWriteTextFormat* f
 }
 
 void D2DEngine::DrawRikkaLogo(float x, float y, float heightDip, D2D1_COLOR_F col) {
-  if (!logoMainBlade_ || !logoInnerRib_ || !logoRearBlade_) return;
+  if (!logoMainBlade_ || !logoRearBlade_) return;
   D2D1_MATRIX_3X2_F prev{};
   rt_->GetTransform(&prev);
 
-  float scale = heightDip / 330.0f;
+  float scale = heightDip / 345.0f;
   D2D1_MATRIX_3X2_F m =
       D2D1::Matrix3x2F::Scale(scale, scale) *
-      D2D1::Matrix3x2F::Translation(x - 100.0f * scale, y - 87.0f * scale);
+      D2D1::Matrix3x2F::Translation(x - 99.0f * scale, y - 73.0f * scale);
   rt_->SetTransform(m * prev);
 
   D2D1_COLOR_F rearCol = col;
   rearCol.a *= 0.48f;
   brush_->SetColor(rearCol);
   rt_->FillGeometry(logoRearBlade_, brush_);
-
-  D2D1_COLOR_F innerCol = col;
-  innerCol.a *= 0.58f;
-  brush_->SetColor(innerCol);
-  rt_->FillGeometry(logoInnerRib_, brush_);
 
   brush_->SetColor(col);
   rt_->FillGeometry(logoMainBlade_, brush_);

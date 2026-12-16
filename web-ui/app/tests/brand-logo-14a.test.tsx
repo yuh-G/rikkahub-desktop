@@ -43,20 +43,20 @@ function readIcoFrames(buf: Buffer): Array<{ size: number; isPng: boolean; isDib
   return frames;
 }
 
-describe("RikkaHub 14-A Brand Logo & Asset Archive", () => {
-  test("Logo 组件、icons/rikkahub.svg 与归档 14-A 单色徽标保持三处同源且彻底移除旧 1133.858 描边膨胀路径", () => {
+describe("RikkaHub N2 Brand Logo & Asset Archive", () => {
+  test("Logo 组件、icons/rikkahub.svg 与归档 N2 单色徽标保持三处同源且彻底移除旧 1133.858 描边膨胀路径", () => {
     const logoHtml = renderToStaticMarkup(<Logo className="size-5" />);
     const iconSvg = readFileSync(resolve(repoRoot, "icons/rikkahub.svg"), "utf8");
     const archiveGlyph = readFileSync(
-      resolve(repoRoot, "brand-assets/14-A-blade-crest-titanium/monochrome-glyph.svg"),
+      resolve(repoRoot, "brand-assets/N2-duo-blade-swoop/monochrome-glyph.svg"),
       "utf8",
     );
 
     for (const content of [logoHtml, iconSvg, archiveGlyph]) {
-      expect(content).toContain('viewBox="84 82 342 342"');
-      expect(content).toContain("M 142 414 C 158 358");
+      expect(content).toContain('viewBox="76 66 360 360"');
+      expect(content).toContain("M 144 418 C 162 356");
+      expect(content).toContain("M 102 122 C 94 106");
       expect(content).toContain('fill-opacity="0.48"');
-      expect(content).toContain('fill-opacity="0.58"');
       expect(content).not.toContain("1133.858");
       expect(content).not.toContain('stroke-width="20"');
     }
@@ -67,11 +67,12 @@ describe("RikkaHub 14-A Brand Logo & Asset Archive", () => {
     const splashHtml = readFileSync(resolve(repoRoot, "web-ui/public/splash.html"), "utf8");
     const rootSource = readFileSync(resolve(repoRoot, "web-ui/app/root.tsx"), "utf8");
 
-    expect(fallbackHtml).toContain('viewBox="100 87 310 330"');
-    expect(splashHtml).toContain('viewBox="100 87 310 330"');
-    expect(splashHtml).toContain("svg{width:45px;height:48px}");
-    expect(rootSource).toContain("svg{width:45px;height:48px}");
-    expect(splashHtml).toContain("M 142 414 C 158 358");
+    expect(fallbackHtml).toContain('viewBox="99 73 314 345"');
+    expect(splashHtml).toContain('viewBox="99 73 314 345"');
+    expect(splashHtml).toContain("svg{width:44px;height:48px}");
+    expect(rootSource).toContain("svg{width:44px;height:48px}");
+    expect(splashHtml).toContain("M 144 418 C 162 356");
+    expect(splashHtml).toContain("M 102 122 C 94 106");
   });
 
   test("多尺寸桌面图标与 .ico 帧表完整合法", () => {
@@ -115,18 +116,25 @@ describe("RikkaHub 14-A Brand Logo & Asset Archive", () => {
     }
   });
 
-  test("Windows 运行时窗口图标与 NSIS 覆盖升级图标缓存刷新链路完整", () => {
+  test("Windows 运行时窗口图标、解压器 CreationTime 同步刷新与 NSIS 覆盖升级图标缓存刷新链路完整", () => {
     const tauriLib = readFileSync(resolve(repoRoot, "web-ui/src-tauri/src/lib.rs"), "utf8");
     const nsisTpl = readFileSync(
       resolve(repoRoot, "web-ui/src-tauri/nsis/installer.template.nsi"),
+      "utf8",
+    );
+    const unpackerCpp = readFileSync(
+      resolve(repoRoot, "web-ui/src-tauri/nsis/ui-plugin/payload_unpacker.cpp"),
       "utf8",
     );
 
     expect(tauriLib).toContain("window.set_icon(icon)");
     expect(nsisTpl).toContain("Call RikkahubRefreshShellIcons");
     expect(nsisTpl).toContain("SHChangeNotify(i 0x00002000, i 0x0005");
-    expect(nsisTpl).toContain("SHChangeNotify(i 0x08000000, i 0x3000");
+    expect(nsisTpl).toContain("SHChangeNotify(i 0x08000000, i 0x1000");
     expect(nsisTpl).toContain('ie4uinit.exe" -show');
+    expect(unpackerCpp).toContain("SetFileTime(hFile, &ft, nullptr, &ft)");
+    expect(unpackerCpp).toContain('L"app-icon.png"');
+    expect(unpackerCpp).toContain('L"favicon.ico"');
   });
 
   test("7 套精选品牌视觉储备方案与初代归档在 brand-assets/ 下完整保存", () => {
