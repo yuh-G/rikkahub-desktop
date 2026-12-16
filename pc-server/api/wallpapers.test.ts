@@ -4,15 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const isolatedDataDir = mkdtempSync(join(tmpdir(), "rk-wallpapers-test-"));
-process.env.RIKKAHUB_PC_DATA_DIR = isolatedDataDir;
+process.env.RIKKAHUB_PC_DATA_DIR ??= isolatedDataDir;
 
 const { handleFileRoutes } = await import("./handlers/files");
+const { purgeWallpapersExcept, resolveWallpapersDir } = await import("../files/wallpapers");
 const { PC_AVATAR_TYPE_TO_ANDROID, ANDROID_AVATAR_TYPE_TO_PC, rewriteAvatarsInSettings } =
   await import("../backup/export");
+const { defaultState } = await import("../app-config/defaults");
 const jsonStore = await import("../persistence/json-store");
-jsonStore.setState({ files: [], nextFileId: 1 } as any);
+const priorState = jsonStore.state;
+jsonStore.setState({ ...defaultState(), files: [], nextFileId: 1 });
 
 afterAll(() => {
+  jsonStore.setState(priorState);
   try {
     rmSync(isolatedDataDir, { recursive: true, force: true });
   } catch {
@@ -111,7 +115,7 @@ describe("api/wallpapers & 跨端备份剥离保护", () => {
     );
     expect(res2?.status).toBe(200);
     const body2 = (await res2!.json()) as { id: string; sharpFile: string; blurFile: string };
-    const wallpapersDir = join(isolatedDataDir, "files", "wallpapers");
+    const wallpapersDir = resolveWallpapersDir();
     expect(existsSync(wallpapersDir)).toBe(true);
     expect(readdirSync(wallpapersDir).sort()).toEqual([body2.blurFile, body2.sharpFile].sort());
 
@@ -125,7 +129,6 @@ describe("api/wallpapers & 跨端备份剥离保护", () => {
     expect(readdirSync(wallpapersDir)).toEqual([]);
 
     // PC→PC 备份替换恢复契约:purgeWallpapersExcept(Set) 仅保留备份中的新壁纸并清扫本机旧壁纸
-    const { purgeWallpapersExcept } = await import("../files/wallpapers");
     await Bun.write(join(wallpapersDir, "wp-old-sharp.webp"), new Uint8Array([1]));
     await Bun.write(join(wallpapersDir, "wp-old-blur.jpg"), new Uint8Array([2]));
     await Bun.write(join(wallpapersDir, "wp-restored-sharp.webp"), new Uint8Array([3]));
