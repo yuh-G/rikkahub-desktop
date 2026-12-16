@@ -1,7 +1,9 @@
 import * as React from "react";
 import {
   AlertTriangle,
+  Copy,
   FolderOpen,
+  History,
   Link2,
   Loader2,
   Paintbrush,
@@ -25,12 +27,14 @@ import type {
 } from "~/components/image-studio/types";
 import {
   HairlinePlusIcon,
+  OpticalSearchIcon,
   PromptSparkleIcon,
   SendArrowUpIcon,
 } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
+import { ScrollArea } from "~/components/ui/scroll-area";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
@@ -92,10 +96,28 @@ export function StudioComposer({
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const [refPopoverOpen, setRefPopoverOpen] = React.useState(false);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
+  const [historyQuery, setHistoryQuery] = React.useState("");
   const [urlInput, setUrlInput] = React.useState("");
   const [importingUrl, setImportingUrl] = React.useState(false);
   const [optimizing, setOptimizing] = React.useState(false);
   const [preOptimizePrompt, setPreOptimizePrompt] = React.useState<string | null>(null);
+
+  const uniqueHistoryPrompts = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ id: string; prompt: string; model: string; createdAt: number }> = [];
+    const q = historyQuery.trim().toLowerCase();
+    for (const art of recentArtworks) {
+      const p = art.prompt.trim();
+      if (!p || seen.has(p)) continue;
+      seen.add(p);
+      if (q && !p.toLowerCase().includes(q) && !art.model.toLowerCase().includes(q)) {
+        continue;
+      }
+      list.push({ id: art.id, prompt: p, model: art.model, createdAt: art.createdAt });
+    }
+    return list;
+  }, [historyQuery, recentArtworks]);
 
   const hasReferences = referenceImages.length > 0;
   const editBlocked = hasReferences && selectedModel !== undefined && !capability.canEdit;
@@ -459,8 +481,92 @@ export function StudioComposer({
             />
           </div>
 
-          {/* 右簇：AI 提示词润色（含一键撤销） + 非阻塞主发送按钮 */}
+          {/* 右簇：历史提示词抽屉 + AI 提示词润色（含一键撤销） + 非阻塞主发送按钮 */}
           <div className="flex items-center gap-1.5">
+            {recentArtworks.length > 0 ? (
+              <Popover
+                open={historyOpen}
+                onOpenChange={(open) => {
+                  setHistoryOpen(open);
+                  if (!open) setHistoryQuery("");
+                }}
+              >
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("common:image_page.prompt_history")}
+                    className="toolbar-btn size-8 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                  >
+                    <History className="size-4" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" side="top" className="w-88 space-y-2 p-2.5">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                      {t("common:image_page.prompt_history")}
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <OpticalSearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ds-icon)]" />
+                    <Input
+                      value={historyQuery}
+                      onChange={(e) => setHistoryQuery(e.target.value)}
+                      placeholder={t("common:image_page.prompt_history_search")}
+                      className="h-8 border-0 bg-[var(--ds-surface-300)] pl-7 text-xs shadow-none focus-visible:ring-1"
+                    />
+                  </div>
+                  <ScrollArea data-studio-scroll="" className="max-h-72">
+                    {uniqueHistoryPrompts.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-[var(--ds-text-tertiary)]">
+                        {t("common:image_page.prompt_history_empty")}
+                      </div>
+                    ) : (
+                      <div className="space-y-1 pr-1">
+                        {uniqueHistoryPrompts.map((entry) => (
+                          <div
+                            key={entry.id}
+                            className="group/hp relative flex items-start gap-2 rounded-[var(--ds-radius-md)] p-2 transition-colors hover:bg-[var(--ds-on-surface)]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onPromptChange(entry.prompt);
+                                setHistoryOpen(false);
+                                requestAnimationFrame(() => resolvedTextareaRef.current?.focus());
+                              }}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <div className="line-clamp-3 text-xs leading-relaxed break-words text-[var(--ds-text-primary)]">
+                                {entry.prompt}
+                              </div>
+                              <div className="mt-1 text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                                {entry.model}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void navigator.clipboard.writeText(entry.prompt);
+                                toast.success(t("common:image_page.prompt_copied"));
+                              }}
+                              title={t("common:image_page.copy_prompt")}
+                              aria-label={t("common:image_page.copy_prompt")}
+                              className="flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--ds-text-tertiary)] opacity-0 transition-opacity group-hover/hp:opacity-100 hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
+                            >
+                              <Copy className="size-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </ScrollArea>
+                </PopoverContent>
+              </Popover>
+            ) : null}
+
             {preOptimizePrompt !== null ? (
               <Button
                 type="button"

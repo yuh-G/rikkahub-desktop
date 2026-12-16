@@ -332,7 +332,9 @@ export function CreationBatchCard({
   onDeleteBatch: (batch: CreationBatchGroup) => void;
 }) {
   const { t } = useTranslation();
+  const [promptExpanded, setPromptExpanded] = React.useState(false);
   const firstArtwork = batch.images[0]!;
+  const isLongPrompt = batch.prompt.length > 120 || batch.prompt.includes("\n");
   const ratioNum =
     firstArtwork.width && firstArtwork.height
       ? firstArtwork.width / firstArtwork.height
@@ -425,7 +427,7 @@ export function CreationBatchCard({
         </div>
       </div>
 
-      {/* 提示词与参考原图缩略条 */}
+      {/* 提示词与参考原图缩略条（支持长历史提示词一键展开/收起及点图进详情） */}
       <div className="mt-2 flex items-start gap-2.5">
         {batch.sourceFileIds.length > 0 ? (
           <div className="flex shrink-0 items-center gap-1 pt-0.5">
@@ -439,9 +441,31 @@ export function CreationBatchCard({
             ))}
           </div>
         ) : null}
-        <p className="line-clamp-3 text-[0.8125rem] leading-relaxed text-[var(--ds-text-primary)] select-text">
-          {batch.prompt}
-        </p>
+        <div className="min-w-0 flex-1">
+          <p
+            onClick={() => {
+              if (isLongPrompt) setPromptExpanded((v) => !v);
+            }}
+            className={cn(
+              "text-[0.8125rem] leading-relaxed break-words text-[var(--ds-text-primary)] select-text",
+              promptExpanded ? "whitespace-pre-wrap" : "line-clamp-3",
+              isLongPrompt && "cursor-pointer",
+            )}
+          >
+            {batch.prompt}
+          </p>
+          {isLongPrompt ? (
+            <button
+              type="button"
+              onClick={() => setPromptExpanded((v) => !v)}
+              className="mt-0.5 text-[0.6875rem] text-[var(--ds-text-tertiary)] transition-colors hover:text-[var(--ds-text-primary)]"
+            >
+              {promptExpanded
+                ? t("common:image_page.prompt_collapse")
+                : t("common:image_page.prompt_expand")}
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {/* 自适应自然画幅作品网格 */}
@@ -594,54 +618,49 @@ export function GalleryArtworkCard({
 
   return (
     <article
-      style={{
-        ...resolveTileAspectStyle(artwork),
-        ...(artwork.background === "transparent" ? CHECKERBOARD_STYLE : undefined),
-      }}
       onContextMenu={(e) => {
         if (selectionMode) return;
         e.preventDefault();
         onBeginSelection(artwork.id);
       }}
       className={cn(
-        "group/gal relative mb-3 break-inside-avoid overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-300)] shadow-[var(--ds-tool-card-shadow)] ring-1 ring-[var(--ds-divider)]",
+        "group/gal relative mb-3 break-inside-avoid overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-tool-card-shadow)] ring-1 ring-[var(--ds-divider)] transition-shadow",
         selected && "ring-2 ring-[var(--ds-brand-primary)]",
       )}
     >
-      <button
-        type="button"
-        onClick={() => (selectionMode ? onToggleSelect(artwork.id) : onPreview(artwork))}
-        className="block size-full cursor-zoom-in focus:outline-none"
+      {/* 上半部：自然比例画面 + 悬浮快捷操作 */}
+      <div
+        style={{
+          ...resolveTileAspectStyle(artwork),
+          ...(artwork.background === "transparent" ? CHECKERBOARD_STYLE : undefined),
+        }}
+        className="relative w-full overflow-hidden bg-[var(--ds-surface-300)]"
       >
-        <img
-          src={appendWebAuthQuery(artwork.url)}
-          alt={artwork.prompt}
-          loading="lazy"
-          className="size-full object-cover transition-transform duration-300 ease-out group-hover/gal:scale-[1.02]"
-        />
-      </button>
-
-      {selectionMode ? (
         <button
           type="button"
-          onClick={() => onToggleSelect(artwork.id)}
-          aria-label="Select artwork"
-          className="absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md"
+          onClick={() => (selectionMode ? onToggleSelect(artwork.id) : onPreview(artwork))}
+          className="block size-full cursor-zoom-in focus:outline-none"
         >
-          <SelectionBoxIcon checked={selected} className="size-4.5" />
+          <img
+            src={appendWebAuthQuery(artwork.url)}
+            alt={artwork.prompt}
+            loading="lazy"
+            className="size-full object-cover transition-transform duration-300 ease-out group-hover/gal:scale-[1.02]"
+          />
         </button>
-      ) : (
-        <div className="pointer-events-none absolute inset-0 flex flex-col justify-between bg-gradient-to-t from-black/75 via-transparent to-black/25 p-3 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex max-w-[75%] items-center gap-1.5 truncate rounded-full bg-black/50 px-2 py-0.5 text-[0.6875rem] text-white/90 backdrop-blur-md">
-              <AIIcon name={artwork.model || artwork.providerName || "auto"} role="model" size={13} />
-              <span className="truncate">{artwork.model}</span>
-            </span>
-          </div>
 
-          <div className="space-y-2">
-            <p className="line-clamp-2 text-xs leading-snug text-white/92">{artwork.prompt}</p>
-            <div className="pointer-events-auto flex items-center justify-end gap-1">
+        {selectionMode ? (
+          <button
+            type="button"
+            onClick={() => onToggleSelect(artwork.id)}
+            aria-label="Select artwork"
+            className="absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md"
+          >
+            <SelectionBoxIcon checked={selected} className="size-4.5" />
+          </button>
+        ) : (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-1 bg-gradient-to-t from-black/60 to-transparent p-2.5 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
+            <div className="pointer-events-auto flex items-center gap-1">
               <button
                 type="button"
                 onClick={(e) => {
@@ -682,8 +701,40 @@ export function GalleryArtworkCard({
               </button>
             </div>
           </div>
+        )}
+      </div>
+
+      {/* 下半部：常驻可见历史提示词摘要 + 点击直达完整提示词详情灯箱 */}
+      <div className="space-y-1.5 p-3">
+        <button
+          type="button"
+          onClick={() => (selectionMode ? onToggleSelect(artwork.id) : onPreview(artwork))}
+          className="block w-full text-left focus:outline-none"
+        >
+          <p className="line-clamp-2 text-xs leading-relaxed text-[var(--ds-text-primary)] transition-colors group-hover/gal:text-[var(--ds-brand-primary)]">
+            {artwork.prompt}
+          </p>
+        </button>
+        <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <AIIcon name={artwork.model || artwork.providerName || "auto"} role="model" size={13} />
+            <span className="truncate">{artwork.model}</span>
+          </span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void navigator.clipboard.writeText(artwork.prompt);
+              toast.success(t("common:image_page.prompt_copied"));
+            }}
+            title={t("common:image_page.copy_prompt")}
+            aria-label={t("common:image_page.copy_prompt")}
+            className="flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--ds-text-tertiary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+          >
+            <Copy className="size-3" />
+          </button>
         </div>
-      )}
+      </div>
     </article>
   );
 }

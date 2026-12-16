@@ -849,7 +849,7 @@ export default function ImagesPage() {
         </span>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1 px-2">
+      <ScrollArea data-studio-scroll="" className="min-h-0 flex-1 px-2">
         <div className="space-y-0.5 px-1 pb-3">
           {sessions.length === 0 && legacyImages.length === 0 ? (
             <p className="px-2 py-4 text-xs leading-relaxed text-[var(--ds-text-tertiary)]">
@@ -1434,7 +1434,7 @@ export default function ImagesPage() {
           ) : null}
 
           {/* 主内容滚动舞台 */}
-          <ScrollArea className="relative z-[1] min-h-0 flex-1">
+          <ScrollArea data-studio-scroll="" className="relative z-[1] min-h-0 flex-1">
             {viewMode === "feed" ? (
               isFeedEmpty ? (
                 <StudioEmptyHero

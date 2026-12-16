@@ -1955,7 +1955,8 @@
    覆写 Radix Viewport 内层默认的 display:table(恢复 sticky 吸顶与双栏定高滚动链);
    停靠双栏页在容器宽 >=45rem(= 扣除 px-6 后的 SettingsSplit @2xl 42rem)时锁死 100% 高度由双栏各自内滚,
    窄于 45rem 堆叠成单栏时退回自然高度,由外层悬浮滚动条整页接管。 */
-[data-settings-scroll] > [data-slot="scroll-area-viewport"] > div {
+[data-settings-scroll] > [data-slot="scroll-area-viewport"] > div,
+[data-studio-scroll] > [data-slot="scroll-area-viewport"] > div {
   display: block !important;
 }
 @container (min-width: 45rem) {

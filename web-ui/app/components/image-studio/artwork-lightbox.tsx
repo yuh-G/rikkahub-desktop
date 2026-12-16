@@ -327,9 +327,9 @@ export function ArtworkLightbox({
               </div>
             </div>
 
-            {/* 右侧元数据与快捷工作流面板 */}
+                {/* 右侧元数据与快捷工作流面板 */}
             {showInspector ? (
-              <aside className="flex w-full shrink-0 flex-col border-t border-white/10 bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] md:w-[320px] md:border-t-0 md:border-l md:border-[var(--ds-divider)]">
+              <aside className="flex max-h-[45vh] min-h-0 w-full shrink-0 flex-col border-t border-white/10 bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] md:h-full md:max-h-none md:w-[336px] md:border-t-0 md:border-l md:border-[var(--ds-divider)]">
                 <div className="flex items-center justify-between border-b border-[var(--ds-divider)] px-4 py-3">
                   <div className="flex min-w-0 items-center gap-2">
                     <AIIcon name={active.model || active.providerName || "auto"} role="model" size={20} />
@@ -349,7 +349,7 @@ export function ArtworkLightbox({
                   </StatusBadge>
                 </div>
 
-                <ScrollArea className="min-h-0 flex-1">
+                <ScrollArea data-studio-scroll="" className="min-h-0 flex-1">
                   <div className="space-y-4 p-4">
                     {/* 提示词卡片 */}
                     <div className="space-y-1.5">
@@ -369,7 +369,7 @@ export function ArtworkLightbox({
                           {t("common:image_page.copy_prompt")}
                         </button>
                       </div>
-                      <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] p-2.5 text-xs leading-relaxed text-[var(--ds-text-primary)] select-text">
+                      <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] p-2.5 text-xs leading-relaxed break-words whitespace-pre-wrap text-[var(--ds-text-primary)] select-text">
                         {active.prompt}
                       </div>
                     </div>

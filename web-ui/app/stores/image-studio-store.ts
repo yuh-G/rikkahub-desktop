@@ -120,14 +120,29 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
   setMaskAsset: (maskAsset) => set({ maskAsset }),
 
   refreshStudioData: async () => {
+    const wasHydrated = get().hydrated;
     const response = await api.get<{
       images: GeneratedImage[];
       sessions?: ImageCreationSession[];
     }>("images");
-    set({
-      hydrated: true,
-      images: response.images ?? [],
-      sessions: response.sessions ?? [],
+    const loadedImages = response.images ?? [];
+    const loadedSessions = response.sessions ?? [];
+    set((s) => {
+      let nextBucket = s.activeBucket;
+      // 首次进入页面时若已有历史作品，直接切入最近主题或全部历史作品流，让用户一眼看到自己的作品与历史提示词
+      if (!wasHydrated && s.activeBucket.kind === "new" && s.pendingBatches.length === 0) {
+        if (loadedSessions.length > 0) {
+          nextBucket = { kind: "session", sessionId: loadedSessions[0]!.id };
+        } else if (loadedImages.length > 0) {
+          nextBucket = { kind: "all" };
+        }
+      }
+      return {
+        hydrated: true,
+        images: loadedImages,
+        sessions: loadedSessions,
+        activeBucket: nextBucket,
+      };
     });
   },
 

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -157,6 +159,68 @@ describe("Image Creation Studio 前端核心契约", () => {
       />,
     );
     expect(galleryHtml).toContain("aspect-ratio:1792 / 1024");
+    expect(galleryHtml).toContain("A sunlit Nordic fjord cabin");
+  });
+
+  test("ScrollArea 滚轮滑动契约与历史提示词回看入口：Root 必带 overflow-hidden 且 Viewport 继承 max-h，历史提示词按钮在有作品时自动挂载", () => {
+    const appRoot = join(import.meta.dir, "..");
+    const scrollAreaSrc = readFileSync(join(appRoot, "components", "ui", "scroll-area.tsx"), "utf8");
+    const appCss = readFileSync(join(appRoot, "app.css"), "utf8");
+    const imagesRouteSrc = readFileSync(join(appRoot, "routes", "images.tsx"), "utf8");
+
+    expect(scrollAreaSrc).toContain("overflow-hidden");
+    expect(scrollAreaSrc).toContain("max-h-[inherit]");
+    expect(appCss).toContain('[data-studio-scroll] > [data-slot="scroll-area-viewport"] > div');
+    expect(imagesRouteSrc).toContain("data-studio-scroll");
+
+    const cap = resolveImageModelCapability(
+      { type: "openai", baseUrl: "https://api.openai.com/v1" },
+      { modelId: "gpt-image-1.5" },
+    );
+    const model: ImageModelOption = {
+      id: "uuid-gpt",
+      modelId: "gpt-image-1.5",
+      displayName: "GPT Image 1.5",
+      type: "IMAGE",
+      providerId: "p-openai",
+      providerName: "OpenAI",
+      capability: cap,
+    };
+    const historyArtwork = makeSampleImage({
+      id: "hist-1",
+      prompt: "Historical prompt from earlier session",
+    });
+
+    const composerWithHistoryHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <StudioComposer
+          prompt=""
+          onPromptChange={() => {}}
+          models={[model]}
+          selectedModel={model}
+          onSelectModel={() => {}}
+          capability={cap}
+          params={{ aspectRatio: "1:1" }}
+          count={1}
+          onPatchParams={() => {}}
+          onChangeCount={() => {}}
+          onResetParams={() => {}}
+          referenceImages={[]}
+          maskAsset={null}
+          uploadingReferences={false}
+          recentArtworks={[historyArtwork]}
+          onUploadFiles={async () => {}}
+          onAddRecentArtworkAsReference={() => {}}
+          onImportReferenceUrl={async () => {}}
+          onRemoveReference={() => {}}
+          onClearReferences={() => {}}
+          onOpenMaskEditor={() => {}}
+          onClearMask={() => {}}
+          onSubmit={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    expect(composerWithHistoryHtml).toContain("lucide-history");
   });
 
   test("StudioComposer：按模型能力动态暴露局部涂抹重绘入口与纯文生图模型参考图阻断提示", () => {
