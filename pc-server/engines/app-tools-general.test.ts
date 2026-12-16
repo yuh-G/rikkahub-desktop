@@ -96,15 +96,15 @@ function textOf(result: { content: Array<{ type: string; text?: string }> }): st
 }
 
 describe("工具面枚举", () => {
-  test("search/save_memory/MCP 全在列,开关同聊天引擎同源", () => {
+  test("search/generate_image/save_memory/MCP 全在列,开关同聊天引擎同源", () => {
     const { ctx } = fixture();
     const names = specsOf(ctx).map((tool) => tool.name);
-    expect(names).toEqual(["search_web", "scrape_web", "save_memory", "mcp__alpha", "mcp__beta"]);
+    expect(names).toEqual(["search_web", "scrape_web", "generate_image", "save_memory", "mcp__alpha", "mcp__beta"]);
 
     store.state.settings.enableWebSearch = false;
     try {
       const closed = specsOf(ctx).map((tool) => tool.name);
-      expect(closed).toEqual(["save_memory", "mcp__alpha", "mcp__beta"]);
+      expect(closed).toEqual(["generate_image", "save_memory", "mcp__alpha", "mcp__beta"]);
     } finally {
       store.state.settings.enableWebSearch = true;
     }

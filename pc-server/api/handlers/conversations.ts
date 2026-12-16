@@ -3,11 +3,13 @@
 
 import type { Conversation, ConversationSnapshotEventDto, ConversationSnapshotMetaEventDto, EngineStatusEventDto, EngineUiResponseDto, JsonValue, MessageNode, MessagePart } from "../../foundation/types";
 import type { ConversationListDto, ConversationNodesPageDto, MessageSearchResultDto, PagedResult } from "../../foundation/types";
-import { applyPlaceholders, id, message, textFromParts } from "../../foundation/utils";
+import { applyPlaceholders, id, isRecord, message, textFromParts } from "../../foundation/utils";
 import { CodedError } from "../../foundation/errors";
+import { updateSettings } from "../../app-config";
 import { state } from "../../persistence/json-store";
 import {
   getConversation,
+  markMessageNodeDirty,
   persistConversation,
   persistForkedConversation,
   toListDto,
@@ -42,6 +44,11 @@ import { forkConversationTitle } from "../../conversations/fork-title";
 import { editQueuedMessage, enqueueMessage, holdMessageQueue, pauseMessageQueue, releaseMessageQueueHold, removeQueuedMessage, resumeMessageQueue, waitForQueuedReply } from "../../conversations/message-queue";
 import { pushSteeringMessage, removeSteeringMessage } from "../../conversations/steering-channel";
 import { abortGeneration, compressing, generating, standingEngineStatuses } from "../../conversations/generation-state";
+import {
+  GENERATE_IMAGE_TOOL_NAME,
+  parseGenerateImageToolInput,
+} from "../../tools/generate-image-contract";
+import { executeGenerateImageCore } from "../../tools/image-tool";
 import { getWorkspace } from "../../workspace";
 import { allowToolForSession, resolveToolApproval } from "../../inference-engine/approval-gate";
 import { appToolSessionAllowKey } from "../../tools/approval";
@@ -856,6 +863,138 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       }
       resolveToolApproval(conversation.id, requestId, decision);
       return json({ status: "accepted" }, { status: 202 });
+    }
+    if (sub === "tool-generate-image" && request.method === "POST") {
+      const body = await readJson<{
+        toolCallId?: string;
+        setAsDefaultModelUuid?: string;
+        overrideModelUuid?: string;
+      }>(request);
+      const wantedCallId = String(body.toolCallId ?? "").trim();
+      if (!wantedCallId) return error("toolCallId is required", 400);
+
+      let matchedNodeId = "";
+      let matchedMsgId = "";
+      let matchedMsgModelId: string | undefined;
+      let rawToolInput: unknown = {};
+      let preservedPiMeta: Record<string, JsonValue> | undefined;
+
+      for (const node of conversation.messages) {
+        for (const msg of node.messages) {
+          for (const part of msg.parts) {
+            if (
+              !isRecord(part) ||
+              part.type !== "tool" ||
+              part.toolCallId !== wantedCallId ||
+              part.toolName !== GENERATE_IMAGE_TOOL_NAME
+            ) {
+              continue;
+            }
+            matchedNodeId = node.id;
+            matchedMsgId = msg.id;
+            matchedMsgModelId = msg.modelId ?? undefined;
+            rawToolInput = part.input;
+            const firstOut = Array.isArray(part.output) ? part.output[0] : undefined;
+            if (isRecord(firstOut) && isRecord(firstOut.metadata) && isRecord(firstOut.metadata.pi)) {
+              preservedPiMeta = { pi: firstOut.metadata.pi as JsonValue };
+            }
+            break;
+          }
+          if (matchedNodeId) break;
+        }
+        if (matchedNodeId) break;
+      }
+      if (!matchedNodeId) return error("Image generation tool call not found", 404);
+
+      const defaultModelCandidate = String(body.setAsDefaultModelUuid ?? "").trim();
+      if (defaultModelCandidate) {
+        const exists = state.settings.providers.some(
+          (p) => p.enabled !== false && p.models.some((m) => m.id === defaultModelCandidate),
+        );
+        if (!exists) return error("Selected image generation model is not available", 400);
+        updateSettings({
+          ...state.settings,
+          imageGenerationModelId: defaultModelCandidate,
+        });
+      }
+
+      const normalizedInput = parseGenerateImageToolInput(rawToolInput);
+      const assistant = findAssistant(conversation.assistantId);
+      const fallbackChatModelUuid =
+        matchedMsgModelId || assistant.chatModelId || state.settings.chatModelId;
+
+      const outcome = await executeGenerateImageCore({
+        prompt: normalizedInput.prompt,
+        aspectRatio: normalizedInput.aspectRatio,
+        sourceImage: normalizedInput.sourceImage,
+        conversation,
+        conversationId: conversation.id,
+        conversationTitle: conversation.title,
+        messageNodeId: matchedNodeId,
+        assistantMessageId: matchedMsgId,
+        toolCallId: wantedCallId,
+        overrideModelUuid: String(body.overrideModelUuid ?? "").trim() || defaultModelCandidate || undefined,
+        fallbackChatModelUuid,
+        preserveTextMetadata: preservedPiMeta,
+        signal: request.signal,
+      });
+
+      if (outcome.payload.status !== "succeeded") {
+        const errText =
+          outcome.payload.status === "failed"
+            ? outcome.payload.error
+            : "尚未配置可用的图像生成模型";
+        return error(errText, 400);
+      }
+
+      const liveConv = getConversation(conversation.id) ?? conversation;
+      let targetLiveNode: MessageNode | null = null;
+      for (const node of liveConv.messages) {
+        for (const msg of node.messages) {
+          let hit = false;
+          msg.parts = msg.parts.map((part) => {
+            if (
+              !isRecord(part) ||
+              part.type !== "tool" ||
+              part.toolCallId !== wantedCallId ||
+              part.toolName !== GENERATE_IMAGE_TOOL_NAME
+            ) {
+              return part;
+            }
+            hit = true;
+            const prevMeta = isRecord(part.metadata) ? part.metadata : {};
+            return {
+              ...part,
+              output: outcome.output,
+              metadata: {
+                ...prevMeta,
+                toolFinishedAt: new Date().toISOString(),
+              },
+            };
+          });
+          if (hit) {
+            targetLiveNode = node;
+            break;
+          }
+        }
+        if (targetLiveNode) break;
+      }
+
+      if (targetLiveNode) {
+        liveConv.updateAt = Date.now();
+        markMessageNodeDirty(liveConv.id, targetLiveNode.id);
+        persistConversation(liveConv);
+        broadcastNodeUpdate(liveConv, targetLiveNode);
+        if (!generating.has(liveConv.id)) {
+          broadcastConversation(liveConv);
+        }
+      }
+
+      return json({
+        status: "ok",
+        images: outcome.images,
+        output: outcome.output,
+      });
     }
     } finally {
       releaseConversation(conversation.id);

@@ -111,7 +111,7 @@ function createGenerationSession(conversationId: string, initial: { node: Messag
 export async function executeApprovedToolPart(
   part: Record<string, JsonValue>,
   assistant: Assistant,
-  context?: { conversationId?: string; messageNodeId?: string; signal?: AbortSignal },
+  context?: import("../inference-engine/events").ToolContext,
 ) {
   const approvalType = toolApprovalType(part);
   if (approvalType === "answered") return String((part.approvalState as Record<string, JsonValue>)?.answer ?? "");
@@ -141,7 +141,10 @@ export async function resumeApprovedToolParts(
     try {
       toolResult = await executeApprovedToolPart(part, assistant, {
         conversationId: conversation.id,
+        conversationTitle: conversation.title,
         messageNodeId: assistantNode.id,
+        assistantMessageId: assistantMessage.id,
+        activeModelId: assistantMessage.modelId ?? undefined,
         signal,
       });
     } catch (err) {
@@ -1071,8 +1074,16 @@ export async function generateAnswer(
     // 这里保留对全局 state 的读写（如 saveToolBinaryContent），因为协调器仍然是唯一拥有
     // state 写权限的层；后续 Phase 会再把文件落盘拆到 files/ 模块。
     const executeTool: ToolExecutor = async (toolCall, context) => {
-      // 注入生成级 signal(停止生成时随之中止)。
-      const raw = await executeToolCall(toolCall, assistant, { ...context, signal: controller.signal });
+      // 注入生成级 signal(停止生成时随之中止)与当前会话生效模型/落点消息身份。
+      const raw = await executeToolCall(toolCall, assistant, {
+        ...context,
+        conversationId: context?.conversationId ?? conversation.id,
+        conversationTitle: context?.conversationTitle ?? conversation.title,
+        messageNodeId: session.node.id,
+        assistantMessageId: session.message.id,
+        activeModelId: picked.model.id,
+        signal: controller.signal,
+      });
       // ask_user / MCP 审批等 pending 状态直接作为单 output 载荷返回，让协调器走暂停路径。
       if (isRecord(raw) && "pending" in raw) {
         return { output: [raw as unknown as ToolPendingOutput] };

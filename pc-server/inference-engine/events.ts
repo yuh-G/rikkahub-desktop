@@ -92,6 +92,8 @@ export interface ToolContext {
   conversationId?: string;
   conversationTitle?: string;
   messageNodeId?: string;
+  assistantMessageId?: string;
+  activeModelId?: string;
   signal?: AbortSignal;
 }
 

@@ -217,7 +217,10 @@ export function claudeTextBlock(text: string): ClaudeTextBlock {
 }
 
 
-export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]): ClaudeToolResultContentBlock[] {
+export function claudeBlocksFromUiParts(
+  parts: ToolOutputEntry[],
+  targetModel?: Model,
+): ClaudeToolResultContentBlock[] {
   const blocks: ClaudeToolResultContentBlock[] = [];
   for (const part of parts as unknown as Array<Record<string, JsonValue>>) {
     if (!isRecord(part)) continue;
@@ -225,14 +228,23 @@ export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]): ClaudeToolRes
       const text = String(part.text ?? "");
       if (text.trim().length > 0) blocks.push({ type: "text", text });
     } else if (part.type === "image") {
-      const parsed = parseDataUrl(dataUrlForMessageUrl(String(part.url ?? "")));
+      // generate_image 等工具产出的高清 UI 展示图已由首条结构化 JSON text 承载语义，
+      // 跳过向模型重复回传数 MB 的 Base64 图像块（既防多图撑爆 32MB 请求体，也免烧视觉输入 Token）。
+      if (isRecord(part.metadata) && part.metadata.uiOnlyImage === true) {
+        continue;
+      }
+      const url = String(part.url ?? "");
+      if (targetModel && !supportsInputModality(targetModel, "IMAGE")) {
+        if (url) blocks.push({ type: "text", text: `[Image: ${url}]` });
+        continue;
+      }
+      const parsed = parseDataUrl(dataUrlForMessageUrl(url));
       if (parsed) {
         blocks.push({
           type: "image",
           source: { type: "base64", media_type: parsed.mime, data: parsed.data },
         });
       } else {
-        const url = String(part.url ?? "");
         if (url) blocks.push({ type: "text", text: `[Image: ${url}]` });
       }
     } else if (part.type === "document") {
@@ -257,12 +269,15 @@ export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]): ClaudeToolRes
 }
 
 
-export function claudeToolResultBlockFromToolPart(part: Record<string, unknown>): ClaudeToolResultBlock {
+export function claudeToolResultBlockFromToolPart(
+  part: Record<string, unknown>,
+  targetModel?: Model,
+): ClaudeToolResultBlock {
   const output = Array.isArray(part.output) ? (part.output as ToolOutputEntry[]) : [];
   return {
     type: "tool_result",
     tool_use_id: normalizeClaudeToolUseId(String(part.toolCallId ?? "")),
-    content: claudeBlocksFromUiParts(output),
+    content: claudeBlocksFromUiParts(output, targetModel),
   };
 }
 
@@ -412,7 +427,7 @@ export function claudeMessagesFromUiMessages(
         if (validTools.length > 0) {
           wireMessages.push({
             role: "user",
-            content: validTools.map((tool) => claudeToolResultBlockFromToolPart(tool)),
+            content: validTools.map((tool) => claudeToolResultBlockFromToolPart(tool, targetModel)),
           });
         }
       }

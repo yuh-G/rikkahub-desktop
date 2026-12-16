@@ -9,6 +9,7 @@
 
 import type { JsonValue } from "../foundation/types";
 import { ASK_USER_TOOL_NAME } from "./ask-user";
+import { GENERATE_IMAGE_TOOL_NAME } from "./generate-image-contract";
 import type { PermissionTarget, ToolCategory } from "./permission";
 
 type ToolArgs = Record<string, JsonValue>;
@@ -30,6 +31,7 @@ const GENERAL_TOOL_CATEGORIES: Readonly<Record<string, ToolCategoryEntry>> = {
   get_time_info: { category: "local", target: NO_TARGET },
   clipboard_tool: { category: "local", target: NO_TARGET },
   text_to_speech: { category: "local", target: NO_TARGET },
+  [GENERATE_IMAGE_TOOL_NAME]: { category: "local", target: NO_TARGET },
   [ASK_USER_TOOL_NAME]: { category: "ask", target: NO_TARGET },
 };
 

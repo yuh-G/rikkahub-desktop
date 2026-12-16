@@ -29,7 +29,7 @@ import { gateToolApproval } from "../inference-engine/approval-flow";
 import { gateAskUser } from "../inference-engine/ask-user-flow";
 import { appToolSessionAllowKey, decideAppToolPermission, decideEngineToolPermission, pluginToolApprovalState, pluginToolSessionKey } from "../tools/approval";
 import { ASK_USER_TOOL_NAME, normalizeAskUserQuestions, serializeAskUserAnswer } from "../tools/ask-user";
-import { openAiLocalTools, openAiMcpTools, openAiSearchTools } from "../tools/bound";
+import { openAiImageTools, openAiLocalTools, openAiMcpTools, openAiSearchTools } from "../tools/bound";
 import { executeToolCall, realizeToolResult, toolResultToParts } from "../tools/execution";
 import { openAiToolOutput } from "../tools/format";
 import { getWorkspace, touchWorkspaceAccess } from "../workspace";
@@ -70,6 +70,7 @@ function specFromDeclaration(fn: Record<string, unknown>): AppToolSpec {
 export function generalToolSpecs(assistant: Assistant, model?: Model | null): AppToolSpec[] {
   const declarations = [
     ...openAiSearchTools(model),
+    ...openAiImageTools(),
     ...openAiLocalTools(assistant).filter(
       (tool) => tool.function.name === "save_memory" || tool.function.name === ASK_USER_TOOL_NAME,
     ),
@@ -117,7 +118,7 @@ async function callGeneralTool(ctx: AppToolsContext, call: AppToolInvocation): P
   const { name, args, toolCallId } = call;
   const argsJson = JSON.stringify(args);
   const approval = decideAppToolPermission(name, ctx.assistant, ctx.conversation, argsJson);
-  const summary = summaryOf(args.url ?? args.query ?? args.content ?? args.path ?? args.command);
+  const summary = summaryOf(args.url ?? args.query ?? args.prompt ?? args.content ?? args.path ?? args.command);
   const sessionAllowKey = appToolSessionAllowKey(name, ctx.conversation);
   await gateToolApproval(approval, {
     conversationId: ctx.conversation.id,
@@ -132,6 +133,8 @@ async function callGeneralTool(ctx: AppToolsContext, call: AppToolInvocation): P
     conversationId: ctx.conversation.id,
     conversationTitle: ctx.conversation.title,
     messageNodeId: ctx.target?.node.id,
+    assistantMessageId: ctx.target?.message.id,
+    activeModelId: ctx.model?.id,
     signal: ctx.signal,
   });
   return generalResult(await realizeToolResult(await toolResultToParts(raw)));

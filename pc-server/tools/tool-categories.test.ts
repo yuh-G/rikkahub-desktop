@@ -1,6 +1,6 @@
 // tools/tool-categories.test.ts — 应用工具映射表:声明出来的每个工具都有类别;工作区工具名不在表里(由 pi 驱动带表)
 import { describe, expect, test } from "bun:test";
-import { openAiLocalTools, openAiMcpTools, openAiSearchTools, openAiSkillTools } from "./definitions";
+import { openAiImageTools, openAiLocalTools, openAiMcpTools, openAiSearchTools, openAiSkillTools } from "./definitions";
 import type { ToolCategory } from "./permission";
 import { classifyAppTool } from "./tool-categories";
 
@@ -16,6 +16,7 @@ function declaredGeneralToolNames(): string[] {
   const mcpServers = [{ id: "s1", commonOptions: { enable: true, name: "S", tools: [{ name: "do it", enable: true }] } }];
   return [
     ...openAiSearchTools(true),
+    ...openAiImageTools(),
     ...openAiSkillTools(assistant, () => [{ name: "demo", description: "d" }] as never),
     ...openAiLocalTools(assistant, { globalEnabled: true, writeStrategy: "ask" }),
     ...openAiMcpTools(assistant, mcpServers as never),
@@ -32,6 +33,7 @@ describe("应用工具映射表", () => {
   test("类别:联网工具 network;应用自己的功能 local;ask_user 是 ask;mcp__* 是 mcp", () => {
     const expected: Record<string, ToolCategory> = {
       search_web: "network", scrape_web: "network",
+      generate_image: "local",
       use_skill: "local", save_memory: "local", get_time_info: "local", clipboard_tool: "local", text_to_speech: "local",
       ask_user: "ask", mcp__do_it: "mcp",
     };
