@@ -42,8 +42,8 @@ export function WallpaperSettingsPanel({ className }: { className?: string }) {
 
   const modeItems = React.useMemo<SegmentedItem<WallpaperMode>[]>(
     () => [
-      { value: "glass", label: t("settings:general.wallpaper_mode_glass") },
       { value: "pane", label: t("settings:general.wallpaper_mode_pane") },
+      { value: "glass", label: t("settings:general.wallpaper_mode_glass") },
     ],
     [t],
   );
@@ -86,13 +86,15 @@ export function WallpaperSettingsPanel({ className }: { className?: string }) {
     commitWallpaperPatch({
       tintStrength: DEFAULT_WALLPAPER_TINT_STRENGTH,
       cardOpacity: DEFAULT_WALLPAPER_CARD_OPACITY,
+      autoThemeSync: true,
     });
   }, [commitWallpaperPatch]);
 
   const paramsModified =
     Boolean(wallpaper) &&
     (wallpaper!.tintStrength !== DEFAULT_WALLPAPER_TINT_STRENGTH ||
-      wallpaper!.cardOpacity !== DEFAULT_WALLPAPER_CARD_OPACITY);
+      wallpaper!.cardOpacity !== DEFAULT_WALLPAPER_CARD_OPACITY ||
+      !wallpaper!.autoThemeSync);
 
   const extractedSwatches = React.useMemo(() => {
     if (!wallpaper) return null;
@@ -287,11 +289,6 @@ export function WallpaperSettingsPanel({ className }: { className?: string }) {
                 value={wallpaper.mode}
                 onChange={(nextMode) => commitWallpaperPatch({ mode: nextMode })}
               />
-              <p className="text-mini leading-relaxed text-[var(--ds-text-secondary)]">
-                {wallpaper.mode === "glass"
-                  ? t("settings:general.wallpaper_mode_glass_desc")
-                  : t("settings:general.wallpaper_mode_pane_desc")}
-              </p>
             </div>
 
             <div className="grid gap-3.5 sm:grid-cols-2">
@@ -331,8 +328,8 @@ export function WallpaperSettingsPanel({ className }: { className?: string }) {
                   </span>
                 </div>
                 <Slider
-                  min={58}
-                  max={94}
+                  min={24}
+                  max={86}
                   step={1}
                   value={[wallpaper.cardOpacity]}
                   formatValue={(val) => `${Math.round(val)}%`}

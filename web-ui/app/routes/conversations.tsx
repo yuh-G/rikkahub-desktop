@@ -1700,6 +1700,72 @@ interface ConversationPaneViewProps {
   onFocusPane: (container: ContainerKey, index: number) => void;
 }
 
+/** 「通透画境」主卡高清背景层:通过 ResizeObserver 直接写 DOM 坐标使主卡内的清晰原图与外层全窗口毛玻璃底壳严格 1:1 像素对齐(零 React 重渲染、零顶边白雾漏光);当用户开启「显示助手气泡」时自动关闭整列阅读纱层露出 100% 清澈原图。 */
+const WallpaperPaneStageUnderlay = React.memo(function WallpaperPaneStageUnderlay({
+  isNewChat,
+  showAssistantBubble,
+}: {
+  isNewChat: boolean;
+  showAssistantBubble: boolean;
+}) {
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const sharpImgRef = React.useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    const box = containerRef.current;
+    const img = sharpImgRef.current;
+    if (!box || !img) return;
+
+    const shell = box.closest("[data-app-shell]") as HTMLElement | null;
+    const syncGeometry = () => {
+      const boxRect = box.getBoundingClientRect();
+      const shellRect = shell
+        ? shell.getBoundingClientRect()
+        : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+      if (shellRect.width <= 0 || shellRect.height <= 0) return;
+      img.style.width = `${Math.round(shellRect.width)}px`;
+      img.style.height = `${Math.round(shellRect.height)}px`;
+      img.style.left = `${Math.round(shellRect.left - boxRect.left)}px`;
+      img.style.top = `${Math.round(shellRect.top - boxRect.top)}px`;
+    };
+
+    syncGeometry();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncGeometry) : null;
+    ro?.observe(box);
+    if (shell) ro?.observe(shell);
+    window.addEventListener("resize", syncGeometry);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncGeometry);
+    };
+  }, []);
+
+  const overlayBg = isNewChat
+    ? "var(--ds-wallpaper-hero-cushion)"
+    : showAssistantBubble
+      ? "transparent"
+      : "var(--ds-wallpaper-reading-scrim)";
+
+  return (
+    <div
+      ref={containerRef}
+      aria-hidden="true"
+      data-wallpaper-underlay="pane"
+      className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
+    >
+      <div
+        ref={sharpImgRef}
+        className="absolute inset-0 bg-cover bg-center bg-no-repeat"
+        style={{ backgroundImage: "var(--ds-wallpaper-pane-image)" }}
+      />
+      <div
+        className="absolute inset-0 transition-[background] duration-200"
+        style={{ background: overlayBg }}
+      />
+    </div>
+  );
+});
+
 const ConversationPaneView = React.memo(function ConversationPaneView({
   container,
   paneIndex,
@@ -2483,31 +2549,10 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
       }
     >
       {activeWallpaperMode === "pane" ? (
-        <div
-          aria-hidden="true"
-          data-wallpaper-underlay="pane"
-          className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
-        >
-          <div
-            className="absolute inset-0 bg-cover bg-center bg-no-repeat"
-            style={{ backgroundImage: "var(--ds-wallpaper-pane-image)" }}
-          />
-          <div
-            className="absolute inset-0 transition-[background] duration-300"
-            style={{
-              background: isNewChat
-                ? "var(--ds-wallpaper-hero-cushion)"
-                : "var(--ds-wallpaper-reading-scrim)",
-            }}
-          />
-          <div
-            className="absolute inset-x-0 top-0"
-            style={{
-              height: hasTabStrip ? "46px" : "14px",
-              background: "linear-gradient(to bottom, var(--ds-primary-pane-surface) 0%, transparent 100%)",
-            }}
-          />
-        </div>
+        <WallpaperPaneStageUnderlay
+          isNewChat={isNewChat}
+          showAssistantBubble={settings?.displaySetting.showAssistantBubble === true}
+        />
       ) : null}
       <div className="relative z-[1] shrink-0">
       <ConversationTabStrip
@@ -3275,10 +3320,10 @@ function ConversationsPageInner() {
 
   return (
     <div data-app-shell="" className="relative flex h-svh flex-col overflow-hidden bg-[var(--ds-app-shell-surface)]">
-      {activeWallpaperMode === "glass" ? (
+      {activeWallpaperMode ? (
         <div
           aria-hidden="true"
-          data-wallpaper-underlay="glass"
+          data-wallpaper-underlay="shell"
           className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
         >
           <div
@@ -3385,7 +3430,7 @@ function ConversationsPageInner() {
                   "relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
                   isMobile
                     ? "bg-[var(--ds-primary-pane-surface)]"
-                    : hasWorkbenchPanel && activeWallpaperMode !== "glass"
+                    : hasWorkbenchPanel && !activeWallpaperMode
                       ? "bg-[var(--ds-workbench-right-surface)]"
                       : "bg-transparent",
                 )}

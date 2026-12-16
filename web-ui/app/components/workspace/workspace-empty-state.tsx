@@ -149,7 +149,7 @@ export function WorkspaceEmptyState({
         title={fullPathTitle}
         aria-pressed={workbench ? filesPanelOpen : undefined}
         className={cn(
-          "mt-2 inline-flex max-w-xs items-center gap-1.5 rounded-full px-2.5 py-1 text-xs text-[var(--ds-hero-subtext)] transition-colors",
+          "mt-2 inline-flex max-w-xs items-center gap-1.5 rounded-full bg-[var(--ds-hero-pill-bg)] px-2.5 py-1 text-xs text-[var(--ds-hero-subtext)] shadow-[var(--ds-hero-pill-shadow)] transition-colors",
           workbench
             ? "cursor-pointer hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-hero-text)] active:opacity-75"
             : "cursor-default",

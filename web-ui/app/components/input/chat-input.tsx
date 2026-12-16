@@ -1220,7 +1220,7 @@ function ChatInputInner({
             ))}
           </div>
         ) : null}
-        <p className="mt-1.5 select-none text-center text-mini text-[var(--ds-text-tertiary)]/70">{sendHint}</p>
+        <p className="mt-1.5 select-none text-center text-mini text-[var(--ds-composer-hint-text)] [text-shadow:var(--ds-composer-hint-shadow)]">{sendHint}</p>
         {error ? <p className="rikkahub-animate-fade-in mt-1 text-center text-xs text-destructive">{error}</p> : null}
       </div>
     </div>

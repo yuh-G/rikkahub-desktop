@@ -107,15 +107,22 @@
   --ds-active-tab-surface: var(--ds-primary-pane-surface);
   --ds-chat-composer-surface: var(--ds-surface-input);
   --ds-user-bubble-surface: var(--ds-user-bubble);
+  --ds-assistant-bubble-surface: var(--ds-surface-300);
+  --ds-assistant-bubble-shadow: var(--ds-tool-card-shadow);
   --ds-hero-text: var(--ds-text-primary);
   --ds-hero-subtext: var(--ds-text-secondary);
   --ds-hero-text-shadow: none;
+  --ds-hero-pill-bg: transparent;
+  --ds-hero-pill-shadow: none;
+  --ds-composer-hint-text: color-mix(in srgb, var(--ds-text-tertiary) 70%, transparent);
+  --ds-composer-hint-shadow: none;
   --ds-titlebar-text: var(--ds-text-primary);
   --ds-wallpaper-underlay-image: none;
   --ds-wallpaper-underlay-wash: transparent;
   --ds-wallpaper-pane-image: none;
   --ds-wallpaper-hero-cushion: transparent;
   --ds-wallpaper-reading-scrim: transparent;
+  --ds-wallpaper-bare-text-shadow: none;
   --ds-code-bg: var(--ds-surface-300);
   --ds-code-header-bg: color-mix(in srgb, var(--ds-text-primary) 3%, var(--ds-code-bg));
   --ds-tab-band-bg: rgba(45, 71, 57, 0.055);
@@ -1521,8 +1528,25 @@
   background-color: var(--ds-workbench-right-surface);
   pointer-events: none;
 }
-:root[data-wallpaper-mode="glass"] .rk-workbench-sheet::before {
+:root[data-wallpaper-mode] .rk-workbench-sheet::before {
   display: none;
+}
+:root[data-wallpaper-mode] [data-container-tab-ear] {
+  bottom: 0 !important;
+  height: 13px !important;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-wallpaper-mode] .chat-input-box {
+    backdrop-filter: blur(16px) saturate(1.16);
+    -webkit-backdrop-filter: blur(16px) saturate(1.16);
+  }
+  :root[data-wallpaper-mode="pane"] [data-empty-hero-subpill] {
+    backdrop-filter: blur(12px) saturate(1.12);
+    -webkit-backdrop-filter: blur(12px) saturate(1.12);
+  }
+}
+:root[data-wallpaper-mode="pane"] [data-bare-assistant-prose] :where(p, li, h1, h2, h3, h4, h5, h6, blockquote) {
+  text-shadow: var(--ds-wallpaper-bare-text-shadow);
 }
 
 /* ── 语音模式(Siri 风)────────────────────────────────────────────── */

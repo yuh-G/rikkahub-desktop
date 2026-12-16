@@ -610,6 +610,7 @@ function ContainerTab({
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center">
           <div className="h-[3px] flex-1 bg-[var(--ds-active-tab-surface)]" />
           <div
+            data-container-tab-ear=""
             className="absolute"
             style={{
               left: -TAB_CORNER_R,
@@ -620,6 +621,7 @@ function ContainerTab({
             }}
           />
           <div
+            data-container-tab-ear=""
             className="absolute"
             style={{
               right: -TAB_CORNER_R,

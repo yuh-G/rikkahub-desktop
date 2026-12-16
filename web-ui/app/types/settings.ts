@@ -103,6 +103,8 @@ export interface WallpaperPalette {
   globalLuminance: number;
   centerLuminance: number;
   centerStd: number;
+  /** 中央标题区亮度 P90-P10 极差(识别黑白高频动漫线稿/强反差照片,自动启用标题光晕与文件夹微晶衬底)。 */
+  centerSpread?: number;
 }
 
 export interface WallpaperSetting {
