@@ -10,6 +10,7 @@ import type {
   ImageGenerationParams,
   ImageModelCapabilitySpec,
   ImageModelOption,
+  ImageOutputFormat,
   ImageQualityOption,
   ImageResolutionTier,
   ImageStyleOption,
@@ -287,6 +288,7 @@ export function StudioParamsPopover({
     (params.resolution && params.resolution !== capability.defaultResolution) ||
     (params.quality && params.quality !== capability.defaultQuality) ||
     (params.background && params.background !== capability.defaultBackground) ||
+    (params.outputFormat && params.outputFormat !== capability.defaultOutputFormat) ||
     (params.style && params.style !== capability.defaultStyle) ||
     Boolean(params.negativePrompt?.trim()) ||
     (params.seed !== undefined && params.seed !== null);
@@ -478,7 +480,38 @@ export function StudioParamsPopover({
           </div>
         ) : null}
 
-        {/* 6. 视觉风格 (DALL·E 3 vivid / natural) */}
+        {/* 6. 输出格式 (PNG / WebP / JPEG; 透明背景时自动禁用无 Alpha 通道的 JPEG) */}
+        {capability.outputFormats.length > 0 ? (
+          <div className="space-y-1.5">
+            <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">
+              {t("common:image_page.output_format")}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {capability.outputFormats.map((fmt: ImageOutputFormat) => {
+                const selected = (params.outputFormat ?? capability.defaultOutputFormat) === fmt;
+                const blockedByAlpha = params.background === "transparent" && fmt === "jpeg";
+                return (
+                  <button
+                    key={fmt}
+                    type="button"
+                    disabled={blockedByAlpha}
+                    onClick={() => onPatchParams({ outputFormat: fmt })}
+                    className={cn(
+                      "flex h-7 items-center justify-center rounded-[var(--ds-radius-md)] text-xs uppercase transition-colors disabled:cursor-not-allowed disabled:opacity-35",
+                      selected
+                        ? "bg-[var(--ds-brand-primary)] font-medium text-[var(--ds-brand-primary-text)]"
+                        : "bg-[var(--ds-surface-300)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
+                    )}
+                  >
+                    {fmt}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        {/* 7. 视觉风格 (DALL·E 3 vivid / natural) */}
         {capability.styles.length > 0 ? (
           <div className="space-y-1.5">
             <div className="text-[0.6875rem] font-medium text-[var(--ds-text-secondary)]">

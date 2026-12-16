@@ -1,7 +1,7 @@
 // media/image-capabilities.ts — 纯浏览器安全(零 node: / bun: 依赖)的生图模型识别、协议方言路由与动态参数契约引擎
 // 供 pc-server(media/image-gen.ts、provider/test/image)与 web-ui(经 @server/media/image-capabilities)同源复用：
-// 1. 自动识别官方供应商、订阅通道与未知第三方中转站下的生图/改图模型(含 Seedream / CogView / Kolors / Qwen-Image / Wanx / Flux / Imagen / Gemini Native Image / Nano Banana / GPT-Image / Grok 等)；
-// 2. 按「供应商端点 × 模型家族」推导精确协议方言与合法参数集(画幅比例、分辨率档位、画质、透明背景、风格、反向提示词、随机种子、参考图上限与涂抹遮罩支持)，前端据此动态渲染控件，后端据此编码请求体，彻底消除 400 参数报错与能力错配。
+// 1. 自动识别官方供应商、多协议切换态(如 Anthropic 聊天格式下的 MiniMax / 智谱 / 火山 / 百炼)与第三方中转站下的生图/改图模型；
+// 2. 严格对齐 2026 各厂商官方 API 文档推导协议方言与合法参数集(画幅比例、分辨率档位、画质、透明背景、输出格式、风格、反向提示词、随机种子、参考图上限、纯改图模型必填参考图守卫与涂抹遮罩支持)。
 
 export type ImageAspectRatio =
   | "auto"
@@ -33,6 +33,7 @@ export type ImageProtocolDialect =
   | "siliconflow"
   | "zhipu_cogview"
   | "dashscope_native"
+  | "minimax_native"
   | "openai_compatible";
 
 export interface ImageProviderLike {
@@ -40,8 +41,10 @@ export interface ImageProviderLike {
   name?: string;
   type?: string;
   baseUrl?: string;
+  authMode?: string;
   oauthFlow?: string;
-  oauthStatus?: { chatCapable?: boolean } | null;
+  oauth?: { flow?: string | null } | null;
+  oauthStatus?: { flow?: string | null; chatCapable?: boolean } | null;
   enabled?: boolean;
 }
 
@@ -53,6 +56,10 @@ export interface ImageModelLike {
   inputModalities?: readonly string[];
   outputModalities?: readonly string[];
   tools?: readonly unknown[];
+  providerOverwrite?: {
+    type?: string;
+    baseUrl?: string;
+  } | null;
 }
 
 export interface ImageGenerationParams {
@@ -84,6 +91,8 @@ export interface ImageModelCapabilitySpec {
   /** 单次上游 HTTP 请求原生支持的出图张数上限(若小于用户选择的 count,后端自动并发拆单聚合)。 */
   nativeBatchLimit: number;
   canEdit: boolean;
+  /** 是否为专用改图模型(如 Qwen-Image-Edit / Wanx-ImageEdit / Seedream-I2I)：无参考图时禁止空跑文生图。 */
+  requiresReferenceImages?: boolean;
   maxReferenceImages: number;
   canMask: boolean;
   canNegativePrompt: boolean;
@@ -92,10 +101,35 @@ export interface ImageModelCapabilitySpec {
 
 /**
  * 覆盖国内外主流文生图/多模态生图家族的精确模型 ID 识别正则。
- * 注意避免误匹配纯视觉理解模型(vision / vl / pixtral / llava)。
+ * 注意避免误匹配纯视觉理解模型(vision / vl / pixtral / llava)或向量/重排模型。
  */
 export const IMAGE_GENERATION_MODEL_ID_RE =
-  /(?:dall-?e|gpt-image|chatgpt-image|(?:^|[-_/:.])imagen(?:$|[-_.\d])|gemini-[^/\s]*image|nano-?banana|(?:^|[-_/:.])flux(?:$|[-_.\d])|stable-diffusion|(?:^|[-_/:.])(?:sdxl|sd3(?:\.\d)?)(?:$|[-_.\d])|seedream|cogview|glm-image|qwen-image|(?:^|[-_/:.])wanx?(?:$|[-_.\d]|2\.\d-(?:t2i|i2i|image))|kolors|ideogram|recraft|midjourney|grok-[^/\s]*image|grok-imagine|(?:^|[-_/:.])(?:hy-image|hunyuan-image|hunyuan-dit|image-01|mai-image)(?:$|[-_.\d])|janus-pro|hidream|luma-photon|playground-v\d|riverflow)/i;
+  /(?:dall-?e|gpt-image|chatgpt-image|gpt-4o-image|chatgpt-4o-image|sora[_-]image|(?:^|[-_/:.])imagen(?:$|[-_.\d])|gemini-[^/\s]*image|nano-?banana|(?:^|[-_/:.])flux(?:$|[-_.\d])|stable-diffusion|(?:^|[-_/:.])(?:sdxl|sd3(?:\.\d)?)(?:$|[-_.\d])|seedream|cogview|glm-image|qwen-image|(?:^|[-_/:.])wanx?(?:$|[-_.\d]|2\.\d-(?:t2i|i2i|image))|kolors|ideogram|recraft|midjourney|grok-[^/\s]*image|grok-imagine|(?:^|[-_/:.])(?:hy-image|hunyuan-image|hunyuan-dit|image-01|mai-image)(?:$|[-_.\d])|janus-pro|hidream|luma-photon|playground-v\d|riverflow)/i;
+
+const NON_IMAGE_EMBED_OR_AUDIO_RE =
+  /(?:^|[-_/:.])(?:bge-|rerank|embed|embedding|clip-|siglip|whisper|tts|speech|transcribe|moderation)(?:$|[-_.\d])/i;
+
+/** 不具备生图端点的纯聊天/代码订阅 OAuth flow 集合。 */
+const NON_IMAGE_OAUTH_FLOWS = new Set([
+  "anthropic",
+  "openai-codex",
+  "github-copilot",
+  "kimi-coding",
+]);
+
+export function resolveEffectiveImageProvider(
+  provider?: ImageProviderLike | null,
+  model?: ImageModelLike | null,
+): ImageProviderLike {
+  const base = provider ?? {};
+  const overwrite = model?.providerOverwrite;
+  if (!overwrite || typeof overwrite !== "object") return base;
+  return {
+    ...base,
+    ...(overwrite.type ? { type: overwrite.type } : {}),
+    ...(overwrite.baseUrl ? { baseUrl: overwrite.baseUrl } : {}),
+  };
+}
 
 export function parseProviderHostname(baseUrl?: string | null): string {
   const raw = String(baseUrl ?? "").trim();
@@ -148,11 +182,28 @@ export function isImageCapableModel(
   provider?: ImageProviderLike | null,
 ): boolean {
   if (!model || !model.modelId) return false;
-  const providerType = String(provider?.type ?? "").trim().toLowerCase();
-  // Anthropic 原生协议无生图端点
-  if (providerType === "anthropic" || provider?.oauthFlow === "anthropic") {
+  const effProvider = resolveEffectiveImageProvider(provider, model);
+  const host = parseProviderHostname(effProvider.baseUrl);
+  const oauthFlow = String(
+    effProvider.oauth?.flow ?? effProvider.oauthStatus?.flow ?? effProvider.oauthFlow ?? "",
+  )
+    .trim()
+    .toLowerCase();
+
+  // Anthropic 官方域名与不支持生图的订阅通道一律排除；
+  // 注意不能仅凭 provider.type === "claude" 一刀切排除——MiniMax(默认即 claude 格式)、智谱、火山、百炼及多协议网关在切到 Anthropic 聊天格式时仍拥有各自的生图 API。
+  if (
+    host === "api.anthropic.com" ||
+    host.endsWith(".anthropic.com") ||
+    NON_IMAGE_OAUTH_FLOWS.has(oauthFlow)
+  ) {
     return false;
   }
+
+  if (NON_IMAGE_EMBED_OR_AUDIO_RE.test(model.modelId)) {
+    return false;
+  }
+
   if (String(model.type ?? "").toUpperCase() === "IMAGE") return true;
   if (
     Array.isArray(model.outputModalities) &&
@@ -186,11 +237,27 @@ const STANDARD_WIDE_RATIOS: readonly ImageAspectRatio[] = [
 const DALLE3_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16"];
 const IMAGEN_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4"];
 const COGVIEW_RATIOS: readonly ImageAspectRatio[] = ["1:1", "16:9", "9:16", "4:3", "3:4"];
+const GLM_IMAGE_RATIOS: readonly ImageAspectRatio[] = [
+  "1:1",
+  "16:9",
+  "9:16",
+  "4:3",
+  "3:4",
+  "3:2",
+  "2:3",
+];
 
-function isGeminiNativeImageModelId(lowerId: string): boolean {
+export function isGeminiNativeImageModelId(lowerId: string): boolean {
   return (
     /gemini-[^/\s]*image|nano-?banana/i.test(lowerId) &&
     !/(?:^|[-_/:.])imagen(?:$|[-_.\d])/i.test(lowerId)
+  );
+}
+
+export function isMultimodalChatImageModelId(lowerId: string): boolean {
+  return (
+    isGeminiNativeImageModelId(lowerId) ||
+    /(?:gpt-4o-image|chatgpt-4o-image|chatgpt-4o|sora[_-]image|openai\/gpt-5)/i.test(lowerId)
   );
 }
 
@@ -214,6 +281,19 @@ function isGrokImageModelOrHost(host: string, lowerId: string): boolean {
   return host === "x.ai" || host.endsWith(".x.ai") || /grok/i.test(lowerId);
 }
 
+function isMiniMaxHost(host: string): boolean {
+  return (
+    host === "minimax.cn" ||
+    host.endsWith(".minimax.cn") ||
+    host === "minimax.io" ||
+    host.endsWith(".minimax.io") ||
+    host === "minimaxi.com" ||
+    host.endsWith(".minimaxi.com") ||
+    host === "minimax.chat" ||
+    host.endsWith(".minimax.chat")
+  );
+}
+
 function isSeedreamModelId(lowerId: string): boolean {
   return /seedream/i.test(lowerId);
 }
@@ -223,28 +303,36 @@ function isCogviewModelId(lowerId: string): boolean {
 }
 
 function isFluxEditCapableModelId(lowerId: string): boolean {
-  return /kontext|flux-2|fill|redux|canny|depth|edit/i.test(lowerId);
+  return /kontext|flux-2|fill|redux|canny|depth|edit|inpaint/i.test(lowerId);
+}
+
+export function isDedicatedEditOnlyModelId(lowerId: string): boolean {
+  return /(?:qwen-image-edit|imageedit|seedream-3[^/\s]*i2i|flux[^/\s]*(?:fill|inpaint|canny|depth))/i.test(
+    lowerId,
+  );
 }
 
 export function resolveImageModelCapability(
   provider: ImageProviderLike | null | undefined,
   model: ImageModelLike | null | undefined,
 ): ImageModelCapabilitySpec {
-  const providerType = String(provider?.type ?? "openai").trim().toLowerCase();
-  const host = parseProviderHostname(provider?.baseUrl);
+  const effProvider = resolveEffectiveImageProvider(provider, model);
+  const providerType = String(effProvider.type ?? "openai").trim().toLowerCase();
+  const host = parseProviderHostname(effProvider.baseUrl);
   const rawModelId = String(model?.modelId ?? "").trim();
   const lowerId = rawModelId.toLowerCase();
 
-  // 1. Google 原生协议通道 (Gemini Native :generateContent vs Imagen :predict)
-  if (providerType === "google") {
+  // 1. Google 官方原生协议通道 (含用户在 Gemini 供应商里切到 OpenAI 兼容格式 /v1beta/openai 的自愈路由)
+  if (providerType === "google" || host === "generativelanguage.googleapis.com") {
     if (isImagenModelId(lowerId)) {
       const isImagen4Ultra = /ultra/i.test(lowerId);
+      const isImagen4 = /imagen-4/i.test(lowerId);
       return {
         dialect: "google_imagen_predict",
         aspectRatios: IMAGEN_RATIOS,
         defaultAspectRatio: "1:1",
-        resolutions: /imagen-4/i.test(lowerId) ? ["1K", "2K"] : [],
-        defaultResolution: /imagen-4/i.test(lowerId) ? "1K" : undefined,
+        resolutions: isImagen4 ? ["1K", "2K"] : [],
+        defaultResolution: isImagen4 ? "1K" : undefined,
         qualities: [],
         backgrounds: [],
         styles: [],
@@ -259,8 +347,9 @@ export function resolveImageModelCapability(
       };
     }
 
+    // 官方 Gemini Discovery v1beta Schema: ImageConfig 仅含 aspectRatio 与 imageSize(无 background 字段)
     const supportsHighRes = /gemini-3|nano-?banana-(?:pro|2|3)/i.test(lowerId);
-    const isNanoBanana3 = /nano-?banana-3/i.test(lowerId);
+    const isLite = /flash-lite-image|nano-?banana-2-lite/i.test(lowerId);
     return {
       dialect: "google_gemini_content",
       aspectRatios: ["auto", ...STANDARD_WIDE_RATIOS],
@@ -268,23 +357,22 @@ export function resolveImageModelCapability(
       resolutions: supportsHighRes ? ["1K", "2K", "4K"] : [],
       defaultResolution: supportsHighRes ? "1K" : undefined,
       qualities: [],
-      backgrounds: isNanoBanana3 ? ["auto", "opaque", "transparent"] : [],
-      defaultBackground: isNanoBanana3 ? "auto" : undefined,
+      backgrounds: [],
       styles: [],
       outputFormats: [],
       maxCount: 4,
       nativeBatchLimit: 1, // generateContent 单次产出一张,多张由后端并发聚合
       canEdit: true,
-      maxReferenceImages: supportsHighRes ? 14 : 4,
+      maxReferenceImages: isLite ? 1 : supportsHighRes ? 14 : 4,
       canMask: false,
       canNegativePrompt: false,
       canSeed: false,
     };
   }
 
-  // 2. OpenRouter 双轨协议:多模态对话生图(Gemini/GPT-5 Image)走 /chat/completions modalities;专用生图模型走 /images/generations
+  // 2. OpenRouter 双轨协议:多模态对话生图(Gemini / Nano Banana / GPT-5 Image)走 /chat/completions modalities;专用生图模型走 /images/generations
   if (host === "openrouter.ai") {
-    if (isGeminiNativeImageModelId(lowerId) || /openai\/gpt-5|chatgpt-4o/i.test(lowerId)) {
+    if (isMultimodalChatImageModelId(lowerId)) {
       const supportsHighRes = /gemini-3|nano-?banana-(?:pro|2|3)/i.test(lowerId);
       return {
         dialect: "openrouter_chat_modalities",
@@ -306,6 +394,8 @@ export function resolveImageModelCapability(
       };
     }
 
+    const editOnly = isDedicatedEditOnlyModelId(lowerId);
+    const pureT2I = isDalle3ModelId(lowerId) || isImagenModelId(lowerId);
     return {
       dialect: "openrouter_images",
       aspectRatios: ["auto", ...STANDARD_WIDE_RATIOS],
@@ -318,19 +408,20 @@ export function resolveImageModelCapability(
       outputFormats: [],
       maxCount: 4,
       nativeBatchLimit: isDalle3ModelId(lowerId) ? 1 : 4,
-      canEdit: !isDalle3ModelId(lowerId) && !isImagenModelId(lowerId),
-      maxReferenceImages: isDalle3ModelId(lowerId) || isImagenModelId(lowerId) ? 0 : 8,
+      canEdit: !pureT2I,
+      requiresReferenceImages: editOnly,
+      maxReferenceImages: pureT2I ? 0 : 8,
       canMask: false,
       canNegativePrompt: false,
       canSeed: true,
     };
   }
 
-  // 3. xAI / Grok (严禁发送 size 字段，改发 aspect_ratio + JSON 编辑端点)
-  if (isGrokImageModelOrHost(host, lowerId)) {
+  // 3. MiniMax 官方原生生图接口 (POST /v1/image_generation, 兼容 MiniMax 默认 Anthropic 聊天格式)
+  if (isMiniMaxHost(host)) {
     return {
-      dialect: "xai_grok",
-      aspectRatios: ["auto", ...STANDARD_WIDE_RATIOS],
+      dialect: "minimax_native",
+      aspectRatios: STANDARD_WIDE_RATIOS,
       defaultAspectRatio: "1:1",
       resolutions: [],
       qualities: [],
@@ -339,31 +430,68 @@ export function resolveImageModelCapability(
       outputFormats: [],
       maxCount: 4,
       nativeBatchLimit: 4,
-      canEdit: host === "x.ai" || host.endsWith(".x.ai"),
-      maxReferenceImages: host === "x.ai" || host.endsWith(".x.ai") ? 4 : 0,
+      canEdit: true,
+      maxReferenceImages: 1, // subject_reference 角色/主体一致性参考
       canMask: false,
       canNegativePrompt: false,
       canSeed: false,
     };
   }
 
-  // 4. 硅基流动 SiliconFlow (image_size / batch_size / negative_prompt / seed / images[] 响应)
-  if (host === "siliconflow.cn" || host.endsWith(".siliconflow.cn") || host === "siliconflow.com" || host.endsWith(".siliconflow.com")) {
-    const canEditModel = /edit|kontext|kolors|i2i/i.test(lowerId);
-    const maxRefs = /qwen-image-edit/i.test(lowerId) ? 3 : canEditModel ? 1 : 0;
+  // 4. xAI / Grok (严禁发送 size 字段；grok-imagine 支持 aspect_ratio、小写 1k/2k resolution 与 JSON /images/edits；旧版 grok-2-image 仅支持无比例参数文生图)
+  if (isGrokImageModelOrHost(host, lowerId)) {
+    const isLegacyGrok2 = /grok-2-image/i.test(lowerId);
+    const isOfficialXai = host === "x.ai" || host.endsWith(".x.ai");
     return {
-      dialect: "siliconflow",
-      aspectRatios: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"],
+      dialect: "xai_grok",
+      aspectRatios: isLegacyGrok2 ? ["1:1"] : ["auto", ...STANDARD_WIDE_RATIOS],
       defaultAspectRatio: "1:1",
-      resolutions: /qwen-image|flux/i.test(lowerId) ? ["1K", "2K"] : [],
-      defaultResolution: /qwen-image|flux/i.test(lowerId) ? "1K" : undefined,
+      resolutions: isLegacyGrok2 ? [] : ["1K", "2K"],
+      defaultResolution: isLegacyGrok2 ? undefined : "1K",
       qualities: [],
       backgrounds: [],
       styles: [],
       outputFormats: [],
       maxCount: 4,
-      nativeBatchLimit: /flux/i.test(lowerId) ? 1 : 4,
+      nativeBatchLimit: 4,
+      canEdit: !isLegacyGrok2 && isOfficialXai,
+      maxReferenceImages: !isLegacyGrok2 && isOfficialXai ? 3 : 0,
+      canMask: false,
+      canNegativePrompt: false,
+      canSeed: false,
+    };
+  }
+
+  // 5. 硅基流动 SiliconFlow (严格区分 Kolors 枚举尺寸、Qwen-Image 枚举尺寸与基础版 Qwen-Image-Edit 禁传 image_size)
+  if (
+    host === "siliconflow.cn" ||
+    host.endsWith(".siliconflow.cn") ||
+    host === "siliconflow.com" ||
+    host.endsWith(".siliconflow.com")
+  ) {
+    const isKolors = /kolors/i.test(lowerId);
+    const isBaseQwenEdit = /qwen-image-edit(?!-\d)/i.test(lowerId);
+    const editOnly = isDedicatedEditOnlyModelId(lowerId);
+    const canEditModel = editOnly || /edit|kontext|kolors|i2i/i.test(lowerId);
+    const maxRefs = /qwen-image-edit-\d/i.test(lowerId) ? 3 : canEditModel ? 1 : 0;
+    return {
+      dialect: "siliconflow",
+      aspectRatios: isBaseQwenEdit
+        ? ["auto"]
+        : isKolors
+          ? ["1:1", "3:4", "9:16"]
+          : ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"],
+      defaultAspectRatio: isBaseQwenEdit ? "auto" : "1:1",
+      resolutions: !isBaseQwenEdit && !isKolors && /flux/i.test(lowerId) ? ["1K", "2K"] : [],
+      defaultResolution: !isBaseQwenEdit && !isKolors && /flux/i.test(lowerId) ? "1K" : undefined,
+      qualities: [],
+      backgrounds: [],
+      styles: [],
+      outputFormats: [],
+      maxCount: 4,
+      nativeBatchLimit: /flux|qwen-image/i.test(lowerId) ? 1 : 4,
       canEdit: canEditModel,
+      requiresReferenceImages: editOnly,
       maxReferenceImages: maxRefs,
       canMask: false,
       canNegativePrompt: true,
@@ -371,40 +499,49 @@ export function resolveImageModelCapability(
     };
   }
 
-  // 5. 火山方舟 Volcengine Ark / 豆包 Seedream (JSON /images/generations + image 参考图字段, 无 /images/edits)
+  // 6. 火山方舟 Volcengine Ark / 豆包 Seedream (JSON /images/generations + image[] 参考图字段；Seedream 4.5 强制 >= 2K 像素下限)
   if (host.endsWith(".volces.com") || host === "volces.com" || isSeedreamModelId(lowerId)) {
+    const isSeedream45 = /seedream-4[-._]?5/i.test(lowerId);
     const isSeedream4Plus = /seedream-[45]/i.test(lowerId);
+    const isPureT2ISeedream3 = /seedream-3.*t2i/i.test(lowerId);
+    const editOnly = isDedicatedEditOnlyModelId(lowerId);
     return {
       dialect: "volcengine_ark",
       aspectRatios: STANDARD_WIDE_RATIOS,
       defaultAspectRatio: "1:1",
-      resolutions: isSeedream4Plus ? ["1K", "2K", "4K"] : ["1K", "2K"],
+      resolutions: isSeedream45
+        ? ["2K", "4K"]
+        : isSeedream4Plus
+          ? ["1K", "2K", "4K"]
+          : ["1K", "2K"],
       defaultResolution: isSeedream4Plus ? "2K" : "1K",
       qualities: [],
       backgrounds: [],
       styles: [],
       outputFormats: [],
       maxCount: 4,
-      nativeBatchLimit: 1, // Seedream 单请求默认单张,并发拆单最稳且兼容第三方聚合网关
-      canEdit: true,
-      maxReferenceImages: isSeedream4Plus ? 6 : 1,
+      nativeBatchLimit: 1,
+      canEdit: !isPureT2ISeedream3,
+      requiresReferenceImages: editOnly,
+      maxReferenceImages: isPureT2ISeedream3 ? 0 : isSeedream4Plus ? 10 : 1,
       canMask: false,
       canNegativePrompt: false,
-      canSeed: true,
+      canSeed: !isSeedream45,
     };
   }
 
-  // 6. 智谱 BigModel / CogView-3 / CogView-4 / GLM-Image
+  // 7. 智谱 BigModel / CogView-3 / CogView-4 / GLM-Image (区分 glm-image 仅 hd + >=1024px 32 倍数枚举，且不强传需免责声明的 watermark_enabled:false)
   if (host.endsWith("bigmodel.cn") || isCogviewModelId(lowerId)) {
-    const isCogview4 = /cogview-4|glm-image/i.test(lowerId);
+    const isGlmImage = /glm-image/i.test(lowerId);
+    const isCogview4 = /cogview-4/i.test(lowerId);
     return {
       dialect: "zhipu_cogview",
-      aspectRatios: COGVIEW_RATIOS,
+      aspectRatios: isGlmImage ? GLM_IMAGE_RATIOS : COGVIEW_RATIOS,
       defaultAspectRatio: "1:1",
       resolutions: isCogview4 ? ["1K", "2K"] : [],
       defaultResolution: isCogview4 ? "1K" : undefined,
-      qualities: isCogview4 ? ["standard", "hd"] : [],
-      defaultQuality: isCogview4 ? "standard" : undefined,
+      qualities: isGlmImage ? ["hd"] : isCogview4 ? ["standard", "hd"] : [],
+      defaultQuality: isGlmImage ? "hd" : isCogview4 ? "standard" : undefined,
       backgrounds: [],
       styles: [],
       outputFormats: [],
@@ -418,17 +555,16 @@ export function resolveImageModelCapability(
     };
   }
 
-  // 7. 阿里云百炼 DashScope 原生多模态生图端点 (非 compatible-mode 时走 multimodal-generation)
-  if (
-    (host.endsWith("aliyuncs.com") && !String(provider?.baseUrl ?? "").includes("compatible-mode")) ||
-    (host.endsWith("aliyuncs.com") && /qwen-image|wanx|wan2/i.test(lowerId))
-  ) {
-    const canEditModel = /qwen-image|i2i|edit/i.test(lowerId);
+  // 8. 阿里云百炼 DashScope (自动兼容 compatible-mode/v1 与 apps/anthropic 配置；区分同步 multimodal-generation 与异步 wanx2.1 image-synthesis)
+  if (host.endsWith("aliyuncs.com")) {
+    const editOnly = isDedicatedEditOnlyModelId(lowerId);
+    const isAsyncWanxOrFlux = /^(?:wanx|flux)/i.test(lowerId) && !editOnly;
+    const canEditModel = editOnly || /qwen-image-2|wan2\.[56]-image/i.test(lowerId);
     return {
       dialect: "dashscope_native",
       aspectRatios: ["1:1", "16:9", "9:16", "4:3", "3:4"],
       defaultAspectRatio: "1:1",
-      resolutions: ["1K", "2K"],
+      resolutions: isAsyncWanxOrFlux ? ["1K"] : ["1K", "2K"],
       defaultResolution: "1K",
       qualities: [],
       backgrounds: [],
@@ -437,6 +573,7 @@ export function resolveImageModelCapability(
       maxCount: 4,
       nativeBatchLimit: 1,
       canEdit: canEditModel,
+      requiresReferenceImages: editOnly,
       maxReferenceImages: canEditModel ? 3 : 0,
       canMask: false,
       canNegativePrompt: true,
@@ -444,7 +581,7 @@ export function resolveImageModelCapability(
     };
   }
 
-  // 8. DALL·E 3 (单请求强制 n=1，专属 1024/1792 尺寸表，支持 quality 与 style，不支持参考图编辑)
+  // 9. DALL·E 3 (单请求强制 n=1，专属 1024/1792 尺寸表，支持 quality 与 style，不支持参考图编辑)
   if (isDalle3ModelId(lowerId)) {
     return {
       dialect: "openai_dalle3",
@@ -467,7 +604,7 @@ export function resolveImageModelCapability(
     };
   }
 
-  // 9. DALL·E 2
+  // 10. DALL·E 2
   if (isDalle2ModelId(lowerId)) {
     return {
       dialect: "openai_dalle2",
@@ -488,7 +625,7 @@ export function resolveImageModelCapability(
     };
   }
 
-  // 10. OpenAI GPT-Image 家族 (gpt-image-1 / 1.5 / 2 — 禁传 response_format，支持透明背景、质量档位、多参考图与遮罩重绘)
+  // 11. OpenAI GPT-Image 家族 (gpt-image-1 / 1.5 / 2 — 禁传 response_format，支持透明背景、质量档位、输出格式、多参考图与遮罩重绘)
   if (isGptImageModelId(lowerId) || rawModelId === "auto") {
     return {
       dialect: "openai_gpt_image",
@@ -512,8 +649,8 @@ export function resolveImageModelCapability(
     };
   }
 
-  // 11. 第三方 OpenAI 兼容网关上的 Gemini Native Image (如 NewAPI / OneAPI 中转 gemini-2.5-flash-image / gemini-3-pro-image)
-  if (isGeminiNativeImageModelId(lowerId)) {
+  // 12. 第三方 OpenAI 兼容网关上的多模态生图模型 (如 NewAPI / OneAPI / 钠API 中转 gemini-*-image / nano-banana / gpt-4o-image)
+  if (isMultimodalChatImageModelId(lowerId)) {
     return {
       dialect: "openai_compatible",
       aspectRatios: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"],
@@ -534,10 +671,12 @@ export function resolveImageModelCapability(
     };
   }
 
-  // 12. 通用 OpenAI 兼容端点 (/images/generations + /images/edits, 兼容 Flux / SD / Kolors / Qwen-Image 中转)
+  // 13. 通用 OpenAI 兼容端点 (/images/generations + /images/edits, 兼容 Flux / SD / Kolors / Qwen-Image 中转)
+  const editOnly = isDedicatedEditOnlyModelId(lowerId);
   const isPureT2IFluxOrImagen =
     isImagenModelId(lowerId) || (/flux/i.test(lowerId) && !isFluxEditCapableModelId(lowerId));
-  const supportsDiffusionExtras = /flux|stable-diffusion|sdxl|sd3|kolors|qwen-image|wanx|ideogram/i.test(lowerId);
+  const supportsDiffusionExtras =
+    /flux|stable-diffusion|sdxl|sd3|kolors|qwen-image|wanx|ideogram/i.test(lowerId);
   return {
     dialect: "openai_compatible",
     aspectRatios: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"],
@@ -551,6 +690,7 @@ export function resolveImageModelCapability(
     maxCount: 4,
     nativeBatchLimit: isPureT2IFluxOrImagen ? 1 : 4,
     canEdit: !isPureT2IFluxOrImagen,
+    requiresReferenceImages: editOnly,
     maxReferenceImages: isPureT2IFluxOrImagen ? 0 : 8,
     canMask: !isPureT2IFluxOrImagen && !supportsDiffusionExtras,
     canNegativePrompt: supportsDiffusionExtras,
@@ -559,14 +699,19 @@ export function resolveImageModelCapability(
 }
 
 /**
- * 将抽象画幅比例与分辨率档位解析为对应方言严格合法的像素尺寸字符串(`WxH` 或 DashScope `W*H` 或 `"auto"`)。
+ * 将抽象画幅比例与分辨率档位解析为对应方言及具体模型严格合法的像素尺寸字符串(`WxH` 或 DashScope `W*H` 或 `""` / `"auto"`)。
  */
 export function resolveDialectPixelSize(
   dialect: ImageProtocolDialect,
   rawAspectRatio?: string | null,
   resolution?: ImageResolutionTier,
+  modelId?: string,
 ): string {
   const ratio = normalizeImageAspectRatio(rawAspectRatio);
+  const lowerId = String(modelId ?? "").toLowerCase();
+  if (dialect === "siliconflow" && /qwen-image-edit(?!-\d)/i.test(lowerId)) {
+    return "";
+  }
   if (ratio === "auto") return "auto";
 
   if (dialect === "openai_dalle3") {
@@ -587,6 +732,27 @@ export function resolveDialectPixelSize(
   }
 
   if (dialect === "zhipu_cogview") {
+    // GLM-Image 官方枚举(单边 >= 1024px 或推荐枚举,32 的整数倍)
+    if (/glm-image/i.test(lowerId)) {
+      switch (ratio) {
+        case "16:9":
+        case "21:9":
+          return "1728x960";
+        case "9:16":
+          return "960x1728";
+        case "4:3":
+          return "1472x1088";
+        case "3:4":
+          return "1088x1472";
+        case "3:2":
+          return "1568x1056";
+        case "2:3":
+          return "1056x1568";
+        case "1:1":
+        default:
+          return "1280x1280";
+      }
+    }
     const hi = resolution === "2K";
     switch (ratio) {
       case "16:9":
@@ -606,8 +772,111 @@ export function resolveDialectPixelSize(
     }
   }
 
+  if (dialect === "volcengine_ark") {
+    // 火山方舟 Seedream 官方推荐精确像素表 ([1280x720, 4096x4096]; Seedream 4.5 >= 2K)
+    const effectiveTier: ImageResolutionTier =
+      /seedream-4[-._]?5/i.test(lowerId) && (!resolution || resolution === "1K")
+        ? "2K"
+        : (resolution ?? (/seedream-[45]/i.test(lowerId) ? "2K" : "1K"));
+
+    if (effectiveTier === "4K") {
+      switch (ratio) {
+        case "16:9":
+          return "3840x2160";
+        case "9:16":
+          return "2160x3840";
+        case "4:3":
+          return "3456x2592";
+        case "3:4":
+          return "2592x3456";
+        case "3:2":
+          return "3600x2400";
+        case "2:3":
+          return "2400x3600";
+        case "21:9":
+          return "4032x1728";
+        case "1:1":
+        default:
+          return "4096x4096";
+      }
+    }
+    if (effectiveTier === "2K") {
+      switch (ratio) {
+        case "16:9":
+          return "2560x1440";
+        case "9:16":
+          return "1440x2560";
+        case "4:3":
+          return "2304x1728";
+        case "3:4":
+          return "1728x2304";
+        case "3:2":
+          return "2496x1664";
+        case "2:3":
+          return "1664x2496";
+        case "21:9":
+          return "3024x1296";
+        case "1:1":
+        default:
+          return "2048x2048";
+      }
+    }
+    switch (ratio) {
+      case "16:9":
+        return "1280x720";
+      case "9:16":
+        return "720x1280";
+      case "4:3":
+        return "1152x864";
+      case "3:4":
+        return "864x1152";
+      case "3:2":
+        return "1248x832";
+      case "2:3":
+        return "832x1248";
+      case "21:9":
+        return "1512x648";
+      case "1:1":
+      default:
+        return "1024x1024";
+    }
+  }
+
+  if (dialect === "siliconflow") {
+    // 基础版 Qwen-Image-Edit 不支持 image_size 参数
+    if (/qwen-image-edit(?!-\d)/i.test(lowerId)) {
+      return "";
+    }
+    if (/kolors/i.test(lowerId)) {
+      if (ratio === "3:4" || ratio === "2:3") return "960x1280";
+      if (ratio === "9:16") return "720x1280";
+      return "1024x1024";
+    }
+    if (/qwen-image/i.test(lowerId)) {
+      switch (ratio) {
+        case "16:9":
+        case "21:9":
+          return "1664x928";
+        case "9:16":
+          return "928x1664";
+        case "4:3":
+          return "1472x1140";
+        case "3:4":
+          return "1140x1472";
+        case "3:2":
+          return "1584x1056";
+        case "2:3":
+          return "1056x1584";
+        case "1:1":
+        default:
+          return "1328x1328";
+      }
+    }
+  }
+
   if (dialect === "dashscope_native") {
-    const hi = resolution === "2K";
+    const isAsyncWanx = /^(?:wanx|flux)/i.test(lowerId) && !/imageedit/i.test(lowerId);
+    const hi = !isAsyncWanx && resolution === "2K";
     switch (ratio) {
       case "16:9":
       case "21:9":
@@ -626,7 +895,7 @@ export function resolveDialectPixelSize(
     }
   }
 
-  // Volcengine Seedream / SiliconFlow / OpenRouter / 通用高分辨率像素表(严格 64 倍数对齐扩散模型潜空间)
+  // OpenRouter / 通用高分辨率像素表(严格 64 倍数对齐扩散模型潜空间)
   const scale = resolution === "4K" ? 2 : resolution === "2K" ? 1.5 : 1;
   const align64 = (n: number) => Math.max(512, Math.round(n / 64) * 64);
   const baseTable: Record<Exclude<ImageAspectRatio, "auto">, [number, number]> = {
@@ -640,7 +909,6 @@ export function resolveDialectPixelSize(
     "21:9": [1536, 640],
   };
   const [bw, bh] = baseTable[ratio] ?? [1024, 1024];
-  // OpenAI 兼容网关若未指定高分档位，16:9 / 9:16 保持经典的 1536x1024 / 1024x1536 兼容主流代理
   if (dialect === "openai_compatible" && (!resolution || resolution === "1K")) {
     if (ratio === "16:9") return "1536x1024";
     if (ratio === "9:16") return "1024x1536";
@@ -650,6 +918,7 @@ export function resolveDialectPixelSize(
 
 /**
  * 按当前模型能力规范清洗生成参数：切换模型后自动剔除旧模型不支持的残留参数，回落到合法默认值。
+ * 同时守护 OpenAI 官方铁律：`background === "transparent"` 时输出格式绝不能为 `"jpeg"`。
  */
 export function sanitizeParamsForCapability(
   raw: ImageGenerationParams,
@@ -688,12 +957,20 @@ export function sanitizeParamsForCapability(
         : cap.defaultStyle
       : undefined;
 
-  const outputFormat =
+  let outputFormat =
     cap.outputFormats.length > 0
       ? raw.outputFormat && cap.outputFormats.includes(raw.outputFormat)
         ? raw.outputFormat
         : cap.defaultOutputFormat
       : undefined;
+
+  if (background === "transparent" && outputFormat === "jpeg") {
+    outputFormat = cap.outputFormats.includes("png")
+      ? "png"
+      : cap.outputFormats.includes("webp")
+        ? "webp"
+        : outputFormat;
+  }
 
   const negativePrompt =
     cap.canNegativePrompt && typeof raw.negativePrompt === "string" && raw.negativePrompt.trim()

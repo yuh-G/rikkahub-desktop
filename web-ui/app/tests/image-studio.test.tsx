@@ -258,5 +258,51 @@ describe("Image Creation Studio 前端核心契约", () => {
     );
     // DALL·E 3 仅支持文生图，挂载参考图时必须清晰提示切换模型或一键清空参考图，并禁用提交按钮
     expect(blockedHtml).toContain("amber-500");
+
+    // Qwen-Image-Edit 为专用改图模型(requiresReferenceImages=true)，0 张参考图时友好引导先添加参考图并锁住提交按钮
+    const qwenEditCap = resolveImageModelCapability(
+      { type: "openai", baseUrl: "https://api.siliconflow.cn/v1" },
+      { modelId: "Qwen/Qwen-Image-Edit" },
+    );
+    expect(qwenEditCap.requiresReferenceImages).toBe(true);
+    const qwenEditModel: ImageModelOption = {
+      id: "uuid-qwen-edit",
+      modelId: "Qwen/Qwen-Image-Edit",
+      displayName: "Qwen Image Edit",
+      type: "IMAGE",
+      providerId: "p-sf",
+      providerName: "SiliconFlow",
+      capability: qwenEditCap,
+    };
+    const editRequiredHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <StudioComposer
+          prompt="Change jacket color"
+          onPromptChange={() => {}}
+          models={[qwenEditModel]}
+          selectedModel={qwenEditModel}
+          onSelectModel={() => {}}
+          capability={qwenEditCap}
+          params={{ aspectRatio: "auto" }}
+          count={1}
+          onPatchParams={() => {}}
+          onChangeCount={() => {}}
+          onResetParams={() => {}}
+          referenceImages={[]}
+          maskAsset={null}
+          uploadingReferences={false}
+          recentArtworks={[]}
+          onUploadFiles={async () => {}}
+          onAddRecentArtworkAsReference={() => {}}
+          onImportReferenceUrl={async () => {}}
+          onRemoveReference={() => {}}
+          onClearReferences={() => {}}
+          onOpenMaskEditor={() => {}}
+          onClearMask={() => {}}
+          onSubmit={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    expect(editRequiredHtml).toContain("disabled");
   });
 });

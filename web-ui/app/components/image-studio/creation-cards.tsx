@@ -137,11 +137,13 @@ export function PendingBatchCard({
   batch,
   onCancel,
   onRetry,
+  onReuse,
   onDismiss,
 }: {
   batch: PendingImageBatch;
   onCancel: (batchId: string) => void;
   onRetry: (batch: PendingImageBatch) => void;
+  onReuse?: (batch: PendingImageBatch) => void;
   onDismiss: (batchId: string) => void;
 }) {
   const { t } = useTranslation();
@@ -176,13 +178,26 @@ export function PendingBatchCard({
         </div>
 
         {batch.status === "running" ? (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums text-[var(--ds-text-secondary)]">
               <Loader2 className="size-3.5 animate-spin text-[var(--ds-brand-primary)]" />
               {elapsedSeconds !== null
                 ? t("common:image_page.waiting_seconds", { seconds: elapsedSeconds })
                 : t("common:image_page.generating_status")}
             </span>
+            {onReuse ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="compact"
+                onClick={() => onReuse(batch)}
+                title={t("common:image_page.reuse_params")}
+                className="h-7 rounded-full px-2 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              >
+                <SlidersHorizontal className="size-3" />
+                <span className="hidden sm:inline">{t("common:image_page.reuse_params")}</span>
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="ghost"
@@ -196,6 +211,18 @@ export function PendingBatchCard({
           </div>
         ) : (
           <div className="flex items-center gap-1.5">
+            {onReuse ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="compact"
+                onClick={() => onReuse(batch)}
+                className="h-7 rounded-full px-2 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              >
+                <SlidersHorizontal className="size-3" />
+                <span>{t("common:image_page.reuse_params")}</span>
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="tertiary"

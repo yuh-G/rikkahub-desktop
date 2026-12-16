@@ -51,8 +51,34 @@ describe("image-capabilities — 跨供应商生图能力识别与协议方言�
       expect(isImageCapableModel({ modelId }, { type: "openai" })).toBe(false);
     }
 
-    // Anthropic 原生协议供应商不暴露生图
-    expect(isImageCapableModel({ modelId: "gpt-image-1", type: "IMAGE" }, { type: "anthropic" })).toBe(false);
+    // Anthropic 官方域名与纯聊天/代码订阅不暴露生图；但切到 Anthropic 聊天格式的多协议厂商(MiniMax/智谱/火山/百炼)仍保留各自生图模型能力
+    expect(
+      isImageCapableModel(
+        { modelId: "gpt-image-1.5", type: "IMAGE" },
+        { type: "claude", baseUrl: "https://api.anthropic.com/v1" },
+      ),
+    ).toBe(false);
+    expect(
+      isImageCapableModel(
+        { modelId: "gpt-image-1.5", type: "IMAGE" },
+        { type: "openai", oauthFlow: "openai-codex", baseUrl: "https://chatgpt.com/backend-api/codex" },
+      ),
+    ).toBe(false);
+    expect(
+      isImageCapableModel(
+        { modelId: "image-01" },
+        { type: "claude", baseUrl: "https://api.minimax.cn/anthropic/v1" },
+      ),
+    ).toBe(true);
+    expect(
+      isImageCapableModel(
+        { modelId: "glm-image" },
+        { type: "claude", baseUrl: "https://open.bigmodel.cn/api/anthropic" },
+      ),
+    ).toBe(true);
+    // 含 image 字样的嵌入/重排模型不得被误判为生图模型
+    expect(isImageCapableModel({ modelId: "bge-reranker-image-v2" }, { type: "openai" })).toBe(false);
+    expect(inferOutputModalities("gpt-4o", { modalities: ["text", "image"] })).toEqual(["TEXT"]);
   });
 
   test("Google 协议双轨分流: Gemini Native Image 走 generateContent 并支持多图参考编辑，Imagen 走 predict 纯文生图", () => {
@@ -70,10 +96,17 @@ describe("image-capabilities — 跨供应商生图能力识别与协议方言�
     expect(gemini3Pro.resolutions).toEqual(["1K", "2K", "4K"]);
     expect(gemini3Pro.maxReferenceImages).toBe(14);
 
-    const imagen4 = resolveImageModelCapability(googleProvider, { modelId: "imagen-4.0-generate-001" });
-    expect(imagen4.dialect).toBe("google_imagen_predict");
-    expect(imagen4.canEdit).toBe(false);
-    expect(imagen4.maxReferenceImages).toBe(0);
+    // 用户在 Gemini 供应商里切到 OpenAI 兼容格式(/v1beta/openai)时，Gemini Native Image 依然自愈路由回 google_gemini_content
+    const googleOpenAICompat = {
+      type: "openai",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    };
+    const healedGemini = resolveImageModelCapability(googleOpenAICompat, {
+      modelId: "gemini-nano-banana-2.1",
+    });
+    expect(healedGemini.dialect).toBe("google_gemini_content");
+    expect(healedGemini.resolutions).toEqual(["1K", "2K", "4K"]);
+    expect(healedGemini.backgrounds).toEqual([]);
   });
 
   test("OpenRouter 双轨分流: Gemini/GPT-5 多模态模型走 chat_modalities，Flux/Seedream 走 openrouter_images", () => {
@@ -108,6 +141,13 @@ describe("image-capabilities — 跨供应商生图能力识别与协议方言�
     expect(gptImage.maxReferenceImages).toBe(16);
     expect(gptImage.backgrounds).toEqual(["auto", "opaque", "transparent"]);
     expect(resolveDialectPixelSize("openai_gpt_image", "16:9")).toBe("1536x1024");
+    // OpenAI 官方约束: background=transparent 时 outputFormat 不得为 jpeg，自动纠偏为 png
+    expect(
+      sanitizeParamsForCapability(
+        { background: "transparent", outputFormat: "jpeg" },
+        gptImage,
+      ).outputFormat,
+    ).toBe("png");
   });
 
   test("火山 Seedream / 硅基流动 / 智谱 CogView / 阿里百炼 / Grok 协议方言与参数清洗", () => {
@@ -117,7 +157,11 @@ describe("image-capabilities — 跨供应商生图能力识别与协议方言�
     );
     expect(ark.dialect).toBe("volcengine_ark");
     expect(ark.canEdit).toBe(true);
-    expect(ark.resolutions).toEqual(["1K", "2K", "4K"]);
+    // Seedream 4.5 官方像素下限 >= 2K，自动收窄档位防止 1K 400 报错
+    expect(ark.resolutions).toEqual(["2K", "4K"]);
+    expect(
+      resolveDialectPixelSize("volcengine_ark", "16:9", "2K", "doubao-seedream-4-5-251128"),
+    ).toBe("2560x1440");
 
     const sf = resolveImageModelCapability(
       { type: "openai", baseUrl: "https://api.siliconflow.cn/v1" },
@@ -125,8 +169,33 @@ describe("image-capabilities — 跨供应商生图能力识别与协议方言�
     );
     expect(sf.dialect).toBe("siliconflow");
     expect(sf.canEdit).toBe(true);
+    expect(sf.requiresReferenceImages).toBe(true);
     expect(sf.maxReferenceImages).toBe(3);
     expect(sf.canNegativePrompt).toBe(true);
+    expect(
+      resolveDialectPixelSize("siliconflow", "auto", undefined, "Qwen/Qwen-Image-Edit"),
+    ).toBe("");
+    expect(
+      resolveDialectPixelSize("siliconflow", "3:4", undefined, "Kwai-Kolors/Kolors"),
+    ).toBe("960x1280");
+
+    const glmImage = resolveImageModelCapability(
+      { type: "claude", baseUrl: "https://open.bigmodel.cn/api/anthropic" },
+      { modelId: "glm-image" },
+    );
+    expect(glmImage.dialect).toBe("zhipu_cogview");
+    expect(glmImage.qualities).toEqual(["hd"]);
+    expect(resolveDialectPixelSize("zhipu_cogview", "16:9", undefined, "glm-image")).toBe(
+      "1728x960",
+    );
+
+    const minimax = resolveImageModelCapability(
+      { type: "claude", baseUrl: "https://api.minimax.cn/anthropic/v1" },
+      { modelId: "image-01" },
+    );
+    expect(minimax.dialect).toBe("minimax_native");
+    expect(minimax.canEdit).toBe(true);
+    expect(minimax.maxReferenceImages).toBe(1);
 
     const cogview = resolveImageModelCapability(
       { type: "openai", baseUrl: "https://open.bigmodel.cn/api/paas/v4" },

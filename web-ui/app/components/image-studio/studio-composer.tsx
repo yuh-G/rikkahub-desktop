@@ -99,6 +99,8 @@ export function StudioComposer({
 
   const hasReferences = referenceImages.length > 0;
   const editBlocked = hasReferences && selectedModel !== undefined && !capability.canEdit;
+  const missingRequiredReference =
+    !hasReferences && selectedModel !== undefined && capability.requiresReferenceImages === true;
   const maxRefs = Math.max(1, capability.maxReferenceImages || 4);
 
   // 自适应调整提示词输入框高度
@@ -153,6 +155,7 @@ export function StudioComposer({
     Boolean(prompt.trim()) &&
     Boolean(selectedModel) &&
     !editBlocked &&
+    !missingRequiredReference &&
     !uploadingReferences;
 
   return (
@@ -174,8 +177,27 @@ export function StudioComposer({
 
       <div className="chat-input-box relative flex flex-col rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-chat-composer-surface)] px-3.5 pt-3 pb-2.5 transition-shadow">
         {/* 顶部参考图与局部遮罩托盘 */}
-        {hasReferences || uploadingReferences ? (
+        {hasReferences || uploadingReferences || missingRequiredReference ? (
           <div className="mb-2.5 space-y-2 border-b border-[var(--ds-divider)] pb-2.5">
+            {missingRequiredReference && !uploadingReferences ? (
+              <div className="flex items-center justify-between gap-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-2.5 py-1.5 text-xs text-[var(--ds-text-secondary)]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <WandSparkles className="size-3.5 shrink-0 text-[var(--ds-brand-primary)]" />
+                  <span className="truncate">
+                    {t("common:image_page.reference_required_for_model")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="shrink-0 rounded-full bg-[var(--ds-brand-primary)] px-2.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ds-brand-primary-text)] transition-opacity hover:opacity-90"
+                >
+                  {t("common:image_page.add_reference_now")}
+                </button>
+              </div>
+            ) : null}
+
+            {hasReferences || uploadingReferences ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 {referenceImages.map((item, index) => (
@@ -257,6 +279,7 @@ export function StudioComposer({
                 ) : null}
               </div>
             </div>
+            ) : null}
 
             {editBlocked ? (
               <div className="flex items-center justify-between gap-2 rounded-[var(--ds-radius-md)] bg-amber-500/12 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-300">

@@ -42,10 +42,13 @@ import {
   type ImageBackgroundOption,
   type ImageGenerationParams,
   type ImageOutputFormat,
+  type ImageProtocolDialect,
   type ImageQualityOption,
   type ImageResolutionTier,
   type ImageStyleOption,
+  isMultimodalChatImageModelId,
   normalizeImageAspectRatio,
+  parseProviderHostname,
   resolveDialectPixelSize,
   resolveImageModelCapability,
   sanitizeParamsForCapability,
@@ -600,8 +603,32 @@ async function parseUniversalJsonImages(
   signal?: AbortSignal,
 ): Promise<ParsedRawImage[]> {
   const raw = JSON.parse(text || "{}") as Record<string, any>;
+  if (
+    raw?.base_resp &&
+    typeof raw.base_resp.status_code === "number" &&
+    raw.base_resp.status_code !== 0
+  ) {
+    throw new Error(
+      `上游生图接口返回业务错误 (${raw.base_resp.status_code}): ${String(raw.base_resp.status_msg ?? "unknown error")}`,
+    );
+  }
   const defaultFormat = String(raw.output_format ?? "png");
   const results: ParsedRawImage[] = [];
+
+  // 0. MiniMax Native (/v1/image_generation): raw.data.image_urls[] / raw.data.image_base64[]
+  if (raw.data && !Array.isArray(raw.data) && typeof raw.data === "object") {
+    const mmUrls = Array.isArray(raw.data.image_urls) ? raw.data.image_urls : [];
+    const mmB64s = Array.isArray(raw.data.image_base64) ? raw.data.image_base64 : [];
+    for (const u of mmUrls) {
+      const parsed = await parseImageDataItem(String(u), defaultFormat, fetchFn, signal);
+      if (parsed) results.push(parsed);
+    }
+    for (const b of mmB64s) {
+      const parsed = await parseImageDataItem({ b64_json: String(b) }, defaultFormat, fetchFn, signal);
+      if (parsed) results.push(parsed);
+    }
+    if (results.length > 0) return results;
+  }
 
   // 1. OpenAI / OpenRouter / Volcengine / Zhipu / Grok: raw.data[]
   // 2. SiliconFlow: raw.images[]
@@ -682,6 +709,91 @@ async function parseUniversalJsonImages(
   return results;
 }
 
+/** 1×1 透明 PNG 最小合法字节（供设置页连通性测试在测试纯改图模型如 Qwen-Image-Edit 时提供合成参考源）。 */
+const EPHEMERAL_TEST_PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+/**
+ * 统一修正多协议供应商在聊天格式(如 Anthropic / OpenAI-on-Gemini)与生图 REST 协议之间的 Base URL 及鉴权头错位：
+ * 1. Gemini 官方域名若被用户切到 `/v1beta/openai` + `Authorization: Bearer AIza...`，回退到原生 `/v1beta` 并改用 `x-goog-api-key`；
+ * 2. MiniMax(默认即为 `claude` `/anthropic/v1`)、智谱(`/api/anthropic`)、火山方舟(`/api/compatible`)、阿里云百炼(`/apps/anthropic`)及多协议网关在 `type === "claude"` 时，自动还原各自官方生图 Base URL 并补齐 `Authorization: Bearer <key>`。
+ */
+export function resolveImageEndpointBaseAndHeaders(
+  providerItem: Provider,
+  modelItem: Model,
+  resolvedAuth: { headers: Record<string, string>; baseUrl?: string },
+  dialect: ImageProtocolDialect,
+): { base: string; authHeaders: Record<string, string> } {
+  let base = (resolvedAuth.baseUrl ?? providerItem.baseUrl).trim().replace(/\/+$/, "");
+  const host = parseProviderHostname(base);
+  const rawKey = String(providerItem.apiKey ?? "").trim();
+  const cleanKey = rawKey.replace(/^Bearer\s+/i, "").trim();
+  const baseHeaders: Record<string, string> = { ...resolvedAuth.headers };
+
+  if (dialect === "google_gemini_content" || dialect === "google_imagen_predict") {
+    base = base.replace(/\/openai$/i, "");
+    if (providerItem.authMode !== "oauth" && cleanKey && !baseHeaders["x-goog-api-key"]) {
+      baseHeaders["x-goog-api-key"] = cleanKey;
+      delete baseHeaders.Authorization;
+    }
+    return {
+      base,
+      authHeaders: applyModelRequestHeaders(baseHeaders, providerItem, modelItem),
+    };
+  }
+
+  // 非 Google 原生生图端点统一要求 Bearer 鉴权（修复 type="claude" 时仅发 x-api-key 导致 401）
+  if (providerItem.authMode !== "oauth" && cleanKey && !baseHeaders.Authorization) {
+    baseHeaders.Authorization = `Bearer ${cleanKey}`;
+    delete baseHeaders["x-api-key"];
+    delete baseHeaders["anthropic-version"];
+  }
+
+  if (host.endsWith("bigmodel.cn")) {
+    base = base.replace(/\/api\/anthropic(?:\/v\d+)?$/i, "/api/paas/v4");
+  } else if (host.endsWith(".volces.com") || host === "volces.com") {
+    base = base.replace(/\/api\/compatible(?:\/v\d+)?$/i, "/api/v3");
+  } else if (
+    host.endsWith("minimax.cn") ||
+    host.endsWith("minimax.io") ||
+    host.endsWith("minimaxi.com") ||
+    host.endsWith("minimax.chat")
+  ) {
+    base = base.replace(/\/anthropic(?:\/v\d+)?$/i, "/v1");
+  } else if (host.endsWith("aliyuncs.com")) {
+    base = base
+      .replace(/\/compatible-mode\/v\d+$/i, "")
+      .replace(/\/apps\/anthropic(?:\/v\d+)?$/i, "")
+      .replace(/\/api\/v\d+$/i, "");
+  } else if (/\/anthropic(?:\/v\d+)?$/i.test(base)) {
+    base = base.replace(/\/anthropic(?:\/v\d+)?$/i, "/v1");
+  }
+
+  return {
+    base,
+    authHeaders: applyModelRequestHeaders(baseHeaders, providerItem, modelItem),
+  };
+}
+
+async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export interface CallImageGenerationInput {
   prompt: string;
   numberOfImages?: number;
@@ -700,6 +812,8 @@ export interface CallImageGenerationInput {
   batchId?: string;
   /** 显式指定本次生图使用的模型 UUID(生图工作台局部切换或 provider 测试)。 */
   overrideModelUuid?: string;
+  /** 设置页连通性测试模式:仅返回内存 data:URI 预览,不落盘不污染用户作品画廊。 */
+  ephemeralTest?: boolean;
   signal?: AbortSignal;
   /** 测试接缝:注入自定义 fetch,避免触碰真实外网。 */
   fetchImpl?: ImageFetchFn;
@@ -728,6 +842,11 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
   if (references.length > 0 && !capability.canEdit) {
     throw new Error(`当前模型 (${modelItem.displayName || modelItem.modelId}) 仅支持文生图，不支持参考图编辑`);
   }
+  if (capability.requiresReferenceImages && references.length === 0 && !input.ephemeralTest) {
+    throw new Error(
+      `当前模型 (${modelItem.displayName || modelItem.modelId}) 为专用图像编辑模型，请先添加至少 1 张参考图`,
+    );
+  }
 
   const maskFile =
     capability.canMask && typeof input.maskFileId === "number"
@@ -753,9 +872,8 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
   const totalCount = Math.min(capability.maxCount, Math.max(1, Number(input.numberOfImages) || 1));
   const chunks = splitBatchChunks(totalCount, capability.nativeBatchLimit);
   const batchId = input.batchId?.trim() || `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-  const generationType: GeneratedImage["type"] = references.length > 0 ? "image_edit" : "image_generation";
 
-  let activeSessionId = input.sessionId?.trim();
+  let activeSessionId = input.ephemeralTest ? undefined : input.sessionId?.trim();
   if (activeSessionId) {
     upsertImageSession({
       id: activeSessionId,
@@ -764,9 +882,18 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
     });
   }
 
-  const base = (resolvedAuth.baseUrl ?? providerItem.baseUrl).replace(/\/+$/, "");
-  const authHeaders = applyModelRequestHeaders({ ...resolvedAuth.headers }, providerItem, modelItem);
-  const refPayloads = references.map((file) => {
+  const { base, authHeaders } = resolveImageEndpointBaseAndHeaders(
+    providerItem,
+    modelItem,
+    resolvedAuth,
+    capability.dialect,
+  );
+  const refPayloads: Array<{
+    file: { fileName: string };
+    data: Buffer;
+    mime: string;
+    dataUri: string;
+  }> = references.map((file) => {
     const data = readFileSync(file.path);
     const mime = file.mime || "image/png";
     return {
@@ -776,6 +903,15 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       dataUri: `data:${mime};base64,${data.toString("base64")}`,
     };
   });
+  if (capability.requiresReferenceImages && refPayloads.length === 0 && input.ephemeralTest) {
+    refPayloads.push({
+      file: { fileName: "test-ref.png" },
+      data: EPHEMERAL_TEST_PNG_BYTES,
+      mime: "image/png",
+      dataUri: `data:image/png;base64,${EPHEMERAL_TEST_PNG_BYTES.toString("base64")}`,
+    });
+  }
+  const generationType: GeneratedImage["type"] = refPayloads.length > 0 ? "image_edit" : "image_generation";
 
   const executeChunk = async (chunkCount: number, chunkIndex: number): Promise<ParsedRawImage[]> => {
     const started = Date.now();
@@ -800,9 +936,6 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       }
       if (params.resolution) {
         imageConfig.imageSize = params.resolution;
-      }
-      if (params.background && params.background !== "auto") {
-        imageConfig.background = params.background.toUpperCase();
       }
       const body = applyModelCustomBody(
         {
@@ -1044,17 +1177,73 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       return await parseUniversalJsonImages(text, fetchFn, input.signal);
     }
 
-    // ── 方言 5: xAI Grok (禁传 size，支持 aspect_ratio 与 JSON /images/edits) ──
+    // ── 方言 4.5: MiniMax 官方原生生图 (POST /v1/image_generation, 兼容默认 Anthropic 配置) ──
+    if (capability.dialect === "minimax_native") {
+      const endpoint = `${base}/image_generation`;
+      const rawBody: Record<string, JsonValue> = {
+        model: selectedModel,
+        prompt: input.prompt,
+        aspect_ratio:
+          params.aspectRatio && params.aspectRatio !== "auto" ? params.aspectRatio : "1:1",
+        response_format: "url",
+        n: chunkCount,
+        prompt_optimizer: false,
+      };
+      if (refPayloads[0]) {
+        rawBody.subject_reference = [
+          {
+            type: "character",
+            image_file: refPayloads[0].dataUri,
+          },
+        ];
+      }
+      const body = applyModelCustomBody(rawBody, modelItem);
+      const response = await fetchFn(endpoint, {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        timeoutMs: IMAGE_GEN_TIMEOUT_MS,
+        signal: input.signal,
+      });
+      const text = await response.text();
+      addLog({
+        providerId: providerItem.id,
+        providerName: providerItem.name,
+        url: endpoint,
+        ok: response.ok,
+        status: response.status,
+        kind: generationType === "image_edit" ? "provider:image:edit" : "provider:image:generation",
+        durationMs: Date.now() - started,
+        method: "POST",
+        requestHeaders: authHeaders,
+        responseHeaders: Object.fromEntries(response.headers.entries()),
+        requestBody: jsonBody(body),
+        responseBody: textBody(text),
+        error: response.ok ? undefined : textBody(text),
+      });
+      if (!response.ok) {
+        throw new Error(`MiniMax 图像生成失败 (${response.status}): ${text.slice(0, 400)}`);
+      }
+      return await parseUniversalJsonImages(text, fetchFn, input.signal);
+    }
+
+    // ── 方言 5: xAI Grok (禁传 size；grok-imagine 支持 aspect_ratio、小写 resolution 与 JSON /images/edits) ──
     if (capability.dialect === "xai_grok") {
-      const isEdit = refPayloads.length > 0;
+      const isLegacyGrok2 = /grok-2-image/i.test(selectedModel);
+      const isEdit = !isLegacyGrok2 && refPayloads.length > 0;
       const endpoint = isEdit ? `${base}/images/edits` : `${base}/images/generations`;
       const rawBody: Record<string, JsonValue> = {
         model: selectedModel,
         prompt: input.prompt,
         n: chunkCount,
       };
-      if (params.aspectRatio && params.aspectRatio !== "auto") {
-        rawBody.aspect_ratio = params.aspectRatio;
+      if (!isLegacyGrok2) {
+        if (params.aspectRatio && params.aspectRatio !== "auto") {
+          rawBody.aspect_ratio = params.aspectRatio;
+        }
+        if (params.resolution) {
+          rawBody.resolution = params.resolution.toLowerCase();
+        }
       }
       if (isEdit) {
         if (refPayloads.length === 1) {
@@ -1093,16 +1282,23 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       return await parseUniversalJsonImages(text, fetchFn, input.signal);
     }
 
-    // ── 方言 6: 硅基流动 SiliconFlow (image_size / batch_size / negative_prompt / seed / images[]) ──
+    // ── 方言 6: 硅基流动 SiliconFlow (按模型家族精确传 image_size / batch_size / negative_prompt / seed / images[]) ──
     if (capability.dialect === "siliconflow") {
       const endpoint = `${base}/images/generations`;
-      const pixelSize = resolveDialectPixelSize("siliconflow", params.aspectRatio, params.resolution);
+      const pixelSize = resolveDialectPixelSize(
+        "siliconflow",
+        params.aspectRatio,
+        params.resolution,
+        selectedModel,
+      );
       const rawBody: Record<string, JsonValue> = {
         model: selectedModel,
         prompt: input.prompt,
-        image_size: pixelSize,
         batch_size: chunkCount,
       };
+      if (wantsImageSize(pixelSize)) {
+        rawBody.image_size = pixelSize;
+      }
       if (params.negativePrompt) rawBody.negative_prompt = params.negativePrompt;
       if (chunkSeed !== undefined) rawBody.seed = chunkSeed;
       if (refPayloads[0]) rawBody.image = refPayloads[0].dataUri;
@@ -1138,10 +1334,15 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       return await parseUniversalJsonImages(text, fetchFn, input.signal);
     }
 
-    // ── 方言 7: 火山方舟 Volcengine Ark / Seedream (JSON /images/generations + image 参考图) ──
+    // ── 方言 7: 火山方舟 Volcengine Ark / Seedream (JSON /images/generations + 官方 2K/4K 精确像素表 + image 参考图) ──
     if (capability.dialect === "volcengine_ark") {
       const endpoint = `${base}/images/generations`;
-      const pixelSize = resolveDialectPixelSize("volcengine_ark", params.aspectRatio, params.resolution);
+      const pixelSize = resolveDialectPixelSize(
+        "volcengine_ark",
+        params.aspectRatio,
+        params.resolution,
+        selectedModel,
+      );
       const rawBody: Record<string, JsonValue> = {
         model: selectedModel,
         prompt: input.prompt,
@@ -1184,15 +1385,19 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       return await parseUniversalJsonImages(text, fetchFn, input.signal);
     }
 
-    // ── 方言 8: 智谱 CogView / GLM-Image ──
+    // ── 方言 8: 智谱 CogView / GLM-Image (不强传需企业免责备案的 watermark_enabled:false) ──
     if (capability.dialect === "zhipu_cogview") {
       const endpoint = `${base}/images/generations`;
-      const pixelSize = resolveDialectPixelSize("zhipu_cogview", params.aspectRatio, params.resolution);
+      const pixelSize = resolveDialectPixelSize(
+        "zhipu_cogview",
+        params.aspectRatio,
+        params.resolution,
+        selectedModel,
+      );
       const rawBody: Record<string, JsonValue> = {
         model: selectedModel,
         prompt: input.prompt,
         size: pixelSize,
-        watermark_enabled: false,
       };
       if (params.quality && params.quality !== "auto") {
         rawBody.quality = params.quality;
@@ -1227,11 +1432,104 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       return await parseUniversalJsonImages(text, fetchFn, input.signal);
     }
 
-    // ── 方言 9: 阿里云百炼 DashScope 原生多模态生图 ──
+    // ── 方言 9: 阿里云百炼 DashScope (自动分流 wanx2.1 异步任务轮询 vs qwen-image/wan2.6 同步及混排 SSE) ──
     if (capability.dialect === "dashscope_native") {
-      const originBase = base.replace(/\/compatible-mode\/v1$/i, "").replace(/\/api\/v1$/i, "");
+      const originBase = base;
+      const pixelSize = resolveDialectPixelSize(
+        "dashscope_native",
+        params.aspectRatio,
+        params.resolution,
+        selectedModel,
+      );
+      const lowerSelected = selectedModel.toLowerCase();
+      const isAsyncTaskModel =
+        /^(?:wanx|flux)/i.test(lowerSelected) &&
+        !/imageedit/i.test(lowerSelected) &&
+        refPayloads.length === 0;
+
+      if (isAsyncTaskModel) {
+        const endpoint = `${originBase}/api/v1/services/aigc/text2image/image-synthesis`;
+        const taskInput: Record<string, JsonValue> = { prompt: input.prompt };
+        if (params.negativePrompt) taskInput.negative_prompt = params.negativePrompt;
+        const parameters: Record<string, JsonValue> = {
+          n: 1,
+          size: pixelSize,
+        };
+        if (chunkSeed !== undefined) parameters.seed = chunkSeed;
+        const body = applyModelCustomBody(
+          { model: selectedModel, input: taskInput, parameters },
+          modelItem,
+        );
+        const submitHeaders = {
+          ...authHeaders,
+          "Content-Type": "application/json",
+          "X-DashScope-Async": "enable",
+        };
+        const submitResp = await fetchFn(endpoint, {
+          method: "POST",
+          headers: submitHeaders,
+          body: JSON.stringify(body),
+          timeoutMs: 60_000,
+          signal: input.signal,
+        });
+        const submitText = await submitResp.text();
+        addLog({
+          providerId: providerItem.id,
+          providerName: providerItem.name,
+          url: endpoint,
+          ok: submitResp.ok,
+          status: submitResp.status,
+          kind: "provider:image:generation",
+          durationMs: Date.now() - started,
+          method: "POST",
+          requestHeaders: submitHeaders,
+          responseHeaders: Object.fromEntries(submitResp.headers.entries()),
+          requestBody: jsonBody(body),
+          responseBody: textBody(submitText),
+          error: submitResp.ok ? undefined : textBody(submitText),
+        });
+        if (!submitResp.ok) {
+          throw new Error(`阿里云百炼异步生图提交失败 (${submitResp.status}): ${submitText.slice(0, 400)}`);
+        }
+        const submitRaw = JSON.parse(submitText || "{}") as Record<string, any>;
+        const directParsed = await parseUniversalJsonImages(submitText, fetchFn, input.signal);
+        if (directParsed.length > 0) return directParsed;
+
+        const taskId = String(submitRaw?.output?.task_id ?? "").trim();
+        if (!taskId) {
+          throw new Error(`阿里云百炼未返回异步 task_id: ${submitText.slice(0, 300)}`);
+        }
+        const pollUrl = `${originBase}/api/v1/tasks/${encodeURIComponent(taskId)}`;
+        const deadline = Date.now() + IMAGE_GEN_TIMEOUT_MS;
+        while (Date.now() < deadline) {
+          await abortableSleep(1500, input.signal);
+          const pollResp = await fetchFn(pollUrl, {
+            method: "GET",
+            headers: authHeaders,
+            timeoutMs: 30_000,
+            signal: input.signal,
+          });
+          const pollText = await pollResp.text();
+          if (!pollResp.ok) {
+            throw new Error(`阿里云百炼任务轮询失败 (${pollResp.status}): ${pollText.slice(0, 300)}`);
+          }
+          const pollRaw = JSON.parse(pollText || "{}") as Record<string, any>;
+          const status = String(pollRaw?.output?.task_status ?? "").toUpperCase();
+          if (status === "SUCCEEDED" || status === "COMPLETED") {
+            return await parseUniversalJsonImages(pollText, fetchFn, input.signal);
+          }
+          if (status === "FAILED" || status === "CANCELED" || status === "UNKNOWN") {
+            throw new Error(
+              `阿里云百炼异步生图失败 (${status}): ${String(pollRaw?.output?.message ?? pollRaw?.message ?? pollText.slice(0, 300))}`,
+            );
+          }
+        }
+        throw new Error("阿里云百炼异步生图等待超时");
+      }
+
       const endpoint = `${originBase}/api/v1/services/aigc/multimodal-generation/generation`;
-      const pixelSize = resolveDialectPixelSize("dashscope_native", params.aspectRatio, params.resolution);
+      const needsInterleaveSse =
+        /wan2\.[56]-image/i.test(lowerSelected) && refPayloads.length === 0;
       const contentItems: JsonValue[] = [
         ...refPayloads.map((r) => ({ image: r.dataUri })),
         { text: input.prompt },
@@ -1241,6 +1539,10 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         size: pixelSize,
         watermark: false,
       };
+      if (needsInterleaveSse) {
+        parameters.enable_interleave = true;
+        parameters.max_images = 1;
+      }
       if (params.negativePrompt) parameters.negative_prompt = params.negativePrompt;
       if (chunkSeed !== undefined) parameters.seed = chunkSeed;
       const body = applyModelCustomBody(
@@ -1253,9 +1555,14 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         },
         modelItem,
       );
+      const reqHeaders: Record<string, string> = {
+        ...authHeaders,
+        "Content-Type": "application/json",
+        ...(needsInterleaveSse ? { "X-DashScope-Sse": "enable" } : {}),
+      };
       const response = await fetchFn(endpoint, {
         method: "POST",
-        headers: { ...authHeaders, "Content-Type": "application/json" },
+        headers: reqHeaders,
         body: JSON.stringify(body),
         timeoutMs: IMAGE_GEN_TIMEOUT_MS,
         signal: input.signal,
@@ -1270,7 +1577,7 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         kind: generationType === "image_edit" ? "provider:image:edit" : "provider:image:generation",
         durationMs: Date.now() - started,
         method: "POST",
-        requestHeaders: authHeaders,
+        requestHeaders: reqHeaders,
         responseHeaders: Object.fromEntries(response.headers.entries()),
         requestBody: jsonBody(body),
         responseBody: textBody(text),
@@ -1279,11 +1586,49 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       if (!response.ok) {
         throw new Error(`阿里云百炼生图失败 (${response.status}): ${text.slice(0, 400)}`);
       }
+      if (needsInterleaveSse && text.includes("data:")) {
+        const sseImages: ParsedRawImage[] = [];
+        const seenUrls = new Set<string>();
+        for (const line of text.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const frame = JSON.parse(payload) as Record<string, any>;
+            const parts = frame?.output?.choices?.[0]?.message?.content;
+            if (Array.isArray(parts)) {
+              for (const part of parts) {
+                if (typeof part?.image === "string" && part.image && !seenUrls.has(part.image)) {
+                  seenUrls.add(part.image);
+                  const decoded = await decodeDataUriOrRemoteUrl(part.image, "png", fetchFn, input.signal);
+                  if (decoded) sseImages.push(decoded);
+                }
+              }
+            }
+          } catch {
+            /* 忽略非 JSON SSE 注释帧 */
+          }
+        }
+        return sseImages;
+      }
       return await parseUniversalJsonImages(text, fetchFn, input.signal);
     }
 
-    // ── 方言 10–13: OpenAI GPT-Image / DALL·E 3 / DALL·E 2 / 通用 OpenAI 兼容网关 ──
-    const pixelSize = resolveDialectPixelSize(capability.dialect, params.aspectRatio, params.resolution);
+    // ── 方言 10–13: OpenAI GPT-Image / DALL·E 3 / DALL·E 2 / 通用 OpenAI 兼容网关(含多模态模型自动回退 chat/completions) ──
+    const pixelSize = resolveDialectPixelSize(
+      capability.dialect,
+      params.aspectRatio,
+      params.resolution,
+      selectedModel,
+    );
+    const shouldFallbackToChatCompletions = (status: number) =>
+      capability.dialect === "openai_compatible" &&
+      isMultimodalChatImageModelId(selectedModel) &&
+      status !== 401 &&
+      status !== 403 &&
+      status !== 429 &&
+      (status === 400 || status === 404 || status === 405 || status >= 500);
 
     if (refPayloads.length > 0) {
       const endpoint = `${base}/images/edits`;
@@ -1324,6 +1669,9 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         signal: input.signal,
       });
       const text = await response.text();
+      if (!response.ok && shouldFallbackToChatCompletions(response.status)) {
+        return await runOpenRouterChatModalities();
+      }
       addLog({
         providerId: providerItem.id,
         providerName: providerItem.name,
@@ -1378,6 +1726,9 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
       signal: input.signal,
     });
     const text = await response.text();
+    if (!response.ok && shouldFallbackToChatCompletions(response.status)) {
+      return await runOpenRouterChatModalities();
+    }
     addLog({
       providerId: providerItem.id,
       providerName: providerItem.name,
@@ -1405,6 +1756,29 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
   const allParsed = chunkResults.flat();
   if (allParsed.length === 0) {
     throw new Error("上游服务响应成功但未返回任何有效图像，请检查该模型是否为生图模型");
+  }
+
+  if (input.ephemeralTest) {
+    const first = allParsed[0]!;
+    const sniffed = sniffImageDimensions(first.bytes);
+    const mime = sniffed?.mime ?? first.mime;
+    return [
+      {
+        id: "ephemeral-test",
+        prompt: input.prompt,
+        fileId: 0,
+        url: `data:${mime};base64,${first.bytes.toString("base64")}`,
+        fileName: `test${imageFileExtension(mime)}`,
+        mime,
+        model: modelItem.displayName || modelItem.modelId,
+        modelId: modelItem.id,
+        providerId: providerItem.id,
+        providerName: providerItem.name,
+        type: generationType,
+        sourceFileIds: [],
+        createdAt: Date.now(),
+      },
+    ];
   }
 
   const saved: GeneratedImage[] = [];

@@ -154,6 +154,136 @@ beforeEach(() => {
         },
       ],
     },
+    {
+      id: "prov-minimax-claude",
+      name: "MiniMax",
+      type: "claude",
+      baseUrl: "https://api.minimax.cn/anthropic/v1",
+      apiKey: "test-mm-key",
+      enabled: true,
+      models: [
+        {
+          id: "uuid-mm-img",
+          modelId: "image-01",
+          displayName: "MiniMax Image 01",
+          type: "IMAGE",
+          inputModalities: ["TEXT", "IMAGE"],
+          outputModalities: ["IMAGE"],
+          abilities: [],
+          tools: [],
+        },
+      ],
+    },
+    {
+      id: "prov-zhipu-claude",
+      name: "智谱",
+      type: "claude",
+      baseUrl: "https://open.bigmodel.cn/api/anthropic",
+      apiKey: "test-zp-key",
+      enabled: true,
+      models: [
+        {
+          id: "uuid-glm-img",
+          modelId: "glm-image",
+          displayName: "GLM Image",
+          type: "IMAGE",
+          inputModalities: ["TEXT"],
+          outputModalities: ["IMAGE"],
+          abilities: [],
+          tools: [],
+        },
+      ],
+    },
+    {
+      id: "prov-google-openai",
+      name: "Gemini OpenAI Format",
+      type: "openai",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      apiKey: "AIza-test-key",
+      enabled: true,
+      models: [
+        {
+          id: "uuid-gemini-healed",
+          modelId: "gemini-nano-banana-2.1",
+          displayName: "Nano Banana 2.1",
+          type: "IMAGE",
+          inputModalities: ["TEXT", "IMAGE"],
+          outputModalities: ["TEXT", "IMAGE"],
+          abilities: [],
+          tools: [],
+        },
+      ],
+    },
+    {
+      id: "prov-relay",
+      name: "NewAPI Relay",
+      type: "openai",
+      baseUrl: "https://relay.example.org/v1",
+      apiKey: "test-relay-key",
+      enabled: true,
+      models: [
+        {
+          id: "uuid-relay-gemini",
+          modelId: "gemini-3.1-flash-image",
+          displayName: "Relay Gemini 3.1 Image",
+          type: "IMAGE",
+          inputModalities: ["TEXT", "IMAGE"],
+          outputModalities: ["TEXT", "IMAGE"],
+          abilities: [],
+          tools: [],
+        },
+      ],
+    },
+    {
+      id: "prov-dashscope-claude",
+      name: "阿里云百炼",
+      type: "claude",
+      baseUrl: "https://dashscope.aliyuncs.com/apps/anthropic",
+      apiKey: "test-ds-key",
+      enabled: true,
+      models: [
+        {
+          id: "uuid-ds-wanx",
+          modelId: "wanx2.1-t2i-turbo",
+          displayName: "Wanx 2.1 Turbo",
+          type: "IMAGE",
+          inputModalities: ["TEXT"],
+          outputModalities: ["IMAGE"],
+          abilities: [],
+          tools: [],
+        },
+        {
+          id: "uuid-ds-wan26",
+          modelId: "wan2.6-image",
+          displayName: "Wan 2.6 Image",
+          type: "IMAGE",
+          inputModalities: ["TEXT", "IMAGE"],
+          outputModalities: ["IMAGE"],
+          abilities: [],
+          tools: [],
+        },
+      ],
+    },
+    {
+      id: "prov-xai",
+      name: "xAI",
+      type: "openai",
+      baseUrl: "https://api.x.ai/v1",
+      apiKey: "test-xai-key",
+      enabled: true,
+      models: [
+        {
+          id: "uuid-xai-imagine",
+          modelId: "grok-imagine-image-2.0",
+          displayName: "Grok Imagine 2.0",
+          type: "IMAGE",
+          inputModalities: ["TEXT", "IMAGE"],
+          outputModalities: ["IMAGE"],
+          abilities: [],
+          tools: [],
+        },
+      ],
+    },
   ] as any;
   fresh.settings.imageGenerationModelId = "uuid-gpt-img";
   jsonStore.setState(fresh);
@@ -439,5 +569,223 @@ describe("多协议生图与改图管线 (callImageGeneration)", () => {
 
     const delOutcome = deleteImageSession(sess.id, true);
     expect(delOutcome.deletedSession).toBe(true);
+  });
+
+  test("多协议自愈与官方协议契约: Anthropic 模式下的 MiniMax/智谱、OpenAI 模式下的 Gemini、中转站 404 回退及无污染连通性测试", async () => {
+    // 1. MiniMax 默认 type=claude (/anthropic/v1) 自动还原 /v1/image_generation + Bearer 鉴权 + data.image_urls 解析
+    let mmReq: { url: string; headers: any; body: any } | null = null;
+    const mmRes = await callImageGeneration({
+      prompt: "A futuristic glass tower",
+      overrideModelUuid: "uuid-mm-img",
+      aspectRatio: "21:9",
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/image_generation")) {
+          mmReq = {
+            url,
+            headers: init?.headers,
+            body: JSON.parse(String(init?.body ?? "{}")),
+          };
+          return new Response(
+            JSON.stringify({
+              base_resp: { status_code: 0, status_msg: "success" },
+              data: { image_urls: ["https://cdn.minimax.cn/img01.png"] },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(Buffer.from(makeTinyPng(1344, 576)), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        });
+      },
+    });
+    expect(mmReq!.url).toBe("https://api.minimax.cn/v1/image_generation");
+    expect(mmReq!.headers.Authorization).toBe("Bearer test-mm-key");
+    expect(mmReq!.headers["x-api-key"]).toBeUndefined();
+    expect(mmReq!.body.aspect_ratio).toBe("21:9");
+    expect(mmRes[0]!.width).toBe(1344);
+
+    // MiniMax HTTP 200 业务错误码显式抛出
+    await expect(
+      callImageGeneration({
+        prompt: "Insufficient balance test",
+        overrideModelUuid: "uuid-mm-img",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({ base_resp: { status_code: 1008, status_msg: "insufficient balance" } }),
+            { status: 200 },
+          ),
+      }),
+    ).rejects.toThrow("1008");
+
+    // 2. 智谱 type=claude (/api/anthropic) 自动还原 /api/paas/v4/images/generations，glm-image 走 1728x960 + quality:hd 且不带 watermark_enabled
+    let zpReq: { url: string; headers: any; body: any } | null = null;
+    await callImageGeneration({
+      prompt: "水墨山水画",
+      overrideModelUuid: "uuid-glm-img",
+      aspectRatio: "16:9",
+      fetchImpl: async (url, init) => {
+        zpReq = { url, headers: init?.headers, body: JSON.parse(String(init?.body ?? "{}")) };
+        return new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), { status: 200 });
+      },
+    });
+    expect(zpReq!.url).toBe("https://open.bigmodel.cn/api/paas/v4/images/generations");
+    expect(zpReq!.headers.Authorization).toBe("Bearer test-zp-key");
+    expect(zpReq!.body.size).toBe("1728x960");
+    expect(zpReq!.body.quality).toBe("hd");
+    expect(zpReq!.body.watermark_enabled).toBeUndefined();
+
+    // 3. Gemini 官方域名在 OpenAI 格式(/v1beta/openai)下自愈到 /v1beta/models/...:generateContent + x-goog-api-key，且 ImageConfig 绝不含非法 background 字段
+    let gHealed: { url: string; headers: any; body: any } | null = null;
+    await callImageGeneration({
+      prompt: "Botanical illustration",
+      overrideModelUuid: "uuid-gemini-healed",
+      aspectRatio: "3:2",
+      resolution: "4K",
+      background: "transparent",
+      fetchImpl: async (url, init) => {
+        gHealed = { url, headers: init?.headers, body: JSON.parse(String(init?.body ?? "{}")) };
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                finishReason: "STOP",
+                content: { parts: [{ inlineData: { mimeType: "image/png", data: TINY_PNG_B64 } }] },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    expect(gHealed!.url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent",
+    );
+    expect(gHealed!.headers["x-goog-api-key"]).toBe("AIza-test-key");
+    expect(gHealed!.headers.Authorization).toBeUndefined();
+    expect(gHealed!.body.generationConfig.imageConfig).toEqual({
+      aspectRatio: "3:2",
+      imageSize: "4K",
+    });
+
+    // 4. 第三方 NewAPI 中转站上 gemini-3.1-flash-image 在 /images/generations 返回 404 时自动无缝降级 /chat/completions
+    const relayUrls: string[] = [];
+    const relayRes = await callImageGeneration({
+      prompt: "A cozy bookstore",
+      overrideModelUuid: "uuid-relay-gemini",
+      fetchImpl: async (url) => {
+        relayUrls.push(url);
+        if (url.endsWith("/images/generations")) {
+          return new Response(JSON.stringify({ error: "Invalid URL" }), { status: 404 });
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: `![img](data:image/png;base64,${TINY_PNG_B64})`,
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    expect(relayUrls).toEqual([
+      "https://relay.example.org/v1/images/generations",
+      "https://relay.example.org/v1/chat/completions",
+    ]);
+    expect(relayRes).toHaveLength(1);
+
+    // 5. ephemeralTest 模式：纯改图模型自动补合成参考图，返回 data:URI 且零污染 state.generatedImages
+    const countBeforeTest = jsonStore.state.generatedImages.length;
+    const testRes = await callImageGeneration({
+      prompt: "Provider connectivity test",
+      overrideModelUuid: "uuid-sf-qwen",
+      ephemeralTest: true,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ images: [{ b64_json: TINY_PNG_B64 }] }), { status: 200 }),
+    });
+    expect(testRes[0]!.url).toStartWith("data:image/png;base64,");
+    expect(jsonStore.state.generatedImages.length).toBe(countBeforeTest);
+
+    // 6. 阿里云百炼(claude 格式 /apps/anthropic 自愈)：wanx2.1-t2i 异步任务提交 + task_id 轮询；wan2.6-image 纯文生图混排 SSE
+    const dsCalls: { url: string; headers: any; body?: any }[] = [];
+    const wanxRes = await callImageGeneration({
+      prompt: "江南烟雨花店",
+      overrideModelUuid: "uuid-ds-wanx",
+      aspectRatio: "16:9",
+      fetchImpl: async (url, init) => {
+        dsCalls.push({
+          url,
+          headers: init?.headers,
+          ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+        });
+        if (url.endsWith("/text2image/image-synthesis")) {
+          return new Response(
+            JSON.stringify({ output: { task_id: "task-123", task_status: "PENDING" } }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/api/v1/tasks/task-123")) {
+          return new Response(
+            JSON.stringify({
+              output: {
+                task_id: "task-123",
+                task_status: "SUCCEEDED",
+                results: [{ url: `data:image/png;base64,${TINY_PNG_B64}` }],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    expect(dsCalls[0]!.url).toBe(
+      "https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis",
+    );
+    expect(dsCalls[0]!.headers["X-DashScope-Async"]).toBe("enable");
+    expect(dsCalls[0]!.headers.Authorization).toBe("Bearer test-ds-key");
+    expect(dsCalls[0]!.body.parameters.size).toBe("1280*720");
+    expect(dsCalls[1]!.url).toBe("https://dashscope.aliyuncs.com/api/v1/tasks/task-123");
+    expect(wanxRes).toHaveLength(1);
+
+    let wan26Req: { headers: any; body: any } | null = null;
+    const wan26Res = await callImageGeneration({
+      prompt: "水彩插画猫咪",
+      overrideModelUuid: "uuid-ds-wan26",
+      fetchImpl: async (_url, init) => {
+        wan26Req = { headers: init?.headers, body: JSON.parse(String(init?.body ?? "{}")) };
+        const ssePayload = `data: ${JSON.stringify({
+          output: {
+            choices: [
+              { message: { content: [{ image: `data:image/png;base64,${TINY_PNG_B64}` }] } },
+            ],
+          },
+        })}\n\n`;
+        return new Response(ssePayload, { status: 200 });
+      },
+    });
+    expect(wan26Req!.headers["X-DashScope-Sse"]).toBe("enable");
+    expect(wan26Req!.body.parameters.enable_interleave).toBe(true);
+    expect(wan26Res).toHaveLength(1);
+
+    // 7. xAI grok-imagine-image-2.0: 严格发送小写 resolution="2k" + aspect_ratio 且禁传 size
+    let xaiBody: any = null;
+    await callImageGeneration({
+      prompt: "Mars colony sunrise",
+      overrideModelUuid: "uuid-xai-imagine",
+      aspectRatio: "16:9",
+      resolution: "2K",
+      fetchImpl: async (_url, init) => {
+        xaiBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), { status: 200 });
+      },
+    });
+    expect(xaiBody.aspect_ratio).toBe("16:9");
+    expect(xaiBody.resolution).toBe("2k");
+    expect(xaiBody.size).toBeUndefined();
   });
 });

@@ -191,7 +191,6 @@ export function inferOutputModalities(modelId: string, raw?: any, options?: Mode
     ...(Array.isArray(raw?.output_modalities) ? raw.output_modalities : []),
     ...(Array.isArray(raw?.outputModalities) ? raw.outputModalities : []),
     ...(Array.isArray(raw?.architecture?.output_modalities) ? raw.architecture.output_modalities : []),
-    ...(Array.isArray(raw?.modalities) ? raw.modalities : []),
   ]
     .map((item) => String(item).toUpperCase())
     .filter((m) => m === "TEXT" || m === "IMAGE");
@@ -212,10 +211,7 @@ export function inferOutputModalities(modelId: string, raw?: any, options?: Mode
   }
 
   const canonical = canonicalizeModelIdForMatch(modelId) || modelId.toLowerCase();
-  return IMAGE_GENERATION_MODEL_ID_RE.test(canonical) ||
-    /(dall-e|gpt-image|image|imagen|flux|stable-diffusion|sd3|midjourney|recraft)/i.test(canonical)
-    ? ["TEXT", "IMAGE"]
-    : ["TEXT"];
+  return IMAGE_GENERATION_MODEL_ID_RE.test(canonical) ? ["TEXT", "IMAGE"] : ["TEXT"];
 }
 
 export function enrichModel(input: Model, raw?: any, options?: ModelFactLookupOptions): Model {

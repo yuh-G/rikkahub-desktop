@@ -20,6 +20,7 @@ import { toast } from "sonner";
 import {
   isImageCapableModel,
   normalizeImageAspectRatio,
+  resolveEffectiveImageProvider,
   resolveImageModelCapability,
   sanitizeParamsForCapability,
   type ImageModelCapabilitySpec,
@@ -33,7 +34,6 @@ import {
   StudioEmptyHero,
 } from "~/components/image-studio/creation-cards";
 import { MaskEditorDialog } from "~/components/image-studio/mask-editor-dialog";
-import { formatImageModelLabel } from "~/components/image-studio/studio-controls";
 import { StudioComposer } from "~/components/image-studio/studio-composer";
 import {
   downloadArtworkBlob,
@@ -41,10 +41,8 @@ import {
   type CreationBatchGroup,
   type GeneratedImage,
   type ImageCreationSession,
-  type ImageGalleryFilter,
   type ImageGenerationParams,
   type ImageModelOption,
-  type ImageStudioViewMode,
   type PendingImageBatch,
   type UploadedImageAsset,
 } from "~/components/image-studio/types";
@@ -85,24 +83,27 @@ import {
 } from "~/components/ui/dropdown-menu";
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { Sheet, SheetContent, SheetTitle } from "~/components/ui/sheet";
 import { WallpaperSettingsDialog } from "~/components/wallpaper-settings";
 import { WindowControlsBar, windowDragRegionProps } from "~/components/window-controls";
 import i18n from "~/i18n";
 import { extractErrorMessage } from "~/lib/error";
+import { onHotkeyAction } from "~/lib/hotkey-events";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
 import { patchSettingsLocal } from "~/lib/settings-patch";
-import { cn, serverNow } from "~/lib/utils";
+import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
 import { useSettingsStore } from "~/stores/app-store";
 import { confirmDialog } from "~/stores/confirm-store";
+import {
+  useImageStudioStore,
+  type ActiveStudioBucket,
+} from "~/stores/image-studio-store";
 
-type ActiveStudioBucket =
-  | { kind: "new" }
-  | { kind: "all" }
-  | { kind: "legacy" }
-  | { kind: "session"; sessionId: string };
-
-const FALLBACK_CAPABILITY: ImageModelCapabilitySpec = resolveImageModelCapability(undefined, undefined);
+const FALLBACK_CAPABILITY: ImageModelCapabilitySpec = resolveImageModelCapability(
+  undefined,
+  undefined,
+);
 
 export function meta() {
   return [{ title: `${i18n.t("common:image_page.title")} - RikkaHub` }];
@@ -179,27 +180,41 @@ export default function ImagesPage() {
   const resolvedThemeMode = useResolvedThemeMode();
 
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = React.useState(false);
   const [wallpaperDialogOpen, setWallpaperDialogOpen] = React.useState(false);
 
-  // 数据源：作品与创作主题
-  const [images, setImages] = React.useState<GeneratedImage[]>([]);
-  const [sessions, setSessions] = React.useState<ImageCreationSession[]>([]);
-  const [activeBucket, setActiveBucket] = React.useState<ActiveStudioBucket>({ kind: "new" });
-  const [viewMode, setViewMode] = React.useState<ImageStudioViewMode>("feed");
-  const [galleryFilter, setGalleryFilter] = React.useState<ImageGalleryFilter>("all");
-  const [searchQuery, setSearchQuery] = React.useState("");
+  // 常驻全局生图工作室状态：跨路由切回主对话时不断流、不丢草稿与参考图
+  const images = useImageStudioStore((s) => s.images);
+  const sessions = useImageStudioStore((s) => s.sessions);
+  const activeBucket = useImageStudioStore((s) => s.activeBucket);
+  const viewMode = useImageStudioStore((s) => s.viewMode);
+  const galleryFilter = useImageStudioStore((s) => s.galleryFilter);
+  const searchQuery = useImageStudioStore((s) => s.searchQuery);
+  const prompt = useImageStudioStore((s) => s.prompt);
+  const count = useImageStudioStore((s) => s.count);
+  const params = useImageStudioStore((s) => s.params);
+  const referenceImages = useImageStudioStore((s) => s.referenceImages);
+  const maskAsset = useImageStudioStore((s) => s.maskAsset);
+  const pendingBatches = useImageStudioStore((s) => s.pendingBatches);
 
-  // 工作台输入状态
-  const [prompt, setPrompt] = React.useState("");
-  const [count, setCount] = React.useState(1);
-  const [params, setParams] = React.useState<ImageGenerationParams>({ aspectRatio: "1:1" });
-  const [referenceImages, setReferenceImages] = React.useState<UploadedImageAsset[]>([]);
-  const [maskAsset, setMaskAsset] = React.useState<UploadedImageAsset | null>(null);
+  const setImages = useImageStudioStore((s) => s.setImages);
+  const setSessions = useImageStudioStore((s) => s.setSessions);
+  const setActiveBucket = useImageStudioStore((s) => s.setActiveBucket);
+  const setViewMode = useImageStudioStore((s) => s.setViewMode);
+  const setGalleryFilter = useImageStudioStore((s) => s.setGalleryFilter);
+  const setSearchQuery = useImageStudioStore((s) => s.setSearchQuery);
+  const setPrompt = useImageStudioStore((s) => s.setPrompt);
+  const setCount = useImageStudioStore((s) => s.setCount);
+  const setParams = useImageStudioStore((s) => s.setParams);
+  const setReferenceImages = useImageStudioStore((s) => s.setReferenceImages);
+  const setMaskAsset = useImageStudioStore((s) => s.setMaskAsset);
+  const refreshStudioData = useImageStudioStore((s) => s.refreshStudioData);
+  const dispatchGenerationBatch = useImageStudioStore((s) => s.dispatchGenerationBatch);
+  const cancelPendingBatch = useImageStudioStore((s) => s.cancelPendingBatch);
+  const dismissPendingBatch = useImageStudioStore((s) => s.dismissPendingBatch);
+
   const [maskDialogOpen, setMaskDialogOpen] = React.useState(false);
   const [uploadingReferences, setUploadingReferences] = React.useState(false);
-
-  // 非阻塞并发生成批次队列
-  const [pendingBatches, setPendingBatches] = React.useState<PendingImageBatch[]>([]);
 
   // 舞台交互态：拖拽上传、灯箱检视、批量管理、主题重命名
   const [dragActive, setDragActive] = React.useState(false);
@@ -212,9 +227,10 @@ export default function ImagesPage() {
   const [renameDraft, setRenameDraft] = React.useState("");
 
   const composerTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null);
   const feedEndRef = React.useRef<HTMLDivElement | null>(null);
 
-  // 1. 单源生图模型发现（自动覆盖官方/国内厂商/第三方中转站的生图模型）
+  // 1. 单源生图模型发现（含单模型级 providerOverwrite 归一化）
   const imageModels = React.useMemo<ImageModelOption[]>(() => {
     if (!settings) return [];
     const out: ImageModelOption[] = [];
@@ -222,15 +238,17 @@ export default function ImagesPage() {
       if (provider.enabled === false) continue;
       for (const model of provider.models ?? []) {
         if (!isImageCapableModel(model, provider)) continue;
-        const capability = resolveImageModelCapability(provider, model);
+        const effProvider = resolveEffectiveImageProvider(provider, model);
+        const capability = resolveImageModelCapability(effProvider, model);
         out.push({
           ...model,
           providerId: provider.id,
           providerName: provider.name,
-          providerType: String(provider.type ?? ""),
-          providerBaseUrl: typeof provider.baseUrl === "string" ? provider.baseUrl : undefined,
+          providerType: String(effProvider.type ?? ""),
+          providerBaseUrl:
+            typeof effProvider.baseUrl === "string" ? effProvider.baseUrl : undefined,
           providerOAuthFlow:
-            typeof provider.oauthFlow === "string" ? provider.oauthFlow : undefined,
+            typeof effProvider.oauthFlow === "string" ? effProvider.oauthFlow : undefined,
           capability,
         });
       }
@@ -249,38 +267,18 @@ export default function ImagesPage() {
   // 模型切换时自动清洗不兼容的画幅、清晰度与张数参数
   React.useEffect(() => {
     setParams((prev) => sanitizeParamsForCapability(prev, capability));
-    setCount((prev) => Math.max(1, Math.min(capability.maxCount, prev)));
-    if (!capability.canMask) {
+    setCount(Math.max(1, Math.min(capability.maxCount, count)));
+    if (!capability.canMask && maskAsset) {
       setMaskAsset(null);
     }
-  }, [capability]);
+  }, [capability, count, maskAsset, setCount, setMaskAsset, setParams]);
 
-  // 2. 初始化拉取作品与主题，若已有最近创作主题则优雅保持「新建创作」就绪态同时侧栏展示全部主题
-  const refreshStudioData = React.useCallback(async () => {
-    const response = await api.get<{
-      images: GeneratedImage[];
-      sessions?: ImageCreationSession[];
-    }>("images");
-    setImages(response.images ?? []);
-    setSessions(response.sessions ?? []);
-  }, []);
-
+  // 2. 拉取最新作品与创作主题
   React.useEffect(() => {
     void refreshStudioData().catch((err) => {
       toast.error(extractErrorMessage(err, t("common:image_page.generate_failed")));
     });
   }, [refreshStudioData, t]);
-
-  // 组件卸载时中止仍在飞行的请求句柄
-  const pendingRef = React.useRef<PendingImageBatch[]>([]);
-  pendingRef.current = pendingBatches;
-  React.useEffect(() => {
-    return () => {
-      for (const b of pendingRef.current) {
-        if (b.status === "running") b.controller.abort();
-      }
-    };
-  }, []);
 
   // 3. 选择模型：仅增量提交 imageGenerationModelId，绝不以陈旧快照覆盖其他默认模型配置
   const handleSelectModel = React.useCallback(
@@ -331,7 +329,7 @@ export default function ImagesPage() {
         setUploadingReferences(false);
       }
     },
-    [maxRefLimit, referenceImages.length, t],
+    [maxRefLimit, referenceImages.length, setReferenceImages, t],
   );
 
   const handleImportReferenceUrl = React.useCallback(
@@ -349,7 +347,7 @@ export default function ImagesPage() {
         throw err;
       }
     },
-    [maxRefLimit, t],
+    [maxRefLimit, setReferenceImages, t],
   );
 
   const handleUseArtworkAsReference = React.useCallback(
@@ -378,7 +376,7 @@ export default function ImagesPage() {
       toast.success(t("common:image_page.added_as_reference"));
       requestAnimationFrame(() => composerTextareaRef.current?.focus());
     },
-    [maxRefLimit, t, viewMode],
+    [maxRefLimit, setActiveBucket, setMaskAsset, setReferenceImages, setViewMode, t, viewMode],
   );
 
   const handleReuseArtworkParams = React.useCallback(
@@ -421,141 +419,46 @@ export default function ImagesPage() {
       toast.success(t("common:image_page.params_reused"));
       requestAnimationFrame(() => composerTextareaRef.current?.focus());
     },
-    [capability, handleSelectModel, imageModels, selectedModel, t, viewMode],
+    [
+      capability,
+      handleSelectModel,
+      imageModels,
+      selectedModel,
+      setParams,
+      setPrompt,
+      setReferenceImages,
+      setViewMode,
+      t,
+      viewMode,
+    ],
   );
 
-  const handleRemoveReference = React.useCallback((fileId: number) => {
-    setReferenceImages((curr) => {
-      if (curr[0]?.id === fileId) {
-        setMaskAsset(null);
-      }
-      return curr.filter((it) => it.id !== fileId);
-    });
-  }, []);
-
-  // 5. 非阻塞并发生成调度器（支持同一主题或新建主题连续并发提交多组生图任务）
-  const dispatchGenerationBatch = React.useCallback(
-    async (spec: {
-      promptText: string;
-      modelOption: ImageModelOption;
-      batchCount: number;
-      batchParams: ImageGenerationParams;
-      refs: UploadedImageAsset[];
-      mask: UploadedImageAsset | null;
-      targetSessionId?: string;
-      reuseBatchId?: string;
-    }) => {
-      const trimmedPrompt = spec.promptText.trim();
-      if (!trimmedPrompt) {
-        toast.error(t("common:image_page.no_prompt"));
-        return;
-      }
-
-      // 若当前处于「新建创作」或「全部画廊」，自动为其开辟一个专属创作主题并切入
-      let sessionId = spec.targetSessionId;
-      if (!sessionId) {
-        try {
-          const created = await api.post<{ session: ImageCreationSession }>("images/sessions", {
-            title: trimmedPrompt.replace(/\s+/g, " ").slice(0, 28),
-          });
-          sessionId = created.session.id;
-          setSessions((prev) => [
-            created.session,
-            ...prev.filter((s) => s.id !== created.session.id),
-          ]);
-          setActiveBucket({ kind: "session", sessionId });
-          setViewMode("feed");
-        } catch {
-          // 即使离线/异常也允许退回服务端自动补建会话
-        }
-      }
-
-      const batchId =
-        spec.reuseBatchId ||
-        `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-      const controller = new AbortController();
-      const pendingItem: PendingImageBatch = {
-        batchId,
-        sessionId,
-        prompt: trimmedPrompt,
-        modelUuid: spec.modelOption.id,
-        modelLabel: formatImageModelLabel(spec.modelOption, spec.modelOption.modelId),
-        providerName: spec.modelOption.providerName,
-        count: spec.batchCount,
-        params: { ...spec.batchParams },
-        referenceImages: [...spec.refs],
-        maskAsset: spec.mask,
-        startedAtIso: new Date(serverNow()).toISOString(),
-        status: "running",
-        controller,
-      };
-
-      setPendingBatches((prev) => [...prev.filter((b) => b.batchId !== batchId), pendingItem]);
-      requestAnimationFrame(() => {
-        feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-      });
-
-      try {
-        const response = await api.post<{
-          images: GeneratedImage[];
-          sessions?: ImageCreationSession[];
-        }>(
-          "images/generate",
-          {
-            prompt: trimmedPrompt,
-            modelUuid: spec.modelOption.id,
-            numberOfImages: spec.batchCount,
-            aspectRatio: spec.batchParams.aspectRatio,
-            resolution: spec.batchParams.resolution,
-            quality: spec.batchParams.quality,
-            background: spec.batchParams.background,
-            style: spec.batchParams.style,
-            outputFormat: spec.batchParams.outputFormat,
-            negativePrompt: spec.batchParams.negativePrompt,
-            seed: spec.batchParams.seed,
-            referenceFileIds: spec.refs.map((r) => r.id),
-            maskFileId: spec.mask?.id,
-            sessionId,
-            batchId,
-          },
-          { timeout: false, signal: controller.signal },
-        );
-
-        setPendingBatches((prev) => prev.filter((b) => b.batchId !== batchId));
-        setImages((prev) => {
-          const incomingIds = new Set(response.images.map((img) => img.id));
-          return [...response.images, ...prev.filter((img) => !incomingIds.has(img.id))];
-        });
-        if (response.sessions) {
-          setSessions(response.sessions);
-        }
-        toast.success(
-          spec.refs.length > 0
-            ? t("common:image_page.edit_done")
-            : t("common:image_page.generate_done"),
-        );
-      } catch (err) {
-        const isAbort =
-          controller.signal.aborted ||
-          (err instanceof DOMException && err.name === "AbortError") ||
-          (err instanceof Error && err.name === "AbortError");
-        if (isAbort) {
-          setPendingBatches((prev) => prev.filter((b) => b.batchId !== batchId));
-          toast.info(t("common:image_page.cancelled"));
-        } else {
-          const msg = extractErrorMessage(err, t("common:image_page.generate_failed"));
-          setPendingBatches((prev) =>
-            prev.map((b) =>
-              b.batchId === batchId ? { ...b, status: "failed", error: msg } : b,
-            ),
-          );
-          toast.error(msg);
-        }
-      }
+  const handleReusePendingBatch = React.useCallback(
+    (batch: PendingImageBatch) => {
+      setPrompt(batch.prompt);
+      setCount(batch.count);
+      setParams({ ...batch.params });
+      setReferenceImages([...batch.referenceImages]);
+      setMaskAsset(batch.maskAsset ?? null);
+      toast.success(t("common:image_page.params_reused"));
+      requestAnimationFrame(() => composerTextareaRef.current?.focus());
     },
-    [t],
+    [setCount, setMaskAsset, setParams, setPrompt, setReferenceImages, t],
   );
 
+  const handleRemoveReference = React.useCallback(
+    (fileId: number) => {
+      setReferenceImages((curr) => {
+        if (curr[0]?.id === fileId) {
+          setMaskAsset(null);
+        }
+        return curr.filter((it) => it.id !== fileId);
+      });
+    },
+    [setMaskAsset, setReferenceImages],
+  );
+
+  // 5. 提交生成（送入全局 store 并发队列并清空输入框提示词给予即时受理反馈）
   const handleSubmitFromComposer = React.useCallback(() => {
     if (!selectedModel) {
       toast.error(t("common:image_page.no_model"));
@@ -571,6 +474,10 @@ export default function ImagesPage() {
       refs: referenceImages,
       mask: maskAsset,
       targetSessionId,
+      clearComposerOnStart: true,
+    });
+    requestAnimationFrame(() => {
+      feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     });
   }, [
     activeBucket,
@@ -618,6 +525,9 @@ export default function ImagesPage() {
         mask: null,
         targetSessionId:
           activeBucket.kind === "session" ? activeBucket.sessionId : batch.sessionId,
+      });
+      requestAnimationFrame(() => {
+        feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
       });
     },
     [activeBucket, dispatchGenerationBatch, imageModels, selectedModel, t],
@@ -672,7 +582,7 @@ export default function ImagesPage() {
         setBatchBusy(false);
       }
     },
-    [batchBusy, t],
+    [batchBusy, setImages, t],
   );
 
   const handleDownloadSelected = React.useCallback(async () => {
@@ -712,7 +622,7 @@ export default function ImagesPage() {
         toast.error(extractErrorMessage(err, t("common:image_page.delete_failed")));
       }
     },
-    [activeBucket, t],
+    [activeBucket, setActiveBucket, setImages, setSessions, t],
   );
 
   const handleConfirmRenameSession = React.useCallback(async () => {
@@ -731,9 +641,51 @@ export default function ImagesPage() {
     } catch (err) {
       toast.error(extractErrorMessage(err, t("common:image_page.generate_failed")));
     }
-  }, [renameDraft, renamingSession, t]);
+  }, [renameDraft, renamingSession, setSessions, t]);
 
-  // 7. 派生视图过滤与分组
+  const activeSessionObj =
+    activeBucket.kind === "session"
+      ? sessions.find((s) => s.id === activeBucket.sessionId)
+      : undefined;
+
+  // 7. 接入全站快捷键总线：Ctrl+N 新建创作、F2 重命名当前主题、Ctrl+Shift+F 聚焦作品搜索
+  const hotkeyRef = React.useRef({
+    activeSessionObj,
+    clearSelection,
+    setActiveBucket,
+    setViewMode,
+  });
+  hotkeyRef.current = {
+    activeSessionObj,
+    clearSelection,
+    setActiveBucket,
+    setViewMode,
+  };
+  React.useEffect(() => {
+    const offNew = onHotkeyAction("newConversation", () => {
+      hotkeyRef.current.setActiveBucket({ kind: "new" });
+      hotkeyRef.current.setViewMode("feed");
+      hotkeyRef.current.clearSelection();
+      requestAnimationFrame(() => composerTextareaRef.current?.focus());
+    });
+    const offRename = onHotkeyAction("renameConversation", () => {
+      const sess = hotkeyRef.current.activeSessionObj;
+      if (sess) {
+        setRenamingSession(sess);
+        setRenameDraft(sess.title);
+      }
+    });
+    const offSearch = onHotkeyAction("searchConversations", () => {
+      searchInputRef.current?.focus();
+    });
+    return () => {
+      offNew();
+      offRename();
+      offSearch();
+    };
+  }, []);
+
+  // 8. 派生视图过滤与分组
   const legacyImages = React.useMemo(
     () => images.filter((img) => !img.sessionId),
     [images],
@@ -797,16 +749,10 @@ export default function ImagesPage() {
     });
   }, [activeBucket, pendingBatches]);
 
-  // 创作流按时间升序排列（最新一轮紧挨底部工作台，符合连续改图心流）；画廊墙按最新优先展示
   const feedBatches = React.useMemo(
     () => groupImagesIntoBatches(scopedImages, "asc"),
     [scopedImages],
   );
-
-  const activeSessionObj =
-    activeBucket.kind === "session"
-      ? sessions.find((s) => s.id === activeBucket.sessionId)
-      : undefined;
 
   const stageTitle =
     activeBucket.kind === "new"
@@ -819,6 +765,300 @@ export default function ImagesPage() {
 
   const isFeedEmpty =
     viewMode === "feed" && feedBatches.length === 0 && scopedPendingBatches.length === 0;
+
+  const selectBucketAndCloseDrawer = (bucket: ActiveStudioBucket, nextMode: "feed" | "gallery") => {
+    setActiveBucket(bucket);
+    setViewMode(nextMode);
+    clearSelection();
+    setMobileDrawerOpen(false);
+  };
+
+  const renderSidebarBody = (inSheet: boolean) => (
+    <>
+      <div className="flex items-center justify-between px-3 pt-3 pb-2">
+        <Button
+          asChild
+          variant="ghost"
+          size="compact"
+          className="h-8 gap-1.5 rounded-full px-2.5 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+        >
+          <Link to="/">
+            <ArrowLeft className="size-3.5" />
+            <span>{t("common:image_page.back_to_chat")}</span>
+          </Link>
+        </Button>
+        {!inSheet ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => setSidebarCollapsed(true)}
+            aria-label="Toggle sidebar"
+            className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+          >
+            <SidebarToggleIcon className="size-4" />
+          </Button>
+        ) : null}
+      </div>
+
+      {/* 核心入口胶囊组 */}
+      <div className="mx-3 space-y-0.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            selectBucketAndCloseDrawer({ kind: "new" }, "feed");
+            requestAnimationFrame(() => composerTextareaRef.current?.focus());
+          }}
+          className={cn(
+            "flex h-8 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-[0.8125rem] transition-colors",
+            activeBucket.kind === "new" && viewMode === "feed"
+              ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+              : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]",
+          )}
+        >
+          <ComposeNewIcon className="size-4 shrink-0 text-[var(--ds-icon)]" />
+          <span className="truncate">{t("common:image_page.new_session")}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => selectBucketAndCloseDrawer({ kind: "all" }, "gallery")}
+          className={cn(
+            "flex h-8 w-full items-center justify-between gap-2 rounded-[10px] px-2.5 text-[0.8125rem] transition-colors",
+            activeBucket.kind === "all"
+              ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+              : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]",
+          )}
+        >
+          <span className="flex min-w-0 items-center gap-2.5">
+            <LayoutGrid className="size-4 shrink-0 text-[var(--ds-icon)]" strokeWidth={1.6} />
+            <span className="truncate">{t("common:image_page.all_gallery")}</span>
+          </span>
+          {images.length > 0 ? (
+            <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
+              {images.length}
+            </span>
+          ) : null}
+        </button>
+      </div>
+
+      {/* 创作主题滚动列表 */}
+      <div className="mt-4 mb-1 flex items-center justify-between px-4">
+        <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+          {t("common:image_page.sessions_heading")}
+        </span>
+      </div>
+
+      <ScrollArea className="min-h-0 flex-1 px-2">
+        <div className="space-y-0.5 px-1 pb-3">
+          {sessions.length === 0 && legacyImages.length === 0 ? (
+            <p className="px-2 py-4 text-xs leading-relaxed text-[var(--ds-text-tertiary)]">
+              {t("common:image_page.no_sessions")}
+            </p>
+          ) : null}
+
+          {sessions.map((session) => {
+            const selected =
+              activeBucket.kind === "session" && activeBucket.sessionId === session.id;
+            const stat = sessionStats.get(session.id);
+            const isRunning = runningSessionIds.has(session.id);
+
+            return (
+              <div
+                key={session.id}
+                className={cn(
+                  "group/sess relative flex items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2 py-1.5 transition-colors",
+                  selected
+                    ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface)]",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    selectBucketAndCloseDrawer(
+                      { kind: "session", sessionId: session.id },
+                      "feed",
+                    )
+                  }
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                >
+                  <div className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)]">
+                    {stat?.coverUrl ? (
+                      <img
+                        src={appendWebAuthQuery(stat.coverUrl)}
+                        alt=""
+                        className="size-full object-cover"
+                      />
+                    ) : (
+                      <ImageCanvasIcon className="size-3.5 text-[var(--ds-icon)]" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[0.8125rem]">{session.title}</div>
+                  </div>
+                </button>
+
+                {isRunning ? (
+                  <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--ds-brand-primary)]" />
+                ) : stat?.count ? (
+                  <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)] group-hover/sess:opacity-0">
+                    {stat.count}
+                  </span>
+                ) : null}
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="Session menu"
+                      className="absolute right-1.5 flex size-6 items-center justify-center rounded-md text-[var(--ds-text-secondary)] opacity-0 transition-opacity group-hover/sess:opacity-100 data-[state=open]:opacity-100 hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
+                    >
+                      <MoreHorizontal className="size-3.5" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-40">
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setRenamingSession(session);
+                        setRenameDraft(session.title);
+                      }}
+                    >
+                      <Pencil className="size-3.5" />
+                      <span>{t("common:image_page.rename_session")}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onClick={() => void handleDeleteSession(session)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span>{t("common:image_page.delete_session")}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            );
+          })}
+
+          {legacyImages.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => selectBucketAndCloseDrawer({ kind: "legacy" }, "feed")}
+              className={cn(
+                "flex w-full items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2 py-1.5 text-left transition-colors",
+                activeBucket.kind === "legacy"
+                  ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
+                  : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
+              )}
+            >
+              <div className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)]">
+                {legacyImages[0]?.url ? (
+                  <img
+                    src={appendWebAuthQuery(legacyImages[0].url)}
+                    alt=""
+                    className="size-full object-cover"
+                  />
+                ) : (
+                  <FolderClock className="size-3.5 text-[var(--ds-icon)]" />
+                )}
+              </div>
+              <span className="min-w-0 flex-1 truncate text-[0.8125rem]">
+                {t("common:image_page.legacy_archive")}
+              </span>
+              <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
+                {legacyImages.length}
+              </span>
+            </button>
+          ) : null}
+        </div>
+      </ScrollArea>
+
+      {/* 侧栏底栏：与主对话侧栏保持完全一致的工具带 */}
+      <div className="flex items-center gap-1 border-t border-[var(--ds-divider)] px-3 py-2">
+        <Button
+          asChild
+          variant="ghost"
+          size="icon-sm"
+          className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+        >
+          <SettingsLink
+            search="?section=models&sub=scenes"
+            title={t("common:image_page.model_settings")}
+            aria-label={t("common:image_page.model_settings")}
+          >
+            <SettingsHexNutIcon className="size-4" />
+          </SettingsLink>
+        </Button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+              aria-label={t("common:conversation_sidebar.theme_color")}
+            >
+              <ChromaticLensIcon className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-56" side="top" align="start">
+            <DropdownMenuLabel>{t("common:conversation_sidebar.theme_color")}</DropdownMenuLabel>
+            {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
+              const selected = option.id === colorTheme;
+              const swatch = option.preview[resolvedThemeMode];
+              return (
+                <DropdownMenuItem key={option.id} onClick={() => setColorTheme(option.id)}>
+                  <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
+                  <span className="flex-1 truncate">
+                    {t(`common:conversation_sidebar.${option.labelKey}`)}
+                  </span>
+                  <Check
+                    className={
+                      selected ? "size-4 text-[var(--ds-brand-primary)]" : "size-4 opacity-0"
+                    }
+                  />
+                </DropdownMenuItem>
+              );
+            })}
+            {userThemes.length > 0 ? (
+              <>
+                <DropdownMenuSeparator />
+                {userThemes.map((ut) => (
+                  <DropdownMenuItem key={ut.id} onClick={() => setColorTheme(ut.id)}>
+                    <span className="flex-1 truncate">{ut.name}</span>
+                    <Check
+                      className={
+                        ut.id === colorTheme
+                          ? "size-4 text-[var(--ds-brand-primary)]"
+                          : "size-4 opacity-0"
+                      }
+                    />
+                  </DropdownMenuItem>
+                ))}
+              </>
+            ) : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
+              <ImageCanvasIcon className="size-4" />
+              <span className="flex-1 truncate">
+                {t("common:conversation_sidebar.custom_wallpaper")}
+              </span>
+              {activeWallpaperMode ? (
+                <span className="size-1.5 shrink-0 rounded-full bg-[var(--ds-brand-primary)]" />
+              ) : null}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <ThemeModeToggle />
+
+        <span className="ml-auto truncate text-xs text-[var(--ds-text-tertiary)] select-none">
+          Studio
+        </span>
+      </div>
+    </>
+  );
 
   return (
     <div
@@ -856,6 +1096,18 @@ export default function ImagesPage() {
         open={wallpaperDialogOpen}
         onOpenChange={setWallpaperDialogOpen}
       />
+
+      {/* 窄窗口 / 半屏分屏响应式侧栏抽屉 */}
+      <Sheet open={mobileDrawerOpen} onOpenChange={setMobileDrawerOpen}>
+        <SheetContent
+          side="left"
+          showCloseButton={true}
+          className="flex w-[268px] flex-col gap-0 border-r border-[var(--ds-divider)] bg-[var(--ds-sidebar-surface)] p-0"
+        >
+          <SheetTitle className="sr-only">{t("common:image_page.title")}</SheetTitle>
+          {renderSidebarBody(true)}
+        </SheetContent>
+      </Sheet>
 
       {/* 重命名创作主题模态框 */}
       <Dialog
@@ -901,306 +1153,7 @@ export default function ImagesPage() {
             data-sidebar-surface=""
             className="hidden w-[256px] shrink-0 flex-col overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-sidebar-surface)] shadow-[var(--ds-sidebar-shadow)] md:flex"
           >
-            {/* 侧栏顶栏：返回主对话 + 收起侧栏 */}
-            <div className="flex items-center justify-between px-3 pt-3 pb-2">
-              <Button
-                asChild
-                variant="ghost"
-                size="compact"
-                className="h-8 gap-1.5 rounded-full px-2.5 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
-              >
-                <Link to="/">
-                  <ArrowLeft className="size-3.5" />
-                  <span>{t("common:image_page.back_to_chat")}</span>
-                </Link>
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setSidebarCollapsed(true)}
-                aria-label="Toggle sidebar"
-                className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
-              >
-                <SidebarToggleIcon className="size-4" />
-              </Button>
-            </div>
-
-            {/* 核心入口胶囊组 */}
-            <div className="mx-3 space-y-0.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] p-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveBucket({ kind: "new" });
-                  setViewMode("feed");
-                  clearSelection();
-                  requestAnimationFrame(() => composerTextareaRef.current?.focus());
-                }}
-                className={cn(
-                  "flex h-8 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-[0.8125rem] transition-colors",
-                  activeBucket.kind === "new" && viewMode === "feed"
-                    ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
-                    : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]",
-                )}
-              >
-                <ComposeNewIcon className="size-4 shrink-0 text-[var(--ds-icon)]" />
-                <span className="truncate">{t("common:image_page.new_session")}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveBucket({ kind: "all" });
-                  setViewMode("gallery");
-                  clearSelection();
-                }}
-                className={cn(
-                  "flex h-8 w-full items-center justify-between gap-2 rounded-[10px] px-2.5 text-[0.8125rem] transition-colors",
-                  activeBucket.kind === "all"
-                    ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
-                    : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface-hover)]",
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <LayoutGrid className="size-4 shrink-0 text-[var(--ds-icon)]" strokeWidth={1.6} />
-                  <span className="truncate">{t("common:image_page.all_gallery")}</span>
-                </span>
-                {images.length > 0 ? (
-                  <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
-                    {images.length}
-                  </span>
-                ) : null}
-              </button>
-            </div>
-
-            {/* 创作主题滚动列表 */}
-            <div className="mt-4 mb-1 flex items-center justify-between px-4">
-              <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
-                {t("common:image_page.sessions_heading")}
-              </span>
-            </div>
-
-            <ScrollArea className="min-h-0 flex-1 px-2">
-              <div className="space-y-0.5 px-1 pb-3">
-                {sessions.length === 0 && legacyImages.length === 0 ? (
-                  <p className="px-2 py-4 text-xs leading-relaxed text-[var(--ds-text-tertiary)]">
-                    {t("common:image_page.no_sessions")}
-                  </p>
-                ) : null}
-
-                {sessions.map((session) => {
-                  const selected =
-                    activeBucket.kind === "session" && activeBucket.sessionId === session.id;
-                  const stat = sessionStats.get(session.id);
-                  const isRunning = runningSessionIds.has(session.id);
-
-                  return (
-                    <div
-                      key={session.id}
-                      className={cn(
-                        "group/sess relative flex items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2 py-1.5 transition-colors",
-                        selected
-                          ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
-                          : "text-[var(--ds-text-primary)] hover:bg-[var(--ds-on-surface)]",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveBucket({ kind: "session", sessionId: session.id });
-                          setViewMode("feed");
-                          clearSelection();
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                      >
-                        <div className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)]">
-                          {stat?.coverUrl ? (
-                            <img
-                              src={appendWebAuthQuery(stat.coverUrl)}
-                              alt=""
-                              className="size-full object-cover"
-                            />
-                          ) : (
-                            <ImageCanvasIcon className="size-3.5 text-[var(--ds-icon)]" />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-[0.8125rem]">{session.title}</div>
-                        </div>
-                      </button>
-
-                      {isRunning ? (
-                        <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--ds-brand-primary)]" />
-                      ) : stat?.count ? (
-                        <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)] group-hover/sess:opacity-0">
-                          {stat.count}
-                        </span>
-                      ) : null}
-
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label="Session menu"
-                            className="absolute right-1.5 flex size-6 items-center justify-center rounded-md text-[var(--ds-text-secondary)] opacity-0 transition-opacity group-hover/sess:opacity-100 data-[state=open]:opacity-100 hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
-                          >
-                            <MoreHorizontal className="size-3.5" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-40">
-                          <DropdownMenuItem
-                            onClick={() => {
-                              setRenamingSession(session);
-                              setRenameDraft(session.title);
-                            }}
-                          >
-                            <Pencil className="size-3.5" />
-                            <span>{t("common:image_page.rename_session")}</span>
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            variant="destructive"
-                            onClick={() => void handleDeleteSession(session)}
-                          >
-                            <Trash2 className="size-3.5" />
-                            <span>{t("common:image_page.delete_session")}</span>
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  );
-                })}
-
-                {legacyImages.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveBucket({ kind: "legacy" });
-                      setViewMode("feed");
-                      clearSelection();
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-2.5 rounded-[var(--ds-radius-md)] px-2 py-1.5 text-left transition-colors",
-                      activeBucket.kind === "legacy"
-                        ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-text-primary)]"
-                        : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
-                    )}
-                  >
-                    <div className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[var(--ds-surface-300)] ring-1 ring-[var(--ds-divider)]">
-                      {legacyImages[0]?.url ? (
-                        <img
-                          src={appendWebAuthQuery(legacyImages[0].url)}
-                          alt=""
-                          className="size-full object-cover"
-                        />
-                      ) : (
-                        <FolderClock className="size-3.5 text-[var(--ds-icon)]" />
-                      )}
-                    </div>
-                    <span className="min-w-0 flex-1 truncate text-[0.8125rem]">
-                      {t("common:image_page.legacy_archive")}
-                    </span>
-                    <span className="text-[0.6875rem] tabular-nums text-[var(--ds-text-tertiary)]">
-                      {legacyImages.length}
-                    </span>
-                  </button>
-                ) : null}
-              </div>
-            </ScrollArea>
-
-            {/* 侧栏底栏：与主对话侧栏保持完全一致的工具带 */}
-            <div className="flex items-center gap-1 border-t border-[var(--ds-divider)] px-3 py-2">
-              <Button
-                asChild
-                variant="ghost"
-                size="icon-sm"
-                className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-              >
-                <SettingsLink
-                  search="?section=models&sub=scenes"
-                  title={t("common:image_page.model_settings")}
-                  aria-label={t("common:image_page.model_settings")}
-                >
-                  <SettingsHexNutIcon className="size-4" />
-                </SettingsLink>
-              </Button>
-
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-                    aria-label={t("common:conversation_sidebar.theme_color")}
-                  >
-                    <ChromaticLensIcon className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent className="w-56" side="top" align="start">
-                  <DropdownMenuLabel>
-                    {t("common:conversation_sidebar.theme_color")}
-                  </DropdownMenuLabel>
-                  {BUILTIN_COLOR_THEME_CATALOG.map((option) => {
-                    const selected = option.id === colorTheme;
-                    const swatch = option.preview[resolvedThemeMode];
-                    return (
-                      <DropdownMenuItem
-                        key={option.id}
-                        onClick={() => setColorTheme(option.id)}
-                      >
-                        <ThemeSwatchCircle bg={swatch.bg} accent={swatch.accent} size="sm" />
-                        <span className="flex-1 truncate">
-                          {t(`common:conversation_sidebar.${option.labelKey}`)}
-                        </span>
-                        <Check
-                          className={
-                            selected
-                              ? "size-4 text-[var(--ds-brand-primary)]"
-                              : "size-4 opacity-0"
-                          }
-                        />
-                      </DropdownMenuItem>
-                    );
-                  })}
-                  {userThemes.length > 0 ? (
-                    <>
-                      <DropdownMenuSeparator />
-                      {userThemes.map((ut) => (
-                        <DropdownMenuItem
-                          key={ut.id}
-                          onClick={() => setColorTheme(ut.id)}
-                        >
-                          <span className="flex-1 truncate">{ut.name}</span>
-                          <Check
-                            className={
-                              ut.id === colorTheme
-                                ? "size-4 text-[var(--ds-brand-primary)]"
-                                : "size-4 opacity-0"
-                            }
-                          />
-                        </DropdownMenuItem>
-                      ))}
-                    </>
-                  ) : null}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
-                    <ImageCanvasIcon className="size-4" />
-                    <span className="flex-1 truncate">
-                      {t("common:conversation_sidebar.custom_wallpaper")}
-                    </span>
-                    {activeWallpaperMode ? (
-                      <span className="size-1.5 shrink-0 rounded-full bg-[var(--ds-brand-primary)]" />
-                    ) : null}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              <ThemeModeToggle />
-
-              <span className="ml-auto truncate text-xs text-[var(--ds-text-tertiary)] select-none">
-                Studio
-              </span>
-            </div>
+            {renderSidebarBody(false)}
           </aside>
         ) : null}
 
@@ -1252,16 +1205,17 @@ export default function ImagesPage() {
 
           {/* 舞台顶栏：标题、运行状态、创作流/画廊墙切换、搜索与筛选 */}
           <header className="relative z-[2] flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-divider)] px-4 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {/* 窄窗口 / 半屏分屏展开抽屉侧栏 + 返回对话 */}
               <Button
-                asChild
+                type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="size-7 rounded-full text-[var(--ds-icon)] md:hidden"
+                onClick={() => setMobileDrawerOpen(true)}
+                aria-label="Open studio sidebar"
+                className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] md:hidden"
               >
-                <Link to="/" aria-label={t("common:image_page.back_to_chat")}>
-                  <ArrowLeft className="size-4" />
-                </Link>
+                <SidebarToggleIcon collapsed className="size-4" />
               </Button>
 
               {sidebarCollapsed ? (
@@ -1377,11 +1331,12 @@ export default function ImagesPage() {
                 <div className="relative hidden sm:block">
                   <OpticalSearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ds-icon)]" />
                   <input
+                    ref={searchInputRef}
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={t("common:image_page.search_placeholder")}
-                    className="h-8 w-40 rounded-full bg-[var(--ds-on-surface)] pr-3 pl-7 text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-tertiary)] focus:w-52 focus:outline-none focus:ring-1 focus:ring-[var(--ds-divider)] transition-[width]"
+                    className="h-8 w-40 rounded-full bg-[var(--ds-on-surface)] pr-3 pl-7 text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-tertiary)] transition-[width] focus:w-52 focus:ring-1 focus:ring-[var(--ds-divider)] focus:outline-none"
                   />
                 </div>
               ) : null}
@@ -1536,10 +1491,8 @@ export default function ImagesPage() {
                     <PendingBatchCard
                       key={pending.batchId}
                       batch={pending}
-                      onCancel={(bid) => {
-                        const target = pendingBatches.find((b) => b.batchId === bid);
-                        target?.controller.abort();
-                      }}
+                      onCancel={cancelPendingBatch}
+                      onReuse={handleReusePendingBatch}
                       onRetry={(failed) => {
                         const modelOpt =
                           imageModels.find((m) => m.id === failed.modelUuid) ?? selectedModel;
@@ -1555,9 +1508,7 @@ export default function ImagesPage() {
                           reuseBatchId: failed.batchId,
                         });
                       }}
-                      onDismiss={(bid) =>
-                        setPendingBatches((prev) => prev.filter((b) => b.batchId !== bid))
-                      }
+                      onDismiss={dismissPendingBatch}
                     />
                   ))}
                   <div ref={feedEndRef} className="h-1" />

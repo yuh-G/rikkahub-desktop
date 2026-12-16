@@ -1207,7 +1207,13 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     // 再 finally 还原,测试期间的真实生图/并发的另一个测试会读到被测模型(多标签页下必现)。
     try {
       const prompt = String(body.prompt ?? "A red apple on a white background").trim() || "A red apple on a white background";
-      const images = await callImageGeneration({ prompt, numberOfImages: 1, aspectRatio: "square", overrideModelUuid: modelItem.id });
+      const images = await callImageGeneration({
+        prompt,
+        numberOfImages: 1,
+        aspectRatio: "square",
+        overrideModelUuid: modelItem.id,
+        ephemeralTest: true,
+      });
       const generated = images[0];
       if (!generated) return error("Image generation returned no images", 502);
       return json({
