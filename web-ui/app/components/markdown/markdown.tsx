@@ -4,11 +4,16 @@ import remend, { type RemendOptions } from "remend";
 import { cjk } from "@streamdown/cjk";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { Globe } from "lucide-react";
+import { SiteFavicon } from "~/components/ui/site-favicon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useSettingsStore } from "~/stores";
 import { CodeBlock, warmShikiBaseHighlighterOnIdle } from "./code-block";
+import {
+  hasEmbeddedImageElement,
+  MarkdownEntityLink,
+  parseEntityLink,
+} from "./entity-link";
 import { MarkdownTable } from "./table";
 import {
   advanceFrozenPrefix,
@@ -273,6 +278,8 @@ type MarkdownProps = {
   citationOrdinalMap?: Map<string, number>;
   /** Optional map of citation id → `${hostname}\t${title}` for hover preview cards. */
   citationInfoMap?: Map<string, string>;
+  /** 是否在正文链接旁显示站点/品牌图标；未传时读取 displaySetting.showMessageLinkIcons（默认 true）。 */
+  showMessageLinkIcons?: boolean;
   isAnimating?: boolean;
   /** 实时缓释速率引用（chars/s），供尾部墨水晕开动态调节尾部窗口。 */
   streamSpeedCpsRef?: React.MutableRefObject<number>;
@@ -311,11 +318,19 @@ function parseCitationPreview(
 
 function createMarkdownComponents({
   displaySetting,
+  showMessageLinkIcons,
   citationOrdinalMap,
   citationInfoMap,
   onClickCitation,
 }: {
-  displaySetting: { showLineNumbers?: boolean; codeBlockAutoWrap?: boolean } | undefined;
+  displaySetting:
+    | {
+        showLineNumbers?: boolean;
+        codeBlockAutoWrap?: boolean;
+        showMessageLinkIcons?: boolean;
+      }
+    | undefined;
+  showMessageLinkIcons: boolean;
   citationOrdinalMap?: Map<string, number>;
   citationInfoMap?: Map<string, string>;
   onClickCitation?: (id: string) => void;
@@ -358,7 +373,8 @@ function createMarkdownComponents({
         </code>
       );
     },
-    a: ({ href, children, ...props }) => {
+    a: function MarkdownAnchor({ href, children, node: _node, ...props }) {
+      const isAnimating = React.useContext(MarkdownAnimatingContext);
       const childText = getNodeText(children).trim();
 
       // Citation format: [citation,domain](#id) —— preProcess 统一改写成 fragment
@@ -380,7 +396,7 @@ function createMarkdownComponents({
           <TooltipContent side="top" sideOffset={6} className="max-w-[280px] space-y-1 text-left">
             <div className="flex items-center justify-between gap-2 text-mini font-normal text-[var(--ds-text-tertiary)]">
               <span className="flex min-w-0 items-center gap-1.5">
-                <Globe className="size-3 shrink-0 text-[var(--ds-icon)]" />
+                <SiteFavicon urlOrDomain={preview.domain || domain} className="size-3.5" />
                 <span className="truncate">{preview.domain || domain}</span>
               </span>
               {displayId ? <span className="shrink-0 tabular-nums">[{displayId}]</span> : null}
@@ -440,8 +456,31 @@ function createMarkdownComponents({
         }
       }
 
+      if (!hasEmbeddedImageElement(children)) {
+        const parsedEntity = parseEntityLink(href);
+        if (parsedEntity) {
+          return (
+            <MarkdownEntityLink
+              href={href}
+              parsed={parsedEntity}
+              childText={childText}
+              showIcon={showMessageLinkIcons}
+              isAnimating={isAnimating}
+              {...props}
+            >
+              {children}
+            </MarkdownEntityLink>
+          );
+        }
+      }
+
       return (
-        <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
+        <a
+          href={href}
+          target={href?.startsWith("#") ? undefined : "_blank"}
+          rel={href?.startsWith("#") ? undefined : "noopener noreferrer"}
+          {...props}
+        >
           {children}
         </a>
       );
@@ -544,6 +583,7 @@ const Markdown = React.memo(function Markdown({
   onClickCitation,
   citationOrdinalMap,
   citationInfoMap,
+  showMessageLinkIcons: showMessageLinkIconsProp,
   isAnimating = false,
   streamSpeedCpsRef,
   followSignal,
@@ -551,6 +591,8 @@ const Markdown = React.memo(function Markdown({
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
   const showLineNumbers = displaySetting?.showLineNumbers ?? false;
   const wrapLines = displaySetting?.codeBlockAutoWrap ?? false;
+  const showMessageLinkIcons =
+    showMessageLinkIconsProp ?? (displaySetting?.showMessageLinkIcons !== false);
   const liveTailRef = React.useRef<HTMLDivElement | null>(null);
   const frozenPrefix = useFrozenPrefix(content, isAnimating);
   const rawTail = frozenPrefix.raw ? content.slice(frozenPrefix.raw.length) : content;
@@ -590,11 +632,12 @@ const Markdown = React.memo(function Markdown({
     () =>
       createMarkdownComponents({
         displaySetting,
+        showMessageLinkIcons,
         citationOrdinalMap,
         citationInfoMap,
         onClickCitation,
       }),
-    [displaySetting, citationOrdinalMap, citationInfoMap, onClickCitation],
+    [displaySetting, showMessageLinkIcons, citationOrdinalMap, citationInfoMap, onClickCitation],
   );
 
   return (

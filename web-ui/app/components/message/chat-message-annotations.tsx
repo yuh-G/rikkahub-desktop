@@ -1,7 +1,8 @@
 import * as React from "react";
 
-import { ExternalLink, Globe } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 
+import { SiteFavicon } from "~/components/ui/site-favicon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import type { UIMessageAnnotation, UrlCitationAnnotation } from "~/types";
@@ -62,7 +63,7 @@ export function ChatMessageAnnotationsRow({
                 rel="noopener noreferrer"
                 className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-[var(--ds-on-surface)] px-2.5 py-1 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]"
               >
-                <Globe className="size-3 shrink-0 text-[var(--ds-icon)]" />
+                <SiteFavicon urlOrDomain={annotation.url} className="size-3.5" />
                 <span className="max-w-[220px] truncate">{label}</span>
                 <ExternalLink className="size-2.5 shrink-0 opacity-60" />
               </a>
@@ -70,7 +71,7 @@ export function ChatMessageAnnotationsRow({
             <TooltipContent side="top" align="start" className="max-w-[280px] space-y-1 text-left">
               {hostname ? (
                 <div className="flex items-center gap-1.5 text-mini font-normal text-[var(--ds-text-tertiary)]">
-                  <Globe className="size-3 shrink-0 text-[var(--ds-icon)]" />
+                  <SiteFavicon urlOrDomain={annotation.url} className="size-3.5" />
                   <span className="truncate">{hostname}</span>
                 </div>
               ) : null}

@@ -24,16 +24,16 @@ describe("注册表覆盖面", () => {
     expect(hasServiceEndpoint("searxng")).toBe(true);
     expect(hasServiceEndpoint("bing_local")).toBe(false);
     expect(hasServiceEndpoint("custom_js")).toBe(false);
+    expect(hasServiceEndpoint("rikkahub")).toBe(false);
     expect(hasServiceEndpoint("unknown_type")).toBe(false);
-    // runSearchWeb 里每个带固定官方端点的类型都必须登记(共 18 家)
-    expect(Object.keys(SEARCH_SERVICE_ENDPOINTS).length).toBe(18);
+    // runSearchWeb 里每个带固定官方端点的类型都必须登记(共 17 家)
+    expect(Object.keys(SEARCH_SERVICE_ENDPOINTS).length).toBe(17);
   });
 
   test("官方基址单源:各类型登记的 base 与其真实服务地址一致", () => {
     expect(serviceEndpointBase("tavily")).toBe("https://api.tavily.com");
     expect(serviceEndpointBase("exa")).toBe("https://api.exa.ai");
     expect(serviceEndpointBase("zhipu")).toBe("https://open.bigmodel.cn");
-    expect(serviceEndpointBase("rikkahub")).toBe("https://api.rikka-ai.com");
     expect(serviceEndpointBase("searxng")).toBe(""); // 自建实例无官方地址
   });
 });

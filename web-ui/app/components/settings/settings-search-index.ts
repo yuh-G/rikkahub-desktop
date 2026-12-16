@@ -111,6 +111,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("general/app", "general.opt.show_model_icon"),
   row("general/app", "general.opt.show_assistant_bubble"),
   row("general/app", "general.opt.show_token_usage"),
+  row("general/app", "general.opt.show_message_link_icons", { keywords: "link_icon" }),
   row("general/app", "general.opt.auto_scroll"),
   row("general/app", "general.shell_title", { keywords: "shell" }),
   row("general/app", "general.shell_path"),

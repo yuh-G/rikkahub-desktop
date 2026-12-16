@@ -1,4 +1,4 @@
-// search/index.ts — 搜索服务（20 种实现、连接测试、多 key failover、custom_js 脚本执行）
+// search/index.ts — 搜索服务（19 种实现、连接测试、多 key failover、custom_js 脚本执行）
 // 纪律：负责 search_web / scrape_web 工具的具体实现与搜索服务测试。
 // 不处理路由、不处理 SSE；请求日志暂经 ../server 的 addLog 记录（3.5 拆 api/ 时收敛）。
 
@@ -487,47 +487,6 @@ export async function runSearchWeb(params: Record<string, JsonValue>) {
         ),
       };
     });
-  }
-
-  if (type === "rikkahub") {
-    const exec = async (apiKey: string) => {
-      const endpoint = requireServiceEndpoint(service);
-      const requestBody = { q: query, depth: resolveSearchDepth(service), outputType: "sourcedAnswer", includeImages: false };
-      const requestHeaders = { "Content-Type": "application/json", ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) };
-      const response = await fetchWithTimeout(endpoint, {
-        method: "POST",
-        headers: requestHeaders,
-        body: JSON.stringify(requestBody),
-      });
-      const { text, raw } = await parseJsonResponse(response);
-      addLog({
-        providerId: String(service.id ?? "search"),
-        providerName: nameOfSearchService(service),
-        url: endpoint,
-        ok: response.ok,
-        status: response.status,
-        kind: "tool:search_web",
-        toolName: "search_web",
-        durationMs: Date.now() - started,
-        method: "POST",
-        requestHeaders,
-        responseHeaders: Object.fromEntries(response.headers.entries()),
-        requestBody: jsonBody(requestBody),
-        responseBody: textBody(text),
-        error: response.ok ? undefined : textBody(text),
-      });
-      if (!response.ok) throwSearchStatus(response.status, `RikkaHub search failed with code ${response.status}: ${text.slice(0, 500)}`);
-      return {
-        query,
-        service: "RikkaHub",
-        answer: raw.answer,
-        items: (raw.sources ?? []).slice(0, maxResults).map((item: any, index: number) =>
-          searchResult(index, { title: item.name, url: item.url, text: item.snippet }),
-        ),
-      };
-    };
-    const rawKey = String(service.apiKey ?? "");
-    return rawKey.trim() ? withSearchKeyFailover(rawKey, exec) : exec("");
   }
 
   // Exa(ExaSearchService.kt):search 带 type(fast/auto/deep)+ contents(text/highlights)+
@@ -1416,31 +1375,13 @@ export async function testSearchService(service: SearchService) {
   const type = String(service.type ?? "");
   const name = String(service.name ?? (type || "Search"));
   const apiKey = String(service.apiKey ?? "");
-  if (type === "bing_local" || type === "rikkahub") {
-    if (type === "bing_local") {
-      return { status: "ok", name, endpoint: type, preview: "Built-in Bing local search is available without API key." };
-    }
+  if (type === "bing_local") {
+    return { status: "ok", name, endpoint: type, preview: "Built-in Bing local search is available without API key." };
   }
-  // custom_js 脚本自带鉴权(通过 fetch + args 执行,不读顶层 apiKey),searxng/rikkahub 同理免 key。
-  // 此处必须放行这三类,否则空 key 时抛 "Custom JS API Key is empty" 拦住测试。
-  if (type !== "searxng" && type !== "rikkahub" && type !== "custom_js" && splitSearchApiKeys(apiKey).length === 0) {
+  // custom_js 脚本自带鉴权(通过 fetch + args 执行,不读顶层 apiKey),searxng 同理免 key。
+  // 此处必须放行这两类,否则空 key 时抛 "Custom JS API Key is empty" 拦住测试。
+  if (type !== "searxng" && type !== "custom_js" && splitSearchApiKeys(apiKey).length === 0) {
     throw new Error(`${name} API Key is empty`);
-  }
-  if (type === "rikkahub") {
-    const endpoint = requireServiceEndpoint(service);
-    const exec = async (k: string): Promise<string> => {
-      const response = await fetchWithTimeout(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(k ? { Authorization: `Bearer ${k}` } : {}) },
-        body: JSON.stringify({ q: "RikkaHub", depth: resolveSearchDepth(service), outputType: "sourcedAnswer", includeImages: false }),
-      });
-      const text = await response.text();
-      if (!response.ok) throwSearchStatus(response.status, `${response.status}: ${text.slice(0, 500)}`);
-      return text;
-    };
-    if (apiKey.trim()) return runSearchKeyTestResult(name, endpoint, apiKey, exec);
-    const text = await exec("");
-    return { status: "ok", name, endpoint, preview: textBody(text) };
   }
   if (type === "tavily") {
     const endpoint = requireServiceEndpoint(service);

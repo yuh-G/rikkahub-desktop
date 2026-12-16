@@ -37,6 +37,7 @@ import { markUiActivity } from "../../app-config/analytics";
 import { conversationModelIdFor, fetchAuxiliaryText, modelExists } from "../../conversations/auxiliary";
 import { readGlobalAgentsFile, writeGlobalAgentsFile } from "../../agents/global-agents";
 import { serveAIIcon } from "../../assets/icons";
+import { serveSiteFavicon } from "../../assets/favicons";
 import { FONT_EXTENSIONS_SET, FONT_MIME, MAX_FONT_BYTES, fontCssName, fontExtension, isBareFileName, isFontFile, listBuiltinFonts, listCustomFonts, listSystemFonts, makeBundledFontEntry, resolveFontFile } from "../../assets/fonts";
 
 function resolveTargetProviderAndModel(mid: string, pid?: string | null) {
@@ -205,6 +206,11 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     const name = url.searchParams.get("name")?.trim();
     if (!name) return error("Missing name", 400);
     return serveAIIcon(name);
+  }
+  if (path === "site-favicon" && request.method === "GET") {
+    const domain = url.searchParams.get("domain")?.trim();
+    if (!domain) return error("Missing domain", 400);
+    return serveSiteFavicon(domain);
   }
   // 字体目录:三层来源一起返回,前端拼下拉框 + 注入 @font-face。
   // 系统/自定义字体去重:与 builtin 同名(cssName)的系统字体不返回,避免重复显示。

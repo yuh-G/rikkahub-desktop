@@ -215,7 +215,7 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
       const pcOnlyDisplayFields = [
         "chatFontFamilyCss", "uiFontSize", "chatFontSize", "chatInputHeight",
         "themeMode", "colorTheme", "userThemes", "language",
-        "githubStarPromptDismissed",
+        "githubStarPromptDismissed", "showMessageLinkIcons",
       ];
       for (const field of pcOnlyDisplayFields) {
         if (field in displaySetting) delete displaySetting[field];

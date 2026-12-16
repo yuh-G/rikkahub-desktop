@@ -81,6 +81,24 @@
   @apply text-primary underline underline-offset-4 hover:text-primary/80 transition-colors;
 }
 
+/* Rich Entity Links — 去常驻粗下划线,前置等比行内站点图标 + 悬停柔和下划线,保持跨行自然折行 */
+.markdown a.rk-entity-link,
+.rk-entity-link {
+  @apply text-primary no-underline transition-colors hover:text-primary/80 hover:underline decoration-primary/45 underline-offset-[3px];
+  overflow-wrap: anywhere;
+}
+
+.rk-entity-link-icon {
+  display: inline-flex;
+  width: 0.96em;
+  height: 0.96em;
+  margin-inline-end: 0.28em;
+  vertical-align: -0.14em;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
 /* Bold & Italic */
 .markdown strong {
   @apply font-semibold;
@@ -267,8 +285,9 @@
   transition: background-color var(--ds-motion-micro);
 }
 
-/* Images — 搜索结果配图(§3.1)与 AI 嵌入图的统一呈现。无 1px 线框，采用超椭圆圆角 + 0.5px 光学微环。 */
-.markdown img {
+/* Images — 搜索结果配图(§3.1)与 AI 嵌入图的统一呈现。无 1px 线框，采用超椭圆圆角 + 0.5px 光学微环。
+   排除 .rk-site-favicon 行内站点微图标，防止继承段落大图的上下外边距与卡片阴影。 */
+.markdown img:not(.rk-site-favicon) {
   @apply my-2 inline-block border-0 align-middle;
   border-radius: var(--ds-radius-md);
   box-shadow: var(--ds-tool-card-shadow);
@@ -279,7 +298,7 @@
   /* 相邻图片留呼吸感,折行后行距也不挤 */
   margin-right: 0.5rem;
 }
-.markdown img:last-child {
+.markdown img:not(.rk-site-favicon):last-child {
   margin-right: 0;
 }
 

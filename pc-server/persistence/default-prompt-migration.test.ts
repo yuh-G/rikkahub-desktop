@@ -5,6 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import { normalizeState } from "./state-load";
 import { DEFAULT_ASSISTANT_SYSTEM_PROMPT } from "../app-config/defaults";
+import { DEFAULT_ASSISTANT_ID } from "../conversations";
+import { SECOND_DEFAULT_ASSISTANT_ID } from "../assistants";
 
 const legacyPrompt = DEFAULT_ASSISTANT_SYSTEM_PROMPT.replace("- Date: {{cur_date}}", "- Time: {{cur_datetime}}");
 
@@ -31,5 +33,36 @@ describe("D7 默认助手提示词迁移(无状态精确匹配)", () => {
       settings: { assistants: [{ id: "a-3", name: "新默认", systemPrompt: DEFAULT_ASSISTANT_SYSTEM_PROMPT }] } as never,
     });
     expect(state.settings.assistants.find((a) => a.id === "a-3")?.systemPrompt).toBe(DEFAULT_ASSISTANT_SYSTEM_PROMPT);
+  });
+});
+
+describe("默认助手改名迁移（空名默认助手 → Rikka）", () => {
+  test("两个存量出厂默认助手的空名自动迁移为 Rikka，用户自定义名不动", () => {
+    const state = normalizeState({
+      settings: {
+        assistants: [
+          { id: DEFAULT_ASSISTANT_ID, name: "", systemPrompt: "" },
+          { id: SECOND_DEFAULT_ASSISTANT_ID, name: "   ", systemPrompt: DEFAULT_ASSISTANT_SYSTEM_PROMPT },
+          { id: "custom-1", name: "", systemPrompt: "" },
+        ],
+      } as never,
+    });
+    expect(state.settings.assistants.find((a) => a.id === DEFAULT_ASSISTANT_ID)?.name).toBe("Rikka");
+    expect(state.settings.assistants.find((a) => a.id === SECOND_DEFAULT_ASSISTANT_ID)?.name).toBe("Rikka");
+    // 非默认助手的空名不由迁移强行改写
+    expect(state.settings.assistants.find((a) => a.id === "custom-1")?.name).toBe("");
+  });
+
+  test("用户改过名的默认助手原样保留", () => {
+    const state = normalizeState({
+      settings: {
+        assistants: [
+          { id: DEFAULT_ASSISTANT_ID, name: "实验性助手", systemPrompt: "" },
+          { id: SECOND_DEFAULT_ASSISTANT_ID, name: "我的翻译官", systemPrompt: DEFAULT_ASSISTANT_SYSTEM_PROMPT },
+        ],
+      } as never,
+    });
+    expect(state.settings.assistants.find((a) => a.id === DEFAULT_ASSISTANT_ID)?.name).toBe("实验性助手");
+    expect(state.settings.assistants.find((a) => a.id === SECOND_DEFAULT_ASSISTANT_ID)?.name).toBe("我的翻译官");
   });
 });

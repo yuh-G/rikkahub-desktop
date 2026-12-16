@@ -22,9 +22,11 @@ import {
   writeSlimStateJsonSyncForMemory,
 } from "./json-store";
 import { reportError } from "../observability/app-errors";
-import { getConversationsDb, migrateConversationsIntoDbBatched, openConversationsDb, resetConversationsDbTo } from "../conversations";
+import { DEFAULT_ASSISTANT_ID, getConversationsDb, migrateConversationsIntoDbBatched, openConversationsDb, resetConversationsDbTo } from "../conversations";
+import { DEFAULT_ASSISTANT_NAME, SECOND_DEFAULT_ASSISTANT_ID } from "../assistants";
+import { reconcileSingleDefaultAssistant } from "../assistants/default-migration";
 import { setStartupPhase } from "../foundation/startup-gate";
-import { countConversations } from "../conversations/read-queries";
+import { countConversations, countConversationsByAssistant } from "../conversations/read-queries";
 import { GLOBAL_MEMORY_ID, memoryStore } from "../memory";
 import { DEFAULT_AUTO_MODEL_ID, NA_API_PRESET_MODELS, NA_API_PROVIDER_ID, OAUTH_PROVIDER_IDS, SUNSET_PROVIDER_IDS, TENCENT_PROVIDER_ID, builtinProviderRank, catalogEntryById, enrichModel, isCoreProviderId, isPresetProviderConfigured, model, presetIdOfProvider } from "../model-providers";
 import { hostOfProvider } from "../model-providers/model-spec";
@@ -42,12 +44,18 @@ import {
   DEFAULT_ASSISTANT_SYSTEM_PROMPT,
   PROVIDER_CATALOG_SLIM_MIGRATION,
   SEARCH_CATALOG_SLIM_MIGRATION,
+  SINGLE_DEFAULT_ASSISTANT_MIGRATION,
+  SUNSET_SEARCH_SERVICE_TYPES,
   SUNSET_TTS_PROVIDER_IDS,
   defaultSettings,
   defaultState,
 } from "../app-config/defaults";
 
-export { PROVIDER_CATALOG_SLIM_MIGRATION, SEARCH_CATALOG_SLIM_MIGRATION };
+export {
+  PROVIDER_CATALOG_SLIM_MIGRATION,
+  SEARCH_CATALOG_SLIM_MIGRATION,
+  SINGLE_DEFAULT_ASSISTANT_MIGRATION,
+};
 import {
   DEFAULT_COMPRESS_PROMPT,
   DEFAULT_OCR_PROMPT,
@@ -78,6 +86,7 @@ export const BACKUP_CARRIED_MIGRATIONS: readonly string[] = [
   PROMPT_CACHE_OFFICIAL_DEFAULT_MIGRATION,
   PROVIDER_CATALOG_SLIM_MIGRATION,
   SEARCH_CATALOG_SLIM_MIGRATION,
+  SINGLE_DEFAULT_ASSISTANT_MIGRATION,
 ];
 
 /** 判定搜索引擎条目是否已被用户配置过（用于老用户一次性收纳迁移与 APP→PC 导入防污染）。 */
@@ -85,7 +94,7 @@ export function isSearchServiceConfigured(service: unknown): boolean {
   if (!isRecord(service)) return false;
   const type = String(service.type ?? "").trim().toLowerCase();
   if (!type) return false;
-  if (type === "bing_local" || type === "rikkahub") return true;
+  if (type === "bing_local") return true;
   if (type === "custom_js") return true;
   if (service.testPassed === true) return true;
   if (String(service.apiKey ?? "").trim() !== "") return true;
@@ -177,6 +186,15 @@ export function normalizeState(input: Partial<State>): State {
   normalized.settings.assistants = mergeById(
     normalized.settings.assistants ?? [],
     defaults.assistants.filter((item) => !dismissedAssistantIds.has(item.id)),
+  );
+  // 两个出厂默认助手改名迁移（D7/R1-11 同纪律）：此前出厂 name 为空串（界面回退“默认助手”），
+  // 现统一默认命名为 "Rikka"。仅当命中两个出厂默认助手 ID 且 name 为空时回填，用户自定义名称不动；
+  // 幂等，恢复旧备份或 APP 导入的空名默认助手也会自动对齐。
+  const defaultAssistantIds = new Set([DEFAULT_ASSISTANT_ID, SECOND_DEFAULT_ASSISTANT_ID]);
+  normalized.settings.assistants = normalized.settings.assistants.map((assistant) =>
+    defaultAssistantIds.has(assistant.id) && !String(assistant.name ?? "").trim()
+      ? { ...assistant, name: DEFAULT_ASSISTANT_NAME }
+      : assistant,
   );
   // D7(复查):默认提示词曾把秒级 "Time: {{cur_datetime}}" 改为天级 "Date: {{cur_date}}"
   // (a63d46b,秒级时间让 system 每条消息都变、前缀缓存从该行起全部失效),但存量用户的
@@ -440,11 +458,26 @@ export function normalizeState(input: Partial<State>): State {
   );
   const dismissedSearchTypes = new Set(normalized.settings.dismissedSearchServiceTypes);
   const searchTypeOf = (service: JsonValue) => String((service as Record<string, JsonValue>).type ?? "").toLowerCase();
-  normalized.settings.searchServices = normalized.settings.searchServices?.length
-    ? normalized.settings.searchServices
-    : defaults.searchServices.filter((service) => !dismissedSearchTypes.has(searchTypeOf(service)));
+  // 已废弃搜索引擎清理（见 SUNSET_SEARCH_SERVICE_TYPES，如 rikkahub）：无论是否跑过目录收纳迁移，
+  // 存量 state 或旧备份里的废弃条目一律移除，并按原选中项 id 重算 searchServiceSelected 下标防漂移。
+  {
+    const rawServices = Array.isArray(normalized.settings.searchServices)
+      ? (normalized.settings.searchServices as Array<Record<string, JsonValue>>)
+      : [];
+    const prevSelectedIdx = Number(normalized.settings.searchServiceSelected ?? 0);
+    const prevSelectedId = String(rawServices[prevSelectedIdx]?.id ?? "");
+    const activeServices = rawServices.filter((service) => !SUNSET_SEARCH_SERVICE_TYPES.has(searchTypeOf(service)));
+    const nextServices = activeServices.length
+      ? activeServices
+      : (defaults.searchServices.filter((service) => !dismissedSearchTypes.has(searchTypeOf(service))) as Array<Record<string, JsonValue>>);
+    const nextSelectedIdx = prevSelectedId
+      ? Math.max(0, nextServices.findIndex((service) => String(service.id ?? "") === prevSelectedId))
+      : 0;
+    normalized.settings.searchServices = nextServices;
+    normalized.settings.searchServiceSelected = Math.min(Math.max(0, nextSelectedIdx), Math.max(0, nextServices.length - 1));
+  }
   // 2.0.0-preview-v8 搜索引擎目录收纳（一次性）：老用户未配置过的非免测引擎收进「添加」下拉；
-  // 保留内置免测 Bing / RikkaHub 及全部已配置服务，并按原选中项 id 重算 searchServiceSelected 下标防漂移。
+  // 保留内置免测 Bing 及全部已配置服务，并按原选中项 id 重算 searchServiceSelected 下标防漂移。
   const migrationsBeforeSearchSlim = Array.isArray(normalized.appliedMigrations) ? normalized.appliedMigrations : [];
   if (!migrationsBeforeSearchSlim.includes(SEARCH_CATALOG_SLIM_MIGRATION)) {
     const prevServices = normalized.settings.searchServices as Array<Record<string, JsonValue>>;
@@ -600,12 +633,65 @@ export async function loadState(): Promise<State> {
   // performStateSave 按标记把它继续写回 state.json,下次启动重试迁移。运行时读路径
   // 已 DB 化,本次启动会话表现为空,但数据仍在 state.json,不丢。
   migrateMemoryFilesIfNeeded(state);
+  applySingleDefaultAssistantMigration(state);
   repairRelocatedFilePaths(state);
   migrateExtractedTextToSidecars(state);
   await migrateFileDedupIfNeeded(state);
   sweepStaleStateTempFiles(); // 1-4:此刻本进程尚未开始任何原子写,清扫安全
   sweepAgedRecoveryArchives(); // R1-2 ③:.applied 归档(已采用的 recovery)超龄 30 天清扫
   return state;
+}
+
+/** 在会话活库与记忆存储均已装载就绪后，执行默认助手合一整理并刷新记忆层的助手名快照。 */
+export function applySingleDefaultAssistantMigration(
+  stateObj: State,
+  options?: { androidImportGuardOnly?: boolean },
+): boolean {
+  const conversationCountsByAssistant = new Map<string, number>();
+  const db = getConversationsDb();
+  if (db) {
+    try {
+      for (const row of countConversationsByAssistant(db)) {
+        conversationCountsByAssistant.set(row.assistantId, (conversationCountsByAssistant.get(row.assistantId) ?? 0) + row.count);
+      }
+    } catch {
+      // 活库查询异常时回退内存会话列表（保守容错，不中断启动或恢复）
+    }
+  }
+  if (Array.isArray(stateObj.conversations)) {
+    for (const conv of stateObj.conversations) {
+      const aid = String(conv?.assistantId ?? "").trim();
+      if (aid) conversationCountsByAssistant.set(aid, (conversationCountsByAssistant.get(aid) ?? 0) + 1);
+    }
+  }
+
+  const memoryAssistantIds = new Set<string>();
+  for (const group of memoryStore.assistantGroups) {
+    if (group.assistantId && Array.isArray(group.memories) && group.memories.length > 0) {
+      memoryAssistantIds.add(group.assistantId);
+    }
+  }
+  for (const pending of memoryStore.pending) {
+    if (pending.assistantId) memoryAssistantIds.add(pending.assistantId);
+  }
+  if (Array.isArray(stateObj.memories)) {
+    for (const mem of stateObj.memories) {
+      const aid = String(mem?.assistantId ?? "").trim();
+      if (aid && aid !== GLOBAL_MEMORY_ID && aid !== "global") {
+        memoryAssistantIds.add(aid);
+      }
+    }
+  }
+
+  const changed = reconcileSingleDefaultAssistant(
+    stateObj,
+    { conversationCountsByAssistant, memoryAssistantIds },
+    options,
+  );
+  if (changed) {
+    memoryStore.refreshAssistantNames(stateObj.settings.assistants);
+  }
+  return changed;
 }
 
 /** 瞬时 IO 错误的指数退避重读(100ms→200ms→400ms)。JSON.parse 的 SyntaxError

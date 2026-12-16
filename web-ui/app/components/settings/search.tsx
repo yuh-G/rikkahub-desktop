@@ -54,7 +54,6 @@ import {
 // Order mirrors APP SearchServiceOptions.TYPES(the "add provider" picker order).
 const SEARCH_SERVICE_TYPE_LABELS: Record<string, string> = {
   bing_local: "Bing",
-  rikkahub: "RikkaHub",
   zhipu: "智谱",
   doubao: "豆包",
   tavily: "Tavily",
@@ -79,7 +78,6 @@ const SEARCH_SERVICE_TYPE_LABELS: Record<string, string> = {
 // 单源供 SelectContent 渲染与 backup 的 android-contract-sync.test.ts 机械化提取共用。
 const SEARCH_SERVICE_CREATABLE_TYPES = [
   "bing_local",
-  "rikkahub",
   "zhipu",
   "doubao",
   "tavily",
@@ -635,7 +633,7 @@ export function SearchSection({
                   <span className="flex items-center gap-1.5 truncate font-medium">
                     {(() => {
                       const type = String(service.type ?? "").toLowerCase();
-                      const isPreset = type === "bing_local" || type === "rikkahub";
+                      const isPreset = type === "bing_local";
                       const passed =
                         isPreset || (service as Record<string, unknown>).testPassed === true;
                       return (
@@ -700,7 +698,7 @@ export function SearchSection({
             const live = settings.searchServices.find((item) => String(item.id) === selectedId) as
               | Record<string, unknown>
               | undefined;
-            const preset = type === "bing_local" || type === "rikkahub";
+            const preset = type === "bing_local";
             return !preset && live && live.testPassed !== true ? (
               <Notice tone="info" className="mb-4">
                 {t("settings:search.needs_test_hint")}

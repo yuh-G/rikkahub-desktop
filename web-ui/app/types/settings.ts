@@ -46,6 +46,8 @@ export interface DisplaySetting {
   showModelIcon?: boolean;
   showModelName: boolean;
   showTokenUsage: boolean;
+  /** PC-only:在消息链接中显示站点/品牌图标（默认开启）。已在 pcOnlyDisplayFields 清单剥离。 */
+  showMessageLinkIcons?: boolean;
   showThinkingContent: boolean;
   autoCloseThinking: boolean;
   codeBlockAutoWrap: boolean;

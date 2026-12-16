@@ -28,8 +28,8 @@ import { invalidateAllProviderUsage } from "../model-providers/usage/executor";
 import { importSkills } from "../tools";
 import { ANDROID_AVATAR_TYPE_TO_PC, copyDirRecursive, rewriteAvatarsInSettings } from "./export";
 import { broadcastList, broadcastSettings } from "../api/sse";
-import { defaultSettings } from "../app-config/defaults";
-import { FILE_DEDUP_MIGRATION, isSearchServiceConfigured, normalizeState, PROVIDER_REORDER_MIGRATION, PROVIDER_REORDER_MIGRATION_V2 } from "../persistence/state-load";
+import { defaultSettings, SUNSET_SEARCH_SERVICE_TYPES } from "../app-config/defaults";
+import { applySingleDefaultAssistantMigration, FILE_DEDUP_MIGRATION, isSearchServiceConfigured, normalizeState, PROVIDER_REORDER_MIGRATION, PROVIDER_REORDER_MIGRATION_V2 } from "../persistence/state-load";
 import { generating } from "../conversations/generation-state";
 import { listAllConversationMetas } from "../conversations/read-queries";
 import { readSelectionPatch } from "../assistants/extension-selection";
@@ -268,20 +268,22 @@ export function mergeAppProvidersIntoPc<T extends { id: string; type?: unknown; 
  * APP → PC 的搜索引擎合并（支持多开副本 + 防空壳污染）：
  * 1) 先按 id 精确匹配（同 id 时 APP 有 key 且 PC 无 key 则用 APP）；
  * 2) id 不同时：
+ *    - 已废弃类型（见 SUNSET_SEARCH_SERVICE_TYPES，如 rikkahub）直接跳过；
  *    - 未配置的非免测空壳直接跳过不污染 PC 左栏；
- *    - 内置免测类型（bing_local / rikkahub）按 type 去重不翻倍；
+ *    - 内置免测类型（bing_local）按 type 去重不翻倍；
  *    - 已配置的非免测服务：若 PC 已有同 type 且无 key 空壳则替换，否则作为独立多开副本保留并按统一规则落位。
  */
 export function mergeAppSearchServicesIntoPc<T extends { type?: string; apiKey?: JsonValue; id: string }>(
   pcList: T[],
   appList: T[],
 ): T[] {
-  let result = [...pcList];
-  const isBuiltinType = (t: string) => t === "bing_local" || t === "rikkahub";
+  let result = pcList.filter((s) => !SUNSET_SEARCH_SERVICE_TYPES.has(String(s?.type ?? "").trim().toLowerCase()));
+  const isBuiltinType = (t: string) => t === "bing_local";
   for (const appSvc of appList) {
     if (!appSvc) continue;
     const appId = String(appSvc.id ?? "");
     const t = String(appSvc.type ?? "").trim().toLowerCase();
+    if (t && SUNSET_SEARCH_SERVICE_TYPES.has(t)) continue;
     if (!t) {
       result.push(appSvc);
       continue;
@@ -463,6 +465,7 @@ export function applyBackupPayload(body: { state?: Partial<State>; skills?: unkn
       }
     }
     finalizeConversationImport();
+    applySingleDefaultAssistantMigration(state);
     saveState();
     broadcastSettings();
     broadcastList();
@@ -657,6 +660,7 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
       skillsImported = ((body as { skills?: unknown[] }).skills as unknown[]).length;
     }
     finalizeConversationImport();
+    applySingleDefaultAssistantMigration(state);
     saveState();
     broadcastSettings();
     broadcastList();
@@ -1043,6 +1047,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
   }
 
   finalizeConversationImport();
+  applySingleDefaultAssistantMigration(state, { androidImportGuardOnly: true });
   saveState();
   broadcastSettings();
   broadcastList();

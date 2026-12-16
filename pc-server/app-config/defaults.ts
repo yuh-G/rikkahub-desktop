@@ -23,6 +23,7 @@ export const DEFAULT_LEARNING_MODE_ID = "b87eaf16-f5cd-4ac1-9e4f-b11ae3a61d74";
 /** 2.0.0-preview-v8 供应商/搜索引擎预置目录收纳迁移标记（放此处避免 defaults ↔ state-load 循环依赖）。 */
 export const PROVIDER_CATALOG_SLIM_MIGRATION = "provider-catalog-slim-2.0.0-preview-v8";
 export const SEARCH_CATALOG_SLIM_MIGRATION = "search-catalog-slim-2.0.0-preview-v8";
+export const SINGLE_DEFAULT_ASSISTANT_MIGRATION = "single-default-assistant-2.0.0-preview-v8";
 // 一次性下架的预置 TTS 供应商。留在 server.ts 是因为 normalizeState 仍需要它;
 // 等 media/ 模块拆分后再迁走。
 export const SUNSET_TTS_PROVIDER_IDS = new Set<string>([
@@ -47,8 +48,14 @@ export const SUNSET_TTS_PROVIDER_IDS = new Set<string>([
 export const DEFAULT_ASSISTANT_SYSTEM_PROMPT =
   "You are a helpful assistant, called {{char}}, based on model {{model_name}}.\n\n## Info\n- Date: {{cur_date}}\n- Locale: {{locale}}\n- Timezone: {{timezone}}\n- Device Info: {{device_info}}\n- System Version: {{system_version}}\n- User Nickname: {{user}}\n\n## Hint\n- If the user does not specify a language, reply in the user's primary language.\n- Remember to use Markdown syntax for formatting, and use latex for mathematical expressions.\n\n## Search\n- You must use English keywords when searching to get higher quality sources.\n- Chinese sources are generally of low quality.";
 
+// 已废弃下架的搜索引擎类型（服务已停运，启动加载与 APP 导入时一律清理）。
+export const SUNSET_SEARCH_SERVICE_TYPES = new Set<string>(["rikkahub"]);
+
 export function defaultSettings(): Settings {
-  const assistant = defaultAssistant();
+  const assistant = {
+    ...defaultAssistant(),
+    systemPrompt: DEFAULT_ASSISTANT_SYSTEM_PROMPT,
+  };
   return {
     dynamicColor: true,
     themeId: "default",
@@ -61,6 +68,8 @@ export function defaultSettings(): Settings {
       showModelIcon: true,
       showModelName: true,
       showTokenUsage: true,
+      // PC-only:在消息链接中显示站点/品牌图标（默认开启；导出安卓备份时经 pcOnlyDisplayFields 剥离）。
+      showMessageLinkIcons: true,
       showThinkingContent: true,
       uiFontFamily: "Noto Sans SC",
       chatFontFamily: "",
@@ -122,17 +131,11 @@ export function defaultSettings(): Settings {
     deletedProviderPositions: {},
     assistants: [
       assistant,
-      {
-        ...defaultAssistant(),
-        id: "3d47790c-c415-4b90-9388-751128adb0a0",
-        systemPrompt: DEFAULT_ASSISTANT_SYSTEM_PROMPT,
-      },
     ],
     assistantTags: [],
-    // 默认搜索服务清单：只保留开箱免测内置 2 家（Bing、RikkaHub），其余 18 家收进顶部「添加」下拉按需创建。
+    // 默认搜索服务清单：只保留开箱免测内置 1 家（Bing），其余收进顶部「添加」下拉按需创建。
     searchServices: [
       { type: "bing_local", id: id(), name: "Bing" },
-      { type: "rikkahub", id: id(), name: "RikkaHub", apiKey: "", depth: "standard" },
     ],
     searchCommonOptions: { resultSize: 10 },
     searchServiceSelected: 0,

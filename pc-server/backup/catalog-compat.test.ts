@@ -254,7 +254,7 @@ describe("APP → PC 供应商合并防污染", () => {
 });
 
 describe("APP → PC 搜索引擎合并（多开保真 + 防空壳污染）", () => {
-  test("内置 Bing 去重、跳过未配置第三方空壳、保留同 type 多开已配置实例", () => {
+  test("内置 Bing 去重、跳过废弃 RikkaHub 与未配置第三方空壳、保留同 type 多开已配置实例", () => {
     const pc = [
       { id: "pc-bing", type: "bing_local", name: "Bing" },
       { id: "pc-rikka", type: "rikkahub", name: "RikkaHub" },
@@ -262,6 +262,7 @@ describe("APP → PC 搜索引擎合并（多开保真 + 防空壳污染）", ()
     ];
     const app = [
       { id: "app-bing", type: "bing_local", name: "Bing" },
+      { id: "app-rikka", type: "rikkahub", name: "RikkaHub", apiKey: "sk-legacy" },
       { id: "app-empty-exa", type: "exa", name: "Exa", apiKey: "" },
       { id: "app-tavily-2", type: "tavily", name: "Tavily-2", apiKey: "sk-app-2" },
       { id: "app-exa-ok", type: "exa", name: "Exa", apiKey: "sk-exa" },
@@ -269,11 +270,12 @@ describe("APP → PC 搜索引擎合并（多开保真 + 防空壳污染）", ()
 
     const merged = mergeAppSearchServicesIntoPc(pc as any[], app as any[]);
     expect(merged.filter((s) => s.type === "bing_local")).toHaveLength(1);
+    expect(merged.some((s) => s.type === "rikkahub")).toBe(false);
     expect(merged.some((s) => s.id === "app-empty-exa")).toBe(false);
     // 两个已配置 Tavily 都保留，且 Tavily-2 紧跟在 Tavily-1 后
     const tavilyIds = merged.filter((s) => s.type === "tavily").map((s) => s.id);
     expect(tavilyIds).toEqual(["pc-tavily-1", "app-tavily-2"]);
-    // Exa 插在内置 RikkaHub 之后（核心锚点后 LIFO）
-    expect(merged.map((s) => s.id)).toEqual(["pc-bing", "pc-rikka", "app-exa-ok", "pc-tavily-1", "app-tavily-2"]);
+    // Exa 插在内置 Bing 之后（核心锚点后 LIFO）
+    expect(merged.map((s) => s.id)).toEqual(["pc-bing", "app-exa-ok", "pc-tavily-1", "app-tavily-2"]);
   });
 });

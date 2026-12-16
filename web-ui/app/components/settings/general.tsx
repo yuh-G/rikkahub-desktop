@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { AvatarCropper } from "~/components/avatar-cropper";
 import { CustomThemeDialog } from "~/components/custom-theme-dialog";
 import { FontPickerPair } from "~/components/font-picker";
+import { MarkdownEntityLink, parseEntityLink } from "~/components/markdown/entity-link";
 import { CHAT_CJK_OVERRIDE_FAMILY, UI_CJK_OVERRIDE_FAMILY } from "~/lib/font-chain";
 import { KeybindingSettings } from "~/components/keybinding-settings";
 import {
@@ -58,6 +59,40 @@ const DISPLAY_TOGGLES = [
 ] as const;
 
 const FONT_PREVIEW_FALLBACK = '"Noto Sans SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif';
+
+const PREVIEW_SITE_URL = "https://rikkahub-desktop.pages.dev/";
+const PREVIEW_REPO_URL = "https://github.com/yuh-G/rikkahub-desktop";
+const PREVIEW_SITE_ENTITY = parseEntityLink(PREVIEW_SITE_URL)!;
+const PREVIEW_REPO_ENTITY = parseEntityLink(PREVIEW_REPO_URL)!;
+
+function MessageLinkIconPreview({ showIcon }: { showIcon: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <div className="mt-1.5 inline-block rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-3 py-1.5 text-xs leading-relaxed text-[var(--ds-text-primary)]">
+      {t("settings:general.opt.link_icon_preview_prefix")}
+      <MarkdownEntityLink
+        href={PREVIEW_SITE_URL}
+        parsed={PREVIEW_SITE_ENTITY}
+        childText={PREVIEW_SITE_URL}
+        showIcon={showIcon}
+        onClick={(event) => event.stopPropagation()}
+      >
+        {PREVIEW_SITE_URL}
+      </MarkdownEntityLink>
+      {t("settings:general.opt.link_icon_preview_middle")}
+      <MarkdownEntityLink
+        href={PREVIEW_REPO_URL}
+        parsed={PREVIEW_REPO_ENTITY}
+        childText={PREVIEW_REPO_URL}
+        showIcon={showIcon}
+        onClick={(event) => event.stopPropagation()}
+      >
+        {PREVIEW_REPO_URL}
+      </MarkdownEntityLink>
+      {t("settings:general.opt.link_icon_preview_suffix")}
+    </div>
+  );
+}
 
 /** 通用 › 个人资料:头像 + 昵称。分节纵排(标题在上、内容在下),头像点按即换,
  *  昵称行内编辑(显式提交,不走防抖自动保存)。不用 SettingsRow 的左右分栏——
@@ -229,6 +264,12 @@ export function AppSection({ settings }: PageProps) {
               onCheckedChange={(checked) => patchDisplay({ [key]: checked })}
             />
           ))}
+          <SettingsSwitchRow
+            label={t("settings:general.opt.show_message_link_icons")}
+            description={<MessageLinkIconPreview showIcon={display.showMessageLinkIcons !== false} />}
+            checked={display.showMessageLinkIcons !== false}
+            onCheckedChange={(checked) => patchDisplay({ showMessageLinkIcons: checked })}
+          />
         </SettingsRows>
       </SettingsGroup>
 

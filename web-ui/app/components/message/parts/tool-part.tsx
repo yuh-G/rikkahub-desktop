@@ -25,6 +25,7 @@ import {
 
 import Markdown from "~/components/markdown/markdown";
 import { HighlightedCode } from "~/components/markdown/code-block";
+import { SiteFavicon } from "~/components/ui/site-favicon";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { DetailDrawer } from "~/components/detail-drawer";
@@ -133,20 +134,7 @@ function domainFromUrl(targetUrl: string) {
   }
 }
 
-function faviconUrl(targetUrl: string) {
-  const domain = domainFromUrl(targetUrl);
-  return domain ? `https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico` : "";
-}
-
-function googleFaviconUrl(targetUrl: string) {
-  const domain = domainFromUrl(targetUrl);
-  return domain
-    ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`
-    : "";
-}
-
 function SearchFavicon({
-  icon,
   url,
   className,
 }: {
@@ -154,51 +142,14 @@ function SearchFavicon({
   url: string;
   className?: string;
 }) {
-  const candidates = React.useMemo(
-    () =>
-      [icon, faviconUrl(url), googleFaviconUrl(url)].filter((item): item is string =>
-        Boolean(item),
-      ),
-    [icon, url],
-  );
-  const [index, setIndex] = React.useState(0);
-  const domain = domainFromUrl(url);
-
-  React.useEffect(() => {
-    setIndex(0);
-  }, [url, icon]);
-
-  // Always render the favicon on a small white tile so dark-on-dark logos (GitHub octocat,
-  // mcpservers.org, etc.) stay legible when the user is on a dark theme. Without this the
-  // black square that ships in the actual favicon disappears into the dark message card.
-  if (candidates[index]) {
-    return (
-      <span
-        className={cn(
-          "inline-flex items-center justify-center overflow-hidden rounded bg-white p-[2px]",
-          className,
-        )}
-      >
-        <img
-          alt=""
-          className="h-full w-full object-contain"
-          src={candidates[index]}
-          onError={() => setIndex((current) => current + 1)}
-        />
-      </span>
-    );
-  }
-
   return (
     <span
       className={cn(
-        "inline-flex items-center justify-center overflow-hidden rounded bg-muted",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded bg-[var(--ds-surface-elevated)]",
         className,
       )}
     >
-      <span className="flex h-full w-full items-center justify-center text-micro font-semibold text-muted-foreground">
-        {(domain[0] ?? "?").toUpperCase()}
-      </span>
+      <SiteFavicon urlOrDomain={url} className="size-[76%]" />
     </span>
   );
 }

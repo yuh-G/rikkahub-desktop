@@ -22,7 +22,7 @@ import {
   resolveEffectiveProxy,
 } from "../../foundation/net";
 import { state } from "../../persistence/json-store";
-import { defaultAssistant } from "../../assistants/index";
+import { defaultAssistant, SECOND_DEFAULT_ASSISTANT_ID } from "../../assistants/index";
 import { selectionOf, withMcpServerSelected, withMcpToolOverride, type McpSelection } from "../../assistants/extension-selection";
 import { effectiveProviderForModel, firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, normalizeDisabledAbilities, presetIdOfProvider, providerTestModel } from "../../model-providers/index";
 import { oauthFlowFor } from "../../model-providers/auth/flows";
@@ -163,7 +163,7 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
   if (path === "settings/assistant/detail" && request.method === "POST") {
     const body = await readJson<Assistant>(request);
     const assistant = { ...defaultAssistant(), ...body, id: body.id || id() };
-    const defaultAssistantIds = [DEFAULT_ASSISTANT_ID, "3d47790c-c415-4b90-9388-751128adb0a0"];
+    const defaultAssistantIds = [DEFAULT_ASSISTANT_ID, SECOND_DEFAULT_ASSISTANT_ID];
     const { items: assistants } = upsertOrderedById(state.settings.assistants, assistant, {
       getId: (item) => item.id,
       anchorIds: defaultAssistantIds,
@@ -727,7 +727,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     const services = state.settings.searchServices as SearchService[];
     const existing = services.find((item) => String(item.id) === String(service.id));
     // Invalidate testPassed when any auth/endpoint field changes. Preset types
-    // (bing_local, rikkahub) don't need testPassed gating — they always show in chat.
+    // (bing_local) don't need testPassed gating — they always show in chat.
     if (existing && existing.testPassed === true) {
       const changed = SEARCH_SERVICE_AUTH_FIELDS.some((key) => String(existing[key] ?? "") !== String(service[key] ?? ""));
       if (changed) {
@@ -745,7 +745,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       duplicateAfterId: insertAfterId,
       isAnchor: (item) => {
         const t = String(item.type ?? "").trim().toLowerCase();
-        return t === "bing_local" || t === "rikkahub";
+        return t === "bing_local";
       },
     });
     // 插入在原选中项之前会导致其下标右移：按原选中项 id 重算下标，确保对话正在用的搜索服务绝不漂移。

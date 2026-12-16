@@ -9,8 +9,8 @@ import { normalizeState } from "./state-load";
 
 const OPENAI_ID = "1eeea727-9ee5-4cae-93e6-6fb01a4d051e";
 const DEEPSEEK_ID = "f099ad5b-ef03-446d-8e78-7e36787f780b";
-// defaults.ts 第二个预置助手(出厂即有固定 UUID);第一个默认助手 id 见 DEFAULT_ASSISTANT_ID。
-const PRESET_ASSISTANT_ID = "3d47790c-c415-4b90-9388-751128adb0a0";
+// defaults.ts 唯一出厂预置默认助手（DEFAULT_ASSISTANT_ID）。
+const PRESET_ASSISTANT_ID = "0950e2dc-9bd5-4801-afa3-aa887aa36b4e";
 
 function providerIds(state: ReturnType<typeof normalizeState>): string[] {
   return state.settings.providers.map((item) => item.id);
