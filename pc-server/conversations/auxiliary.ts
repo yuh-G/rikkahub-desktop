@@ -44,6 +44,7 @@ import {
 } from "../app-config/prompts";
 import { compressing } from "./generation-state";
 import { getConversation, persistConversation, selectedConversationMessages } from "./index";
+import { releaseFilesOfRemovedMessages } from "../files/live-refs";
 import { reportError } from "../observability/app-errors";
 import { findAssistant, summaryAsText } from "./helpers";
 import { agentSummaryAsText, buildAgentCompactionContext, extractAgentActivity } from "../workspace/compaction";
@@ -618,6 +619,7 @@ export async function compressConversation(conversation: Conversation, additiona
     throw new Error("会话在压缩期间发生变更,压缩结果作废,请重试");
   }
 
+  const nodesBeforeCompaction = conversation.messages;
   conversation.messages = [
     ...summaries.filter(Boolean).map((summary) => ({ id: id(), messages: [message("USER", [{ type: "text", text: summary }])], selectIndex: 0 })),
     ...messagesToKeep.map((msg) => ({ id: id(), messages: [JSON.parse(JSON.stringify(msg))], selectIndex: 0 })),
@@ -626,6 +628,8 @@ export async function compressConversation(conversation: Conversation, additiona
   conversation.chatSuggestions = [];
   conversation.updateAt = Date.now();
   persistConversation(conversation);
+  // 压缩是破坏性替换:被摘要掉的消息所引用的附件 / 生成图不再有人持有,交由单源裁决回收。
+  releaseFilesOfRemovedMessages(nodesBeforeCompaction, conversation.messages);
   broadcastConversation(conversation);
   return summaries;
 }

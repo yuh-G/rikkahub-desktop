@@ -18,6 +18,7 @@ const {
 const { configureWorkingSet, registerConversation } = await import("../conversations/working-set");
 const { createAppToolCaller, generalToolSpecs } = await import("../engines/app-tools");
 const { generating } = await import("../conversations/generation-state");
+const { appendEngineEntries } = await import("../conversations/engine-entries");
 const { parseLocalStoredFileId } = await import("../media/image-service");
 const { decideAppToolPermission } = await import("./approval");
 const { claudeBlocksFromUiParts } = await import("../inference-engine/message-builder");
@@ -102,9 +103,10 @@ configureWorkingSet({
   hasDirty: () => false,
 });
 
-afterAll(() => {
+afterAll(async () => {
   mockServer.stop(true);
-  store.setState(priorState);
+  await store.flushSaveState();
+  if (priorState) store.setState(priorState);
   try {
     rmSync(tempDir, { recursive: true, force: true });
   } catch {
@@ -473,7 +475,14 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
     } finally {
       generating.delete("conv-409");
     }
+    // 预置一条该消息的 Pi 封存条目:原地补画写回后必须失效,下一轮按最新中立消息重新编码
+    const db = conversations.getConversationsDb()!;
+    appendEngineEntries(db, "conv-409", "pi", "msg-call-409", [{ format: "test", payload: { stale: true } }], "digest-stale");
     expect((await post())!.status).toBe(200);
+    const leftover = db
+      .prepare("SELECT COUNT(*) AS n FROM pc_engine_entry WHERE conversation_id = ? AND anchor_message_id = ?")
+      .get("conv-409", "msg-call-409") as { n: number };
+    expect(leftover.n).toBe(0);
   });
 
   test("多轮寻址:作品句柄精确回改旧图、跨会话越权拦截、废弃分支与非生图工具图片不可见、同轮连续调用兜底", async () => {

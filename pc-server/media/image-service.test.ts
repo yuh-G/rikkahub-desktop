@@ -97,8 +97,9 @@ beforeEach(() => {
   jsonStore.setState(fresh);
 });
 
-afterAll(() => {
-  jsonStore.setState(priorState);
+afterAll(async () => {
+  await jsonStore.flushSaveState();
+  if (priorState) jsonStore.setState(priorState);
   try {
     rmSync(isolatedDataDir, { recursive: true, force: true });
   } catch {

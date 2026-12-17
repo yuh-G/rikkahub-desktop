@@ -38,6 +38,7 @@ import { DEFAULT_TRANSLATION_PROMPT } from "../../app-config/prompts";
 import { attachOcrToImageParts, compressConversation, conversationModelIdFor, englishLanguageName, fetchAuxiliaryText, generateTitleForConversation, isQwenMtModel, markOcrPendingParts, modelExists, resolveFastModelId } from "../../conversations/auxiliary";
 import { compactEngineConversation, dispatchMessageQueue, generateAnswer, resolveEngineForConversation } from "../../conversations/orchestrator";
 import { deleteConversationsById, ensureConversation, findAssistant, finishInterruptedPendingToolsInConversation, hasPendingToolApproval } from "../../conversations/helpers";
+import { releaseFilesOfRemovedMessages } from "../../files/live-refs";
 import { forkConversationTitle } from "../../conversations/fork-title";
 import { editQueuedMessage, enqueueMessage, holdMessageQueue, pauseMessageQueue, releaseMessageQueueHold, removeQueuedMessage, resumeMessageQueue, waitForQueuedReply } from "../../conversations/message-queue";
 import { pushSteeringMessage, removeSteeringMessage } from "../../conversations/steering-channel";
@@ -474,6 +475,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       abortGeneration(conversation.id, "replaced");
       generating.delete(conversation.id);
       finishInterruptedPendingToolsInConversation(conversation);
+      const nodesBeforeRegenerate = [...conversation.messages];
       let regenerateAtNodeId: string | undefined;
       if (body.messageId) {
         const nodeIndex = conversation.messages.findIndex((n) =>
@@ -507,6 +509,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       }
       conversation.updateAt = Date.now();
       persistConversation(conversation);
+      releaseFilesOfRemovedMessages(nodesBeforeRegenerate, conversation.messages);
       broadcastConversation(conversation);
       void generateAnswer(conversation, regenerateAtNodeId);
       return json({ status: "accepted" }, { status: 202 });
@@ -530,6 +533,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     const messageDelete = sub.match(/^messages\/([^/]+)$/);
     if (messageDelete && request.method === "DELETE") {
       const messageId = decodeURIComponent(messageDelete[1]);
+      const nodesBeforeDelete = conversation.messages;
       let changed = false;
       let survivingChangedNode: MessageNode | null = null;
       conversation.messages = conversation.messages
@@ -544,6 +548,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       if (!changed) return error("Message not found", 404);
       conversation.updateAt = Date.now();
       persistConversation(conversation);
+      releaseFilesOfRemovedMessages(nodesBeforeDelete, conversation.messages);
       // I-2:删的是节点内某个分支(节点留存)时,同样按 id 推 node_update(理由同分支切换)。
       // 整节点消失是结构变化,由快照清单比对捕获,无需单帧。
       if (survivingChangedNode) broadcastNodeUpdate(conversation, survivingChangedNode);
@@ -582,11 +587,16 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       node.messages.push(edited);
       node.selectIndex = node.messages.length - 1;
       if (msg.role === "USER") {
+        const nodesBeforeEdit = conversation.messages;
         conversation.messages = conversation.messages.slice(0, nodeIndex + 1);
         conversation.chatSuggestions = [];
+        conversation.updateAt = Date.now();
+        persistConversation(conversation);
+        releaseFilesOfRemovedMessages(nodesBeforeEdit, conversation.messages);
+      } else {
+        conversation.updateAt = Date.now();
+        persistConversation(conversation);
       }
-      conversation.updateAt = Date.now();
-      persistConversation(conversation);
       // I-2:被编辑节点按 id 推 node_update(理由同分支切换);其后的截断由快照清单捕获。
       broadcastNodeUpdate(conversation, node);
       broadcastConversation(conversation);

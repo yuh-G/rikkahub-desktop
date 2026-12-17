@@ -9,7 +9,7 @@
 import { unlinkSync } from "node:fs";
 import { collectPcFileRefs } from "../backup/file-refs";
 import { collectConversationReferencedFileIds, flushConvDirtyNow, getConversationsDb } from "../conversations";
-import type { GeneratedImage } from "../foundation/types";
+import type { GeneratedImage, MessageNode } from "../foundation/types";
 import { safeJsonStringify } from "../foundation/utils";
 import { saveState, state } from "../persistence/json-store";
 import { extractedTextPath } from "./index";
@@ -87,4 +87,16 @@ export function releaseUnreferencedFileIds(candidateFileIds: Iterable<number>): 
   }
   if (released > 0) saveState();
   return released;
+}
+
+/**
+ * 删除 / 截断 / 压缩消息后的孤儿文件回收:对比改动前后的消息集合(按消息 id),被移除消息引用过的文件
+ * 交由单源裁决(同会话其他分支、其他会话、设置、画室作品仍引用的自动保留)。须在 persistConversation 之后调用。
+ */
+export function releaseFilesOfRemovedMessages(before: readonly MessageNode[], after: readonly MessageNode[]): number {
+  const surviving = new Set(after.flatMap((node) => node.messages.map((msg) => msg.id)));
+  const removed = before.flatMap((node) => node.messages.filter((msg) => !surviving.has(msg.id)));
+  if (removed.length === 0) return 0;
+  const candidates = collectMessagePartFileIds(removed.map((msg) => msg.parts));
+  return candidates.size > 0 ? releaseUnreferencedFileIds(candidates) : 0;
 }

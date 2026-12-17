@@ -350,6 +350,20 @@ export function collectConversationReferencedFileIds(db: InstanceType<typeof Dat
   for (const row of rows) collectPcFileRefs(row.messages, into);
 }
 
+/** 指定会话(全部分支)引用过的文件 id——删会话前提名孤儿候选用,同样只把命中 LIKE 的节点搬进 JS。 */
+export function collectConversationFileIdsById(
+  db: InstanceType<typeof Database>,
+  conversationIds: Iterable<string>,
+  into: Set<number>,
+): void {
+  const stmt = db.prepare(
+    "SELECT messages FROM pc_message_node WHERE conversation_id = ? AND messages LIKE '%/api/files/%'",
+  );
+  for (const conversationId of conversationIds) {
+    for (const row of stmt.all(conversationId) as { messages: string }[]) collectPcFileRefs(row.messages, into);
+  }
+}
+
 // ----- DB-first:会话运行时权威 = 活库 + working set -----
 //
 // 数据角色终局:SQLite 活库 = 唯一持久权威,读路径直查(WAL 下亚毫秒,页缓存即热缓存);
