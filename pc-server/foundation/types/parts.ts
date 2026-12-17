@@ -9,7 +9,7 @@
 // - 刻意用 type alias 而非 interface：TS 只给对象字面量类型隐式索引签名，
 //   这让 MessagePart 可直接赋给 JsonValue（parts 落盘/广播/备份都走 JSON，
 //   "必须 JSON 可序列化"由类型系统兜底）。
-// - 扩展信息（如图片 OCR 结果 metadata.ocrText/ocrStatus）一律挂 metadata，
+// - 扩展信息（如图片 OCR 结果 metadata.ocrText/ocrDone）一律挂 metadata，
 //   不新增顶层字段；metadata 值也约束为 JsonValue。
 
 import type { JsonValue } from "./index";

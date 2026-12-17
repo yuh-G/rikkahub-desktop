@@ -32,6 +32,7 @@ import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import { useSettingsStore } from "~/stores";
 import { useImageStudioStore } from "~/stores/image-studio-store";
+import { openSettingsDialog } from "~/stores/settings-dialog-store";
 import type { Settings, ToolPart as UIToolPart } from "~/types";
 
 import { ChatImagePreviewDialog, downloadChatImage, OpenInStudioButton } from "./chat-image-viewer";
@@ -68,10 +69,21 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
   const [localOutput, setLocalOutput] = React.useState<UIToolPart["output"] | null>(null);
   const [retryStartedAt, setRetryStartedAt] = React.useState<string | null>(null);
   const [selectedModelId, setSelectedModelId] = React.useState("");
+  const retryInFlightRef = React.useRef(false);
+  const prevServerOutputRef = React.useRef(tool.output);
 
-  // 服务端广播的输出到达后,以权威输出为准丢弃本地乐观结果。
+  // toolCallId 切换或服务端推送了新的权威输出后，丢弃本地临时结果。
   React.useEffect(() => {
-    if (localOutput && tool.output.some((p) => p.type === "image")) setLocalOutput(null);
+    setLocalOutput(null);
+    prevServerOutputRef.current = tool.output;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool.toolCallId]);
+
+  React.useEffect(() => {
+    if (prevServerOutputRef.current !== tool.output) {
+      prevServerOutputRef.current = tool.output;
+      if (localOutput) setLocalOutput(null);
+    }
   }, [localOutput, tool.output]);
 
   const output = localOutput ?? tool.output;
@@ -115,8 +127,10 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
 
   const generate = React.useCallback(
     async (setAsDefaultModelUuid?: string) => {
-      if (!conversationId || isRetrying) return;
+      if (!conversationId || isRetrying || retryInFlightRef.current) return;
+      retryInFlightRef.current = true;
       setRetryStartedAt(new Date().toISOString());
+      const prevSceneModelId = settings?.imageGenerationModelId ?? "";
       try {
         if (setAsDefaultModelUuid) patchSettingsLocal({ imageGenerationModelId: setAsDefaultModelUuid });
         // 慢模型(高质量 gpt-image、异步轮询型供应商)常超过 30s:不设客户端超时,断连即中止上游。
@@ -128,12 +142,14 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
         if (Array.isArray(res.output) && res.output.length > 0) setLocalOutput(res.output);
         void useImageStudioStore.getState().refreshStudioData();
       } catch (err) {
+        if (setAsDefaultModelUuid) patchSettingsLocal({ imageGenerationModelId: prevSceneModelId });
         toast.error(extractErrorMessage(err, t("tool_part.image_failed_title")));
       } finally {
+        retryInFlightRef.current = false;
         setRetryStartedAt(null);
       }
     },
-    [conversationId, isRetrying, t, tool.toolCallId],
+    [conversationId, isRetrying, settings?.imageGenerationModelId, t, tool.toolCallId],
   );
 
   if (isRunning) {
@@ -269,12 +285,27 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
 function useCopyPrompt(prompt: string) {
   const { t } = useTranslation("message");
   const [copied, setCopied] = React.useState(false);
+  const timerRef = React.useRef<number | null>(null);
+  React.useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
   const copy = React.useCallback(async () => {
     if (!prompt) return;
-    await copyTextToClipboard(prompt);
-    setCopied(true);
-    toast.success(t("tool_part.image_prompt_copied"));
-    window.setTimeout(() => setCopied(false), COPY_FEEDBACK_MS);
+    try {
+      await copyTextToClipboard(prompt);
+      setCopied(true);
+      toast.success(t("tool_part.image_prompt_copied"));
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setCopied(false);
+      }, COPY_FEEDBACK_MS);
+    } catch {
+      /* 剪贴板权限受限时静默忽略 */
+    }
   }, [prompt, t]);
   return { copied, copy };
 }
@@ -373,6 +404,7 @@ function SucceededArtwork({
   const { t } = useTranslation("message");
   const { copied, copy } = useCopyPrompt(prompt);
   const [loaded, setLoaded] = React.useState<Record<string, boolean>>({});
+  const [broken, setBroken] = React.useState<Record<string, boolean>>({});
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
   const alt = prompt || t("tool_part.generate_image_title");
   const ratioNum = aspectRatioNumericValue(aspectRatio);
@@ -382,7 +414,19 @@ function SucceededArtwork({
       <div data-testid="chat-generate-image-succeeded" className="my-2 flex w-fit max-w-md flex-col gap-1.5">
         <div className={cn("grid justify-items-start gap-2", urls.length > 1 && "grid-cols-2")}>
           {urls.map((url, index) => {
+            const isBroken = Boolean(broken[url]);
             const isLoaded = Boolean(loaded[url]);
+            if (isBroken) {
+              return (
+                <div
+                  key={`${url}-${index}`}
+                  className="flex items-center gap-2 rounded-[var(--ds-radius-lg)] bg-[var(--ds-on-surface)] px-3 py-2.5 text-xs text-[var(--ds-text-secondary)]"
+                >
+                  <ImageOff className="size-4 shrink-0 text-[var(--ds-icon)]" />
+                  <span>{t("tool_part.image_failed_title")}</span>
+                </div>
+              );
+            }
             return (
               <div
                 key={`${url}-${index}`}
@@ -411,6 +455,7 @@ function SucceededArtwork({
                     src={resolveFileUrl(url)}
                     alt={alt}
                     onLoad={() => setLoaded((prev) => (prev[url] ? prev : { ...prev, [url]: true }))}
+                    onError={() => setBroken((prev) => (prev[url] ? prev : { ...prev, [url]: true }))}
                     className="block h-auto max-h-[440px] w-auto max-w-full rounded-[var(--ds-radius-lg)]"
                   />
                 </button>
@@ -488,8 +533,20 @@ function SucceededArtwork({
 }
 
 function OpenSettingsButton() {
+  const { t } = useTranslation("message");
   const inRouter = useInRouterContext();
-  return inRouter ? <OpenSettingsButtonInner /> : null;
+  if (inRouter) return <OpenSettingsButtonInner />;
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="compact"
+      onClick={() => openSettingsDialog("?section=models&sub=scenes")}
+    >
+      <Settings2 className="size-3.5" />
+      <span>{t("tool_part.image_open_settings")}</span>
+    </Button>
+  );
 }
 
 function OpenSettingsButtonInner() {

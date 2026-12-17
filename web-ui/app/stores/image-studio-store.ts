@@ -7,8 +7,8 @@ import {
 } from "@server/media/image-capabilities";
 import { formatImageModelLabel } from "~/components/image-studio/studio-controls";
 import type {
+  DraftInpaintMask,
   GeneratedImage,
-  ImageCreationSession,
   ImageGalleryFilter,
   ImageGenerationParams,
   ImageModelCapabilitySpec,
@@ -27,13 +27,23 @@ export interface OpenExternalImageOptions {
   aspectRatio?: string;
 }
 
+/** 释放画室草稿中不再被使用的上传/克隆附件（服务端 collectLiveReferencedFileIds 自动保护仍被作品或会话持有的文件）。 */
+export function releaseUncommittedStudioFileIds(fileIds: Iterable<number>): void {
+  for (const id of new Set(fileIds)) {
+    if (typeof id === "number" && Number.isFinite(id) && id > 0) {
+      void api.delete(`files/${id}`).catch(() => {});
+    }
+  }
+}
+
+let activeClonePromiseKey: string | null = null;
+
 interface ImageStudioStoreState {
   hydrated: boolean;
   /** 画室域独占作品账本：供画板工作台、右侧胶片条与最近参考作品独占使用。 */
   studioImages: GeneratedImage[];
   /** 来自存活会话选中分支的只读投影视图：仅在作品库 (Library) 中聚合展示。 */
   chatImages: GeneratedImage[];
-  sessions: ImageCreationSession[];
 
   /** 顶层唯一正交视图模式：专业画板工作台 ("studio") vs 全局作品库 ("library")。 */
   primaryMode: ImageStudioPrimaryMode;
@@ -46,7 +56,7 @@ interface ImageStudioStoreState {
   isBlankCanvas: boolean;
   selectedArtworkId: string | null;
   selectedPendingBatchId: string | null;
-  /** 本次会话新出炉作品 ID 集（驱动从水波纹中柔焦浮现的光学过渡）。 */
+  /** 本次会话新出炉作品 ID 集（仅在首次出图上画板时播放一次柔焦浮现，播放完毕即消费清除）。 */
   newlyRevealedIds: ReadonlySet<string>;
 
   /** 工作台局部模型覆盖（null 表示自动遵循「场景模型:图像生成 → 主对话生图模型兜底」规则）。 */
@@ -59,6 +69,8 @@ interface ImageStudioStoreState {
   params: ImageGenerationParams;
   referenceImages: UploadedImageAsset[];
   maskAsset: UploadedImageAsset | null;
+  /** 内存中尚未上传的局部重绘遮罩草稿：点击生成时一次性上传，彻底消除每笔 320ms 防抖上传竞态与中间文件泄漏。 */
+  draftMask: DraftInpaintMask | null;
 
   /** 在飞并发生成批次（不随 /images 路由卸载而中止）。 */
   pendingBatches: PendingImageBatch[];
@@ -66,13 +78,11 @@ interface ImageStudioStoreState {
   setStudioImages: (
     updater: GeneratedImage[] | ((prev: GeneratedImage[]) => GeneratedImage[]),
   ) => void;
-  setChatImages: (
-    updater: GeneratedImage[] | ((prev: GeneratedImage[]) => GeneratedImage[]),
-  ) => void;
   setPrimaryMode: (mode: ImageStudioPrimaryMode) => void;
   setGalleryFilter: (filter: ImageGalleryFilter) => void;
   setSearchQuery: (q: string) => void;
   rememberChatPath: (path?: string) => void;
+  consumeNewlyRevealed: (id: string) => void;
 
   startNewBlankCanvas: () => void;
   selectArtworkOnCanvas: (artwork: GeneratedImage | null) => void;
@@ -89,6 +99,7 @@ interface ImageStudioStoreState {
     updater: UploadedImageAsset[] | ((prev: UploadedImageAsset[]) => UploadedImageAsset[]),
   ) => void;
   setMaskAsset: (next: UploadedImageAsset | null) => void;
+  setDraftMask: (next: DraftInpaintMask | null) => void;
 
   /** 将画室作品完整载入画板精修（恢复该图到画板、挂载为主底图并同步其提示词与参数）。 */
   loadArtworkIntoStudio: (
@@ -113,6 +124,7 @@ interface ImageStudioStoreState {
     batchParams: ImageGenerationParams;
     refs: UploadedImageAsset[];
     mask: UploadedImageAsset | null;
+    draftMaskBlob?: Blob | null;
     reuseBatchId?: string;
   }) => Promise<void>;
   cancelPendingBatch: (batchId: string) => void;
@@ -123,7 +135,6 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
   hydrated: false,
   studioImages: [],
   chatImages: [],
-  sessions: [],
 
   primaryMode: "studio",
   galleryFilter: "all",
@@ -143,16 +154,27 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
   params: { aspectRatio: "1:1" },
   referenceImages: [],
   maskAsset: null,
+  draftMask: null,
 
   pendingBatches: [],
 
   setStudioImages: (updater) =>
     set((s) => {
       const nextImages = typeof updater === "function" ? updater(s.studioImages) : updater;
+      const liveIds = new Set(nextImages.map((img) => img.id));
       const stillHasSelected =
-        s.selectedArtworkId !== null && nextImages.some((img) => img.id === s.selectedArtworkId);
+        s.selectedArtworkId !== null && liveIds.has(s.selectedArtworkId);
+      let nextRevealed = s.newlyRevealedIds;
+      for (const revId of s.newlyRevealedIds) {
+        if (!liveIds.has(revId)) {
+          const pruned = new Set(nextRevealed);
+          pruned.delete(revId);
+          nextRevealed = pruned;
+        }
+      }
       return {
         studioImages: nextImages,
+        newlyRevealedIds: nextRevealed,
         selectedArtworkId: stillHasSelected
           ? s.selectedArtworkId
           : s.isBlankCanvas
@@ -160,11 +182,6 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
             : (nextImages[0]?.id ?? null),
       };
     }),
-
-  setChatImages: (updater) =>
-    set((s) => ({
-      chatImages: typeof updater === "function" ? updater(s.chatImages) : updater,
-    })),
 
   setPrimaryMode: (primaryMode) => set({ primaryMode }),
   setGalleryFilter: (galleryFilter) => set({ galleryFilter }),
@@ -179,8 +196,20 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
       set({ lastChatPath: candidate });
     }
   },
+  consumeNewlyRevealed: (id) =>
+    set((s) => {
+      if (!s.newlyRevealedIds.has(id)) return s;
+      const next = new Set(s.newlyRevealedIds);
+      next.delete(id);
+      return { newlyRevealedIds: next };
+    }),
 
-  startNewBlankCanvas: () =>
+  startNewBlankCanvas: () => {
+    const prev = get();
+    releaseUncommittedStudioFileIds([
+      ...prev.referenceImages.map((r) => r.id),
+      ...(prev.maskAsset ? [prev.maskAsset.id] : []),
+    ]);
     set({
       primaryMode: "studio",
       isBlankCanvas: true,
@@ -188,14 +217,25 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
       selectedPendingBatchId: null,
       referenceImages: [],
       maskAsset: null,
-    }),
+      draftMask: null,
+    });
+  },
 
   selectArtworkOnCanvas: (artwork) =>
-    set({
-      primaryMode: "studio",
-      isBlankCanvas: artwork === null,
-      selectedArtworkId: artwork?.id ?? null,
-      selectedPendingBatchId: null,
+    set((s) => {
+      let nextRevealed = s.newlyRevealedIds;
+      if (s.selectedArtworkId && s.newlyRevealedIds.has(s.selectedArtworkId)) {
+        const pruned = new Set(s.newlyRevealedIds);
+        pruned.delete(s.selectedArtworkId);
+        nextRevealed = pruned;
+      }
+      return {
+        primaryMode: "studio",
+        isBlankCanvas: artwork === null,
+        selectedArtworkId: artwork?.id ?? null,
+        selectedPendingBatchId: null,
+        newlyRevealedIds: nextRevealed,
+      };
     }),
 
   selectPendingBatchOnCanvas: (batchId) =>
@@ -218,10 +258,23 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
       params: typeof updater === "function" ? updater(s.params) : updater,
     })),
   setReferenceImages: (updater) =>
-    set((s) => ({
-      referenceImages: typeof updater === "function" ? updater(s.referenceImages) : updater,
-    })),
-  setMaskAsset: (maskAsset) => set({ maskAsset }),
+    set((s) => {
+      const nextRefs = typeof updater === "function" ? updater(s.referenceImages) : updater;
+      const nextIds = new Set(nextRefs.map((r) => r.id));
+      const droppedIds = s.referenceImages.filter((r) => !nextIds.has(r.id)).map((r) => r.id);
+      if (droppedIds.length > 0) {
+        releaseUncommittedStudioFileIds(droppedIds);
+      }
+      return { referenceImages: nextRefs };
+    }),
+  setMaskAsset: (maskAsset) =>
+    set((s) => {
+      if (s.maskAsset && s.maskAsset.id !== maskAsset?.id) {
+        releaseUncommittedStudioFileIds([s.maskAsset.id]);
+      }
+      return { maskAsset };
+    }),
+  setDraftMask: (draftMask) => set({ draftMask }),
 
   loadArtworkIntoStudio: (artwork, capability, asBaseForEdit = true) => {
     const baseAsset: UploadedImageAsset = {
@@ -231,61 +284,87 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
       mime: artwork.mime,
     };
     const maxRefs = Math.max(1, capability.maxReferenceImages || 4);
-    set((s) => ({
-      primaryMode: "studio",
-      isBlankCanvas: false,
-      selectedArtworkId: artwork.id,
-      selectedPendingBatchId: null,
-      prompt: artwork.prompt || s.prompt,
-      maskAsset: null,
-      params: sanitizeParamsForCapability(
-        {
-          aspectRatio: normalizeImageAspectRatio(
-            artwork.aspectRatio ?? capability.defaultAspectRatio,
-          ),
-          resolution: artwork.resolution as ImageGenerationParams["resolution"],
-          quality: artwork.quality as ImageGenerationParams["quality"],
-          background: artwork.background as ImageGenerationParams["background"],
-          style: artwork.style as ImageGenerationParams["style"],
-          negativePrompt: artwork.negativePrompt,
-          seed: s.seedLocked ? s.params.seed : (artwork.seed ?? null),
-        },
-        capability,
-      ),
-      referenceImages:
+    set((s) => {
+      const nextRefs =
         asBaseForEdit && capability.canEdit
           ? [baseAsset, ...s.referenceImages.filter((it) => it.id !== baseAsset.id)].slice(
               0,
               maxRefs,
             )
-          : s.referenceImages,
-    }));
+          : s.referenceImages;
+      const nextIds = new Set(nextRefs.map((r) => r.id));
+      const droppedIds = [
+        ...s.referenceImages.filter((r) => !nextIds.has(r.id)).map((r) => r.id),
+        ...(s.maskAsset ? [s.maskAsset.id] : []),
+      ];
+      if (droppedIds.length > 0) releaseUncommittedStudioFileIds(droppedIds);
+
+      return {
+        primaryMode: "studio",
+        isBlankCanvas: false,
+        selectedArtworkId: artwork.id,
+        selectedPendingBatchId: null,
+        prompt: artwork.prompt || s.prompt,
+        maskAsset: null,
+        draftMask: null,
+        params: sanitizeParamsForCapability(
+          {
+            aspectRatio: normalizeImageAspectRatio(
+              artwork.aspectRatio ?? capability.defaultAspectRatio,
+            ),
+            resolution: artwork.resolution as ImageGenerationParams["resolution"],
+            quality: artwork.quality as ImageGenerationParams["quality"],
+            background: artwork.background as ImageGenerationParams["background"],
+            style: artwork.style as ImageGenerationParams["style"],
+            negativePrompt: artwork.negativePrompt,
+            seed: s.seedLocked ? s.params.seed : (artwork.seed ?? null),
+          },
+          capability,
+        ),
+        referenceImages: nextRefs,
+      };
+    });
   },
 
   openExternalImageInStudio: async (rawUrl, options) => {
-    const response = await api.post<{ file: UploadedImageAsset }>("images/clone-to-studio", {
-      url: rawUrl,
-    });
-    const nextPrompt = options?.prompt?.trim();
-    const nextRatio = options?.aspectRatio?.trim();
+    const key = rawUrl.trim();
+    if (!key || activeClonePromiseKey === key) return;
+    activeClonePromiseKey = key;
+    try {
+      const response = await api.post<{ file: UploadedImageAsset }>("images/clone-to-studio", {
+        url: key,
+      });
+      const nextPrompt = options?.prompt?.trim();
+      const nextRatio = options?.aspectRatio?.trim();
 
-    set((s) => ({
-      primaryMode: "studio",
-      isBlankCanvas: true,
-      selectedArtworkId: null,
-      selectedPendingBatchId: null,
-      maskAsset: null,
-      referenceImages: [response.file],
-      ...(nextPrompt ? { prompt: nextPrompt } : {}),
-      ...(nextRatio
-        ? {
-            params: {
-              ...s.params,
-              aspectRatio: normalizeImageAspectRatio(nextRatio),
-            },
-          }
-        : {}),
-    }));
+      set((s) => {
+        const droppedIds = [
+          ...s.referenceImages.filter((r) => r.id !== response.file.id).map((r) => r.id),
+          ...(s.maskAsset ? [s.maskAsset.id] : []),
+        ];
+        if (droppedIds.length > 0) releaseUncommittedStudioFileIds(droppedIds);
+        return {
+          primaryMode: "studio",
+          isBlankCanvas: true,
+          selectedArtworkId: null,
+          selectedPendingBatchId: null,
+          maskAsset: null,
+          draftMask: null,
+          referenceImages: [response.file],
+          ...(nextPrompt ? { prompt: nextPrompt } : {}),
+          ...(nextRatio
+            ? {
+                params: {
+                  ...s.params,
+                  aspectRatio: normalizeImageAspectRatio(nextRatio),
+                },
+              }
+            : {}),
+        };
+      });
+    } finally {
+      if (activeClonePromiseKey === key) activeClonePromiseKey = null;
+    }
   },
 
   refreshStudioData: async () => {
@@ -294,7 +373,6 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
       studioImages?: GeneratedImage[];
       chatImages?: GeneratedImage[];
       images?: GeneratedImage[];
-      sessions?: ImageCreationSession[];
     }>("images");
     const fallbackAll = response.images ?? [];
     const loadedStudio =
@@ -303,7 +381,6 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
     const loadedChat =
       response.chatImages ??
       fallbackAll.filter((img) => Boolean(img.readonly || img.origin?.surface === "chat"));
-    const loadedSessions = response.sessions ?? [];
 
     set((s) => {
       let nextSelectedId = s.selectedArtworkId;
@@ -326,7 +403,6 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
         hydrated: true,
         studioImages: loadedStudio,
         chatImages: loadedChat,
-        sessions: loadedSessions,
         selectedArtworkId: nextSelectedId,
       };
     });
@@ -339,6 +415,7 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
       return;
     }
 
+    const sanitizedParams = sanitizeParamsForCapability(spec.batchParams, spec.modelOption.capability);
     const batchId =
       spec.reuseBatchId ||
       `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -351,28 +428,46 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
       modelLabel: formatImageModelLabel(spec.modelOption, spec.modelOption.modelId),
       providerName: spec.modelOption.providerName,
       count: spec.batchCount,
-      params: { ...spec.batchParams },
+      params: { ...sanitizedParams },
       referenceImages: [...spec.refs],
       maskAsset: spec.mask,
+      draftMaskBlob: spec.draftMaskBlob ?? null,
       startedAtIso: new Date(serverNow()).toISOString(),
       status: "running",
       controller,
     };
 
     // 提交生成后画板立即切入该批次的谷歌风格水波纹等待图框；
-    // 专业工作台常驻保留 Prompt 文本（方便锁 Seed 微调措辞连续抽卡），仅清理一次性涂抹遮罩。
+    // 专业工作台常驻保留 Prompt 文本（方便锁 Seed 微调措辞连续抽卡），仅清理一次性涂抹遮罩草稿。
     set((s) => ({
       primaryMode: "studio",
       isBlankCanvas: false,
       selectedPendingBatchId: batchId,
       maskAsset: null,
+      draftMask: null,
       pendingBatches: [...s.pendingBatches.filter((b) => b.batchId !== batchId), pendingItem],
     }));
 
+    let transientUploadedMaskId: number | null = null;
     try {
+      let effectiveMask = spec.mask;
+      if (!effectiveMask && spec.draftMaskBlob && spec.modelOption.capability.canMask) {
+        const form = new FormData();
+        form.append(
+          "files",
+          new File([spec.draftMaskBlob], `artboard-mask-${Date.now()}.png`, { type: "image/png" }),
+        );
+        const uploaded = await api.postMultipart<{ files: UploadedImageAsset[] }>(
+          "files/upload",
+          form,
+          { timeout: false, signal: controller.signal },
+        );
+        effectiveMask = uploaded.files[0] ?? null;
+        transientUploadedMaskId = effectiveMask?.id ?? null;
+      }
+
       const response = await api.post<{
         images: GeneratedImage[];
-        sessions?: ImageCreationSession[];
       }>(
         "images/generate",
         {
@@ -381,16 +476,16 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
           fallbackChatModelUuid: spec.fallbackChatModelUuid,
           parentImageId: spec.parentImageId,
           numberOfImages: spec.batchCount,
-          aspectRatio: spec.batchParams.aspectRatio,
-          resolution: spec.batchParams.resolution,
-          quality: spec.batchParams.quality,
-          background: spec.batchParams.background,
-          style: spec.batchParams.style,
-          outputFormat: spec.batchParams.outputFormat,
-          negativePrompt: spec.batchParams.negativePrompt,
-          seed: spec.batchParams.seed,
+          aspectRatio: sanitizedParams.aspectRatio,
+          resolution: sanitizedParams.resolution,
+          quality: sanitizedParams.quality,
+          background: sanitizedParams.background,
+          style: sanitizedParams.style,
+          outputFormat: sanitizedParams.outputFormat,
+          negativePrompt: sanitizedParams.negativePrompt,
+          seed: sanitizedParams.seed,
           referenceFileIds: spec.refs.map((r) => r.id),
-          maskFileId: spec.mask?.id,
+          maskFileId: effectiveMask?.id,
           batchId,
         },
         { timeout: false, signal: controller.signal },
@@ -423,7 +518,6 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
           ...(s.seedLocked && firstNew?.seed !== undefined && s.params.seed == null
             ? { params: { ...s.params, seed: firstNew.seed } }
             : {}),
-          ...(response.sessions ? { sessions: response.sessions } : {}),
         };
       });
 
@@ -433,6 +527,9 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
           : i18n.t("common:image_page.generate_done"),
       );
     } catch (err) {
+      if (transientUploadedMaskId !== null) {
+        releaseUncommittedStudioFileIds([transientUploadedMaskId]);
+      }
       const isAbort =
         controller.signal.aborted ||
         (err instanceof DOMException && err.name === "AbortError") ||

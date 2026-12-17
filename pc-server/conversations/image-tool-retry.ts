@@ -75,6 +75,10 @@ export async function retryImageToolCall(
 ): Promise<GenerateImageOutcome> {
   const located = locateImageToolPart(conversation, options.toolCallId);
   if (!located) throw new ImageToolRetryError("Image generation tool call not found", 404);
+  const approvalType = isRecord(located.part.approvalState) ? located.part.approvalState.type : undefined;
+  if (approvalType === "pending" || approvalType === "denied") {
+    throw new ImageToolRetryError("Tool call requires approval before execution.", 409);
+  }
   const isLastNode = located.nodeIndex === conversation.messages.length - 1;
   if (generating.has(conversation.id) && isLastNode) {
     throw new ImageToolRetryError("The reply is still being generated; retry after it finishes.", 409);

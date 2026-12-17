@@ -10,7 +10,7 @@ import {
   WALLPAPER_FILE_RE,
   WALLPAPERS_SUBDIR,
 } from "../files/wallpapers";
-import { dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { AssistantMemory, Conversation, JsonValue, Message, MessageNode, MessagePart, PcWorkspaceRow, State, StoredFile } from "../foundation/types";
 import { guessMimeFromExt, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
@@ -25,8 +25,9 @@ import { CONVERSATIONS_SQLITE_MIGRATION, MEMORY_FILE_SPLIT_MIGRATION, saveState,
 import { GLOBAL_MEMORY_ID, memoryStore } from "../memory/index";
 import { invalidateContextSnapshots } from "../inference-engine/context-snapshots";
 import { readEngineTables } from "../conversations/engine-entries";
-import { clearConvDirtyState, DEFAULT_ASSISTANT_ID, getConversationsDb, loadAllConversationsFromDb, loadConversationNodesFromDb, resetConversationsDbTo, snapshotConversationsDbBeforeImport } from "../conversations";
+import { clearConvDirtyState, collectConversationReferencedFileIds, DEFAULT_ASSISTANT_ID, getConversationsDb, loadAllConversationsFromDb, loadConversationNodesFromDb, resetConversationsDbTo, snapshotConversationsDbBeforeImport } from "../conversations";
 import { pruneDuplicatedChatImagesFromStudioLedger } from "../conversations/image-projection";
+import { releaseUnreferencedFileIds } from "../files/live-refs";
 import { reportError } from "../observability/app-errors";
 import { hashFileSha256, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } from "./file-refs";
 import { clearWorkingSet } from "../conversations/working-set";
@@ -420,7 +421,7 @@ export function nextFileIdSafeFloor(filesDirPath: string = filesDir): number {
   }
   try {
     for (const name of readdirSync(filesDirPath)) {
-      const m = /^(\d+)(?:\.|$)/.exec(name);
+      const m = /^(\d+)(?:\.|$)/.exec(name) ?? /^(?:convimg|studioref|generated|reference|wsref)-\d+-(\d+)(?:[-.]|$)/.exec(name);
       if (!m) continue;
       const candidate = Number(m[1]) + 1;
       if (Number.isFinite(candidate) && candidate > floor) floor = candidate;
@@ -857,6 +858,30 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
       const mergedS3 = String((pc.s3Config as unknown as Record<string, JsonValue> | null)?.endpoint ?? "").trim()
         ? pc.s3Config
         : (app.s3Config ?? pc.s3Config);
+      const mergedProviders = mergeAppProvidersIntoPc(
+        pc.providers ?? [],
+        (Array.isArray(app.providers) ? app.providers : []) as { id: string }[],
+      );
+      const validMergedModelIds = new Set<string>();
+      for (const provider of mergedProviders as Array<{ models?: Array<{ id?: string; modelId?: string }> }>) {
+        for (const model of provider?.models ?? []) {
+          if (typeof model?.id === "string" && model.id) validMergedModelIds.add(model.id);
+          if (typeof model?.modelId === "string" && model.modelId) validMergedModelIds.add(model.modelId);
+        }
+      }
+      // 场景模型 ID 选择:Android 对未配置的 imageGenerationModelId / ocrModelId 等会填 Uuid.random() 占位,
+      // 若按普通 pick() 直接采纳会把悬空随机 UUID 写入 PC 设置并污染后续重导入。仅采纳在合并供应商里真实存在的模型 ID。
+      const pickSceneModelId = (key: string): string => {
+        const pcStr = typeof (pc as unknown as Record<string, unknown>)[key] === "string"
+          ? String((pc as unknown as Record<string, unknown>)[key]).trim()
+          : "";
+        if (pcStr && validMergedModelIds.has(pcStr)) return pcStr;
+        const appStr = typeof app[key] === "string" ? String(app[key]).trim() : "";
+        if (appStr && validMergedModelIds.has(appStr)) return appStr;
+        const defVal = (defaults as unknown as Record<string, unknown>)[key];
+        return typeof defVal === "string" ? defVal : "";
+      };
+
       const merged = {
         ...app,
         dynamicColor: pick("dynamicColor"),
@@ -872,8 +897,8 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         enableSuggestion: pick("enableSuggestion"),
         titleGenerationEnabled: pick("titleGenerationEnabled"),
         translateModeId: pick("translateModeId"),
-        imageGenerationModelId: pick("imageGenerationModelId"),
-        ocrModelId: pick("ocrModelId"),
+        imageGenerationModelId: pickSceneModelId("imageGenerationModelId"),
+        ocrModelId: pickSceneModelId("ocrModelId"),
         compressModelId: pick("compressModelId"),
         translateThinkingBudget: pick("translateThinkingBudget"),
         titlePrompt: pick("titlePrompt"),
@@ -884,7 +909,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         selectedASRProviderId: pick("selectedASRProviderId"),
         selectedTTSProviderId: pick("selectedTTSProviderId"),
         assistantId: pick("assistantId"),
-        providers: mergeAppProvidersIntoPc(pc.providers ?? [], (Array.isArray(app.providers) ? app.providers : []) as { id: string }[]),
+        providers: mergedProviders,
         searchServices: mergedSearchServices,
         searchServiceSelected: resolveSearchSelected(),
         dismissedProviderIds: pc.dismissedProviderIds,
@@ -960,9 +985,10 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
     for (const f of state.files) {
       let p = f.path && existsSync(f.path) ? f.path : "";
       if (!p) {
+        const byBase = f.path ? join(filesDir, basename(f.path)) : "";
         const ext = extname(f.fileName || "") || extname(f.path || "") || "";
-        const fallback = join(filesDir, `${f.id}${ext}`);
-        p = existsSync(fallback) ? fallback : "";
+        const byId = join(filesDir, `${f.id}${ext}`);
+        p = byBase && existsSync(byBase) ? byBase : existsSync(byId) ? byId : "";
       }
       if (!p) continue;
       const size = statSync(p).size;
@@ -1390,7 +1416,16 @@ function finalizeConversationImport(): void {
   clearConvDirtyState();
   // 有暂存才重灌:PC 备份恢复(替换语义,含"备份无会话→清空")与 Android 库合并都会建立
   // 暂存;settings-only Android zip 无暂存,不触碰活库现有会话。
+  const priorConvFileIds = new Set<number>();
   if (Array.isArray(state.conversations)) {
+    const liveDb = getConversationsDb();
+    if (liveDb) {
+      try {
+        collectConversationReferencedFileIds(liveDb, priorConvFileIds);
+      } catch {
+        /* 首次建库或内存态单测忽略 */
+      }
+    }
     snapshotConversationsDbBeforeImport();
     // B6-①a:工作区(dump format 2)随会话同事务重灌,保持"会话+其绑定工作区"原子替换。
     resetConversationsDbTo(state.conversations, state.pcWorkspaces, state.pcEngineTables);
@@ -1401,6 +1436,9 @@ function finalizeConversationImport(): void {
   clearWorkingSet();
   // 旧版 PC 备份的 generatedImages 可能含双写过的 chat 条目:活库就绪后幂等去重,防止作品库重影。
   pruneDuplicatedChatImagesFromStudioLedger(state, { persist: false });
+  if (priorConvFileIds.size > 0) {
+    releaseUnreferencedFileIds(priorConvFileIds);
+  }
   // R2-4:待发节点广播挂着旧实例引用,定时器触发会把导入前的陈旧帧广播出去,整表清空。
   clearAllPendingBroadcasts();
   // 备份恢复后供应商集合与凭据全部重建，进程内用量快照一并作废。

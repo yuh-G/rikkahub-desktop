@@ -607,14 +607,18 @@ function resolveBuiltinPiModel(
   if (!template) {
     throw new Error(`pi 内建目录没有订阅供应商 ${mapping.providerId}（vendor 快照缺该 provider，请检查 pi 基线）`);
   }
+  const resolvedInput: PiModel<Api>["input"] = mapping.template.imageInput ? ["text", "image"] : ["text"];
   const base: PiModel<Api> = exact
-    ? template
+    ? {
+        ...template,
+        input: resolvedInput,
+      }
     : {
         ...template,
         id: mapping.template.modelId,
         name: mapping.template.displayName || mapping.template.modelId,
         reasoning: mapping.template.reasoning,
-        input: mapping.template.imageInput ? ["text", "image"] : ["text"],
+        input: resolvedInput,
       };
   // 上下文归宿主 ⇒ 关闭中途 system 消息(D1,pi 1.0 行为修正):pi 1.0 起系统提示词是会话
   // 记录里的 system 消息,提示词/工具变更时在变更处追加差异 section 消息;支持中途

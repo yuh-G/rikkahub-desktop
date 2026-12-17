@@ -3,7 +3,7 @@
 // 部分辅助（updateSettings 等）暂经 ../server 导入，3.5 拆 api/ 时收敛。
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { JsonValue } from "../foundation/types";
 import type { Settings } from "../foundation/types/settings";
@@ -339,10 +339,10 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
     // 发未知键会被其序列化器拒收(state-load 正常路径已删,这里兜备份合并等异常残留)。
     delete copy.titleModelId;
     delete copy.suggestionModelId;
-    // Fix empty-string UUID fields — Android's Uuid deserializer rejects ""
+    // Fix empty-string / "auto" sentinel UUID fields — Android's Uuid deserializer rejects "" and "auto"
     const uuidFields = ["chatModelId", "fastModelId", "translateModeId", "imageGenerationModelId", "ocrModelId", "compressModelId", "assistantId", "selectedTTSProviderId", "selectedASRProviderId"];
     for (const field of uuidFields) {
-      if (field in copy && (copy[field] === "" || copy[field] === null || copy[field] === undefined)) {
+      if (field in copy && (copy[field] === "" || copy[field] === "auto" || copy[field] === null || copy[field] === undefined)) {
         copy[field] = crypto.randomUUID();
       }
     }
@@ -901,9 +901,10 @@ function buildUploadStagingPlan(): UploadStagingPlan {
     // PC 文件命名固定为 <id>.<ext>,path 找不到时回退到 filesDir 下按 id 重找,尽量不丢附件。
     let srcPath = file.path;
     if (!srcPath || !existsSync(srcPath)) {
+      const byBase = file.path ? join(filesDir, basename(file.path)) : "";
       const ext = extname(file.fileName || "") || extname(file.path || "") || "";
-      const fallback = join(filesDir, `${file.id}${ext}`);
-      srcPath = existsSync(fallback) ? fallback : "";
+      const byId = join(filesDir, `${file.id}${ext}`);
+      srcPath = byBase && existsSync(byBase) ? byBase : existsSync(byId) ? byId : "";
     }
     if (!srcPath) {
       missingSkipped++;

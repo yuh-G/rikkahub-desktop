@@ -6,7 +6,7 @@ import { estimateTokens, id, isRecord, message, reasoningFromParts, textFromPart
 import { state } from "../persistence/json-store";
 import { broadcastList, dropConversationSse } from "../api/sse";
 import { collectConversationFileIdsById, deletePcConversations, flushConvDirtyNow, getConversation, getConversationsDb, markConversationRowDirty, persistConversation, selectedConversationMessages } from "./index";
-import { releaseUnreferencedFileIds } from "../files/live-refs";
+import { collectMessagePartFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
 import { registerConversation, removeConversations } from "./working-set";
 import { abortGeneration, generating } from "./generation-state";
 import { clearMessageQueue } from "./message-queue";
@@ -37,12 +37,14 @@ export function abortConversationGeneration(conversationId: string) {
 }
 
 export function deleteConversationsById(ids: Set<string>) {
+  const candidateFileIds = new Set<number>();
   for (const conversationId of ids) {
     abortConversationGeneration(conversationId);
     // R2-4+R2-6:close 详情流 + 清待发节点广播(见 dropConversationSse 注释)
     dropConversationSse(conversationId);
-    // 会话删除即清其发送队列(纯内存态,孤儿队列只是泄漏,顺手清)。
-    clearMessageQueue(conversationId);
+    // 会话删除即清其发送队列,并把队列中尚未落库的消息附件纳入候选回收池。
+    const droppedQueuedParts = clearMessageQueue(conversationId);
+    for (const fid of collectMessagePartFileIds(droppedQueuedParts)) candidateFileIds.add(fid);
     forgetSessionToolAllowances(conversationId);
     // 长驻引擎会话(P5.6)随会话删除关掉;正在跑的那轮已被上面中止,收尾时关。
     invalidateEngineSessions(conversationId);
@@ -51,7 +53,6 @@ export function deleteConversationsById(ids: Set<string>) {
   // 无文件生命周期可管——P2 的 jsonl 收集/删除逻辑随层退役。
   // 会话里的附件与生成图只归会话所有:删库前提名其引用过的文件,删库后交由单源裁决回收
   // (分叉会话、设置、画室作品仍引用的自动保留)。
-  const candidateFileIds = new Set<number>();
   const db = getConversationsDb();
   if (db) {
     flushConvDirtyNow();

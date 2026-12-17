@@ -188,9 +188,12 @@ export function projectConversationGeneratedImages(): GeneratedImage[] {
            n.messages        AS messagesJson
          FROM pc_message_node n
          JOIN pc_conversation c ON c.id = n.conversation_id
-         WHERE n.messages LIKE '%"generate_image"%'
-            OR n.messages LIKE '%"native_inline_image"%'
-            OR n.messages LIKE '%"type":"image"%'
+         WHERE (n.messages LIKE '%"role":"ASSISTANT"%' OR n.messages LIKE '%"role":"assistant"%')
+           AND (
+             n.messages LIKE '%"generate_image"%'
+             OR n.messages LIKE '%"native_inline_image"%'
+             OR n.messages LIKE '%"type":"image"%'
+           )
          ORDER BY c.update_at DESC, n.node_index DESC`,
       )
       .all() as ProjectedNodeRow[];

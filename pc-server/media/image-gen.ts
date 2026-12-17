@@ -322,8 +322,8 @@ export function deleteGeneratedImagesById(ids: string[]): number {
   const targets = state.generatedImages.filter((image) => idSet.has(image.id));
   if (targets.length === 0) return 0;
   state.generatedImages = state.generatedImages.filter((image) => !idSet.has(image.id));
-  releaseUnreferencedFileIds(targets.flatMap(generatedImageFileIds));
-  saveState();
+  const released = releaseUnreferencedFileIds(targets.flatMap(generatedImageFileIds));
+  if (released === 0) saveState();
   return targets.length;
 }
 
@@ -474,12 +474,13 @@ export async function saveGeneratedImageBytes(
   };
 
   state.generatedImages.unshift(generated);
+  let released = 0;
   if (state.generatedImages.length > MAX_GENERATED_IMAGES) {
     const evicted = state.generatedImages.slice(MAX_GENERATED_IMAGES);
     state.generatedImages = state.generatedImages.slice(0, MAX_GENERATED_IMAGES);
-    releaseUnreferencedFileIds(evicted.flatMap(generatedImageFileIds));
+    released = releaseUnreferencedFileIds(evicted.flatMap(generatedImageFileIds));
   }
-  saveState();
+  if (released === 0) saveState();
   return generated;
 }
 
@@ -724,13 +725,11 @@ async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export type ImageModelResolutionSource = ImageModelPickSource;
-
 export interface ResolvedImageModelTarget {
   modelUuid: string;
   provider: Provider;
   model: Model;
-  source: ImageModelResolutionSource;
+  source: ImageModelPickSource;
 }
 
 /**
@@ -755,6 +754,12 @@ export function resolveTargetImageModel(options?: {
   };
 }
 
+export interface ReferenceImagePayload {
+  bytes: Buffer;
+  mime: string;
+  fileName?: string;
+}
+
 export interface CallImageGenerationInput {
   prompt: string;
   numberOfImages?: number;
@@ -767,6 +772,8 @@ export interface CallImageGenerationInput {
   negativePrompt?: string;
   seed?: number | null;
   referenceFileIds?: number[];
+  /** 纯内存只读参考图(如工作区本地图片、内联 data:image/ 或远程图片输入),无需登记 state.files 临时文件。 */
+  referencePayloads?: ReferenceImagePayload[];
   maskFileId?: number | null;
   /** 显式指定的直接父作品 ID；若未传且首张参考图来自既有作品，自动回溯关联以串起版本演进链。 */
   parentImageId?: string;
@@ -814,15 +821,21 @@ async function runImageGeneration(input: CallImageGenerationInput): Promise<Imag
   const modelItem = resolvedTarget.model;
   const capability = resolveImageModelCapability(providerItem, modelItem);
 
+  const capLimit = capability.maxReferenceImages || 16;
   const references = (input.referenceFileIds ?? [])
     .map((fileId) => state.files.find((file) => file.id === fileId))
     .filter((f): f is StoredFile => Boolean(f && existsSync(f.path)))
-    .slice(0, capability.maxReferenceImages || 16);
+    .slice(0, capLimit);
+  const inlineReferences = (input.referencePayloads ?? []).slice(
+    0,
+    Math.max(0, capLimit - references.length),
+  );
+  const totalReferenceCount = references.length + inlineReferences.length;
 
-  if (references.length > 0 && !capability.canEdit) {
+  if (totalReferenceCount > 0 && !capability.canEdit) {
     throw new Error(`当前模型 (${modelItem.displayName || modelItem.modelId}) 仅支持文生图，不支持参考图编辑`);
   }
-  if (capability.requiresReferenceImages && references.length === 0 && !input.ephemeralTest) {
+  if (capability.requiresReferenceImages && totalReferenceCount === 0 && !input.ephemeralTest) {
     throw new Error(
       `当前模型 (${modelItem.displayName || modelItem.modelId}) 为专用图像编辑模型，请先添加至少 1 张参考图`,
     );
@@ -873,16 +886,28 @@ async function runImageGeneration(input: CallImageGenerationInput): Promise<Imag
     data: Buffer;
     mime: string;
     dataUri: string;
-  }> = references.map((file) => {
-    const data = readFileSync(file.path);
-    const mime = file.mime || "image/png";
-    return {
-      file,
-      data,
-      mime,
-      dataUri: `data:${mime};base64,${data.toString("base64")}`,
-    };
-  });
+  }> = [
+    ...references.map((file) => {
+      const data = readFileSync(file.path);
+      const mime = file.mime || "image/png";
+      return {
+        file,
+        data,
+        mime,
+        dataUri: `data:${mime};base64,${data.toString("base64")}`,
+      };
+    }),
+    ...inlineReferences.map((payload, idx) => {
+      const mime = payload.mime || "image/png";
+      const ext = imageFileExtension(mime);
+      return {
+        file: { fileName: payload.fileName || `ref-${idx + 1}${ext}` },
+        data: payload.bytes,
+        mime,
+        dataUri: `data:${mime};base64,${payload.bytes.toString("base64")}`,
+      };
+    }),
+  ];
   if (capability.requiresReferenceImages && refPayloads.length === 0 && input.ephemeralTest) {
     refPayloads.push({
       file: { fileName: "test-ref.png" },
@@ -1879,6 +1904,9 @@ export async function generateConversationImages(
   input: ConversationImageGenerationInput,
 ): Promise<ConversationGeneratedImage[]> {
   const run = await runImageGeneration(input);
+  if (input.signal?.aborted) {
+    throw new DOMException("Generation stopped", "AbortError");
+  }
   const aspectRatio = normalizeImageAspectRatio(run.params.aspectRatio);
   const out: ConversationGeneratedImage[] = [];
   for (const item of run.parsed) {
@@ -1905,13 +1933,13 @@ export async function generateConversationImages(
 }
 
 /**
- * 从外部 https:// 链接或 data:image/ URI 安全导入参考图至 files 账本（内置 DNS 私网/回环 SSRF 拦截与魔数校验）。
+ * 从外部 https:// 链接或 data:image/ URI 安全读取参考图字节与真实 MIME（内置 DNS 私网/回环 SSRF 拦截与魔数校验，不落盘）。
  */
-export async function importReferenceImageFromUrl(
+export async function readReferenceImageFromUrl(
   rawUrl: string,
   signal?: AbortSignal,
   fetchImpl?: ImageFetchFn,
-): Promise<StoredFile> {
+): Promise<ReferenceImagePayload> {
   const trimmed = rawUrl.trim();
   if (!trimmed) throw new Error("请输入图片链接");
   const fetchFn: ImageFetchFn =
@@ -1966,17 +1994,32 @@ export async function importReferenceImageFromUrl(
   if (!sniffed) {
     throw new Error("目标链接内容不是受支持的有效图片格式 (PNG / JPEG / WebP / GIF)");
   }
+  return {
+    bytes,
+    mime: sniffed.mime,
+    fileName: `reference${imageFileExtension(sniffed.mime)}`,
+  };
+}
 
+/**
+ * 从外部 https:// 链接或 data:image/ URI 安全导入参考图至 files 账本（供画室持久化草稿引用）。
+ */
+export async function importReferenceImageFromUrl(
+  rawUrl: string,
+  signal?: AbortSignal,
+  fetchImpl?: ImageFetchFn,
+): Promise<StoredFile> {
+  const payload = await readReferenceImageFromUrl(rawUrl, signal, fetchImpl);
   mkdirSync(filesDir, { recursive: true });
   const fileId = state.nextFileId++;
-  const fileName = `reference-${Date.now()}-${fileId}${imageFileExtension(sniffed.mime)}`;
+  const fileName = `reference-${Date.now()}-${fileId}${imageFileExtension(payload.mime)}`;
   const target = join(filesDir, fileName);
-  await Bun.write(target, bytes);
+  await Bun.write(target, payload.bytes);
   const stored: StoredFile = {
     id: fileId,
     path: target,
     fileName,
-    mime: sniffed.mime,
+    mime: payload.mime,
     size: statSync(target).size,
   };
   state.files.push(stored);

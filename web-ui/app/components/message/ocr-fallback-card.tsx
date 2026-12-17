@@ -94,6 +94,7 @@ export function OcrFallbackCard({
 
   const [selectedModelId, setSelectedModelId] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const inFlightRef = React.useRef(false);
 
   const configuredOcrId = settings?.ocrModelId?.trim() || "";
   const effectiveSelectedId = visionOptions.some((m) => m.id === selectedModelId)
@@ -118,29 +119,35 @@ export function OcrFallbackCard({
   };
 
   const handleSetDefaultAndRetry = async () => {
-    if (!effectiveSelectedId || !onRetry || actionDisabled) return;
-    if (!(await confirmTruncateIfNeeded())) return;
+    if (!effectiveSelectedId || !onRetry || actionDisabled || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
+    const previousOcrModelId = settings?.ocrModelId ?? "";
     try {
+      if (!(await confirmTruncateIfNeeded())) return;
       patchSettingsLocal({ ocrModelId: effectiveSelectedId });
       await api.post("settings/default-models", { ocrModelId: effectiveSelectedId });
       await onRetry();
     } catch (err) {
+      patchSettingsLocal({ ocrModelId: previousOcrModelId });
       toast.error(extractErrorMessage(err, t("chat_message.action_failed")));
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   };
 
   const handleRetryOnly = async () => {
-    if (!onRetry || actionDisabled) return;
-    if (!(await confirmTruncateIfNeeded())) return;
+    if (!onRetry || actionDisabled || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
     try {
+      if (!(await confirmTruncateIfNeeded())) return;
       await onRetry();
     } catch (err) {
       toast.error(extractErrorMessage(err, t("chat_message.action_failed")));
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -150,6 +157,7 @@ export function OcrFallbackCard({
       data-testid={
         isUnconfigured ? "assistant-ocr-unconfigured-card" : "assistant-ocr-failed-card"
       }
+      onClick={(e) => e.stopPropagation()}
       className="rk-content-enter mx-1 max-w-lg rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] p-3.5 shadow-[var(--ds-elevation-100)] ring-1 ring-inset ring-[var(--ds-divider)]"
     >
       <div className="flex items-start gap-2.5">

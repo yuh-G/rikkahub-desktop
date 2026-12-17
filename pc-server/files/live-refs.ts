@@ -9,6 +9,7 @@
 import { unlinkSync } from "node:fs";
 import { collectPcFileRefs } from "../backup/file-refs";
 import { collectConversationReferencedFileIds, flushConvDirtyNow, getConversationsDb } from "../conversations";
+import { collectAllQueuedMessageParts } from "../conversations/message-queue";
 import type { GeneratedImage, MessageNode } from "../foundation/types";
 import { safeJsonStringify } from "../foundation/utils";
 import { saveState, state } from "../persistence/json-store";
@@ -44,6 +45,10 @@ export function collectLiveReferencedFileIds(): Set<number> {
   }
   const { files: _files, logs: _logs, stats: _stats, ...holders } = state;
   collectPcFileRefs(safeJsonStringify(holders), keep);
+  const queuedParts = collectAllQueuedMessageParts();
+  if (queuedParts.length > 0) {
+    collectPcFileRefs(safeJsonStringify(queuedParts), keep);
+  }
   const db = getConversationsDb();
   if (db) {
     try {

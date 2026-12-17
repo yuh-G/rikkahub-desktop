@@ -11,7 +11,7 @@ process.env.RIKKAHUB_PC_DATA_DIR ??= isolatedDataDir;
 const { defaultState } = await import("../app-config/defaults");
 const { filesDir } = await import("../foundation/paths");
 const jsonStore = await import("../persistence/json-store");
-const { ImageService, parseLocalStoredFileId, resolveReferenceImageFile } = await import("./image-service");
+const { ImageService, parseLocalStoredFileId, resolveReferenceImageInput } = await import("./image-service");
 
 const priorState = jsonStore.state;
 
@@ -228,16 +228,22 @@ describe("ImageService domain split: studio ledger vs conversation-owned files",
     expect(jsonStore.state.files.length).toBe(filesCountBefore + 2);
   });
 
-  test("resolveReferenceImageFile reads local files zero-copy and marks other sources transient", async () => {
+  test("resolveReferenceImageInput reads local files zero-copy and decodes other sources in memory without polluting state.files", async () => {
     const diskPath = join(filesDir, "ref-test.png");
     writeFileSync(diskPath, makeTinyPng(32, 32));
     jsonStore.state.files.push({ id: 77, path: diskPath, fileName: "ref-test.png", mime: "image/png", size: 33 });
+    const countBefore = jsonStore.state.files.length;
 
-    const local = await resolveReferenceImageFile("/api/files/77/content");
-    expect(local).toEqual({ file: expect.objectContaining({ id: 77 }), transient: false });
+    const local = await resolveReferenceImageInput("/api/files/77/content");
+    expect(local).toEqual({ kind: "stored", fileId: 77 });
+    expect(jsonStore.state.files.length).toBe(countBefore);
 
-    const inline = await resolveReferenceImageFile(`data:image/png;base64,${TINY_PNG_B64}`);
-    expect(inline.transient).toBe(true);
-    expect(inline.file.id).not.toBe(77);
+    const inline = await resolveReferenceImageInput(`data:image/png;base64,${TINY_PNG_B64}`);
+    expect(inline.kind).toBe("payload");
+    if (inline.kind === "payload") {
+      expect(inline.payload.mime).toBe("image/png");
+      expect(inline.payload.bytes.byteLength).toBeGreaterThan(0);
+    }
+    expect(jsonStore.state.files.length).toBe(countBefore);
   });
 });

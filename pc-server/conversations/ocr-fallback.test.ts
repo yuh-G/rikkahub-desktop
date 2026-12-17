@@ -4,7 +4,7 @@ import { filterAnnotationsForAndroid } from "../backup/export";
 import type { Conversation, MessagePart, Model } from "../foundation/types";
 import { id, message } from "../foundation/utils";
 import { flushSaveState, setState, state } from "../persistence/json-store";
-import { attachOcrToImageParts, markOcrPendingParts } from "./auxiliary";
+import { attachOcrToImageParts } from "./auxiliary";
 import { maybeAttachOcrFallbackAnnotation } from "./orchestrator";
 
 const priorState = JSON.parse(JSON.stringify(state));
@@ -67,13 +67,11 @@ function buildConversation(nodes: Conversation["messages"]): Conversation {
 }
 
 describe("无感 OCR 与模型侧意图感知引导注解契约", () => {
-  test("未配置 OCR 时 markOcrPendingParts 与 attachOcrToImageParts 绝不抛错、绝不往用户图片写入 pending/failed 状态", async () => {
+  test("未配置 OCR 时 attachOcrToImageParts 绝不抛错、绝不往用户图片写入 pending/failed 状态", async () => {
     const rawParts: MessagePart[] = [
       { type: "image", url: "/api/files/1/content" },
       { type: "text", text: "帮我看看这张图" },
     ];
-    const marked = markOcrPendingParts(rawParts, textOnlyModel);
-    expect(marked).toBe(rawParts);
 
     const attached = await attachOcrToImageParts(rawParts, textOnlyModel);
     expect(attached[0]).toEqual({ type: "image", url: "/api/files/1/content" });
@@ -210,6 +208,36 @@ describe("无感 OCR 与模型侧意图感知引导注解契约", () => {
     const okConv = buildConversation([okUserNode, okAiNode]);
     maybeAttachOcrFallbackAnnotation(okConv, okAiNode, okAiMsg, textOnlyModel);
     expect(okAiMsg.annotations).toEqual([]);
+  });
+
+  test("中途注入纯文字 steered 消息分裂回答节点后:仍可跨过 steered 节点溯源到起始带图用户消息并正确挂载 OCR 引导注解", () => {
+    const uStart = {
+      id: "n-u-start",
+      messages: [
+        message("USER", [
+          { type: "image", url: "/api/files/1/content" },
+          { type: "text", text: "结合这张架构图查一下相关资料" },
+        ]),
+      ],
+      selectIndex: 0,
+    };
+    const aiPart1 = {
+      id: "n-a1",
+      messages: [message("ASSISTANT", [{ type: "text", text: "正在查询..." }], textOnlyModel.id)],
+      selectIndex: 0,
+    };
+    const steeredMsg = message("USER", [{ type: "text", text: "顺便重点分析延迟瓶颈" }]);
+    steeredMsg.annotations.push({ type: "steered" });
+    const uSteered = { id: "n-u-steer", messages: [steeredMsg], selectIndex: 0 };
+    const aiFinalMsg = message("ASSISTANT", [{ type: "text", text: "分析如下" }], textOnlyModel.id);
+    const aiPart2 = { id: "n-a2", messages: [aiFinalMsg], selectIndex: 0 };
+
+    const conv = buildConversation([uStart, aiPart1, uSteered, aiPart2]);
+    maybeAttachOcrFallbackAnnotation(conv, aiPart2, aiFinalMsg, textOnlyModel);
+
+    expect(aiFinalMsg.annotations).toEqual([
+      { type: "ocr_fallback_error", reason: "unconfigured" },
+    ]);
   });
 
   test("跨端备份导出过滤:ocr_fallback_error 属于 PC-only 注解,导出至移动端备份时自动剥离", () => {

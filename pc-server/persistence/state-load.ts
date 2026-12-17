@@ -792,9 +792,10 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
     for (const f of stateObj.files) {
       let p = f.path && existsSync(f.path) ? f.path : "";
       if (!p) {
+        const byBase = f.path ? join(filesDir, basename(f.path)) : "";
         const ext = extname(f.fileName || "") || extname(f.path || "") || "";
-        const fallback = join(filesDir, `${f.id}${ext}`);
-        p = existsSync(fallback) ? fallback : "";
+        const byId = join(filesDir, `${f.id}${ext}`);
+        p = byBase && existsSync(byBase) ? byBase : existsSync(byId) ? byId : "";
       }
       if (!p) continue;
       const size = statSync(p).size;

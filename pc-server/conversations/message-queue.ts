@@ -176,6 +176,13 @@ export function removeQueuedMessage(conversationId: string, itemId: string): Que
   return removed ?? null;
 }
 
+/** 读取指定排队项当前 parts(供编辑前记录旧附件引用)。 */
+export function peekQueuedMessageParts(conversationId: string, itemId: string): MessagePart[] | null {
+  const q = queues.get(conversationId);
+  const item = q?.items.find((it) => it.id === itemId);
+  return item ? item.parts : null;
+}
+
 /** 就地更新排队项内容(编辑)。只换 parts,不动 FIFO 位次;不存在返回 false。 */
 export function editQueuedMessage(conversationId: string, itemId: string, parts: MessagePart[]): boolean {
   const q = queues.get(conversationId);
@@ -185,8 +192,10 @@ export function editQueuedMessage(conversationId: string, itemId: string, parts:
   return true;
 }
 
-/** 清空会话队列(会话删除/导入作废时调用)。幂等。挂起的语音回复等待一并 resolve null。 */
-export function clearMessageQueue(conversationId: string): void {
+/** 清空会话队列(会话删除/导入作废时调用)。幂等。返回被清空的全部排队项 parts(供调用方回收不再被引用的附件)。 */
+export function clearMessageQueue(conversationId: string): MessagePart[][] {
+  const existing = queues.get(conversationId);
+  const droppedParts = existing ? existing.items.map((it) => it.parts) : [];
   queues.delete(conversationId);
   for (const [key, resolve] of Array.from(queuedReplyWaiters)) {
     if (key.startsWith(`${conversationId}:`)) {
@@ -197,6 +206,18 @@ export function clearMessageQueue(conversationId: string): void {
   // steering 通道同会话一并作废(事实源已清,残留项会在排水时被 isStillQueued 滤掉,
   // 但直接清更干净——省一次必败的过滤)。
   clearSteeringChannel(conversationId);
+  return droppedParts;
+}
+
+/** 收集全部内存中尚未落库的排队消息部件(供单源附件存活引用扫描,避免生成中入队的附件被误判孤儿回收)。 */
+export function collectAllQueuedMessageParts(): MessagePart[][] {
+  const all: MessagePart[][] = [];
+  for (const q of queues.values()) {
+    for (const item of q.items) {
+      all.push(item.parts);
+    }
+  }
+  return all;
 }
 
 /** 预览文本:取首段可见文本截断;无文本(纯附件)回退占位,前端按 hasAttachments 渲染 chip。 */

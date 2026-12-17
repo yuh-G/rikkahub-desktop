@@ -3,9 +3,7 @@ import {
   AlertTriangle,
   Copy,
   Eraser,
-  FolderOpen,
   History,
-  Link2,
   Loader2,
   Paintbrush,
   Undo2,
@@ -16,6 +14,7 @@ import { toast } from "sonner";
 
 import {
   ImageModelPicker,
+  ReferenceAddPopover,
   StudioParamsPopover,
 } from "~/components/image-studio/studio-controls";
 import type {
@@ -31,7 +30,6 @@ import {
   SendArrowUpIcon,
 } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { SearchInput } from "~/components/ui/search-input";
@@ -49,11 +47,15 @@ export function StudioComposer({
   capability,
   params,
   count,
+  seedLocked = false,
+  onToggleSeedLock,
   onPatchParams,
   onChangeCount,
   onResetParams,
   referenceImages,
   maskAsset,
+  hasActiveMask,
+  preparingMask = false,
   uploadingReferences,
   recentArtworks,
   inspectorVisible = true,
@@ -74,11 +76,15 @@ export function StudioComposer({
   capability: ImageModelCapabilitySpec;
   params: ImageGenerationParams;
   count: number;
+  seedLocked?: boolean;
+  onToggleSeedLock?: () => void;
   onPatchParams: (patch: Partial<ImageGenerationParams>) => void;
   onChangeCount: (next: number) => void;
   onResetParams: () => void;
   referenceImages: readonly UploadedImageAsset[];
   maskAsset: UploadedImageAsset | null;
+  hasActiveMask?: boolean;
+  preparingMask?: boolean;
   uploadingReferences: boolean;
   recentArtworks: readonly GeneratedImage[];
   /** 当左侧专业参数面板折叠或窄屏隐藏时，底部指令栏自动补位紧凑模型/参数/参考图触发器。 */
@@ -98,13 +104,12 @@ export function StudioComposer({
   const resolvedTextareaRef = textareaRef ?? internalTextareaRef;
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  const [refPopoverOpen, setRefPopoverOpen] = React.useState(false);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [historyQuery, setHistoryQuery] = React.useState("");
-  const [urlInput, setUrlInput] = React.useState("");
-  const [importingUrl, setImportingUrl] = React.useState(false);
   const [optimizing, setOptimizing] = React.useState(false);
   const [preOptimizePrompt, setPreOptimizePrompt] = React.useState<string | null>(null);
+  const maxRefs = Math.max(1, capability.maxReferenceImages || 1);
+  const maskEnabled = hasActiveMask ?? Boolean(maskAsset);
 
   const uniqueHistoryPrompts = React.useMemo(() => {
     const seen = new Set<string>();
@@ -161,25 +166,13 @@ export function StudioComposer({
     }
   };
 
-  const handleImportUrl = async () => {
-    const trimmed = urlInput.trim();
-    if (!trimmed || importingUrl) return;
-    setImportingUrl(true);
-    try {
-      await onImportReferenceUrl(trimmed);
-      setUrlInput("");
-      setRefPopoverOpen(false);
-    } finally {
-      setImportingUrl(false);
-    }
-  };
-
   const canSubmit =
     Boolean(prompt.trim()) &&
     Boolean(selectedModel) &&
     !editBlocked &&
     !missingRequiredReference &&
-    !uploadingReferences;
+    !uploadingReferences &&
+    !preparingMask;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pt-1 pb-3">
@@ -200,7 +193,7 @@ export function StudioComposer({
 
       {/* 与主对话页 ChatInput 1:1 同源光学浮起输入框材质 */}
       <div className="chat-input-box relative flex flex-col rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-chat-composer-surface)] px-3.5 pt-2.5 pb-2 transition-shadow">
-        {maskAsset ? (
+        {maskEnabled ? (
           <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2.5 py-1.5 text-xs text-[var(--ds-text-primary)]">
             <span className="flex min-w-0 items-center gap-1.5">
               <Paintbrush className="size-3.5 shrink-0 text-[var(--ds-brand-primary)]" />
@@ -316,100 +309,30 @@ export function StudioComposer({
         <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-0.5">
             {capability.canEdit ? (
-              <Popover open={refPopoverOpen} onOpenChange={setRefPopoverOpen}>
-                <PopoverTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("common:image_page.reference_image")}
-                    className={cn(
-                      "toolbar-btn size-8",
-                      hasReferences
-                        ? "text-[var(--ds-brand-primary)]"
-                        : "text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]",
-                    )}
-                  >
-                    <HairlinePlusIcon className="size-4" />
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" side="top" className="w-72 space-y-3 p-3">
-                  <Button
-                    type="button"
-                    variant="tertiary"
-                    size="sm"
-                    onClick={() => {
-                      setRefPopoverOpen(false);
-                      fileInputRef.current?.click();
-                    }}
-                    className="w-full justify-start"
-                  >
-                    <FolderOpen className="size-3.5" />
-                    <span>{t("common:image_page.reference_upload_local")}</span>
-                  </Button>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-1 text-xs font-medium text-[var(--ds-text-secondary)]">
-                      <Link2 className="size-3" />
-                      <span>{t("common:image_page.reference_import_url")}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        value={urlInput}
-                        onChange={(e) => setUrlInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void handleImportUrl();
-                          }
-                        }}
-                        placeholder={t("common:image_page.reference_url_placeholder")}
-                        className="flex-1"
-                      />
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={!urlInput.trim() || importingUrl}
-                        onClick={() => void handleImportUrl()}
-                        className="shrink-0"
-                      >
-                        {importingUrl ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                        {t("common:image_page.reference_url_confirm")}
-                      </Button>
-                    </div>
-                  </div>
-
-                  {recentArtworks.length > 0 ? (
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-                        {t("common:image_page.reference_pick_recent")}
-                      </div>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {recentArtworks.slice(0, 8).map((art) => (
-                          <button
-                            key={art.id}
-                            type="button"
-                            onClick={() => {
-                              onAddRecentArtworkAsReference(art);
-                              setRefPopoverOpen(false);
-                            }}
-                            title={art.prompt}
-                            className="aspect-square overflow-hidden rounded-[var(--ds-radius-sm)] bg-[var(--ds-surface-300)] shadow-[var(--ds-input-shadow)] transition-opacity hover:opacity-85"
-                          >
-                            <img
-                              src={appendWebAuthQuery(art.url)}
-                              alt={art.prompt}
-                              loading="lazy"
-                              className="size-full object-cover"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-                </PopoverContent>
-              </Popover>
+              <ReferenceAddPopover
+                side="top"
+                currentCount={referenceImages.length}
+                maxRefs={maxRefs}
+                recentArtworks={recentArtworks}
+                onPickLocalFiles={() => fileInputRef.current?.click()}
+                onImportReferenceUrl={onImportReferenceUrl}
+                onAddRecentArtworkAsReference={onAddRecentArtworkAsReference}
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("common:image_page.reference_image")}
+                  className={cn(
+                    "toolbar-btn size-8",
+                    hasReferences
+                      ? "text-[var(--ds-brand-primary)]"
+                      : "text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]",
+                  )}
+                >
+                  <HairlinePlusIcon className="size-4" />
+                </Button>
+              </ReferenceAddPopover>
             ) : null}
 
             <div className={cn("flex items-center gap-0.5", inspectorVisible && "lg:hidden")}>
@@ -422,6 +345,8 @@ export function StudioComposer({
                 capability={capability}
                 params={params}
                 count={count}
+                seedLocked={seedLocked}
+                onToggleSeedLock={onToggleSeedLock}
                 onPatchParams={onPatchParams}
                 onChangeCount={onChangeCount}
                 onReset={onResetParams}

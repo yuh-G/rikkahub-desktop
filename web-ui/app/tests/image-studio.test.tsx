@@ -4,27 +4,23 @@ import { join } from "node:path";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { resolveImageModelCapability } from "@server/media/image-capabilities";
-import { AspectRatioGlyph } from "~/components/image-studio/aspect-ratio-glyph";
 import {
-  CreationBatchCard,
-  GalleryArtworkCard,
-  PendingBatchCard,
-  StudioEmptyHero,
-} from "~/components/image-studio/creation-cards";
+  resolveImageModelCapability,
+  sanitizeParamsForCapability,
+} from "@server/media/image-capabilities";
+import { AspectRatioGlyph } from "~/components/image-studio/aspect-ratio-glyph";
+import { GalleryArtworkCard } from "~/components/image-studio/creation-cards";
 import { StudioArtboard } from "~/components/image-studio/studio-artboard";
 import { StudioComposer } from "~/components/image-studio/studio-composer";
 import { StudioFilmstrip } from "~/components/image-studio/studio-filmstrip";
 import { StudioInspector } from "~/components/image-studio/studio-inspector";
 import {
   distributeIntoColumns,
-  groupImagesIntoBatches,
   resolveArtworkSourceUrl,
   resolveMasonryColumnCount,
   STUDIO_INSPIRATION_TEMPLATES,
   type GeneratedImage,
   type ImageModelOption,
-  type PendingImageBatch,
 } from "~/components/image-studio/types";
 import {
   WaterRippleMiniThumb,
@@ -58,30 +54,30 @@ function makeSampleImage(overrides: Partial<GeneratedImage> & { id: string }): G
 }
 
 describe("Image Creation Studio 前端核心契约", () => {
-  test("groupImagesIntoBatches：新版按 batchId 精确聚合，旧版无 batchId 按 15 秒同参窗口智能归组", () => {
-    const items: GeneratedImage[] = [
-      // 并发交错的新版批次 A 与 B
-      makeSampleImage({ id: "b2-2", batchId: "batch-B", prompt: "Prompt B", createdAt: 40_000 }),
-      makeSampleImage({ id: "b1-2", batchId: "batch-A", prompt: "Prompt A", createdAt: 35_000 }),
-      makeSampleImage({ id: "b2-1", batchId: "batch-B", prompt: "Prompt B", createdAt: 25_000 }),
-      makeSampleImage({ id: "b1-1", batchId: "batch-A", prompt: "Prompt A", createdAt: 20_000 }),
-      // 历史旧版无 batchId：同提示词 3 秒内连出 2 张应合并，超时 30 秒后的第 3 张应独立成组
-      makeSampleImage({ id: "leg-3", prompt: "Legacy cat", createdAt: 100_000 }),
-      makeSampleImage({ id: "leg-2", prompt: "Legacy cat", createdAt: 13_000 }),
-      makeSampleImage({ id: "leg-1", prompt: "Legacy cat", createdAt: 10_000 }),
-    ];
+  test("sanitizeParamsForCapability：草稿输入态保留反向提示词尾部空格与换行，提交态自动 trim 清洗", () => {
+    const cap = resolveImageModelCapability({ type: "openai", baseUrl: "https://api.siliconflow.cn/v1" }, {
+      id: "m-sf",
+      modelId: "Kwai-Kolors/Kolors",
+      displayName: "Kolors",
+      type: "IMAGE",
+      inputModalities: ["TEXT"],
+      outputModalities: ["IMAGE"],
+      abilities: [],
+      tools: [],
+    });
+    expect(cap.canNegativePrompt).toBe(true);
+    const liveTyping = sanitizeParamsForCapability(
+      { aspectRatio: "1:1", negativePrompt: "blurry, watermark " },
+      cap,
+      { preserveDraftText: true },
+    );
+    expect(liveTyping.negativePrompt).toBe("blurry, watermark ");
 
-    const ascGroups = groupImagesIntoBatches(items, "asc");
-    expect(ascGroups).toHaveLength(4);
-    expect(ascGroups[0]!.images.map((i) => i.id)).toEqual(["leg-1", "leg-2"]);
-    expect(ascGroups[1]!.batchId).toBe("batch-A");
-    expect(ascGroups[1]!.images.map((i) => i.id)).toEqual(["b1-1", "b1-2"]);
-    expect(ascGroups[2]!.batchId).toBe("batch-B");
-    expect(ascGroups[2]!.images.map((i) => i.id)).toEqual(["b2-1", "b2-2"]);
-    expect(ascGroups[3]!.images.map((i) => i.id)).toEqual(["leg-3"]);
-
-    const descGroups = groupImagesIntoBatches(items, "desc");
-    expect(descGroups[0]!.images[0]!.id).toBe("leg-3");
+    const committed = sanitizeParamsForCapability(
+      { aspectRatio: "1:1", negativePrompt: "blurry, watermark " },
+      cap,
+    );
+    expect(committed.negativePrompt).toBe("blurry, watermark");
   });
 
   test("AspectRatioGlyph：按横构图、竖构图与 auto 自由画幅输出准确几何比例与虚线框", () => {
@@ -104,10 +100,8 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(tall.h).toBeGreaterThan(tall.w);
   });
 
-  test("StudioEmptyHero、CreationBatchCard、PendingBatchCard 与 GalleryArtworkCard 保持自然宽高比、来源徽标与失败可重试闭环", () => {
-    const heroHtml = renderToStaticMarkup(<StudioEmptyHero onPickTemplate={() => {}} />);
+  test("GalleryArtworkCard 与 6 套空白画板灵感模板保持自然宽高比、透明棋盘格与只读来源角标契约", () => {
     expect(STUDIO_INSPIRATION_TEMPLATES.length).toBe(6);
-    expect(heroHtml.match(/<button/g)?.length).toBe(6);
 
     const widescreenImg = makeSampleImage({
       id: "wide-1",
@@ -117,49 +111,6 @@ describe("Image Creation Studio 前端核心契约", () => {
       background: "transparent",
       origin: { surface: "chat", conversationId: "conv-77", conversationTitle: "海报设计会话" },
     });
-    const [batch] = groupImagesIntoBatches([widescreenImg], "asc");
-    const batchHtml = renderToStaticMarkup(
-      <CreationBatchCard
-        batch={batch!}
-        selectionMode={false}
-        selectedIds={new Set()}
-        onToggleSelect={() => {}}
-        onBeginSelection={() => {}}
-        onPreview={() => {}}
-        onUseAsReference={() => {}}
-        onReuseParams={() => {}}
-        onRerunBatch={() => {}}
-        onDeleteSingle={() => {}}
-        onDeleteBatch={() => {}}
-      />,
-    );
-    expect(batchHtml).toContain("aspect-ratio:1792 / 1024");
-    expect(batchHtml).not.toContain("aspect-square");
-    expect(batchHtml).toContain("linear-gradient(45deg");
-
-    const failedPending: PendingImageBatch = {
-      batchId: "p-fail",
-      prompt: "Cyberpunk alley",
-      modelUuid: "m-1",
-      modelLabel: "Seedream 4.5",
-      providerName: "Volcengine",
-      count: 2,
-      params: { aspectRatio: "21:9" },
-      referenceImages: [],
-      startedAtIso: new Date().toISOString(),
-      status: "failed",
-      error: "Upstream 429 rate limit exceeded",
-      controller: new AbortController(),
-    };
-    const failedHtml = renderToStaticMarkup(
-      <PendingBatchCard
-        batch={failedPending}
-        onCancel={() => {}}
-        onRetry={() => {}}
-        onDismiss={() => {}}
-      />,
-    );
-    expect(failedHtml).toContain("Upstream 429 rate limit exceeded");
 
     const galleryHtml = renderToStaticMarkup(
       <GalleryArtworkCard
@@ -174,6 +125,7 @@ describe("Image Creation Studio 前端核心契约", () => {
       />,
     );
     expect(galleryHtml).toContain("aspect-ratio:1792 / 1024");
+    expect(galleryHtml).toContain("linear-gradient(45deg");
     expect(galleryHtml).toContain("A sunlit Nordic fjord cabin");
     // 多选态高对比度勾选圆章(品牌主色底 + 高对比前景色对勾,杜绝浅色模式白底白勾隐形)
     expect(galleryHtml).toContain("bg-[var(--ds-brand-primary)]");
@@ -653,13 +605,16 @@ describe("Image Creation Studio 前端核心契约", () => {
     });
 
     useImageStudioStore.getState().setStudioImages([]);
-    useImageStudioStore.getState().setChatImages([chatProjected]);
+    useImageStudioStore.setState({ chatImages: [chatProjected], newlyRevealedIds: new Set(["art-bridge"]) });
     // 只有只读对话投影、无画室作品时，画板工作台不会把只读对话图误选上主画板
     expect(useImageStudioStore.getState().selectedArtworkId).toBeNull();
     expect(useImageStudioStore.getState().chatImages).toHaveLength(1);
 
     useImageStudioStore.getState().setStudioImages([sample]);
     expect(useImageStudioStore.getState().selectedArtworkId).toBe("art-bridge");
+    expect(useImageStudioStore.getState().newlyRevealedIds.has("art-bridge")).toBe(true);
+    useImageStudioStore.getState().consumeNewlyRevealed("art-bridge");
+    expect(useImageStudioStore.getState().newlyRevealedIds.has("art-bridge")).toBe(false);
 
     useImageStudioStore.getState().setSeedLocked(true);
     useImageStudioStore.getState().setParams({ aspectRatio: "1:1", seed: 9999 });

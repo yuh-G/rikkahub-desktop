@@ -16,7 +16,7 @@ import {
 } from "../model-providers/model-spec";
 export { hostOfProvider };
 import { claudePromptCachingEnabled } from "../model-providers/prompt-cache-defaults";
-import { fallbackDocumentText, readExtractedTextSync } from "../files/index";
+import { fallbackDocumentText, readExtractedTextSync, safeDataFilePath } from "../files/index";
 import { ensureExtractedTextAsync } from "../files/extraction";
 import { UNRESOLVED_TOOL_RESULT_TEXT, parseToolInput, toolArgumentsJson, toolResultTextForApi } from "../tools/format";
 import { state } from "../persistence/json-store";
@@ -31,9 +31,27 @@ export function fileEntryFromApiUrl(url: string) {
 export function dataUrlForMessageUrl(url: string) {
   if (!url || url.startsWith("data:") || /^https?:\/\//i.test(url)) return url;
   const entry = fileEntryFromApiUrl(url);
-  if (!entry || !existsSync(entry.path)) return url;
-  const data = readFileSync(entry.path).toString("base64");
-  return `data:${entry.mime || "application/octet-stream"};base64,${data}`;
+  if (entry && existsSync(entry.path)) {
+    const data = readFileSync(entry.path).toString("base64");
+    return `data:${entry.mime || "application/octet-stream"};base64,${data}`;
+  }
+  const pathMatch = url.match(/^(?:\/api)?\/files\/path\/([^?#]+)/i);
+  if (pathMatch) {
+    const resolvedPath = safeDataFilePath(pathMatch[1]!);
+    if (resolvedPath) {
+      const ext = resolvedPath.split(".").pop()?.toLowerCase() ?? "";
+      const mime =
+        ext === "jpg" || ext === "jpeg"
+          ? "image/jpeg"
+          : ext === "webp"
+            ? "image/webp"
+            : ext === "gif"
+              ? "image/gif"
+              : "image/png";
+      return `data:${mime};base64,${readFileSync(resolvedPath).toString("base64")}`;
+    }
+  }
+  return url;
 }
 
 
@@ -549,8 +567,10 @@ export function googleContentsFromUiMessages(
               continue;
             }
             if (part.type === "image") {
-              const url = dataUrlForMessageUrl(String(part.url ?? ""));
-              const parsed = parseDataUrl(url);
+              const rawUrl = String(part.url ?? "");
+              const canReplayImage = !targetModel || supportsInputModality(targetModel, "IMAGE");
+              const url = canReplayImage ? dataUrlForMessageUrl(rawUrl) : rawUrl;
+              const parsed = canReplayImage ? parseDataUrl(url) : null;
               if (parsed) {
                 const metadata = isRecord(part.metadata) ? part.metadata : {};
                 const thoughtSignature =
@@ -561,8 +581,8 @@ export function googleContentsFromUiMessages(
                   inlineData: { mimeType: parsed.mime, data: parsed.data },
                   ...(thoughtSignature ? { thoughtSignature } : {}),
                 });
-              } else if (url) {
-                modelPartsBuffer.push({ text: `[image] ${url}` });
+              } else if (rawUrl) {
+                modelPartsBuffer.push({ text: `[image] ${rawUrl}` });
               }
               continue;
             }
@@ -991,16 +1011,16 @@ export function responseApiTextPart(text: string, role: string) {
 }
 
 
-export function responseApiImagePart(part: Record<string, JsonValue>, role: string, stripForOcr = false) {
-  const metadata = isRecord(part.metadata) ? part.metadata : {};
-  const ocrText = String(metadata.ocrText ?? "").trim();
-  if (stripForOcr && ocrText) {
-    return responseApiTextPart(`<image_file_ocr>\n${ocrText}\n</image_file_ocr>`, role);
+export function responseApiImagePart(part: Record<string, JsonValue>, role: string) {
+  const rawUrl = String(part.url ?? "");
+  if (!rawUrl) return null;
+  if (role === "assistant") {
+    return responseApiTextPart(`[image] ${rawUrl}`, "assistant");
   }
-  const url = dataUrlForMessageUrl(String(part.url ?? ""));
+  const url = dataUrlForMessageUrl(rawUrl);
   if (!url) return null;
   return {
-    type: role === "assistant" ? "output_image" : "input_image",
+    type: "input_image",
     image_url: url,
   };
 }

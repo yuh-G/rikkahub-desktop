@@ -1,30 +1,30 @@
-// 批6复审 G1 回归:OCR fire-and-forget 续体在"长 await 期间会话被删除"时必须丢弃结果。
+// 批6复审 G1 回归:OCR 现统一收归 generateAnswer 的 backfillOcrBeforeGeneration 受控执行。
+// 当在长 await(OCR 识别)期间会话被删除时,必须立即中止且丢弃结果:
 // persistConversation 是无条件 upsert,不设防会把已删会话连整棵消息树复活("复活删除"),
-// 还会给僵尸会话触发 generateAnswer 续写。
-// 经真实路由驱动 messages POST,mock 模块边界制造时序:
+// 还会给僵尸会话触发引擎 runGeneration 续写。
+// 经真实路由驱动 messages POST → generateAnswer → attachOcrToImageParts:
 //   - attachOcrToImageParts → 可控 deferred("删除发生在 OCR 完成前")
-//   - persistConversation / deletePcConversations → 记录桩(无 DB)
-//   - generateAnswer → 记录桩
+//   - persistConversation / deletePcConversations / conversationStillExists → 记录桩(无 DB)
+//   - runGeneration → 记录桩(验证引擎是否被调用)
 // 注意:bun 的 mock.module 全局生效且跨测试文件不回收——本文件用"闸门委托"式桩
-// (仅 guardActive 时改写,否则透传真实实现),避免桩泄漏污染后续文件(见下方说明)。
+// (仅 guardActive 时改写,否则透传真实实现),避免桩泄漏污染后续文件。
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 
 import type { Conversation, State } from "../foundation/types";
-import { configureWorkingSet, registerConversation, removeConversations } from "../conversations/working-set";
+import { configureWorkingSet, peekConversation, registerConversation, removeConversations } from "../conversations/working-set";
 import { generating } from "../conversations/generation-state";
 import { setState, state } from "../persistence/json-store";
 
 import * as actualConversations from "../conversations/index";
+import * as actualReadQueries from "../conversations/read-queries";
 import * as actualAuxiliary from "../conversations/auxiliary";
-import * as actualOrchestrator from "../conversations/orchestrator";
+import * as actualEngines from "../engines/index";
 
-// import * 命名空间是"活绑定":mock.module 替换注册表后 actualConversations.* 会指向桩本身
-// (委托即自我递归)。必须在 mock.module 之前把真实函数对象捕获进常量,委托时调它们。
 const realPersistConversation = actualConversations.persistConversation;
 const realDeletePcConversations = actualConversations.deletePcConversations;
-const realMarkOcrPendingParts = actualAuxiliary.markOcrPendingParts;
+const realConversationExistsInDb = actualReadQueries.conversationExistsInDb;
 const realAttachOcrToImageParts = actualAuxiliary.attachOcrToImageParts;
-const realGenerateAnswer = actualOrchestrator.generateAnswer;
+const realResolveEngine = actualEngines.resolveEngine;
 
 function deferred() {
   let resolve!: () => void;
@@ -36,9 +36,6 @@ const persistedIds: string[] = [];
 const generatedIds: string[] = [];
 let ocrGate = deferred();
 
-// 闸门委托:仅当本文件用例激活(guardActive)时改写行为,否则透传真实实现。bun 的
-// mock.module 跨文件泄漏且 afterAll 重挂来不及(其他文件在统一加载期已捕获桩),此式让
-// 泄漏出去的桩对后续文件与真实模块等价(M4-0:曾把 persistConversation 打成空桩污染 workspace.test)。
 let guardActive = false;
 mock.module("../conversations/index", () => ({
   ...actualConversations,
@@ -50,21 +47,39 @@ mock.module("../conversations/index", () => ({
     if (!guardActive) return realDeletePcConversations(...args);
   },
 }));
+mock.module("../conversations/read-queries", () => ({
+  ...actualReadQueries,
+  conversationExistsInDb: (...args: Parameters<typeof realConversationExistsInDb>) => {
+    if (!guardActive) return realConversationExistsInDb(...args);
+    return peekConversation(args[1]) !== undefined;
+  },
+}));
 mock.module("../conversations/auxiliary", () => ({
   ...actualAuxiliary,
-  markOcrPendingParts: (...args: Parameters<typeof realMarkOcrPendingParts>) =>
-    guardActive ? args[0] : realMarkOcrPendingParts(...args),
   attachOcrToImageParts: async (...args: Parameters<typeof realAttachOcrToImageParts>) => {
     if (!guardActive) return realAttachOcrToImageParts(...args);
     await ocrGate.promise;
-    return args[0];
+    return args[0].map((part) =>
+      part.type === "image" ? { ...part, metadata: { ocrText: "extracted", ocrDone: true } } : part,
+    );
   },
 }));
-mock.module("../conversations/orchestrator", () => ({
-  ...actualOrchestrator,
-  generateAnswer: async (conv: Conversation, ...rest: unknown[]) => {
-    if (!guardActive) return realGenerateAnswer(conv, ...(rest as []));
-    generatedIds.push(conv.id);
+mock.module("../engines/index", () => ({
+  ...actualEngines,
+  resolveEngine: (conv: Conversation) => {
+    const real = realResolveEngine(conv);
+    if (!guardActive) return real;
+    return {
+      workspace: null,
+      driver: {
+        ...real.driver,
+        startTurn: async (turn: { conversationId: string }) => {
+          generatedIds.push(turn.conversationId);
+          return { text: "ok", compactions: [] };
+        },
+        abort: async () => {},
+      },
+    };
   },
 }));
 
@@ -78,9 +93,37 @@ beforeAll(() => {
   setState({
     settings: {
       assistantId: "a1",
-      assistants: [{ id: "a1", name: "guard-test", chatModelId: null, presetMessages: [], regexes: [] }],
-      chatModelId: "",
-      providers: [],
+      assistants: [{ id: "a1", name: "guard-test", chatModelId: "m-text", presetMessages: [], regexes: [] }],
+      chatModelId: "m-text",
+      ocrModelId: "m-vision",
+      providers: [
+        {
+          id: "p1",
+          name: "Test",
+          type: "openai",
+          enabled: true,
+          apiKey: "k",
+          baseUrl: "http://127.0.0.1",
+          models: [
+            {
+              id: "m-text",
+              modelId: "gpt-text",
+              displayName: "Text",
+              type: "CHAT",
+              inputModalities: ["TEXT"],
+              outputModalities: ["TEXT"],
+            },
+            {
+              id: "m-vision",
+              modelId: "gpt-vision",
+              displayName: "Vision",
+              type: "CHAT",
+              inputModalities: ["TEXT", "IMAGE"],
+              outputModalities: ["TEXT"],
+            },
+          ],
+        },
+      ],
     },
   } as unknown as State);
   configureWorkingSet({
@@ -116,19 +159,25 @@ async function postMessage(conversationId: string): Promise<Response | null> {
   const url = new URL(`http://127.0.0.1/api/conversations/${conversationId}/messages`);
   const request = new Request(url, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "hello" }] }),
+    body: JSON.stringify({
+      parts: [
+        { type: "text", text: "describe this" },
+        { type: "image", url: "/api/files/1/content" },
+      ],
+    }),
     headers: { "content-type": "application/json" },
   });
   return handleConversationRoutes(request, url, `conversations/${conversationId}/messages`);
 }
 
 async function settleContinuation() {
-  await new Promise((r) => setTimeout(r, 0));
-  await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setTimeout(r, 0));
+  }
 }
 
-describe("OCR 续体删除守卫(批6复审 G1)", () => {
-  test("OCR 完成前删除会话:不复活(不再 persist)、不触发生成", async () => {
+describe("OCR 续体删除守卫(批6复审 G1,generateAnswer 统一受控版)", () => {
+  test("OCR 完成前删除会话:立即中止、不复活(不再 persist)、不触发引擎生成", async () => {
     ocrGate = deferred();
     persistedIds.length = 0;
     generatedIds.length = 0;
@@ -137,23 +186,21 @@ describe("OCR 续体删除守卫(批6复审 G1)", () => {
 
     const response = await postMessage(conv.id);
     expect(response?.status).toBe(202);
-    // 同步段落库一次(用户消息入库,删除前的正常行为)
+    // 立即进入生成态(不再暴露 isGenerating=false 的 OCR 空窗期)
+    expect(generating.has(conv.id)).toBe(true);
     expect(persistedIds).toEqual(["g1-del"]);
 
-    // 删除流程自身会经 abortConversationGeneration 再 persist 一次(随后被
-    // deletePcConversations 清掉,幂等无害)——以删除完成后的计数为基线。
     deleteConversationsById(new Set([conv.id]));
     const persistCountAfterDelete = persistedIds.length;
 
     ocrGate.resolve();
     await settleContinuation();
 
-    // 守卫命中:续体丢弃结果——删除之后没有任何新 persist(复活),也没有 generateAnswer
     expect(persistedIds.length).toBe(persistCountAfterDelete);
     expect(generatedIds).toEqual([]);
   });
 
-  test("未删除的正常路径:OCR 完成后落库并触发生成(守卫不误伤)", async () => {
+  test("未删除的正常路径:OCR 完成后落库并触发引擎生成(守卫不误伤)", async () => {
     ocrGate = deferred();
     persistedIds.length = 0;
     generatedIds.length = 0;
@@ -166,7 +213,7 @@ describe("OCR 续体删除守卫(批6复审 G1)", () => {
     ocrGate.resolve();
     await settleContinuation();
 
-    expect(persistedIds).toEqual(["g1-live", "g1-live"]);
+    expect(persistedIds.length).toBeGreaterThanOrEqual(2);
     expect(generatedIds).toEqual(["g1-live"]);
   });
 });

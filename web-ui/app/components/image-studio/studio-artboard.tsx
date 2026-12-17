@@ -6,7 +6,6 @@ import {
   Download,
   Eraser,
   Eye,
-  ExternalLink,
   FlipHorizontal2,
   FolderOpen,
   ImagePlus,
@@ -39,6 +38,7 @@ import {
   downloadArtworkBlob,
   resolveArtworkSourceUrl,
   STUDIO_INSPIRATION_TEMPLATES,
+  type DraftInpaintMask,
   type GeneratedImage,
   type ImageAspectRatio,
   type ImageModelCapabilitySpec,
@@ -60,7 +60,55 @@ import { SegmentedControl } from "~/components/ui/segmented-tabs";
 import { Slider } from "~/components/ui/slider";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
-import api, { appendWebAuthQuery } from "~/services/api";
+import { appendWebAuthQuery } from "~/services/api";
+
+interface CompactAlphaSnapshot {
+  width: number;
+  height: number;
+  alpha: Uint8Array;
+}
+
+const MAX_MASK_UNDO_STEPS = 10;
+const MASK_PAINT_RGB: [number, number, number] = [235, 87, 87];
+
+function extractCanvasAlpha(canvas: HTMLCanvasElement): CompactAlphaSnapshot | null {
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx || canvas.width <= 0 || canvas.height <= 0) return null;
+  const rgba = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const alpha = new Uint8Array(canvas.width * canvas.height);
+  for (let p = 0, i = 3; i < rgba.length; p += 1, i += 4) {
+    alpha[p] = rgba[i]!;
+  }
+  return { width: canvas.width, height: canvas.height, alpha };
+}
+
+function restoreCanvasAlpha(canvas: HTMLCanvasElement, snap: CompactAlphaSnapshot): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  if (canvas.width !== snap.width || canvas.height !== snap.height) {
+    canvas.width = snap.width;
+    canvas.height = snap.height;
+  }
+  const imgData = ctx.createImageData(snap.width, snap.height);
+  const dst = imgData.data;
+  for (let p = 0, i = 0; p < snap.alpha.length; p += 1, i += 4) {
+    const a = snap.alpha[p]!;
+    if (a > 0) {
+      dst[i] = MASK_PAINT_RGB[0];
+      dst[i + 1] = MASK_PAINT_RGB[1];
+      dst[i + 2] = MASK_PAINT_RGB[2];
+      dst[i + 3] = a;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+function hasAnyAlphaPixels(alpha: Uint8Array): boolean {
+  for (let i = 0; i < alpha.length; i += 4) {
+    if (alpha[i]! > 20) return true;
+  }
+  return false;
+}
 
 const CHECKERBOARD_STYLE: React.CSSProperties = {
   backgroundImage:
@@ -79,9 +127,11 @@ export interface StudioArtboardProps {
   activePendingBatch: PendingImageBatch | null;
   primaryReference: UploadedImageAsset | null;
   maskAsset: UploadedImageAsset | null;
+  draftMask?: DraftInpaintMask | null;
   capability: ImageModelCapabilitySpec;
   targetAspectRatio: ImageAspectRatio;
   newlyRevealedIds: ReadonlySet<string>;
+  onConsumeRevealed?: (artworkId: string) => void;
   showInspirations?: boolean;
   onApplyInspiration?: (tpl: { prompt: string; aspectRatio: ImageAspectRatio }) => void;
   onCancelPending: (batchId: string) => void;
@@ -90,9 +140,10 @@ export interface StudioArtboardProps {
   onUseArtworkAsBase: (artwork: GeneratedImage) => void;
   onEnsureAssetAsPrimaryBase: (asset: UploadedImageAsset) => void;
   onApplyMaskAsset: (mask: UploadedImageAsset | null) => void;
+  onApplyDraftMask?: (draft: DraftInpaintMask | null) => void;
+  onPreparingMaskChange?: (preparing: boolean) => void;
   onReuseParams: (artwork: GeneratedImage) => void;
   onLockArtworkSeed: (seed: number) => void;
-  onOpenSourceChat?: (conversationId: string) => void;
   onDeleteArtwork: (artwork: GeneratedImage) => void;
   onPickUploadFiles: () => void;
   onSwitchToLibrary: () => void;
@@ -112,9 +163,11 @@ export function StudioArtboard({
   activePendingBatch,
   primaryReference,
   maskAsset,
+  draftMask = null,
   capability,
   targetAspectRatio,
   newlyRevealedIds,
+  onConsumeRevealed,
   showInspirations = false,
   onApplyInspiration,
   onCancelPending,
@@ -123,9 +176,10 @@ export function StudioArtboard({
   onUseArtworkAsBase,
   onEnsureAssetAsPrimaryBase,
   onApplyMaskAsset,
+  onApplyDraftMask,
+  onPreparingMaskChange,
   onReuseParams,
   onLockArtworkSeed,
-  onOpenSourceChat,
   onDeleteArtwork,
   onPickUploadFiles,
   onSwitchToLibrary,
@@ -176,23 +230,31 @@ export function StudioArtboard({
   const [syncingMask, setSyncingMask] = React.useState(false);
 
   const maskCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const stageViewportRef = React.useRef<HTMLDivElement | null>(null);
   const loadedBaseImgRef = React.useRef<HTMLImageElement | null>(null);
-  const maskHistoryRef = React.useRef<ImageData[]>([]);
+  const maskHistoryRef = React.useRef<CompactAlphaSnapshot[]>([]);
+  const activeMaskAlphaRef = React.useRef<CompactAlphaSnapshot | null>(null);
+  const maskSeqRef = React.useRef(0);
   const drawingStrokeRef = React.useRef(false);
   const lastBrushPtRef = React.useRef<{ x: number; y: number } | null>(null);
-  const marqueeStartRef = React.useRef<{ x: number; y: number; baseSnap: ImageData | null } | null>(
+  const marqueeStartRef = React.useRef<{ x: number; y: number; baseSnap: CompactAlphaSnapshot | null } | null>(
     null,
   );
-  const syncTimerRef = React.useRef<number | null>(null);
+  const hasAnyStoredMask = Boolean(maskAsset || draftMask);
 
-  // 切换作品或底图时重置画板几何变换与对比/涂抹开关
+  // 切换作品或底图时重置画板几何变换与对比/涂抹开关（同步递增序列号作废飞行中的遮罩编码）
   const targetKey = activeArtwork ? `art:${activeArtwork.id}` : canvasTargetAsset ? `ref:${canvasTargetAsset.id}` : "empty";
+  const targetKeyRef = React.useRef(targetKey);
+  targetKeyRef.current = targetKey;
   const initialTargetKeyRef = React.useRef(targetKey);
   const hasSwitchedTargetRef = React.useRef(false);
   if (initialTargetKeyRef.current !== targetKey) {
     hasSwitchedTargetRef.current = true;
   }
   React.useEffect(() => {
+    maskSeqRef.current += 1;
+    setSyncingMask(false);
+    onPreparingMaskChange?.(false);
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setRotation(0);
@@ -204,8 +266,22 @@ export function StudioArtboard({
     setHasMaskStrokes(false);
     setCanUndoMask(false);
     maskHistoryRef.current = [];
+    activeMaskAlphaRef.current = null;
     setMeasuredDim(null);
-  }, [targetKey]);
+  }, [onPreparingMaskChange, targetKey]);
+
+  // 外部（左栏或底部输入框）点击「清除遮罩」或提交生成清空草稿后，同步清空本地涂抹缓存
+  React.useEffect(() => {
+    if (hasAnyStoredMask) return;
+    maskHistoryRef.current = [];
+    activeMaskAlphaRef.current = null;
+    setCanUndoMask(false);
+    setHasMaskStrokes(false);
+    const canvas = maskCanvasRef.current;
+    if (canvas) {
+      canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }, [hasAnyStoredMask]);
 
   React.useEffect(() => {
     if (!capability.canMask && inpaintActive) {
@@ -213,15 +289,20 @@ export function StudioArtboard({
     }
   }, [capability.canMask, inpaintActive]);
 
+  // 非被动滚轮监听，消除 Chromium 合成事件 preventDefault 警告
   React.useEffect(() => {
-    return () => {
-      if (syncTimerRef.current !== null) {
-        window.clearTimeout(syncTimerRef.current);
-      }
+    const el = stageViewportRef.current;
+    if (!el || inpaintActive || splitCompareOpen) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.14 : -0.14;
+      setZoom((z) => Math.min(5, Math.max(0.25, Number((z + delta).toFixed(2)))));
     };
-  }, []);
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [inpaintActive, splitCompareOpen, targetKey]);
 
-  // 开启局部重绘时，将底层真实分辨率载入蒙版 Canvas，并重置旋转/缩放便于精准落笔
+  // 开启局部重绘时，将底层真实分辨率载入蒙版 Canvas，并恢复未提交的已绘涂抹轨迹
   React.useEffect(() => {
     if (!inpaintActive || !canvasTargetAsset) return;
     let cancelled = false;
@@ -241,8 +322,11 @@ export function StudioArtboard({
       setMeasuredDim({ w, h });
       requestAnimationFrame(() => {
         const canvas = maskCanvasRef.current;
-        if (!canvas) return;
-        if (canvas.width !== w || canvas.height !== h) {
+        if (!canvas || cancelled) return;
+        const saved = activeMaskAlphaRef.current;
+        if (saved && saved.width === w && saved.height === h) {
+          restoreCanvasAlpha(canvas, saved);
+        } else {
           canvas.width = w;
           canvas.height = h;
           canvas.getContext("2d")?.clearRect(0, 0, w, h);
@@ -255,43 +339,42 @@ export function StudioArtboard({
     };
   }, [inpaintActive, canvasTargetAsset]);
 
-  const checkAnyMaskPixels = (canvas: HTMLCanvasElement): boolean => {
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx || canvas.width <= 0 || canvas.height <= 0) return false;
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    for (let i = 3; i < data.length; i += 16) {
-      if (data[i]! > 20) return true;
-    }
-    return false;
-  };
-
-  const exportAndUploadMask = React.useCallback(async () => {
+  const encodeDraftMaskFromCanvas = React.useCallback(async () => {
     const overlay = maskCanvasRef.current;
     const baseImg = loadedBaseImgRef.current;
-    if (!overlay || !baseImg || !canvasTargetAsset) return;
+    const lockedTargetKey = targetKeyRef.current;
+    const lockedAsset = canvasTargetAsset;
+    if (!overlay || !baseImg || !lockedAsset) return;
 
-    if (!checkAnyMaskPixels(overlay)) {
+    const currentAlpha = extractCanvasAlpha(overlay);
+    activeMaskAlphaRef.current = currentAlpha;
+    if (!currentAlpha || !hasAnyAlphaPixels(currentAlpha.alpha)) {
+      activeMaskAlphaRef.current = null;
+      setHasMaskStrokes(false);
       onApplyMaskAsset(null);
+      onApplyDraftMask?.(null);
       return;
     }
 
+    setHasMaskStrokes(true);
+    const seq = ++maskSeqRef.current;
     setSyncingMask(true);
+    onPreparingMaskChange?.(true);
     try {
-      const w = overlay.width;
-      const h = overlay.height;
+      const w = currentAlpha.width;
+      const h = currentAlpha.height;
       const exportCanvas = document.createElement("canvas");
       exportCanvas.width = w;
       exportCanvas.height = h;
       const outCtx = exportCanvas.getContext("2d", { willReadFrequently: true });
-      const overlayCtx = overlay.getContext("2d", { willReadFrequently: true });
-      if (!outCtx || !overlayCtx) throw new Error("Canvas 2D unavailable");
+      if (!outCtx) throw new Error("Canvas 2D unavailable");
 
       outCtx.drawImage(baseImg, 0, 0, w, h);
       const outData = outCtx.getImageData(0, 0, w, h);
-      const maskData = overlayCtx.getImageData(0, 0, w, h).data;
       const pixels = outData.data;
-      for (let i = 0; i < maskData.length; i += 4) {
-        pixels[i + 3] = maskData[i + 3]! > 20 ? 0 : 255;
+      const alpha = currentAlpha.alpha;
+      for (let p = 0, i = 3; p < alpha.length; p += 1, i += 4) {
+        pixels[i] = alpha[p]! > 20 ? 0 : 255;
       }
       outCtx.putImageData(outData, 0, 0);
 
@@ -304,69 +387,68 @@ export function StudioArtboard({
       exportCanvas.width = 0;
       exportCanvas.height = 0;
 
-      const form = new FormData();
-      form.append(
-        "files",
-        new File([blob], `artboard-mask-${Date.now()}.png`, { type: "image/png" }),
-      );
-      const uploaded = await api.postMultipart<{ files: UploadedImageAsset[] }>(
-        "files/upload",
-        form,
-        { timeout: false },
-      );
-      const uploadedMask = uploaded.files[0];
-      if (!uploadedMask) throw new Error("Mask upload returned empty file list");
+      // 目标画板在编码期间已切换或新笔触已覆盖：静默丢弃过期结果，杜绝串图覆盖
+      if (seq !== maskSeqRef.current || targetKeyRef.current !== lockedTargetKey) return;
 
-      onEnsureAssetAsPrimaryBase(canvasTargetAsset);
-      onApplyMaskAsset(uploadedMask);
+      onEnsureAssetAsPrimaryBase(lockedAsset);
+      onApplyMaskAsset(null);
+      onApplyDraftMask?.({
+        targetKey: lockedTargetKey,
+        baseAsset: lockedAsset,
+        blob,
+      });
     } catch (err) {
-      toast.error(extractErrorMessage(err, t("common:image_page.generate_failed")));
+      if (seq === maskSeqRef.current) {
+        toast.error(extractErrorMessage(err, t("common:image_page.generate_failed")));
+      }
     } finally {
-      setSyncingMask(false);
+      if (seq === maskSeqRef.current) {
+        setSyncingMask(false);
+        onPreparingMaskChange?.(false);
+      }
     }
-  }, [canvasTargetAsset, onApplyMaskAsset, onEnsureAssetAsPrimaryBase, t]);
-
-  const scheduleMaskSync = React.useCallback(() => {
-    if (syncTimerRef.current !== null) {
-      window.clearTimeout(syncTimerRef.current);
-    }
-    syncTimerRef.current = window.setTimeout(() => {
-      syncTimerRef.current = null;
-      void exportAndUploadMask();
-    }, 320);
-  }, [exportAndUploadMask]);
+  }, [
+    canvasTargetAsset,
+    onApplyDraftMask,
+    onApplyMaskAsset,
+    onEnsureAssetAsPrimaryBase,
+    onPreparingMaskChange,
+    t,
+  ]);
 
   const snapshotMaskUndo = React.useCallback(() => {
     const canvas = maskCanvasRef.current;
-    const ctx = canvas?.getContext("2d", { willReadFrequently: true });
-    if (!canvas || !ctx || canvas.width <= 0 || canvas.height <= 0) return;
-    const snap = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    maskHistoryRef.current = [...maskHistoryRef.current.slice(-19), snap];
+    if (!canvas) return;
+    const snap = extractCanvasAlpha(canvas);
+    if (!snap) return;
+    maskHistoryRef.current = [...maskHistoryRef.current.slice(-(MAX_MASK_UNDO_STEPS - 1)), snap];
     setCanUndoMask(true);
   }, []);
 
   const handleMaskUndo = React.useCallback(() => {
     const canvas = maskCanvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx || maskHistoryRef.current.length === 0) return;
+    if (!canvas || maskHistoryRef.current.length === 0) return;
     const prev = maskHistoryRef.current.pop()!;
-    ctx.putImageData(prev, 0, 0);
+    restoreCanvasAlpha(canvas, prev);
     setCanUndoMask(maskHistoryRef.current.length > 0);
-    const any = checkAnyMaskPixels(canvas);
-    setHasMaskStrokes(any);
-    scheduleMaskSync();
-  }, [scheduleMaskSync]);
+    void encodeDraftMaskFromCanvas();
+  }, [encodeDraftMaskFromCanvas]);
 
   const handleMaskClear = React.useCallback(() => {
+    maskSeqRef.current += 1;
+    setSyncingMask(false);
+    onPreparingMaskChange?.(false);
     const canvas = maskCanvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (canvas && ctx) {
       snapshotMaskUndo();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     }
+    activeMaskAlphaRef.current = null;
     setHasMaskStrokes(false);
     onApplyMaskAsset(null);
-  }, [onApplyMaskAsset, snapshotMaskUndo]);
+    onApplyDraftMask?.(null);
+  }, [onApplyDraftMask, onApplyMaskAsset, onPreparingMaskChange, snapshotMaskUndo]);
 
   React.useEffect(() => {
     if (!inpaintActive) return;
@@ -548,7 +630,7 @@ export function StudioArtboard({
 
         {showInspirations && onApplyInspiration ? (
           <div className="hidden w-full max-w-[700px] grid-cols-3 gap-2 sm:grid">
-            {STUDIO_INSPIRATION_TEMPLATES.slice(0, 3).map((tpl) => {
+            {STUDIO_INSPIRATION_TEMPLATES.map((tpl) => {
               const promptText = t(tpl.promptKey);
               return (
                 <button
@@ -689,7 +771,7 @@ export function StudioArtboard({
               }}
               className={cn(
                 "inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs transition-colors",
-                inpaintActive || maskAsset
+                inpaintActive || hasAnyStoredMask
                   ? "bg-[var(--ds-on-surface-active)] font-medium text-[var(--ds-brand-primary)]"
                   : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]",
               )}
@@ -722,6 +804,8 @@ export function StudioArtboard({
                   onPointerDown={() => setHoldCompare(true)}
                   onPointerUp={() => setHoldCompare(false)}
                   onPointerLeave={() => setHoldCompare(false)}
+                  onPointerCancel={() => setHoldCompare(false)}
+                  onBlur={() => setHoldCompare(false)}
                   title={t("common:image_page.compare_hold")}
                   aria-label={t("common:image_page.compare_hold")}
                   className={cn(
@@ -810,16 +894,6 @@ export function StudioArtboard({
                       </span>
                     </DropdownMenuItem>
                   ) : null}
-                  {activeArtwork.origin?.surface === "chat" &&
-                  activeArtwork.origin.conversationId &&
-                  onOpenSourceChat ? (
-                    <DropdownMenuItem
-                      onSelect={() => onOpenSourceChat(activeArtwork.origin!.conversationId!)}
-                    >
-                      <ExternalLink className="size-4" />
-                      <span>{t("common:image_page.open_source_chat")}</span>
-                    </DropdownMenuItem>
-                  ) : null}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
@@ -902,7 +976,7 @@ export function StudioArtboard({
             </button>
             <button
               type="button"
-              disabled={!hasMaskStrokes && !maskAsset}
+              disabled={!hasMaskStrokes && !hasAnyStoredMask}
               onClick={handleMaskClear}
               className="inline-flex h-7 items-center gap-1 rounded-[var(--ds-radius-sm)] px-2 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
             >
@@ -922,12 +996,7 @@ export function StudioArtboard({
 
       {/* 中央无边界检视/重绘/对比舞台 */}
       <div
-        onWheel={(e) => {
-          if (inpaintActive || splitCompareOpen) return;
-          e.preventDefault();
-          const delta = e.deltaY < 0 ? 0.14 : -0.14;
-          setZoom((z) => Math.min(5, Math.max(0.25, Number((z + delta).toFixed(2)))));
-        }}
+        ref={stageViewportRef}
         onPointerDown={(e) => {
           if (inpaintActive || splitCompareOpen || zoom <= 1) return;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -977,6 +1046,11 @@ export function StudioArtboard({
               const el = e.currentTarget;
               if (el.naturalWidth && el.naturalHeight) {
                 setMeasuredDim({ w: el.naturalWidth, h: el.naturalHeight });
+              }
+            }}
+            onAnimationEnd={() => {
+              if (isNewlyRevealed && activeArtwork) {
+                onConsumeRevealed?.(activeArtwork.id);
               }
             }}
             className={cn(
@@ -1058,15 +1132,7 @@ export function StudioArtboard({
                 const pt = mapPointerToMaskCanvas(event);
 
                 if (inpaintTool === "marquee") {
-                  const ctx = event.currentTarget.getContext("2d", { willReadFrequently: true });
-                  const baseSnap = ctx
-                    ? ctx.getImageData(
-                        0,
-                        0,
-                        event.currentTarget.width,
-                        event.currentTarget.height,
-                      )
-                    : null;
+                  const baseSnap = extractCanvasAlpha(event.currentTarget);
                   marqueeStartRef.current = { x: pt.x, y: pt.y, baseSnap };
                 } else {
                   drawingStrokeRef.current = true;
@@ -1081,7 +1147,7 @@ export function StudioArtboard({
                   const ctx = canvas?.getContext("2d");
                   if (!canvas || !ctx) return;
                   if (marqueeStartRef.current.baseSnap) {
-                    ctx.putImageData(marqueeStartRef.current.baseSnap, 0, 0);
+                    restoreCanvasAlpha(canvas, marqueeStartRef.current.baseSnap);
                   } else {
                     ctx.clearRect(0, 0, canvas.width, canvas.height);
                   }
@@ -1099,14 +1165,10 @@ export function StudioArtboard({
                 lastBrushPtRef.current = { x: pt.x, y: pt.y };
               }}
               onPointerUp={() => {
-                const canvas = maskCanvasRef.current;
                 drawingStrokeRef.current = false;
                 lastBrushPtRef.current = null;
                 marqueeStartRef.current = null;
-                if (canvas) {
-                  setHasMaskStrokes(checkAnyMaskPixels(canvas));
-                  scheduleMaskSync();
-                }
+                void encodeDraftMaskFromCanvas();
               }}
               onPointerCancel={() => {
                 drawingStrokeRef.current = false;
@@ -1151,18 +1213,6 @@ export function StudioArtboard({
               className="rounded-[var(--ds-radius-sm)] px-1 transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
             >
               · Seed {activeArtwork.seed}
-            </button>
-          ) : null}
-
-          {activeArtwork.origin?.surface === "chat" &&
-          activeArtwork.origin.conversationId &&
-          onOpenSourceChat ? (
-            <button
-              type="button"
-              onClick={() => onOpenSourceChat(activeArtwork.origin!.conversationId!)}
-              className="text-[var(--ds-brand-primary)] transition-opacity hover:opacity-80"
-            >
-              · {t("common:image_page.open_source_chat")}
             </button>
           ) : null}
         </div>

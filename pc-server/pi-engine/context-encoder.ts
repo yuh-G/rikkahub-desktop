@@ -182,9 +182,13 @@ function toolResultOf(part: ToolPartView, timestamp: number): ToolResultMessage 
       timestamp,
     };
   }
-  const content = isAppChannel(output)
+  const rawContent = isAppChannel(output)
     ? [{ type: "text", text: openAiToolOutput(output) } satisfies TextContent]
     : verbatimContent(output);
+  const content =
+    rawContent.length > 0
+      ? rawContent
+      : ([{ type: "text", text: UNRESOLVED_TOOL_RESULT_TEXT }] satisfies TextContent[]);
   return {
     role: "toolResult",
     toolCallId: part.toolCallId,

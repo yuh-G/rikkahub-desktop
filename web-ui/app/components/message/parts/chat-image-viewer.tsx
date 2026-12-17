@@ -12,6 +12,7 @@ import { Button } from "~/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
 import { extractErrorMessage } from "~/lib/error";
 import { resolveFileUrl } from "~/lib/files";
+import { useStableDialogData } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 import { useImageStudioStore } from "~/stores/image-studio-store";
 
@@ -63,11 +64,13 @@ function OpenInStudioButtonInner({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [busy, setBusy] = React.useState(false);
+  const inFlightRef = React.useRef(false);
   const label = t("common:image_page.open_in_studio");
 
   const handleOpen = async (event: React.MouseEvent) => {
     event.stopPropagation();
-    if (busy) return;
+    if (busy || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
     try {
       const store = useImageStudioStore.getState();
@@ -81,6 +84,7 @@ function OpenInStudioButtonInner({
     } catch (err) {
       toast.error(extractErrorMessage(err, t("common:errors.read_image_failed")));
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -121,6 +125,7 @@ export function ChatImagePreviewDialog({
   aspectRatio?: string;
 }) {
   const { t } = useTranslation("message");
+  const stableUrl = useStableDialogData(open ? rawUrl : null);
   const close = () => onOpenChange(false);
   return (
     <Dialog open={open && Boolean(rawUrl)} onOpenChange={onOpenChange}>
@@ -131,10 +136,10 @@ export function ChatImagePreviewDialog({
         <DialogTitle className="sr-only">{t("tool_part.image_preview_title")}</DialogTitle>
         <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-divider)] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--ds-text-secondary)]">{meta}</div>
-          {rawUrl ? (
+          {stableUrl ? (
             <div className="flex shrink-0 items-center gap-1.5">
               <OpenInStudioButton
-                rawUrl={rawUrl}
+                rawUrl={stableUrl}
                 variant="toolbar"
                 prompt={prompt}
                 aspectRatio={aspectRatio}
@@ -146,7 +151,7 @@ export function ChatImagePreviewDialog({
                 size="icon-sm"
                 title={t("tool_part.image_download")}
                 aria-label={t("tool_part.image_download")}
-                onClick={() => downloadChatImage(rawUrl, t("tool_part.image_download"))}
+                onClick={() => downloadChatImage(stableUrl, t("tool_part.image_download"))}
               >
                 <Download className="size-4" />
               </Button>
@@ -164,9 +169,9 @@ export function ChatImagePreviewDialog({
           ) : null}
         </div>
         <div className="flex max-h-[calc(92vh-52px)] items-center justify-center overflow-auto bg-black/5 p-4 dark:bg-black/30">
-          {rawUrl ? (
+          {stableUrl ? (
             <img
-              src={resolveFileUrl(rawUrl)}
+              src={resolveFileUrl(stableUrl)}
               alt={alt}
               className="max-h-[calc(92vh-80px)] max-w-full rounded-[var(--ds-radius-md)] object-contain"
             />

@@ -74,7 +74,7 @@ import {
   hasResumableToolParts,
   toolApprovalType,
 } from "./helpers";
-import { attachOcrToImageParts, generateSuggestionsForConversation, generateTitleForConversation, limitAuxiliaryText, markCompactionBoundary, markOcrPendingParts, modelExists, resolvePostGenerationModelIds, shouldAutoGenerateTitle } from "./auxiliary";
+import { attachOcrToImageParts, generateSuggestionsForConversation, generateTitleForConversation, limitAuxiliaryText, markCompactionBoundary, modelExists, resolvePostGenerationModelIds, shouldAutoGenerateTitle } from "./auxiliary";
 import { supportsInputModality } from "../inference-engine/message-builder";
 
 
@@ -208,9 +208,9 @@ function completeConversationGeneration(conversationId: string, controller: Abor
 }
 
 function conversationStillExists(conversationId: string) {
-  // DB-first 批1:直查活库。新建会话即时落库(ensureConversation 1.2.6 起),无漏检窗口。
+  // DB-first 批1:直查活库;纯内存单测(未开 SQLite 活库)退回 working-set 判定。
   const db = getConversationsDb();
-  return db ? conversationExistsInDb(db, conversationId) : false;
+  return db ? conversationExistsInDb(db, conversationId) : getConversation(conversationId) !== undefined;
 }
 
 /** 队列快照变化 → 会话 SSE 重广播(前端队列面板即据此刷新)。低频事件,不走合帧热路径。 */
@@ -257,6 +257,9 @@ function steerBoundary(conversationId: string, session: GenerationSession): stri
       finishReasoningParts(prevMessage);
       stripLoadingPlaceholder(prevMessage);
       prevMessage.finishedAt = new Date().toISOString();
+      void externalizeConversationInlineImages(conversationId, prevMessage.id).catch((err) => {
+        console.warn("[conv-image] steer 分裂节点内联图片外部化失败", conversationId, err);
+      });
     }
   }
 
@@ -298,13 +301,10 @@ function dispatchQueuedHead(conversationId: string) {
   if (!conversation) return;
   const next = shiftNextQueued(conversationId);
   if (!next) return;
-  const assistant = conversationAssistant(conversation);
-  const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
-  const hasImageAttachment = next.parts.some((p) => isRecord(p) && p.type === "image");
-  const needsAsyncOcr = hasImageAttachment && !supportsInputModality(picked.model, "IMAGE");
   // 把队首的用户消息本体落库进历史(与 send 入口同构;parts 入队时已做正则变换),再基于最新历史点火下一条。
+  // OCR 在 generateAnswer 内统一受控执行(立即可中止、立即占 generating 位防并发误判空闲)。
   const copiedParts = next.parts.map((p) => ({ ...p }));
-  const userMessage = message("USER", needsAsyncOcr ? markOcrPendingParts(copiedParts, picked.model) : copiedParts);
+  const userMessage = message("USER", copiedParts);
   const userNode = { id: id(), messages: [userMessage], selectIndex: 0 };
   conversation.messages.push(userNode);
   conversation.chatSuggestions = [];
@@ -315,24 +315,6 @@ function dispatchQueuedHead(conversationId: string) {
   broadcastQueueState(conversationId);
   // 语音模式回复通道:登记本条生成源自哪个排队项(经 message-queue 回调,仅 waitingReply 项生效)。
   notifyQueuedGenerationDispatched(conversationId, next);
-  if (needsAsyncOcr) {
-    void (async () => {
-      checkoutConversation(conversation.id);
-      try {
-        userMessage.parts = await attachOcrToImageParts(userMessage.parts, picked.model);
-        if (getConversation(conversation.id) !== conversation) return;
-        conversation.updateAt = Date.now();
-        persistConversation(conversation);
-        broadcastNodeUpdate(conversation, userNode);
-        void generateAnswer(conversation);
-      } finally {
-        releaseConversation(conversation.id);
-      }
-    })();
-    return;
-  }
-  // 点火下一条。generateAnswer 入口自带「先中止旧流」不变式,但此处旧流已收尾(generating
-  // 登记刚被 completeConversationGeneration 清除),它登记新 controller 并正常驱动。
   void generateAnswer(conversation);
 }
 
@@ -987,27 +969,44 @@ export function resolveEngineForConversation(conversation: Conversation): Engine
   return resolveEngine(conversation).driver;
 }
 
+function isSteeredUserMessage(msg: Message | undefined): boolean {
+  return Boolean(
+    msg &&
+      msg.role === "USER" &&
+      Array.isArray(msg.annotations) &&
+      msg.annotations.some((item) => isRecord(item) && item.type === "steered"),
+  );
+}
+
+/** 回溯定位触发本轮回答的起始 USER 节点(跨过本轮中途注入的 `{ type: "steered" }` 补发节点)。 */
 function findTriggerUserNodeIndex(conversation: Conversation, assistantIdx: number): number {
+  let fallbackUserIdx = -1;
   for (let i = assistantIdx - 1; i >= 0; i -= 1) {
     const node = conversation.messages[i];
     const msg = node?.messages[node.selectIndex] ?? node?.messages[0];
-    if (msg?.role === "USER") return i;
+    if (msg?.role === "USER") {
+      if (fallbackUserIdx < 0) fallbackUserIdx = i;
+      if (!isSteeredUserMessage(msg)) return i;
+    }
   }
-  return -1;
+  return fallbackUserIdx;
 }
 
 /**
- * 生成前无感补齐图片 OCR 文本:
- * - 用户在引导卡点击「设为 OCR 模型并重新回答」或「重试」(retryOcr=true)时,对触发本轮的用户图片重跑 OCR;
- * - 多轮对话中从原生视觉模型热切到纯文本模型且已配置 OCR 模型时,懒补齐历史未提取图片的 ocrText。
+ * 生成前无感补齐图片 OCR 文本(统一在 generateAnswer 的 controller 保护下执行):
+ * - 新发/编辑/队首派发的当前轮用户图片在此静默提取 ocrText;
+ * - 用户在引导卡点击「设为 OCR 模型并重新回答」或「重试」(retryOcr=true)时,对本轮用户图片强制重跑 OCR;
+ * - 多轮对话中从视觉模型热切到纯文本模型,或在设置中更换了新的 ocrModelId 后,自动补齐历史未提取图片。
  */
 async function backfillOcrBeforeGeneration(
   conversation: Conversation,
   assistantNode: MessageNode,
   chatModel: Model,
   retryOcr: boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
-  if (supportsInputModality(chatModel, "IMAGE") || !modelExists(state.settings.ocrModelId)) {
+  const currentOcrModelId = state.settings.ocrModelId;
+  if (supportsInputModality(chatModel, "IMAGE") || !modelExists(currentOcrModelId)) {
     return;
   }
   const assistantIdx = conversation.messages.findIndex((n) => n.id === assistantNode.id);
@@ -1016,29 +1015,42 @@ async function backfillOcrBeforeGeneration(
   const changedNodes: MessageNode[] = [];
 
   for (let i = 0; i < limit; i += 1) {
+    if (signal?.aborted) break;
     const node = conversation.messages[i];
     const msg = node?.messages[node.selectIndex] ?? node?.messages[0];
     if (!node || !msg || msg.role !== "USER") continue;
+    const forceRetryNode = retryOcr && triggerUserIdx >= 0 && i >= triggerUserIdx;
     const hasCandidateImage = msg.parts.some((p) => {
       if (!isRecord(p) || p.type !== "image") return false;
       const meta = isRecord(p.metadata) ? p.metadata : {};
       if (String(meta.ocrText ?? "").trim() || meta.ocrDone === true) return false;
-      if (!(retryOcr && i === triggerUserIdx) && typeof meta.ocrError === "string" && meta.ocrError.trim()) {
+      const failedWithCurrentModel =
+        typeof meta.ocrError === "string" &&
+        meta.ocrError.trim().length > 0 &&
+        (!meta.ocrFailedModelId || meta.ocrFailedModelId === currentOcrModelId);
+      if (!forceRetryNode && failedWithCurrentModel) {
         return false;
       }
       return true;
     });
     if (!hasCandidateImage) continue;
     const nextParts = await attachOcrToImageParts(msg.parts, chatModel, {
-      retryFailed: retryOcr && i === triggerUserIdx,
+      retryFailed: forceRetryNode,
+      signal,
     });
+    if (signal?.aborted) break;
     if (nextParts !== msg.parts) {
       msg.parts = nextParts;
       changedNodes.push(node);
     }
   }
 
-  if (changedNodes.length > 0 && getConversation(conversation.id) === conversation) {
+  if (
+    changedNodes.length > 0 &&
+    !signal?.aborted &&
+    conversationStillExists(conversation.id) &&
+    getConversation(conversation.id) === conversation
+  ) {
     conversation.updateAt = Date.now();
     persistConversation(conversation);
     for (const node of changedNodes) {
@@ -1049,7 +1061,7 @@ async function backfillOcrBeforeGeneration(
 
 /**
  * 回合收尾意图感知 OCR 引导裁决:
- * 仅当同时满足 ① 当前主模型不支持直接看图 ② 触发本轮的最新用户消息上传了未识别图片
+ * 仅当同时满足 ① 当前主模型不支持直接看图 ② 触发本轮的用户消息(含中途 steered 节点)存在未识别图片
  * ③ 本轮并非生图/改图场景(未调用 generate_image 工具)时,才在模型回复消息上写入 ocr_fallback_error 注解。
  */
 export function maybeAttachOcrFallbackAnnotation(
@@ -1064,17 +1076,18 @@ export function maybeAttachOcrFallbackAnnotation(
 
   const triggerUserIdx = findTriggerUserNodeIndex(conversation, assistantIdx);
   if (triggerUserIdx < 0) return;
-  const triggerUserNode = conversation.messages[triggerUserIdx]!;
-  const triggerUserMsg =
-    triggerUserNode.messages[triggerUserNode.selectIndex] ?? triggerUserNode.messages[0];
-  if (!triggerUserMsg) return;
 
   const unreadImageMetas: Record<string, JsonValue>[] = [];
-  for (const part of triggerUserMsg.parts) {
-    if (!isRecord(part) || part.type !== "image") continue;
-    const meta = isRecord(part.metadata) ? part.metadata : {};
-    if (String(meta.ocrText ?? "").trim() || meta.ocrDone === true) continue;
-    unreadImageMetas.push(meta);
+  for (let i = triggerUserIdx; i < assistantIdx; i += 1) {
+    const node = conversation.messages[i];
+    const msg = node?.messages[node.selectIndex] ?? node?.messages[0];
+    if (!msg || msg.role !== "USER") continue;
+    for (const part of msg.parts) {
+      if (!isRecord(part) || part.type !== "image") continue;
+      const meta = isRecord(part.metadata) ? part.metadata : {};
+      if (String(meta.ocrText ?? "").trim() || meta.ocrDone === true) continue;
+      unreadImageMetas.push(meta);
+    }
   }
   if (unreadImageMetas.length === 0) return;
 
@@ -1229,7 +1242,13 @@ export async function generateAnswer(
     if (resumingApprovedTools) {
       await resumeApprovedToolParts(conversation, assistant, currentMessage, assistantNode, false, controller.signal);
     } else {
-      await backfillOcrBeforeGeneration(conversation, assistantNode, picked.model, options.retryOcr === true);
+      await backfillOcrBeforeGeneration(
+        conversation,
+        assistantNode,
+        picked.model,
+        options.retryOcr === true,
+        controller.signal,
+      );
       if (controller.signal.aborted) throw new DOMException("Generation stopped", "AbortError");
       if (!conversationStillExists(conversation.id) || getConversation(conversation.id) !== conversation) {
         completeConversationGeneration(conversation.id, controller);
@@ -1359,9 +1378,14 @@ export async function generateAnswer(
         holdMessageQueue(conversation.id);
         broadcastQueueState(conversation.id);
       }
-      finalizeOutcome(() => {
+      const finalizedAbort = finalizeOutcome(() => {
         session.message.finishedAt = new Date().toISOString();
       });
+      if (finalizedAbort) {
+        void externalizeConversationInlineImages(conversation.id, session.message.id).catch((extErr) => {
+          console.warn("[conv-image] 中止收尾内联图片外部化失败", conversation.id, extErr);
+        });
+      }
       return;
     }
     // 匿名遥测:只记"发生了一次 provider 失败",不采集错误内容/模型/服务商。

@@ -19,8 +19,8 @@ import type { ToolContext, ToolResult } from "../inference-engine/events";
 import { getConversation } from "../conversations";
 import { releaseUnreferencedFileIds } from "../files/live-refs";
 import { isRecord } from "../foundation/utils";
-import type { ConversationGeneratedImage } from "../media/image-gen";
-import { ImageService, parseLocalStoredFileId, resolveReferenceImageFile } from "../media/image-service";
+import type { ConversationGeneratedImage, ReferenceImagePayload } from "../media/image-gen";
+import { ImageService, parseLocalStoredFileId, resolveReferenceImageInput } from "../media/image-service";
 import { state } from "../persistence/json-store";
 import { collectConversationImages, latestImageGroup } from "./conversation-image-index";
 import {
@@ -33,7 +33,7 @@ import {
   buildGenerateImageSucceededPayload,
   parseGenerateImageToolInput,
 } from "./generate-image-contract";
-import { importWorkspaceReferenceImage, saveImageToWorkspace } from "./image-tool-workspace";
+import { readWorkspaceReferenceImage, saveImageToWorkspace } from "./image-tool-workspace";
 
 /** 一次 generate_image 调用的会话上下文(实时工具调用与原地重试共用)。 */
 export interface GenerateImageCallContext {
@@ -60,7 +60,7 @@ export interface GenerateImageOutcome {
 }
 
 type ReferenceResolution =
-  | { ok: true; fileIds: number[] }
+  | { ok: true; fileIds: number[]; payloads: ReferenceImagePayload[] }
   | { ok: false; code: GenerateImageFailureCode; error: string };
 
 // 同轮未落部件窗口:同一条助手消息内连续调用 generate_image 时,前一次产物可能还没写回消息部件。
@@ -152,23 +152,20 @@ function materializedMessageImageUrls(conversation: Conversation | null, message
   return urls;
 }
 
-async function resolveReferenceFileIds(
+async function resolveReferenceInputs(
   input: NormalizedGenerateImageToolInput,
   conversation: Conversation | null,
   ctx: GenerateImageCallContext,
-  /** 本次解析过程中新落盘的临时参考图(调用方用完回收);异常中途抛出时同样已登记。 */
-  transientFileIds: number[],
 ): Promise<ReferenceResolution> {
   const fileIds: number[] = [];
+  const payloads: ReferenceImagePayload[] = [];
   const addFileId = (id: number) => {
     if (!fileIds.includes(id)) fileIds.push(id);
   };
 
   if (input.workspaceImagePath) {
     try {
-      const imported = await importWorkspaceReferenceImage(conversation, input.workspaceImagePath);
-      transientFileIds.push(imported);
-      addFileId(imported);
+      payloads.push(readWorkspaceReferenceImage(conversation, input.workspaceImagePath));
     } catch (err) {
       return { ok: false, code: "WORKSPACE_IMAGE_ERROR", error: errorText(err) };
     }
@@ -214,7 +211,7 @@ async function resolveReferenceFileIds(
 
   if (input.sourceImage === "latest_user_image") {
     const group = latestImageGroup(entries, "user");
-    if (group.length === 0 && urls.length === 0 && fileIds.length === 0) {
+    if (group.length === 0 && urls.length === 0 && fileIds.length === 0 && payloads.length === 0) {
       return {
         ok: false,
         code: "REFERENCE_IMAGE_NOT_FOUND",
@@ -232,12 +229,11 @@ async function resolveReferenceFileIds(
   }
 
   for (const url of urls) {
-    // 本地文件零拷贝只读引用(参考图是生图输入,不形成持有);外链/内联落盘的临时副本用完即回收。
-    const resolved = await resolveReferenceImageFile(url, ctx.signal);
-    if (resolved.transient) transientFileIds.push(resolved.file.id);
-    addFileId(resolved.file.id);
+    const resolved = await resolveReferenceImageInput(url, ctx.signal);
+    if (resolved.kind === "stored") addFileId(resolved.fileId);
+    else payloads.push(resolved.payload);
   }
-  return { ok: true, fileIds };
+  return { ok: true, fileIds, payloads };
 }
 
 function toolOutputEntries(
@@ -310,70 +306,82 @@ export async function executeGenerateImage(
 
   const conversation = lookupConversation(ctx);
   let referenceFileIds: number[] = [];
-  const transientFileIds: number[] = [];
+  let referencePayloads: ReferenceImagePayload[] = [];
   try {
-    try {
-      const resolved = await resolveReferenceFileIds(input, conversation, ctx, transientFileIds);
-      if (!resolved.ok) return fail(resolved.code, resolved.error);
-      referenceFileIds = resolved.fileIds;
-    } catch (err) {
-      if (isAbortError(err, ctx.signal)) throw err;
-      return fail("REFERENCE_IMAGE_NOT_FOUND", errorText(err));
-    }
-
-    let generated: ConversationGeneratedImage[];
-    try {
-      generated = await ImageService.generateForConversation({
-        prompt,
-        numberOfImages: 1,
-        aspectRatio: input.aspectRatio,
-        referenceFileIds,
-        overrideModelUuid: target.modelUuid,
-        signal: ctx.signal,
-      });
-    } catch (err) {
-      if (isAbortError(err, ctx.signal)) throw err;
-      return fail("UPSTREAM_GENERATION_ERROR", errorText(err));
-    }
-    rememberTurnArtworks(conversation?.id || ctx.conversationId, ctx.assistantMessageId, generated);
-
-    const warnings: string[] = [];
-    const items: GenerateImageSucceededItem[] = [];
-    for (const [index, img] of generated.entries()) {
-      let savedTo: string | undefined;
-      if (input.saveTo && index === 0) {
-        const stored = state.files.find((file) => file.id === img.fileId);
-        try {
-          if (!stored) throw new Error("generated file is missing");
-          savedTo = await saveImageToWorkspace(conversation, input.saveTo, stored);
-        } catch (err) {
-          warnings.push(`save_to was not applied: ${errorText(err)}`);
-        }
-      }
-      items.push({
-        id: img.artworkId,
-        ...(typeof img.width === "number" ? { width: img.width } : {}),
-        ...(typeof img.height === "number" ? { height: img.height } : {}),
-        ...(img.revisedPrompt ? { revised_prompt: img.revisedPrompt } : {}),
-        ...(savedTo ? { saved_to: savedTo } : {}),
-      });
-    }
-
-    return finish(
-      buildGenerateImageSucceededPayload({
-        model: generated[0]?.model || target.model.displayName || target.model.modelId,
-        provider: generated[0]?.providerName || target.provider.name,
-        aspectRatio: input.aspectRatio,
-        sourceImage: input.sourceImage,
-        images: items,
-        warnings,
-      }),
-      generated,
-    );
-  } finally {
-    // 工作区导入 / 外链内联落盘的参考图副本只服务本次请求,用完即交由单源裁决回收。
-    if (transientFileIds.length > 0) releaseUnreferencedFileIds(transientFileIds);
+    const resolved = await resolveReferenceInputs(input, conversation, ctx);
+    if (!resolved.ok) return fail(resolved.code, resolved.error);
+    referenceFileIds = resolved.fileIds;
+    referencePayloads = resolved.payloads;
+  } catch (err) {
+    if (isAbortError(err, ctx.signal)) throw err;
+    return fail("REFERENCE_IMAGE_NOT_FOUND", errorText(err));
   }
+
+  let generated: ConversationGeneratedImage[];
+  try {
+    generated = await ImageService.generateForConversation({
+      prompt,
+      numberOfImages: 1,
+      aspectRatio: input.aspectRatio,
+      referenceFileIds,
+      referencePayloads,
+      overrideModelUuid: target.modelUuid,
+      signal: ctx.signal,
+    });
+  } catch (err) {
+    if (isAbortError(err, ctx.signal)) throw err;
+    return fail("UPSTREAM_GENERATION_ERROR", errorText(err));
+  }
+
+  // 若等待落盘期间用户点击了停止或删除了当前会话,立即回收刚写出的 convimg-* 文件,绝不遗留孤儿。
+  if (
+    ctx.signal?.aborted ||
+    (ctx.conversationId && !ctx.conversation && lookupConversation(ctx) === null && conversation !== null)
+  ) {
+    releaseUnreferencedFileIds(generated.map((img) => img.fileId));
+    throw new DOMException("Generation stopped", "AbortError");
+  }
+
+  rememberTurnArtworks(conversation?.id || ctx.conversationId, ctx.assistantMessageId, generated);
+
+  const warnings: string[] = [];
+  const items: GenerateImageSucceededItem[] = [];
+  for (const [index, img] of generated.entries()) {
+    let savedTo: string | undefined;
+    if (input.saveTo && index === 0) {
+      const stored = state.files.find((file) => file.id === img.fileId);
+      try {
+        if (!stored) throw new Error("generated file is missing");
+        savedTo = await saveImageToWorkspace(conversation, input.saveTo, stored);
+      } catch (err) {
+        warnings.push(`save_to was not applied: ${errorText(err)}`);
+      }
+    }
+    items.push({
+      id: img.artworkId,
+      ...(typeof img.width === "number" ? { width: img.width } : {}),
+      ...(typeof img.height === "number" ? { height: img.height } : {}),
+      ...(img.revisedPrompt ? { revised_prompt: img.revisedPrompt } : {}),
+      ...(savedTo ? { saved_to: savedTo } : {}),
+    });
+  }
+
+  if (ctx.signal?.aborted) {
+    releaseUnreferencedFileIds(generated.map((img) => img.fileId));
+    throw new DOMException("Generation stopped", "AbortError");
+  }
+
+  return finish(
+    buildGenerateImageSucceededPayload({
+      model: generated[0]?.model || target.model.displayName || target.model.modelId,
+      provider: generated[0]?.providerName || target.provider.name,
+      aspectRatio: input.aspectRatio,
+      sourceImage: input.sourceImage,
+      images: items,
+      warnings,
+    }),
+    generated,
+  );
 }
 
 /** 工具入口(tools/execution.ts 分派)。 */

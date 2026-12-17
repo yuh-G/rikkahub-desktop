@@ -209,6 +209,8 @@ export function ArtworkLightbox({
                       onPointerDown={() => setComparingSource(true)}
                       onPointerUp={() => setComparingSource(false)}
                       onPointerLeave={() => setComparingSource(false)}
+                      onPointerCancel={() => setComparingSource(false)}
+                      onBlur={() => setComparingSource(false)}
                       className={cn(
                         "inline-flex h-8 items-center gap-1.5 rounded-[var(--ds-radius-md)] px-3 text-xs transition-colors select-none",
                         comparingSource
@@ -340,7 +342,7 @@ export function ArtworkLightbox({
                     <div className="min-w-0">
                       <div className="truncate text-compact font-medium">{active.model}</div>
                       {active.providerName ? (
-                        <div className="truncate text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+                        <div className="truncate text-mini text-[var(--ds-text-tertiary)]">
                           {active.providerName}
                         </div>
                       ) : null}
@@ -358,8 +360,8 @@ export function ArtworkLightbox({
                     {/* 提示词卡片 */}
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
-                          Prompt
+                        <span className="text-mini font-medium text-[var(--ds-text-tertiary)]">
+                          {t("common:image_page.prompt_label")}
                         </span>
                         <button
                           type="button"
@@ -367,7 +369,7 @@ export function ArtworkLightbox({
                             void navigator.clipboard.writeText(active.prompt);
                             toast.success(t("common:image_page.prompt_copied"));
                           }}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-mini text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
                         >
                           <Copy className="size-3" />
                           {t("common:image_page.copy_prompt")}
@@ -380,7 +382,7 @@ export function ArtworkLightbox({
 
                     {active.revisedPrompt ? (
                       <div className="space-y-1">
-                        <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                        <span className="text-mini font-medium text-[var(--ds-text-tertiary)]">
                           {t("common:image_page.inspector_revised_prompt")}
                         </span>
                         <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] p-2.5 text-xs leading-relaxed text-[var(--ds-text-secondary)] select-text">
@@ -391,7 +393,7 @@ export function ArtworkLightbox({
 
                     {active.negativePrompt ? (
                       <div className="space-y-1">
-                        <span className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                        <span className="text-mini font-medium text-[var(--ds-text-tertiary)]">
                           {t("common:image_page.negative_prompt")}
                         </span>
                         <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] p-2 text-xs text-[var(--ds-text-secondary)] select-text">
@@ -461,7 +463,7 @@ export function ArtworkLightbox({
                     {/* 溯源参考图列表 */}
                     {active.sourceFileIds && active.sourceFileIds.length > 0 ? (
                       <div className="space-y-1.5">
-                        <div className="text-[0.6875rem] font-medium text-[var(--ds-text-tertiary)]">
+                        <div className="text-mini font-medium text-[var(--ds-text-tertiary)]">
                           {t("common:image_page.inspector_references")}
                         </div>
                         <div className="flex flex-wrap gap-2">

@@ -137,7 +137,7 @@ describe("RikkaHub N2 Brand Logo & Asset Archive", () => {
     expect(unpackerCpp).toContain('L"favicon.ico"');
   });
 
-  test("7 套精选品牌视觉储备方案与初代归档在 brand-assets/ 下完整保存", () => {
+  test("10 套精选品牌视觉储备方案与初代归档在 brand-assets/ 下完整保存", () => {
     const folders = [
       "14-A-blade-crest-titanium",
       "14-C-blade-crest-ceramic",
@@ -146,6 +146,9 @@ describe("RikkaHub N2 Brand Logo & Asset Archive", () => {
       "07-A-origami-platinum-pro",
       "N1-crystalline-wire-prism",
       "N2-duo-blade-swoop",
+      "B1-upright-crown-blade-titanium",
+      "B2-upright-crown-blade-porcelain",
+      "B3-poised-n2-duo-blade-emerald",
     ];
     for (const folder of folders) {
       const appIcon = resolve(repoRoot, "brand-assets", folder, "app-icon.svg");

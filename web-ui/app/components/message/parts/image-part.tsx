@@ -15,11 +15,17 @@ interface ImagePartProps {
 
 
 export function ImagePart({ url, metadata }: ImagePartProps) {
-  const { t } = useTranslation("message");
+  const { t } = useTranslation(["message", "common"]);
   const [error, setError] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const imageUrl = resolveFileUrl(url);
+
+  React.useEffect(() => {
+    setError(false);
+    setLoaded(false);
+  }, [imageUrl]);
+
   const metaPrompt =
     typeof metadata?.prompt === "string" && metadata.prompt.trim() ? metadata.prompt.trim() : undefined;
   const metaAspectRatio =
@@ -31,9 +37,9 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
 
   if (error) {
     return (
-      <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-        <ImageOff className="h-4 w-4" />
-        <span>Failed to load image: {imageUrl}</span>
+      <div className="flex items-center gap-2 rounded-[var(--ds-radius-md)] border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <ImageOff className="size-4 shrink-0" />
+        <span>{t("common:errors.read_image_failed")}</span>
       </div>
     );
   }

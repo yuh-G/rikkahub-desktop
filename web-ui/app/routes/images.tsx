@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import {
   isImageCapableModel,
   normalizeImageAspectRatio,
+  pickImageGenerationModel,
   resolveEffectiveImageProvider,
   resolveImageModelCapability,
   sanitizeParamsForCapability,
@@ -91,6 +92,21 @@ export default function ImagesPage() {
 
   const [inspectorCollapsed, setInspectorCollapsed] = React.useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = React.useState(false);
+  const [preparingMask, setPreparingMask] = React.useState(false);
+
+  // 窗口拉宽至桌面断点 (>= lg) 时自动关闭窄屏参数抽屉，避免遮挡桌面内联左栏
+  React.useEffect(() => {
+    if (!mobileInspectorOpen || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mql = window.matchMedia("(min-width: 1024px)");
+    const onChange = (e: MediaQueryListEvent | MediaQueryList) => {
+      if (e.matches) setMobileInspectorOpen(false);
+    };
+    onChange(mql);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, [mobileInspectorOpen]);
 
   // 常驻单源画室状态机：唯一一级正交模式 primaryMode ("studio" | "library")
   // 画室域 (studioImages) 独占驱动画板、胶片条与最近参考图；会话域 (chatImages) 仅在作品库只读聚合。
@@ -111,12 +127,15 @@ export default function ImagesPage() {
   const params = useImageStudioStore((s) => s.params);
   const referenceImages = useImageStudioStore((s) => s.referenceImages);
   const maskAsset = useImageStudioStore((s) => s.maskAsset);
+  const draftMask = useImageStudioStore((s) => s.draftMask);
   const pendingBatches = useImageStudioStore((s) => s.pendingBatches);
+  const hasActiveMask = Boolean(maskAsset || draftMask);
 
   const setStudioImages = useImageStudioStore((s) => s.setStudioImages);
   const setPrimaryMode = useImageStudioStore((s) => s.setPrimaryMode);
   const setGalleryFilter = useImageStudioStore((s) => s.setGalleryFilter);
   const setSearchQuery = useImageStudioStore((s) => s.setSearchQuery);
+  const consumeNewlyRevealed = useImageStudioStore((s) => s.consumeNewlyRevealed);
   const startNewBlankCanvas = useImageStudioStore((s) => s.startNewBlankCanvas);
   const selectArtworkOnCanvas = useImageStudioStore((s) => s.selectArtworkOnCanvas);
   const selectPendingBatchOnCanvas = useImageStudioStore((s) => s.selectPendingBatchOnCanvas);
@@ -127,6 +146,7 @@ export default function ImagesPage() {
   const setParams = useImageStudioStore((s) => s.setParams);
   const setReferenceImages = useImageStudioStore((s) => s.setReferenceImages);
   const setMaskAsset = useImageStudioStore((s) => s.setMaskAsset);
+  const setDraftMask = useImageStudioStore((s) => s.setDraftMask);
   const loadArtworkIntoStudio = useImageStudioStore((s) => s.loadArtworkIntoStudio);
   const openExternalImageInStudio = useImageStudioStore((s) => s.openExternalImageInStudio);
   const refreshStudioData = useImageStudioStore((s) => s.refreshStudioData);
@@ -143,13 +163,17 @@ export default function ImagesPage() {
   }
   const animateModeSwitch = hasSwitchedModeRef.current;
 
+  // 二级筛选切换动效仅在当前这一帧由 galleryFilter 改变触发时激活，避免从画板切入作品库时外层与内层双重叠加 0.65×0.65 透明度。
   const prevFilterRef = React.useRef<ImageGalleryFilter>(galleryFilter);
-  const hasSwitchedFilterRef = React.useRef(false);
-  if (prevFilterRef.current !== galleryFilter) {
-    hasSwitchedFilterRef.current = true;
+  const prevModeForFilterRef = React.useRef<ImageStudioPrimaryMode>(primaryMode);
+  let animateFilterSwitch = false;
+  if (prevModeForFilterRef.current !== primaryMode) {
+    prevModeForFilterRef.current = primaryMode;
+    prevFilterRef.current = galleryFilter;
+  } else if (prevFilterRef.current !== galleryFilter) {
+    animateFilterSwitch = true;
     prevFilterRef.current = galleryFilter;
   }
-  const animateFilterSwitch = hasSwitchedFilterRef.current;
 
   const [uploadingReferences, setUploadingReferences] = React.useState(false);
   const [dragActive, setDragActive] = React.useState(false);
@@ -212,48 +236,58 @@ export default function ImagesPage() {
     selectedModel: ImageModelOption | undefined;
     modelResolutionBadge: "scene_default" | "chat_fallback" | "override" | null;
   }>(() => {
-    if (imageModels.length === 0) {
+    if (imageModels.length === 0 || !settings) {
       return { selectedModel: undefined, modelResolutionBadge: null };
     }
-    const sceneId = settings?.imageGenerationModelId?.trim() || "";
-    const chatId = settings?.chatModelId?.trim() || "";
-
-    if (studioModelOverrideId) {
-      const overridden = imageModels.find((m) => m.id === studioModelOverrideId);
-      if (overridden) {
+    const sceneId = settings.imageGenerationModelId?.trim() || "";
+    const picked = pickImageGenerationModel(settings.providers ?? [], {
+      overrideModelId: studioModelOverrideId ?? undefined,
+      sceneModelId: sceneId || undefined,
+      fallbackChatModelId: settings.chatModelId?.trim() || undefined,
+    });
+    if (picked) {
+      const matched = imageModels.find((m) => m.id === picked.model.id);
+      if (matched) {
+        if (picked.source === "override") {
+          return {
+            selectedModel: matched,
+            modelResolutionBadge:
+              sceneId && (matched.id === sceneId || matched.modelId === sceneId)
+                ? "scene_default"
+                : "override",
+          };
+        }
         return {
-          selectedModel: overridden,
-          modelResolutionBadge: overridden.id === sceneId ? "scene_default" : "override",
+          selectedModel: matched,
+          modelResolutionBadge:
+            picked.source === "scene_default" ? "scene_default" : "chat_fallback",
         };
       }
     }
-
-    if (sceneId) {
-      const sceneModel = imageModels.find((m) => m.id === sceneId);
-      if (sceneModel) {
-        return { selectedModel: sceneModel, modelResolutionBadge: "scene_default" };
-      }
-    }
-
-    if (chatId) {
-      const chatFallback = imageModels.find((m) => m.id === chatId);
-      if (chatFallback) {
-        return { selectedModel: chatFallback, modelResolutionBadge: "chat_fallback" };
-      }
-    }
-
     return { selectedModel: imageModels[0], modelResolutionBadge: null };
-  }, [imageModels, settings?.chatModelId, settings?.imageGenerationModelId, studioModelOverrideId]);
+  }, [imageModels, settings, studioModelOverrideId]);
 
   const capability = selectedModel?.capability ?? FALLBACK_CAPABILITY;
+  const selectedModelId = selectedModel?.id ?? null;
 
   React.useEffect(() => {
-    setParams((prev) => sanitizeParamsForCapability(prev, capability));
-    setCount(Math.max(1, Math.min(capability.maxCount, count)));
-    if (!capability.canMask && maskAsset) {
-      setMaskAsset(null);
+    setParams((prev) => sanitizeParamsForCapability(prev, capability, { preserveDraftText: true }));
+    const storeState = useImageStudioStore.getState();
+    const clampedCount = Math.max(1, Math.min(capability.maxCount, storeState.count));
+    if (clampedCount !== storeState.count) setCount(clampedCount);
+    if (!capability.canMask) {
+      if (storeState.maskAsset) setMaskAsset(null);
+      if (storeState.draftMask) setDraftMask(null);
     }
-  }, [capability, count, maskAsset, setCount, setMaskAsset, setParams]);
+    if (capability.canEdit) {
+      const maxCap = Math.max(1, capability.maxReferenceImages || 1);
+      if (storeState.referenceImages.length > maxCap) {
+        setReferenceImages((curr) => curr.slice(0, maxCap));
+      }
+    }
+    // 仅在生效模型切换时归一化参数与参考图上限，避免 SSE settings 引用刷新重复冲刷草稿
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedModelId]);
 
   // 2. 拉取最新作品库
   React.useEffect(() => {
@@ -349,6 +383,15 @@ export default function ImagesPage() {
 
   const handleImportReferenceUrl = React.useCallback(
     async (rawUrl: string) => {
+      if (referenceImages.length >= maxRefLimit) {
+        toast.info(
+          t("common:image_page.reference_limit_hint", {
+            count: referenceImages.length,
+            max: maxRefLimit,
+          }),
+        );
+        return;
+      }
       try {
         const response = await api.post<{ file: UploadedImageAsset }>("images/import-url", {
           url: rawUrl,
@@ -362,7 +405,7 @@ export default function ImagesPage() {
         throw err;
       }
     },
-    [maxRefLimit, setReferenceImages, t],
+    [maxRefLimit, referenceImages.length, setReferenceImages, t],
   );
 
   const handleEnsureAssetAsPrimaryBase = React.useCallback(
@@ -370,11 +413,12 @@ export default function ImagesPage() {
       setReferenceImages((curr) => {
         if (curr[0]?.id === asset.id) return curr;
         setMaskAsset(null);
+        setDraftMask(null);
         const without = curr.filter((it) => it.id !== asset.id);
         return [asset, ...without].slice(0, maxRefLimit);
       });
     },
-    [maxRefLimit, setMaskAsset, setReferenceImages],
+    [maxRefLimit, setDraftMask, setMaskAsset, setReferenceImages],
   );
 
   const handleUseArtworkAsBase = React.useCallback(
@@ -434,12 +478,18 @@ export default function ImagesPage() {
       setReferenceImages((curr) => {
         if (curr[0]?.id === fileId) {
           setMaskAsset(null);
+          setDraftMask(null);
         }
         return curr.filter((it) => it.id !== fileId);
       });
     },
-    [setMaskAsset, setReferenceImages],
+    [setDraftMask, setMaskAsset, setReferenceImages],
   );
+
+  const handleClearMask = React.useCallback(() => {
+    setMaskAsset(null);
+    setDraftMask(null);
+  }, [setDraftMask, setMaskAsset]);
 
   // 6. 返回进入前对话路由 & 定位原对话（单向只读溯源）
   const handleBackToChat = React.useCallback(() => {
@@ -458,6 +508,27 @@ export default function ImagesPage() {
     if (isBlankCanvas || selectedArtworkId === null) return null;
     return studioImages.find((img) => img.id === selectedArtworkId) ?? studioImages[0] ?? null;
   }, [isBlankCanvas, selectedArtworkId, studioImages]);
+
+  const handleToggleSeedLock = React.useCallback(() => {
+    setSeedLocked((prev) => {
+      const next = !prev;
+      if (next && params.seed == null && activeArtwork?.seed !== undefined) {
+        setParams((p) => ({ ...p, seed: activeArtwork.seed }));
+      }
+      return next;
+    });
+  }, [activeArtwork?.seed, params.seed, setParams, setSeedLocked]);
+
+  const handlePatchDraftParams = React.useCallback(
+    (patch: Partial<typeof params>) => {
+      setParams((prev) =>
+        sanitizeParamsForCapability({ ...prev, ...patch }, capability, {
+          preserveDraftText: true,
+        }),
+      );
+    },
+    [capability, setParams],
+  );
 
   const activePendingBatch = React.useMemo<PendingImageBatch | null>(() => {
     if (!selectedPendingBatchId) return null;
@@ -490,10 +561,12 @@ export default function ImagesPage() {
       batchParams: params,
       refs: referenceImages,
       mask: maskAsset,
+      draftMaskBlob: draftMask?.blob ?? null,
     });
   }, [
     count,
     dispatchGenerationBatch,
+    draftMask?.blob,
     maskAsset,
     params,
     prompt,
@@ -564,7 +637,6 @@ export default function ImagesPage() {
       if (galleryFilter === "edit" && img.type !== "image_edit" && !img.parentImageId) {
         return false;
       }
-      if (galleryFilter === "generation" && img.type !== "image_generation") return false;
       if (
         q &&
         !img.prompt.toLowerCase().includes(q) &&
@@ -693,18 +765,8 @@ export default function ImagesPage() {
       params={params}
       count={count}
       seedLocked={seedLocked}
-      onToggleSeedLock={() => {
-        setSeedLocked((prev) => {
-          const next = !prev;
-          if (next && params.seed == null && activeArtwork?.seed !== undefined) {
-            setParams((p) => ({ ...p, seed: activeArtwork.seed }));
-          }
-          return next;
-        });
-      }}
-      onPatchParams={(patch) =>
-        setParams((prev) => sanitizeParamsForCapability({ ...prev, ...patch }, capability))
-      }
+      onToggleSeedLock={handleToggleSeedLock}
+      onPatchParams={handlePatchDraftParams}
       onChangeCount={(n) => setCount(Math.max(1, Math.min(capability.maxCount, n)))}
       onResetParams={() => {
         setCount(1);
@@ -713,6 +775,7 @@ export default function ImagesPage() {
       }}
       referenceImages={referenceImages}
       maskAsset={maskAsset}
+      hasActiveMask={hasActiveMask}
       uploadingReferences={uploadingReferences}
       recentArtworks={studioImages}
       onUploadFiles={handleUploadFiles}
@@ -721,9 +784,9 @@ export default function ImagesPage() {
       onRemoveReference={handleRemoveReference}
       onClearReferences={() => {
         setReferenceImages([]);
-        setMaskAsset(null);
+        handleClearMask();
       }}
-      onClearMask={() => setMaskAsset(null)}
+      onClearMask={handleClearMask}
     />
   );
 
@@ -1003,11 +1066,13 @@ export default function ImagesPage() {
                     activePendingBatch={activePendingBatch}
                     primaryReference={referenceImages[0] ?? null}
                     maskAsset={maskAsset}
+                    draftMask={draftMask}
                     capability={capability}
                     targetAspectRatio={normalizeImageAspectRatio(
                       params.aspectRatio ?? capability.defaultAspectRatio,
                     )}
                     newlyRevealedIds={newlyRevealedIds}
+                    onConsumeRevealed={consumeNewlyRevealed}
                     showInspirations={!prompt.trim()}
                     onApplyInspiration={(tpl) => {
                       setPrompt(tpl.prompt);
@@ -1015,6 +1080,7 @@ export default function ImagesPage() {
                         sanitizeParamsForCapability(
                           { ...prev, aspectRatio: tpl.aspectRatio },
                           capability,
+                          { preserveDraftText: true },
                         ),
                       );
                       requestAnimationFrame(() => composerTextareaRef.current?.focus());
@@ -1033,6 +1099,7 @@ export default function ImagesPage() {
                         batchParams: failed.params,
                         refs: failed.referenceImages,
                         mask: failed.maskAsset ?? null,
+                        draftMaskBlob: failed.draftMaskBlob ?? null,
                         reuseBatchId: failed.batchId,
                       });
                     }}
@@ -1040,16 +1107,17 @@ export default function ImagesPage() {
                     onUseArtworkAsBase={handleUseArtworkAsBase}
                     onEnsureAssetAsPrimaryBase={handleEnsureAssetAsPrimaryBase}
                     onApplyMaskAsset={setMaskAsset}
+                    onApplyDraftMask={setDraftMask}
+                    onPreparingMaskChange={setPreparingMask}
                     onReuseParams={(art) => handleLoadArtworkIntoStudio(art, false)}
                     onLockArtworkSeed={(seed) => {
                       setSeedLocked(true);
                       setParams((prev) => ({ ...prev, seed }));
                     }}
-                    onOpenSourceChat={handleOpenSourceChat}
                     onDeleteArtwork={(art) =>
                       void handleDeleteArtworks(
                         [art.id],
-                        t("common:image_page.delete_selected_confirm", { count: 1 }),
+                        t("common:image_page.delete_confirm"),
                       )
                     }
                     onPickUploadFiles={() => quickUploadInputRef.current?.click()}
@@ -1066,11 +1134,9 @@ export default function ImagesPage() {
                       capability={capability}
                       params={params}
                       count={count}
-                      onPatchParams={(patch) =>
-                        setParams((prev) =>
-                          sanitizeParamsForCapability({ ...prev, ...patch }, capability),
-                        )
-                      }
+                      seedLocked={seedLocked}
+                      onToggleSeedLock={handleToggleSeedLock}
+                      onPatchParams={handlePatchDraftParams}
                       onChangeCount={(n) =>
                         setCount(Math.max(1, Math.min(capability.maxCount, n)))
                       }
@@ -1081,6 +1147,8 @@ export default function ImagesPage() {
                       }}
                       referenceImages={referenceImages}
                       maskAsset={maskAsset}
+                      hasActiveMask={hasActiveMask}
+                      preparingMask={preparingMask}
                       uploadingReferences={uploadingReferences}
                       recentArtworks={studioImages}
                       inspectorVisible={showDesktopInspector}
@@ -1090,9 +1158,9 @@ export default function ImagesPage() {
                       onRemoveReference={handleRemoveReference}
                       onClearReferences={() => {
                         setReferenceImages([]);
-                        setMaskAsset(null);
+                        handleClearMask();
                       }}
-                      onClearMask={() => setMaskAsset(null)}
+                      onClearMask={handleClearMask}
                       onSubmit={handleSubmitFromComposer}
                       textareaRef={composerTextareaRef}
                     />
@@ -1117,7 +1185,7 @@ export default function ImagesPage() {
                   onDeleteArtwork={(art) =>
                     void handleDeleteArtworks(
                       [art.id],
-                      t("common:image_page.delete_selected_confirm", { count: 1 }),
+                      t("common:image_page.delete_confirm"),
                     )
                   }
                 />
@@ -1378,7 +1446,7 @@ export default function ImagesPage() {
                                 onDelete={(art) =>
                                   void handleDeleteArtworks(
                                     [art.id],
-                                    t("common:image_page.delete_selected_confirm", { count: 1 }),
+                                    t("common:image_page.delete_confirm"),
                                   )
                                 }
                               />
@@ -1404,7 +1472,7 @@ export default function ImagesPage() {
         onDelete={(art) =>
           void handleDeleteArtworks(
             [art.id],
-            t("common:image_page.delete_selected_confirm", { count: 1 }),
+            t("common:image_page.delete_confirm"),
           )
         }
       />

@@ -23,13 +23,13 @@ import {
   type ImageFetchFn,
   importReferenceImageFromUrl,
   optimizeImagePrompt,
+  readReferenceImageFromUrl,
+  type ReferenceImagePayload,
   type ResolvedImageModelTarget,
   resolveTargetImageModel,
   sniffImageDimensions,
   writeOwnedImageFile,
 } from "./image-gen";
-
-export type ImageServiceGenerateRequest = CallImageGenerationInput;
 
 const LOCAL_FILE_URL_RE = /(?:^|https?:\/\/[^/]+)\/api\/files\/(\d+)\/content(?:\?.*)?$/i;
 const LOCAL_PATH_URL_RE = /(?:^|https?:\/\/[^/]+)\/api\/files\/path\/([^?#]+)/i;
@@ -95,24 +95,42 @@ export async function cloneImageAssetForStudio(
   return importReferenceImageFromUrl(rawUrl, signal, fetchImpl);
 }
 
+export type ResolvedReferenceImageInput =
+  | { kind: "stored"; fileId: number }
+  | { kind: "payload"; payload: ReferenceImagePayload };
+
 /**
- * 生图「输入」参考图解析(只读用途,不形成持有):本地 `/api/files/{id}/content` 零拷贝返回现有文件;
- * 其余来源(`/api/files/path/...`、data:image/、公网直链)落盘为临时副本并标记 transient,调用方用完回收。
+ * 生图「输入」参考图解析(只读用途,零 state.files 污染):
+ * - 本地 `/api/files/{id}/content` 零拷贝返回现有 fileId;
+ * - 其余来源(`/api/files/path/...`、data:image/、公网直链)直接在内存中读取/校验字节,不写临时文件、不触发全库 GC。
  */
-export async function resolveReferenceImageFile(
+export async function resolveReferenceImageInput(
   rawUrl: string,
   signal?: AbortSignal,
   fetchImpl?: ImageFetchFn,
-): Promise<{ file: StoredFile; transient: boolean }> {
+): Promise<ResolvedReferenceImageInput> {
   const localId = parseLocalStoredFileId(rawUrl);
   if (localId !== null) {
     const existing = state.files.find((f) => f.id === localId);
     if (!existing || !existsSync(existing.path)) {
       throw new Error(`Reference image file #${localId} no longer exists.`);
     }
-    return { file: existing, transient: false };
+    return { kind: "stored", fileId: existing.id };
   }
-  return { file: await cloneImageAssetForStudio({ url: rawUrl }, signal, fetchImpl), transient: true };
+  const trimmed = String(rawUrl ?? "").trim();
+  const pathMatch = trimmed.match(LOCAL_PATH_URL_RE);
+  if (pathMatch) {
+    const target = safeDataFilePath(pathMatch[1]!);
+    if (!target) throw new Error("目标图片文件已不存在或已被清理");
+    const bytes = readFileSync(target);
+    const sniffed = sniffImageDimensions(bytes);
+    if (!sniffed) throw new Error("目标文件不是受支持的有效图片格式 (PNG / JPEG / WebP / GIF)");
+    return { kind: "payload", payload: { bytes, mime: sniffed.mime } };
+  }
+  return {
+    kind: "payload",
+    payload: await readReferenceImageFromUrl(trimmed, signal, fetchImpl),
+  };
 }
 
 export const ImageService = {
@@ -124,7 +142,7 @@ export const ImageService = {
   },
 
   /** 画室域:产物写入 state.generatedImages。 */
-  generateStudio(request: ImageServiceGenerateRequest): Promise<GeneratedImage[]> {
+  generateStudio(request: CallImageGenerationInput): Promise<GeneratedImage[]> {
     return callImageGeneration(request);
   },
 

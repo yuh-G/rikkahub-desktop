@@ -1,7 +1,6 @@
 import type {
   GeneratedImage,
   GeneratedImageOrigin,
-  ImageCreationSession,
 } from "@server/foundation/types";
 import type {
   ImageAspectRatio,
@@ -22,7 +21,6 @@ export type {
   GeneratedImageOrigin,
   ImageAspectRatio,
   ImageBackgroundOption,
-  ImageCreationSession,
   ImageGenerationParams,
   ImageModelCapabilitySpec,
   ImageOutputFormat,
@@ -39,6 +37,12 @@ export interface UploadedImageAsset {
   size?: number;
 }
 
+export interface DraftInpaintMask {
+  targetKey: string;
+  baseAsset: UploadedImageAsset;
+  blob: Blob;
+}
+
 export type ImageModelOption = ProviderModel & {
   providerId: string;
   providerName: string;
@@ -49,12 +53,10 @@ export type ImageModelOption = ProviderModel & {
 };
 
 export type ImageStudioPrimaryMode = "studio" | "library";
-export type ImageStudioViewMode = "feed" | "gallery";
-export type ImageGalleryFilter = "all" | "studio" | "chat" | "edit" | "generation";
+export type ImageGalleryFilter = "all" | "studio" | "chat" | "edit";
 
 export interface PendingImageBatch {
   batchId: string;
-  sessionId?: string;
   parentImageId?: string;
   prompt: string;
   modelUuid: string;
@@ -64,168 +66,59 @@ export interface PendingImageBatch {
   params: ImageGenerationParams;
   referenceImages: UploadedImageAsset[];
   maskAsset?: UploadedImageAsset | null;
+  draftMaskBlob?: Blob | null;
   startedAtIso: string;
   status: "running" | "failed";
   error?: string;
   controller: AbortController;
 }
 
-export interface CreationBatchGroup {
-  batchId: string;
-  sessionId?: string;
-  prompt: string;
-  model: string;
-  modelId: string;
-  providerName?: string;
-  type: "image_generation" | "image_edit";
-  aspectRatio?: string;
-  resolution?: string;
-  quality?: string;
-  background?: string;
-  style?: string;
-  negativePrompt?: string;
-  seed?: number;
-  sourceFileIds: number[];
-  createdAt: number;
-  images: GeneratedImage[];
-}
-
 export interface StudioInspirationTemplate {
   id: string;
   titleKey: string;
-  tagKey: string;
   promptKey: string;
   aspectRatio: ImageAspectRatio;
-  accentGradient: string;
 }
 
 export const STUDIO_INSPIRATION_TEMPLATES: readonly StudioInspirationTemplate[] = [
   {
     id: "cinema",
     titleKey: "common:image_page.tpl_cinema_title",
-    tagKey: "common:image_page.tpl_cinema_tag",
     promptKey: "common:image_page.tpl_cinema_prompt",
     aspectRatio: "16:9",
-    accentGradient: "from-amber-500/18 via-emerald-600/12 to-transparent",
   },
   {
     id: "watercolor",
     titleKey: "common:image_page.tpl_watercolor_title",
-    tagKey: "common:image_page.tpl_watercolor_tag",
     promptKey: "common:image_page.tpl_watercolor_prompt",
     aspectRatio: "4:3",
-    accentGradient: "from-rose-400/18 via-violet-500/12 to-transparent",
   },
   {
     id: "isometric",
     titleKey: "common:image_page.tpl_isometric_title",
-    tagKey: "common:image_page.tpl_isometric_tag",
     promptKey: "common:image_page.tpl_isometric_prompt",
     aspectRatio: "1:1",
-    accentGradient: "from-emerald-500/18 via-teal-500/12 to-transparent",
   },
   {
     id: "product",
     titleKey: "common:image_page.tpl_product_title",
-    tagKey: "common:image_page.tpl_product_tag",
     promptKey: "common:image_page.tpl_product_prompt",
     aspectRatio: "3:4",
-    accentGradient: "from-stone-400/22 via-amber-700/10 to-transparent",
   },
   {
     id: "editorial",
     titleKey: "common:image_page.tpl_editorial_title",
-    tagKey: "common:image_page.tpl_editorial_tag",
     promptKey: "common:image_page.tpl_editorial_prompt",
     aspectRatio: "2:3",
-    accentGradient: "from-sky-500/16 via-slate-500/12 to-transparent",
   },
   {
     id: "scifi",
     titleKey: "common:image_page.tpl_scifi_title",
-    tagKey: "common:image_page.tpl_scifi_tag",
     promptKey: "common:image_page.tpl_scifi_prompt",
     aspectRatio: "21:9",
-    accentGradient: "from-cyan-500/20 via-orange-500/14 to-transparent",
   },
 ];
 
-/**
- * 将平铺的生成图列表聚合为「创作批次 (CreationBatchGroup)」：
- * - 新版带 `batchId` 的作品严格按 `batchId` 聚合；
- * - 历史旧版无 `batchId` 的作品若相邻、同模型、同提示词且间隔 <= 15 秒则自然归为同一批次。
- * 输出按批次时间升序排列（便于创作流从上往下沉浸浏览最新批次在底部紧贴输入台，或按需反转）。
- */
-export function groupImagesIntoBatches(
-  images: readonly GeneratedImage[],
-  order: "asc" | "desc" = "desc",
-): CreationBatchGroup[] {
-  const byKey = new Map<string, CreationBatchGroup>();
-  // images 默认最新在前(unshift)
-  const chronological = [...images].sort((a, b) => a.createdAt - b.createdAt);
-
-  let autoGroupSeq = 0;
-  let prevAutoGroup: CreationBatchGroup | null = null;
-
-  for (const img of chronological) {
-    let key = img.batchId?.trim() || "";
-    if (!key) {
-      if (
-        prevAutoGroup &&
-        prevAutoGroup.prompt === img.prompt &&
-        prevAutoGroup.modelId === img.modelId &&
-        prevAutoGroup.type === img.type &&
-        Math.abs(img.createdAt - prevAutoGroup.createdAt) <= 15_000 &&
-        prevAutoGroup.images.length < 4
-      ) {
-        key = prevAutoGroup.batchId;
-      } else {
-        key = `legacy-batch-${++autoGroupSeq}-${img.id}`;
-      }
-    }
-
-    const existing = byKey.get(key);
-    if (existing) {
-      existing.images.push(img);
-      if (img.createdAt > existing.createdAt) {
-        existing.createdAt = img.createdAt;
-      }
-    } else {
-      const created: CreationBatchGroup = {
-        batchId: key,
-        sessionId: img.sessionId,
-        prompt: img.prompt,
-        model: img.model,
-        modelId: img.modelId,
-        providerName: img.providerName,
-        type: img.type,
-        aspectRatio: img.aspectRatio,
-        resolution: img.resolution,
-        quality: img.quality,
-        background: img.background,
-        style: img.style,
-        negativePrompt: img.negativePrompt,
-        seed: img.seed,
-        sourceFileIds: img.sourceFileIds ?? [],
-        createdAt: img.createdAt,
-        images: [img],
-      };
-      byKey.set(key, created);
-      if (!img.batchId) {
-        prevAutoGroup = created;
-      }
-    }
-  }
-
-  const groups = [...byKey.values()];
-  groups.sort((a, b) => (order === "asc" ? a.createdAt - b.createdAt : b.createdAt - a.createdAt));
-  return groups;
-}
-
-/**
- * 跨平台（Windows WebView2 / Linux WebKitGTK / 浏览器）稳健的 Blob 下载保存：
- * 先经受鉴权 URL 拉取字节生成同源 ObjectURL 再触发下载，彻底规避 WebKitGTK 对跨域/动态 API 路由忽略 download 属性的缺陷。
- */
 export function resolveMasonryColumnCount(containerWidth: number): number {
   if (!Number.isFinite(containerWidth) || containerWidth <= 0) return 4;
   if (containerWidth < 520) return 1;
@@ -268,6 +161,10 @@ export function resolveArtworkSourceUrl(
   return null;
 }
 
+/**
+ * 跨平台（Windows WebView2 / Linux WebKitGTK / 浏览器）稳健的 Blob 下载保存：
+ * 先经受鉴权 URL 拉取字节生成同源 ObjectURL 再触发下载，彻底规避 WebKitGTK 对跨域/动态 API 路由忽略 download 属性的缺陷。
+ */
 export async function downloadArtworkBlob(
   rawUrl: string,
   preferredName?: string,

@@ -1121,11 +1121,13 @@ export const ChatMessage = React.memo(
         )}
 
         {hasModelCallError ? (
-          <ModelCallErrorCard
-            annotations={message.annotations}
-            settingsSearch={modelSettingsSearch}
-            onRetry={isLastMessage && !loading && onRegenerate ? () => void onRegenerate(message.id) : undefined}
-          />
+          <div onClick={(e) => e.stopPropagation()}>
+            <ModelCallErrorCard
+              annotations={message.annotations}
+              settingsSearch={modelSettingsSearch}
+              onRetry={isLastMessage && !loading && onRegenerate ? () => void onRegenerate(message.id) : undefined}
+            />
+          </div>
         ) : hasOcrFallbackError ? (
           <OcrFallbackCard
             annotations={message.annotations}

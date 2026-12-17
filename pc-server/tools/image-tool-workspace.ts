@@ -7,12 +7,11 @@
 // 读写都只允许在工作区 root 边界内(assertInsideWorkspace:realpath + 不存在尾段规范化,防软链逃逸)。
 
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, extname, isAbsolute, relative, resolve } from "node:path";
 import type { Conversation, StoredFile } from "../foundation/types";
-import { filesDir } from "../foundation/paths";
 import { extensionFromMime } from "../foundation/utils";
-import { sniffImageDimensions } from "../media/image-gen";
-import { saveState, state } from "../persistence/json-store";
+import { type ReferenceImagePayload, sniffImageDimensions } from "../media/image-gen";
 import { assertInsideWorkspace } from "../workspace/boundary";
 import { workspaceRuntimeForConversation, type WorkspaceRuntime } from "../workspace/runtime";
 
@@ -30,8 +29,17 @@ function requireRuntime(conversation: WorkspacePick, paramName: string): Workspa
   return runtime;
 }
 
+function expandHomePrefix(rawPath: string): string {
+  if (rawPath === "~") return homedir();
+  if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
+    return resolve(homedir(), rawPath.slice(2));
+  }
+  return rawPath;
+}
+
 function resolveInsideWorkspace(runtime: WorkspaceRuntime, rawPath: string): string {
-  const lexical = isAbsolute(rawPath) ? resolve(rawPath) : resolve(runtime.cwd, rawPath);
+  const expanded = expandHomePrefix(rawPath);
+  const lexical = isAbsolute(expanded) ? resolve(expanded) : resolve(runtime.cwd, expanded);
   try {
     return assertInsideWorkspace(lexical, runtime.root);
   } catch {
@@ -39,8 +47,11 @@ function resolveInsideWorkspace(runtime: WorkspaceRuntime, rawPath: string): str
   }
 }
 
-/** 读取工作区内的图片作为参考图,登记为 StoredFile 并返回其 ID(作品库据此记录来源底图)。 */
-export async function importWorkspaceReferenceImage(conversation: WorkspacePick, rawPath: string): Promise<number> {
+/** 纯内存读取工作区内的图片作为参考图(零临时文件落盘、零 state.files 写入)。 */
+export function readWorkspaceReferenceImage(
+  conversation: WorkspacePick,
+  rawPath: string,
+): ReferenceImagePayload {
   const runtime = requireRuntime(conversation, "workspace_image_path");
   const safePath = resolveInsideWorkspace(runtime, rawPath);
   if (!existsSync(safePath)) throw new Error(`Workspace image file not found: '${rawPath}'.`);
@@ -56,17 +67,13 @@ export async function importWorkspaceReferenceImage(conversation: WorkspacePick,
     throw new Error(`Workspace file '${rawPath}' is not a supported raster image (PNG / JPEG / WebP / GIF).`);
   }
 
-  mkdirSync(filesDir, { recursive: true });
-  const fileId = state.nextFileId++;
   const ext = extensionFromMime(sniffed.mime) || ".png";
   const safeBase = basename(safePath, extname(safePath)).replace(/[^a-zA-Z0-9._-]/g, "_") || "workspace-ref";
-  const fileName = `wsref-${Date.now()}-${fileId}-${safeBase}${ext}`;
-  const destPath = join(filesDir, fileName);
-  await Bun.write(destPath, bytes);
-  const stored: StoredFile = { id: fileId, path: destPath, fileName, mime: sniffed.mime, size: bytes.byteLength };
-  state.files.push(stored);
-  saveState();
-  return fileId;
+  return {
+    bytes,
+    mime: sniffed.mime,
+    fileName: `${safeBase}${ext}`,
+  };
 }
 
 /**

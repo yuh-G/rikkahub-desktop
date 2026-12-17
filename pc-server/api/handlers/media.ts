@@ -230,8 +230,8 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
       return error(err instanceof Error ? err.message : String(err), 400);
     }
   }
-  // Copy-on-Edit:任何来源的图片进画室一律物理复制为全新独立文件(ensure-asset 为旧客户端别名,同一实现)。
-  if ((path === "images/clone-to-studio" || path === "images/ensure-asset") && request.method === "POST") {
+  // Copy-on-Edit:任何来源的图片进画室一律物理复制为全新独立文件。
+  if (path === "images/clone-to-studio" && request.method === "POST") {
     const body = await readJson<{ url?: string; fileId?: number }>(request);
     try {
       const stored = await ImageService.cloneAssetForStudio(

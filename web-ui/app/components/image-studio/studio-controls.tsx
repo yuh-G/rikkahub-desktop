@@ -1,10 +1,23 @@
 import * as React from "react";
-import { Check, ChevronDown, Dices, RotateCcw, SlidersHorizontal } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Dices,
+  FolderOpen,
+  Link2,
+  Loader2,
+  Lock,
+  LockOpen,
+  RotateCcw,
+  SlidersHorizontal,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 
 import { normalizeImageAspectRatio } from "@server/media/image-capabilities";
 import { AspectRatioGlyph } from "~/components/image-studio/aspect-ratio-glyph";
 import type {
+  GeneratedImage,
   ImageAspectRatio,
   ImageBackgroundOption,
   ImageGenerationParams,
@@ -33,6 +46,7 @@ import {
 import { Textarea } from "~/components/ui/textarea";
 import { getModelDisplayName } from "~/lib/display";
 import { cn } from "~/lib/utils";
+import { appendWebAuthQuery } from "~/services/api";
 
 export function formatImageModelLabel(
   model: ImageModelOption | undefined,
@@ -307,10 +321,428 @@ export function ImageModelPicker({
 /**
  * 窄窗口 / 左侧栏收起时的紧凑参数浮窗（采用与应用设置页一致的 SegmentedControl / Select / DsInput 原语）。
  */
+/**
+ * 左栏操控台与折叠态浮层共享的参数表单：单源维护画幅比例、生成张数、清晰度、精细度、背景透明、输出格式、风格、随机种子锁定与反向提示词。
+ */
+export function StudioParameterSections({
+  capability,
+  params,
+  count,
+  seedLocked = false,
+  onToggleSeedLock,
+  onPatchParams,
+  onChangeCount,
+  divided = false,
+}: {
+  capability: ImageModelCapabilitySpec;
+  params: ImageGenerationParams;
+  count: number;
+  seedLocked?: boolean;
+  onToggleSeedLock?: () => void;
+  onPatchParams: (patch: Partial<ImageGenerationParams>) => void;
+  onChangeCount: (next: number) => void;
+  /** 左栏操控台使用分隔线区块；折叠浮层使用紧凑间距。 */
+  divided?: boolean;
+}) {
+  const { t } = useTranslation();
+  const activeRatio = normalizeImageAspectRatio(params.aspectRatio ?? capability.defaultAspectRatio);
+  const labelClass = divided
+    ? "text-compact font-medium text-[var(--ds-text-primary)]"
+    : "text-xs font-medium text-[var(--ds-text-secondary)]";
+  const sectionClass = divided ? "space-y-2.5 py-3.5" : "space-y-2";
+
+  const countItems = React.useMemo(
+    () =>
+      Array.from({ length: capability.maxCount }, (_, i) => {
+        const n = i + 1;
+        return { value: String(n), label: String(n) };
+      }),
+    [capability.maxCount],
+  );
+
+  const hasRenderOptions =
+    capability.resolutions.length > 0 ||
+    capability.qualities.length > 0 ||
+    capability.backgrounds.length > 0 ||
+    capability.outputFormats.length > 0 ||
+    capability.styles.length > 0;
+
+  return (
+    <>
+      <section className={divided ? "space-y-2 py-3.5" : "space-y-1.5"}>
+        <div className={labelClass}>{t("common:image_page.ratio")}</div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {capability.aspectRatios.map((ratio: ImageAspectRatio) => {
+            const selected = activeRatio === ratio;
+            return (
+              <button
+                key={ratio}
+                type="button"
+                onClick={() => onPatchParams({ aspectRatio: ratio })}
+                className={cn(
+                  "flex h-8 items-center justify-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs tabular-nums transition-[background-color,color,box-shadow]",
+                  selected
+                    ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-[var(--ds-input-shadow-focus)]"
+                    : "bg-[var(--ds-on-surface)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
+                )}
+              >
+                <AspectRatioGlyph ratio={ratio} />
+                <span>{ratio === "auto" ? t("common:image_page.ratio_auto") : ratio}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {capability.maxCount > 1 ? (
+        <section className={divided ? "space-y-2 py-3.5" : "space-y-1.5"}>
+          <div className={labelClass}>{t("common:image_page.count")}</div>
+          <SegmentedControl
+            size="sm"
+            stretch
+            aria-label={t("common:image_page.count")}
+            items={countItems}
+            value={String(count)}
+            onChange={(v) => onChangeCount(Number(v))}
+          />
+        </section>
+      ) : null}
+
+      {hasRenderOptions ? (
+        <section className={cn(sectionClass, "space-y-3")}>
+          {capability.resolutions.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className={labelClass}>{t("common:image_page.resolution")}</div>
+              <SegmentedControl
+                size="sm"
+                stretch
+                aria-label={t("common:image_page.resolution")}
+                items={capability.resolutions.map((res: ImageResolutionTier) => ({
+                  value: res,
+                  label: res,
+                }))}
+                value={params.resolution ?? capability.defaultResolution ?? null}
+                onChange={(res) => onPatchParams({ resolution: res })}
+              />
+            </div>
+          ) : null}
+
+          {capability.qualities.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className={labelClass}>{t("common:image_page.quality")}</div>
+              <Select
+                value={params.quality ?? capability.defaultQuality ?? "auto"}
+                onValueChange={(v) => onPatchParams({ quality: v as ImageQualityOption })}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {capability.qualities.map((q) => (
+                    <SelectItem key={q} value={q}>
+                      {qualityOptionLabel(q, t)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+
+          {capability.backgrounds.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className={labelClass}>{t("common:image_page.background")}</div>
+              <SegmentedControl
+                size="sm"
+                stretch
+                aria-label={t("common:image_page.background")}
+                items={capability.backgrounds.map((bg) => ({
+                  value: bg,
+                  label: backgroundOptionLabel(bg, t),
+                }))}
+                value={params.background ?? capability.defaultBackground ?? null}
+                onChange={(bg) => onPatchParams({ background: bg })}
+              />
+            </div>
+          ) : null}
+
+          {capability.outputFormats.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className={labelClass}>{t("common:image_page.output_format")}</div>
+              <SegmentedControl
+                size="sm"
+                stretch
+                aria-label={t("common:image_page.output_format")}
+                items={capability.outputFormats.map((fmt: ImageOutputFormat) => ({
+                  value: fmt,
+                  label: fmt.toUpperCase(),
+                  disabled: params.background === "transparent" && fmt === "jpeg",
+                }))}
+                value={params.outputFormat ?? capability.defaultOutputFormat ?? null}
+                onChange={(fmt) => onPatchParams({ outputFormat: fmt })}
+              />
+            </div>
+          ) : null}
+
+          {capability.styles.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className={labelClass}>{t("common:image_page.style")}</div>
+              <SegmentedControl
+                size="sm"
+                stretch
+                aria-label={t("common:image_page.style")}
+                items={capability.styles.map((st) => ({
+                  value: st,
+                  label: styleOptionLabel(st, t),
+                }))}
+                value={params.style ?? capability.defaultStyle ?? null}
+                onChange={(st) => onPatchParams({ style: st })}
+              />
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {capability.canSeed || capability.canNegativePrompt ? (
+        <section className={cn(sectionClass, "space-y-3")}>
+          {capability.canSeed ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className={labelClass}>{t("common:image_page.seed")}</span>
+                {seedLocked ? (
+                  <span className="text-mini font-medium text-[var(--ds-brand-primary)]">
+                    {t("common:image_page.seed_locked")}
+                  </span>
+                ) : null}
+              </div>
+              <div className="relative">
+                <Input
+                  type="number"
+                  min={0}
+                  max={2147483647}
+                  value={params.seed !== undefined && params.seed !== null ? String(params.seed) : ""}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    if (!raw) {
+                      onPatchParams({ seed: null });
+                      return;
+                    }
+                    const num = Number.parseInt(raw, 10);
+                    if (Number.isFinite(num) && num >= 0) {
+                      onPatchParams({ seed: num });
+                    }
+                  }}
+                  placeholder={t("common:image_page.seed_placeholder")}
+                  className={cn(
+                    "tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                    onToggleSeedLock ? "pr-14" : "pr-9",
+                  )}
+                />
+                <div className="absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5">
+                  {onToggleSeedLock ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      title={
+                        seedLocked
+                          ? t("common:image_page.seed_locked")
+                          : t("common:image_page.seed_lock")
+                      }
+                      aria-label={t("common:image_page.seed_lock")}
+                      aria-pressed={seedLocked}
+                      onClick={onToggleSeedLock}
+                      className={cn(
+                        seedLocked
+                          ? "text-[var(--ds-brand-primary)]"
+                          : "text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]",
+                      )}
+                    >
+                      {seedLocked ? <Lock className="size-3.5" /> : <LockOpen className="size-3.5" />}
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    title={t("common:image_page.seed_randomize")}
+                    aria-label={t("common:image_page.seed_randomize")}
+                    onClick={() => onPatchParams({ seed: Math.floor(Math.random() * 1_000_000_000) })}
+                    className="text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+                  >
+                    <Dices className="size-3.5" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {capability.canNegativePrompt ? (
+            <div className="space-y-1.5">
+              <div className={labelClass}>{t("common:image_page.negative_prompt")}</div>
+              <Textarea
+                rows={2}
+                value={params.negativePrompt ?? ""}
+                onChange={(e) => onPatchParams({ negativePrompt: e.target.value })}
+                placeholder={t("common:image_page.negative_prompt_placeholder")}
+                className={cn(
+                  "resize-none leading-relaxed",
+                  divided ? "min-h-16 text-compact" : "min-h-14 text-xs",
+                )}
+              />
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * 左栏操控台与底部指令栏共享的「添加参考图（本地上传 / URL 导入 / 近期画板作品）」弹出面板，
+ * 统一容量上限门控，满额时直接给出友好提示而不发起多余下载。
+ */
+export function ReferenceAddPopover({
+  side = "top",
+  currentCount,
+  maxRefs,
+  recentArtworks,
+  onPickLocalFiles,
+  onImportReferenceUrl,
+  onAddRecentArtworkAsReference,
+  children,
+}: {
+  side?: "top" | "right" | "bottom" | "left";
+  currentCount: number;
+  maxRefs: number;
+  recentArtworks: readonly GeneratedImage[];
+  onPickLocalFiles: () => void;
+  onImportReferenceUrl: (url: string) => Promise<void>;
+  onAddRecentArtworkAsReference: (artwork: GeneratedImage) => void;
+  children: React.ReactElement;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = React.useState(false);
+  const [urlInput, setUrlInput] = React.useState("");
+  const [importingUrl, setImportingUrl] = React.useState(false);
+  const atCapacity = currentCount >= maxRefs;
+
+  const handleImportUrl = async () => {
+    const trimmed = urlInput.trim();
+    if (!trimmed || importingUrl) return;
+    if (currentCount >= maxRefs) {
+      toast.info(t("common:image_page.reference_limit_hint", { count: currentCount, max: maxRefs }));
+      setOpen(false);
+      return;
+    }
+    setImportingUrl(true);
+    try {
+      await onImportReferenceUrl(trimmed);
+      setUrlInput("");
+      setOpen(false);
+    } finally {
+      setImportingUrl(false);
+    }
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next && atCapacity) {
+          toast.info(t("common:image_page.reference_limit_hint", { count: currentCount, max: maxRefs }));
+          return;
+        }
+        setOpen(next);
+        if (!next) setUrlInput("");
+      }}
+    >
+      <PopoverTrigger asChild>{children}</PopoverTrigger>
+      <PopoverContent align="start" side={side} className="w-72 space-y-3 p-3">
+        <Button
+          type="button"
+          variant="tertiary"
+          size="sm"
+          onClick={() => {
+            setOpen(false);
+            onPickLocalFiles();
+          }}
+          className="w-full justify-start"
+        >
+          <FolderOpen className="size-3.5" />
+          <span>{t("common:image_page.reference_upload_local")}</span>
+        </Button>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1 text-xs font-medium text-[var(--ds-text-secondary)]">
+            <Link2 className="size-3" />
+            <span>{t("common:image_page.reference_import_url")}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Input
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleImportUrl();
+                }
+              }}
+              placeholder={t("common:image_page.reference_url_placeholder")}
+              className="flex-1"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={!urlInput.trim() || importingUrl}
+              onClick={() => void handleImportUrl()}
+              className="shrink-0"
+            >
+              {importingUrl ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {t("common:image_page.reference_url_confirm")}
+            </Button>
+          </div>
+        </div>
+
+        {recentArtworks.length > 0 ? (
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
+              {t("common:image_page.reference_pick_recent")}
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {recentArtworks.slice(0, 8).map((art) => (
+                <button
+                  key={art.id}
+                  type="button"
+                  onClick={() => {
+                    onAddRecentArtworkAsReference(art);
+                    setOpen(false);
+                  }}
+                  title={art.prompt}
+                  className="aspect-square overflow-hidden rounded-[var(--ds-radius-sm)] bg-[var(--ds-surface-300)] shadow-[var(--ds-input-shadow)] transition-opacity hover:opacity-85"
+                >
+                  <img
+                    src={appendWebAuthQuery(art.url)}
+                    alt={art.prompt}
+                    loading="lazy"
+                    className="size-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export function StudioParamsPopover({
   capability,
   params,
   count,
+  seedLocked = false,
+  onToggleSeedLock,
   onPatchParams,
   onChangeCount,
   onReset,
@@ -319,6 +751,8 @@ export function StudioParamsPopover({
   capability: ImageModelCapabilitySpec;
   params: ImageGenerationParams;
   count: number;
+  seedLocked?: boolean;
+  onToggleSeedLock?: () => void;
   onPatchParams: (patch: Partial<ImageGenerationParams>) => void;
   onChangeCount: (next: number) => void;
   onReset: () => void;
@@ -341,6 +775,7 @@ export function StudioParamsPopover({
   const hasCustomizations =
     activeRatio !== capability.defaultAspectRatio ||
     count !== 1 ||
+    seedLocked ||
     (params.resolution && params.resolution !== capability.defaultResolution) ||
     (params.quality && params.quality !== capability.defaultQuality) ||
     (params.background && params.background !== capability.defaultBackground) ||
@@ -348,15 +783,6 @@ export function StudioParamsPopover({
     (params.style && params.style !== capability.defaultStyle) ||
     Boolean(params.negativePrompt?.trim()) ||
     (params.seed !== undefined && params.seed !== null);
-
-  const countItems = React.useMemo(
-    () =>
-      Array.from({ length: capability.maxCount }, (_, i) => {
-        const n = i + 1;
-        return { value: String(n), label: String(n) };
-      }),
-    [capability.maxCount],
-  );
 
   return (
     <Popover>
@@ -401,212 +827,15 @@ export function StudioParamsPopover({
           ) : null}
         </div>
 
-        {/* 1. 画幅比例图形矩阵（抬升白卡微环，拒绝刺眼大色块） */}
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-            {t("common:image_page.ratio")}
-          </div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {capability.aspectRatios.map((ratio: ImageAspectRatio) => {
-              const selected = activeRatio === ratio;
-              return (
-                <button
-                  key={ratio}
-                  type="button"
-                  onClick={() => onPatchParams({ aspectRatio: ratio })}
-                  className={cn(
-                    "flex h-8 items-center justify-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs tabular-nums transition-[background-color,color,box-shadow]",
-                    selected
-                      ? "bg-[var(--ds-surface-elevated)] font-medium text-[var(--ds-text-primary)] shadow-[var(--ds-input-shadow-focus)]"
-                      : "bg-[var(--ds-on-surface)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface-hover)] hover:text-[var(--ds-text-primary)]",
-                  )}
-                >
-                  <AspectRatioGlyph ratio={ratio} />
-                  <span>{ratio === "auto" ? t("common:image_page.ratio_auto") : ratio}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 2. 生成张数 */}
-        {capability.maxCount > 1 ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-              {t("common:image_page.count")}
-            </div>
-            <SegmentedControl
-              size="sm"
-              stretch
-              aria-label={t("common:image_page.count")}
-              items={countItems}
-              value={String(count)}
-              onChange={(v) => onChangeCount(Number(v))}
-            />
-          </div>
-        ) : null}
-
-        {/* 3. 分辨率档位 */}
-        {capability.resolutions.length > 0 ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-              {t("common:image_page.resolution")}
-            </div>
-            <SegmentedControl
-              size="sm"
-              stretch
-              aria-label={t("common:image_page.resolution")}
-              items={capability.resolutions.map((res: ImageResolutionTier) => ({
-                value: res,
-                label: res,
-              }))}
-              value={params.resolution ?? capability.defaultResolution ?? null}
-              onChange={(res) => onPatchParams({ resolution: res })}
-            />
-          </div>
-        ) : null}
-
-        {/* 4. 画质精细度 */}
-        {capability.qualities.length > 0 ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-              {t("common:image_page.quality")}
-            </div>
-            <Select
-              value={params.quality ?? capability.defaultQuality ?? "auto"}
-              onValueChange={(v) => onPatchParams({ quality: v as ImageQualityOption })}
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {capability.qualities.map((q) => (
-                  <SelectItem key={q} value={q}>
-                    {qualityOptionLabel(q, t)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        ) : null}
-
-        {/* 5. 背景透明通道 */}
-        {capability.backgrounds.length > 0 ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-              {t("common:image_page.background")}
-            </div>
-            <SegmentedControl
-              size="sm"
-              stretch
-              aria-label={t("common:image_page.background")}
-              items={capability.backgrounds.map((bg) => ({
-                value: bg,
-                label: backgroundOptionLabel(bg, t),
-              }))}
-              value={params.background ?? capability.defaultBackground ?? null}
-              onChange={(bg) => onPatchParams({ background: bg })}
-            />
-          </div>
-        ) : null}
-
-        {/* 6. 输出格式 */}
-        {capability.outputFormats.length > 0 ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-              {t("common:image_page.output_format")}
-            </div>
-            <SegmentedControl
-              size="sm"
-              stretch
-              aria-label={t("common:image_page.output_format")}
-              items={capability.outputFormats.map((fmt: ImageOutputFormat) => ({
-                value: fmt,
-                label: fmt.toUpperCase(),
-                disabled: params.background === "transparent" && fmt === "jpeg",
-              }))}
-              value={params.outputFormat ?? capability.defaultOutputFormat ?? null}
-              onChange={(fmt) => onPatchParams({ outputFormat: fmt })}
-            />
-          </div>
-        ) : null}
-
-        {/* 7. 视觉风格 */}
-        {capability.styles.length > 0 ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-              {t("common:image_page.style")}
-            </div>
-            <SegmentedControl
-              size="sm"
-              stretch
-              aria-label={t("common:image_page.style")}
-              items={capability.styles.map((st) => ({
-                value: st,
-                label: styleOptionLabel(st, t),
-              }))}
-              value={params.style ?? capability.defaultStyle ?? null}
-              onChange={(st) => onPatchParams({ style: st })}
-            />
-          </div>
-        ) : null}
-
-        {/* 8. 随机种子 */}
-        {capability.canSeed ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-              {t("common:image_page.seed")}
-            </div>
-            <div className="relative">
-              <Input
-                type="number"
-                min={0}
-                max={2147483647}
-                value={params.seed !== undefined && params.seed !== null ? String(params.seed) : ""}
-                onChange={(e) => {
-                  const raw = e.target.value.trim();
-                  if (!raw) {
-                    onPatchParams({ seed: null });
-                    return;
-                  }
-                  const num = Number.parseInt(raw, 10);
-                  if (Number.isFinite(num) && num >= 0) {
-                    onPatchParams({ seed: num });
-                  }
-                }}
-                placeholder={t("common:image_page.seed_placeholder")}
-                className="pr-9 tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                title={t("common:image_page.seed_randomize")}
-                aria-label={t("common:image_page.seed_randomize")}
-                onClick={() => onPatchParams({ seed: Math.floor(Math.random() * 1_000_000_000) })}
-                className="absolute top-1/2 right-1 -translate-y-1/2 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-              >
-                <Dices className="size-3.5" />
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {/* 9. 反向提示词 */}
-        {capability.canNegativePrompt ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ds-text-secondary)]">
-              {t("common:image_page.negative_prompt")}
-            </div>
-            <Textarea
-              rows={2}
-              value={params.negativePrompt ?? ""}
-              onChange={(e) => onPatchParams({ negativePrompt: e.target.value })}
-              placeholder={t("common:image_page.negative_prompt_placeholder")}
-              className="min-h-14 resize-none text-xs leading-relaxed"
-            />
-          </div>
-        ) : null}
+        <StudioParameterSections
+          capability={capability}
+          params={params}
+          count={count}
+          seedLocked={seedLocked}
+          onToggleSeedLock={onToggleSeedLock}
+          onPatchParams={onPatchParams}
+          onChangeCount={onChangeCount}
+        />
       </PopoverContent>
     </Popover>
   );

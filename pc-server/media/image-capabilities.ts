@@ -288,7 +288,7 @@ const GLM_IMAGE_RATIOS: readonly ImageAspectRatio[] = [
   "2:3",
 ];
 
-export function isGeminiNativeImageModelId(lowerId: string): boolean {
+function isGeminiNativeImageModelId(lowerId: string): boolean {
   return (
     /gemini-[^/\s]*image|nano-?banana/i.test(lowerId) &&
     !/(?:^|[-_/:.])imagen(?:$|[-_.\d])/i.test(lowerId)
@@ -347,7 +347,7 @@ function isFluxEditCapableModelId(lowerId: string): boolean {
   return /kontext|flux-2|fill|redux|canny|depth|edit|inpaint/i.test(lowerId);
 }
 
-export function isDedicatedEditOnlyModelId(lowerId: string): boolean {
+function isDedicatedEditOnlyModelId(lowerId: string): boolean {
   return /(?:qwen-image-edit|imageedit|seedream-3[^/\s]*i2i|flux[^/\s]*(?:fill|inpaint|canny|depth))/i.test(
     lowerId,
   );
@@ -964,6 +964,7 @@ export function resolveDialectPixelSize(
 export function sanitizeParamsForCapability(
   raw: ImageGenerationParams,
   cap: ImageModelCapabilitySpec,
+  options?: { preserveDraftText?: boolean },
 ): Required<Pick<ImageGenerationParams, "aspectRatio">> & Omit<ImageGenerationParams, "aspectRatio"> {
   const normalizedRatio = normalizeImageAspectRatio(raw.aspectRatio);
   const aspectRatio = cap.aspectRatios.includes(normalizedRatio)
@@ -1013,10 +1014,13 @@ export function sanitizeParamsForCapability(
         : outputFormat;
   }
 
-  const negativePrompt =
-    cap.canNegativePrompt && typeof raw.negativePrompt === "string" && raw.negativePrompt.trim()
-      ? raw.negativePrompt.trim()
-      : undefined;
+  const negativePrompt = cap.canNegativePrompt && typeof raw.negativePrompt === "string"
+    ? options?.preserveDraftText
+      ? raw.negativePrompt.length > 0
+        ? raw.negativePrompt
+        : undefined
+      : raw.negativePrompt.trim() || undefined
+    : undefined;
 
   const seed =
     cap.canSeed && typeof raw.seed === "number" && Number.isFinite(raw.seed) && raw.seed >= 0

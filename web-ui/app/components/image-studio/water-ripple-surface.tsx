@@ -65,9 +65,13 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
     }
     if (!ctx) return;
 
-    const reducedMotion =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const checkReducedMotion = () =>
+      document.documentElement.getAttribute("data-reduce-motion") === "true" ||
+      (typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+    let reducedMotion = checkReducedMotion();
+    let isVisible = typeof document === "undefined" || !document.hidden;
 
     canvas.width = BUFFER_SIZE;
     canvas.height = BUFFER_SIZE;
@@ -100,20 +104,52 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
     };
 
     let palette = readThemePalette();
+    let rafId = 0;
+    const startMs = performance.now();
+    startMsRef.current = startMs;
+
+    const shouldAnimate = () => !reducedMotion && isVisible;
+    const ensureLoopState = () => {
+      if (shouldAnimate()) {
+        if (!rafId) rafId = window.requestAnimationFrame(renderFrame);
+      } else if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
     const themeObserver =
       typeof MutationObserver !== "undefined"
         ? new MutationObserver(() => {
             palette = readThemePalette();
+            const nextReduced = checkReducedMotion();
+            if (nextReduced !== reducedMotion) {
+              reducedMotion = nextReduced;
+              ensureLoopState();
+            }
           })
         : null;
     themeObserver?.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "data-theme", "style"],
+      attributeFilter: ["class", "data-theme", "data-reduce-motion", "style"],
     });
 
-    let rafId = 0;
-    const startMs = performance.now();
-    startMsRef.current = startMs;
+    const intersectionObserver =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver((entries) => {
+            const entry = entries[0];
+            if (!entry) return;
+            isVisible = entry.isIntersecting && !document.hidden;
+            ensureLoopState();
+          })
+        : null;
+    intersectionObserver?.observe(canvas);
+
+    const handleVisibilityChange = () => {
+      isVisible = !document.hidden;
+      ensureLoopState();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     const renderFrame = (nowMs: number) => {
       const t = (nowMs - startMs) * 0.001;
@@ -206,7 +242,8 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
       }
 
       ctx!.putImageData(imageData, 0, 0);
-      if (!reducedMotion) {
+      rafId = 0;
+      if (shouldAnimate()) {
         rafId = window.requestAnimationFrame(renderFrame);
       }
     };
@@ -215,6 +252,8 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       themeObserver?.disconnect();
+      intersectionObserver?.disconnect();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, []);
 
