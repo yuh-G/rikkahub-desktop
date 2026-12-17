@@ -161,7 +161,9 @@
     "image_copy_prompt": "复制提示词",
     "image_prompt_copied": "已复制提示词",
     "image_download": "下载图片",
-    "image_preview_title": "生成图像预览"
+    "image_preview_title": "生成图像预览",
+    "image_preview_close": "关闭预览",
+    "image_retry_after_reply": "回复完成后即可重试"
   },
   "media_part": {
     "video_load_failed": "加载视频失败：{{url}}",

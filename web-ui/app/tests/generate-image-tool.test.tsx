@@ -96,7 +96,7 @@ describe("对话生图工具 (generate_image) 前端分组与四态内联画框�
       provider: "OpenAI",
       aspectRatio: "16:9",
       sourceImage: "none",
-      images: [{ id: "1", file_id: 99, width: 1536, height: 1024 }],
+      images: [{ id: "1", width: 1536, height: 1024 }],
     });
     const succeededHtml = renderToStaticMarkup(
       <TooltipProvider>
@@ -105,7 +105,7 @@ describe("对话生图工具 (generate_image) 前端分组与四态内联画框�
             { type: "text", text: JSON.stringify(succeededPayload) },
             { type: "image", url: "/api/files/99/content" },
           ])}
-          loading={false}
+          messageGenerating={false}
           conversationId="conv-ui-1"
           settingsOverride={mockSettings}
         />
@@ -127,7 +127,7 @@ describe("对话生图工具 (generate_image) 前端分组与四态内联画框�
           tool={makeGenerateImageToolPart([
             { type: "text", text: JSON.stringify(skippedPayload) },
           ])}
-          loading={false}
+          messageGenerating={false}
           conversationId="conv-ui-1"
           settingsOverride={mockSettings}
         />
@@ -151,7 +151,7 @@ describe("对话生图工具 (generate_image) 前端分组与四态内联画框�
           tool={makeGenerateImageToolPart([
             { type: "text", text: JSON.stringify(failedPayload) },
           ])}
-          loading={false}
+          messageGenerating={false}
           conversationId="conv-ui-1"
           settingsOverride={mockSettings}
         />
@@ -160,6 +160,22 @@ describe("对话生图工具 (generate_image) 前端分组与四态内联画框�
     expect(failedHtml).toContain('data-testid="chat-generate-image-failed"');
     expect(failedHtml).toContain("Upstream HTTP 429: rate limit exceeded");
     expect(failedHtml).toContain("重试出图");
+    expect(failedHtml).not.toContain('disabled=""');
+
+    // 5. 所在消息仍在生成:工具已有结果时不再显示等待画框,但原地重试禁用至回复结束(与服务端 409 同口径)
+    const failedWhileGeneratingHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <GenerateImageToolCard
+          tool={makeGenerateImageToolPart([{ type: "text", text: JSON.stringify(failedPayload) }])}
+          messageGenerating={true}
+          conversationId="conv-ui-1"
+          settingsOverride={mockSettings}
+        />
+      </TooltipProvider>,
+    );
+    expect(failedWhileGeneratingHtml).toContain('data-testid="chat-generate-image-failed"');
+    expect(failedWhileGeneratingHtml).toContain('disabled=""');
+    expect(failedWhileGeneratingHtml).toContain("回复完成后即可重试");
   });
 
   test("样式反腐败门禁：generate-image-tool-card.tsx 零 font-mono，100% 继承全局 UI 字体", () => {

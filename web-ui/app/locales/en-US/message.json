@@ -161,7 +161,9 @@
     "image_copy_prompt": "Copy prompt",
     "image_prompt_copied": "Prompt copied",
     "image_download": "Download image",
-    "image_preview_title": "Generated image preview"
+    "image_preview_title": "Generated image preview",
+    "image_preview_close": "Close preview",
+    "image_retry_after_reply": "Available once the reply finishes"
   },
   "media_part": {
     "video_load_failed": "Failed to load video: {{url}}",

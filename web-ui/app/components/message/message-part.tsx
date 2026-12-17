@@ -187,7 +187,7 @@ export const MessageParts = React.memo(
               <GenerateImageToolCard
                 key={`image-tool-${block.tool.toolCallId || block.index}`}
                 tool={block.tool}
-                loading={loading && block.tool.output.length === 0}
+                messageGenerating={loading}
                 conversationId={conversationId}
                 activeChatModelId={activeChatModelId}
                 messageCreatedAt={messageCreatedAt}
