@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <clipPath id="rk6-B1-obsidian-platinum-clip"><path d="M 196.48 28 L 315.52 28 C 375.73 28, 405.83 28, 428.66 40.09 C 447.09 49.84, 462.16 64.91, 471.91 83.34 C 484 106.17, 484 136.27, 484 196.48 L 484 315.52 C 484 375.73, 484 405.83, 471.91 428.66 C 462.16 447.09, 447.09 462.16, 428.66 471.91 C 405.83 484, 375.73 484, 315.52 484 L 196.48 484 C 136.27 484, 106.17 484, 83.34 471.91 C 64.91 462.16, 49.84 447.09, 40.09 428.66 C 28 405.83, 28 375.73, 28 315.52 L 28 196.48 C 28 136.27, 28 106.17, 40.09 83.34 C 49.84 64.91, 64.91 49.84, 83.34 40.09 C 106.17 28, 136.27 28, 196.48 28 Z"/></clipPath>
+    <linearGradient id="rk6-B1-obsidian-platinum-plate" x1="112" y1="28" x2="400" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#282D33"/>
+      <stop offset="0.52" stop-color="#181B20"/>
+      <stop offset="1" stop-color="#0E1013"/>
+    </linearGradient>
+    <radialGradient id="rk6-B1-obsidian-platinum-glow" cx="256" cy="42" r="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rk6-B1-obsidian-platinum-rim" x1="256" y1="28" x2="256" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.44"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0.123"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <filter id="rk6-B1-obsidian-platinum-sh" x="-18%" y="-14%" width="136%" height="136%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#000000" flood-opacity="0.46"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.299"/>
+    </filter>
+    <linearGradient id="rk6-B1-obsidian-platinum-L0" x1="252" y1="66" x2="290" y2="204" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F7C9A9"/>
+      <stop offset="1" stop-color="#C8825D"/>
+    </linearGradient>
+    <linearGradient id="rk6-B1-obsidian-platinum-R0" x1="252" y1="66" x2="290" y2="204" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE6D4" stop-opacity="0.68"/>
+      <stop offset="0.65" stop-color="#FFE6D4" stop-opacity="0.122"/>
+      <stop offset="1" stop-color="#FFE6D4" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="rk6-B1-obsidian-platinum-L1" x1="178" y1="142" x2="262" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#C8D1DE"/>
+      <stop offset="1" stop-color="#8994A6"/>
+    </linearGradient>
+    <linearGradient id="rk6-B1-obsidian-platinum-R1" x1="178" y1="142" x2="262" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="0.65" stop-color="#FFFFFF" stop-opacity="0.083"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="rk6-B1-obsidian-platinum-L2" x1="152" y1="68" x2="402" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DFE5EE"/>
+    </linearGradient>
+    <linearGradient id="rk6-B1-obsidian-platinum-R2" x1="152" y1="68" x2="402" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="0.65" stop-color="#FFFFFF" stop-opacity="0.158"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#rk6-B1-obsidian-platinum-clip)">
+    <path d="M 196.48 28 L 315.52 28 C 375.73 28, 405.83 28, 428.66 40.09 C 447.09 49.84, 462.16 64.91, 471.91 83.34 C 484 106.17, 484 136.27, 484 196.48 L 484 315.52 C 484 375.73, 484 405.83, 471.91 428.66 C 462.16 447.09, 447.09 462.16, 428.66 471.91 C 405.83 484, 375.73 484, 315.52 484 L 196.48 484 C 136.27 484, 106.17 484, 83.34 471.91 C 64.91 462.16, 49.84 447.09, 40.09 428.66 C 28 405.83, 28 375.73, 28 315.52 L 28 196.48 C 28 136.27, 28 106.17, 40.09 83.34 C 49.84 64.91, 64.91 49.84, 83.34 40.09 C 106.17 28, 136.27 28, 196.48 28 Z" fill="url(#rk6-B1-obsidian-platinum-plate)"/>
+    <path d="M 196.48 28 L 315.52 28 C 375.73 28, 405.83 28, 428.66 40.09 C 447.09 49.84, 462.16 64.91, 471.91 83.34 C 484 106.17, 484 136.27, 484 196.48 L 484 315.52 C 484 375.73, 484 405.83, 471.91 428.66 C 462.16 447.09, 447.09 462.16, 428.66 471.91 C 405.83 484, 375.73 484, 315.52 484 L 196.48 484 C 136.27 484, 106.17 484, 83.34 471.91 C 64.91 462.16, 49.84 447.09, 40.09 428.66 C 28 405.83, 28 375.73, 28 315.52 L 28 196.48 C 28 136.27, 28 106.17, 40.09 83.34 C 49.84 64.91, 64.91 49.84, 83.34 40.09 C 106.17 28, 136.27 28, 196.48 28 Z" fill="url(#rk6-B1-obsidian-platinum-glow)"/>
+    <path d="M 252 194 C 252 148, 258 102, 270 74 C 275 62, 290 66, 290 80 C 290 118, 284 160, 274 198 C 270 208, 252 206, 252 194 Z" fill="url(#rk6-B1-obsidian-platinum-L0)" filter="url(#rk6-B1-obsidian-platinum-sh)" stroke="url(#rk6-B1-obsidian-platinum-R0)" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M 184 142 C 216 174, 246 214, 258 250 C 266 272, 260 292, 244 314 C 220 346, 200 378, 186 410 C 183 416, 176 414, 178 406 C 190 368, 210 334, 230 306 C 242 288, 244 272, 238 254 C 226 220, 202 182, 178 150 C 174 144, 179 138, 184 142 Z" fill="url(#rk6-B1-obsidian-platinum-L1)" stroke="url(#rk6-B1-obsidian-platinum-R1)" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M 146 414 C 160 360, 186 318, 212 284 C 220 274, 220 264, 212 252 C 180 206, 156 146, 152 96 C 150 74, 168 64, 186 78 C 224 106, 256 156, 282 210 C 288 220, 298 222, 312 224 C 362 230, 398 256, 402 294 C 406 326, 382 352, 340 356 C 320 358, 316 366, 326 384 C 334 398, 338 408, 336 416 C 334 421, 326 420, 320 410 C 304 388, 290 364, 294 346 C 298 330, 314 326, 336 326 C 362 326, 374 310, 370 290 C 364 262, 330 244, 276 240 C 268 239, 262 234, 258 224 C 236 174, 208 130, 178 102 C 184 148, 208 202, 238 250 C 246 264, 245 280, 234 294 C 204 330, 174 368, 154 414 C 151 419, 145 419, 146 414 Z" fill="url(#rk6-B1-obsidian-platinum-L2)" filter="url(#rk6-B1-obsidian-platinum-sh)" stroke="url(#rk6-B1-obsidian-platinum-R2)" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M 195.55 29.5 L 316.45 29.5 C 375.79 29.5, 405.46 29.5, 427.96 41.41 C 446.12 51.03, 460.97 65.88, 470.59 84.04 C 482.5 106.54, 482.5 136.21, 482.5 195.55 L 482.5 316.45 C 482.5 375.79, 482.5 405.46, 470.59 427.96 C 460.97 446.12, 446.12 460.97, 427.96 470.59 C 405.46 482.5, 375.79 482.5, 316.45 482.5 L 195.55 482.5 C 136.21 482.5, 106.54 482.5, 84.04 470.59 C 65.88 460.97, 51.03 446.12, 41.41 427.96 C 29.5 405.46, 29.5 375.79, 29.5 316.45 L 29.5 195.55 C 29.5 136.21, 29.5 106.54, 41.41 84.04 C 51.03 65.88, 65.88 51.03, 84.04 41.41 C 106.54 29.5, 136.21 29.5, 195.55 29.5 Z" stroke="url(#rk6-B1-obsidian-platinum-rim)" stroke-width="3"/>
+  </g>
+</svg>

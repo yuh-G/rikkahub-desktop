@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <clipPath id="rk6-B3-emerald-titanium-clip"><path d="M 196.48 28 L 315.52 28 C 375.73 28, 405.83 28, 428.66 40.09 C 447.09 49.84, 462.16 64.91, 471.91 83.34 C 484 106.17, 484 136.27, 484 196.48 L 484 315.52 C 484 375.73, 484 405.83, 471.91 428.66 C 462.16 447.09, 447.09 462.16, 428.66 471.91 C 405.83 484, 375.73 484, 315.52 484 L 196.48 484 C 136.27 484, 106.17 484, 83.34 471.91 C 64.91 462.16, 49.84 447.09, 40.09 428.66 C 28 405.83, 28 375.73, 28 315.52 L 28 196.48 C 28 136.27, 28 106.17, 40.09 83.34 C 49.84 64.91, 64.91 49.84, 83.34 40.09 C 106.17 28, 136.27 28, 196.48 28 Z"/></clipPath>
+    <linearGradient id="rk6-B3-emerald-titanium-plate" x1="112" y1="28" x2="400" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#223830"/>
+      <stop offset="0.52" stop-color="#14231E"/>
+      <stop offset="1" stop-color="#0B1411"/>
+    </linearGradient>
+    <radialGradient id="rk6-B3-emerald-titanium-glow" cx="256" cy="42" r="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8CEAD0" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#8CEAD0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rk6-B3-emerald-titanium-rim" x1="256" y1="28" x2="256" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D2F7EC" stop-opacity="0.42"/>
+      <stop offset="0.45" stop-color="#D2F7EC" stop-opacity="0.118"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <filter id="rk6-B3-emerald-titanium-sh" x="-18%" y="-14%" width="136%" height="136%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#030806" flood-opacity="0.48"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#030806" flood-opacity="0.312"/>
+    </filter>
+    <linearGradient id="rk6-B3-emerald-titanium-L0" x1="160" y1="60" x2="310" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F5C49E"/>
+      <stop offset="1" stop-color="#C67E53"/>
+    </linearGradient>
+    <linearGradient id="rk6-B3-emerald-titanium-R0" x1="160" y1="60" x2="310" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE6D2" stop-opacity="0.68"/>
+      <stop offset="0.65" stop-color="#FFE6D2" stop-opacity="0.122"/>
+      <stop offset="1" stop-color="#FFE6D2" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="rk6-B3-emerald-titanium-L1" x1="110" y1="96" x2="404" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFDF9"/>
+      <stop offset="1" stop-color="#DCEAE4"/>
+    </linearGradient>
+    <linearGradient id="rk6-B3-emerald-titanium-R1" x1="110" y1="96" x2="404" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="0.65" stop-color="#FFFFFF" stop-opacity="0.158"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#rk6-B3-emerald-titanium-clip)">
+    <path d="M 196.48 28 L 315.52 28 C 375.73 28, 405.83 28, 428.66 40.09 C 447.09 49.84, 462.16 64.91, 471.91 83.34 C 484 106.17, 484 136.27, 484 196.48 L 484 315.52 C 484 375.73, 484 405.83, 471.91 428.66 C 462.16 447.09, 447.09 462.16, 428.66 471.91 C 405.83 484, 375.73 484, 315.52 484 L 196.48 484 C 136.27 484, 106.17 484, 83.34 471.91 C 64.91 462.16, 49.84 447.09, 40.09 428.66 C 28 405.83, 28 375.73, 28 315.52 L 28 196.48 C 28 136.27, 28 106.17, 40.09 83.34 C 49.84 64.91, 64.91 49.84, 83.34 40.09 C 106.17 28, 136.27 28, 196.48 28 Z" fill="url(#rk6-B3-emerald-titanium-plate)"/>
+    <path d="M 196.48 28 L 315.52 28 C 375.73 28, 405.83 28, 428.66 40.09 C 447.09 49.84, 462.16 64.91, 471.91 83.34 C 484 106.17, 484 136.27, 484 196.48 L 484 315.52 C 484 375.73, 484 405.83, 471.91 428.66 C 462.16 447.09, 447.09 462.16, 428.66 471.91 C 405.83 484, 375.73 484, 315.52 484 L 196.48 484 C 136.27 484, 106.17 484, 83.34 471.91 C 64.91 462.16, 49.84 447.09, 40.09 428.66 C 28 405.83, 28 375.73, 28 315.52 L 28 196.48 C 28 136.27, 28 106.17, 40.09 83.34 C 49.84 64.91, 64.91 49.84, 83.34 40.09 C 106.17 28, 136.27 28, 196.48 28 Z" fill="url(#rk6-B3-emerald-titanium-glow)"/>
+    <path d="M 146 414 C 143 421, 152 423, 158 414 C 192 364, 232 316, 258 260 C 278 216, 290 148, 292 82 C 292 66, 274 62, 268 76 C 252 114, 246 164, 236 212 C 224 268, 174 342, 146 414 Z" fill="url(#rk6-B3-emerald-titanium-L0)" filter="url(#rk6-B3-emerald-titanium-sh)" stroke="url(#rk6-B3-emerald-titanium-R0)" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M 148 92 C 142 74, 160 64, 176 78 C 214 110, 248 160, 276 210 C 342 216, 396 248, 400 290 C 404 324, 378 352, 336 356 C 318 358, 314 366, 324 384 C 332 398, 336 408, 332 416 C 328 422, 318 420, 312 410 C 296 384, 284 358, 290 340 C 296 324, 314 322, 336 320 C 358 318, 368 304, 366 288 C 362 260, 326 242, 266 238 C 214 196, 168 144, 148 92 Z" fill="url(#rk6-B3-emerald-titanium-L1)" filter="url(#rk6-B3-emerald-titanium-sh)" stroke="url(#rk6-B3-emerald-titanium-R1)" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M 195.55 29.5 L 316.45 29.5 C 375.79 29.5, 405.46 29.5, 427.96 41.41 C 446.12 51.03, 460.97 65.88, 470.59 84.04 C 482.5 106.54, 482.5 136.21, 482.5 195.55 L 482.5 316.45 C 482.5 375.79, 482.5 405.46, 470.59 427.96 C 460.97 446.12, 446.12 460.97, 427.96 470.59 C 405.46 482.5, 375.79 482.5, 316.45 482.5 L 195.55 482.5 C 136.21 482.5, 106.54 482.5, 84.04 470.59 C 65.88 460.97, 51.03 446.12, 41.41 427.96 C 29.5 405.46, 29.5 375.79, 29.5 316.45 L 29.5 195.55 C 29.5 136.21, 29.5 106.54, 41.41 84.04 C 51.03 65.88, 65.88 51.03, 84.04 41.41 C 106.54 29.5, 136.21 29.5, 195.55 29.5 Z" stroke="url(#rk6-B3-emerald-titanium-rim)" stroke-width="3"/>
+  </g>
+</svg>

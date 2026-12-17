@@ -14,4 +14,7 @@
 - **`02-D-leap-aerodynamic-ribbon`**：流线锋刃飞跃（02 × 14 跨界融合）（含 `app-icon.svg` 完整桌面图标与 `monochrome-glyph.svg` 单色 `currentColor` 徽标）
 - **`07-A-origami-platinum-pro`**：黑曜铂金折纸（七切面微雕）（含 `app-icon.svg` 完整桌面图标与 `monochrome-glyph.svg` 单色 `currentColor` 徽标）
 - **`N1-crystalline-wire-prism`**：晶格棱线徽章（07 × 14 线面融合）（含 `app-icon.svg` 完整桌面图标与 `monochrome-glyph.svg` 单色 `currentColor` 徽标）
+- **`B1-upright-crown-blade-titanium`**：昂首双帆锋刃 · 曜钛香槟（`14-A` 零交叉颅顶竖耳微立体进化版）（含 `app-icon.svg` 完整桌面图标与 `monochrome-glyph.svg` 单色 `currentColor` 徽标）
+- **`B2-upright-crown-blade-porcelain`**：昂首双帆锋刃 · 珠光白瓷（`14-C` 零交叉颅顶竖耳微立体浅底版）（含 `app-icon.svg` 完整桌面图标与 `monochrome-glyph.svg` 单色 `currentColor` 徽标）
+- **`B3-poised-n2-duo-blade-emerald`**：昂首双刃交织 · 冷杉翠钛香槟（`N2` 平视正姿微立体进化版）（含 `app-icon.svg` 完整桌面图标与 `monochrome-glyph.svg` 单色 `currentColor` 徽标）
 - **`legacy-v1`**：初代线框兔历史归档（`rikkahub-v1.svg`）
