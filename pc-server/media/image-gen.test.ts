@@ -286,6 +286,8 @@ beforeEach(() => {
     },
   ] as any;
   fresh.settings.imageGenerationModelId = "uuid-gpt-img";
+  // 使用高位文件 ID 段，避免与同进程其他测试遗留在共享 conversations.db 中的低位 /api/files/1 引用撞号
+  fresh.nextFileId = 900_000;
   jsonStore.setState(fresh);
 });
 

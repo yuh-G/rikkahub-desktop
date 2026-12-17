@@ -25,6 +25,7 @@ const PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 const priorState = store.state;
+const createdConvIds = new Set<string>();
 conversations.openConversationsDb();
 configureWorkingSet({
   loadConversation: () => undefined,
@@ -34,6 +35,10 @@ configureWorkingSet({
 });
 
 afterAll(async () => {
+  conversations.flushConvDirtyNow();
+  if (createdConvIds.size > 0) {
+    conversations.deletePcConversations([...createdConvIds]);
+  }
   await store.flushSaveState();
   if (priorState) store.setState(priorState);
   try {
@@ -103,6 +108,7 @@ function conversationOf(id: string, nodes: MessageNode[]): Conversation {
   };
   conversations.persistConversation(conv);
   registerConversation(conv);
+  createdConvIds.add(id);
   return conv;
 }
 
