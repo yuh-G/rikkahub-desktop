@@ -180,8 +180,7 @@ export function shapingContextFromPrepared(prepared: PreparedConversation): Shap
     lastMessageRole = isRecord(lastPart) && lastPart.type === "tool" ? "tool" : "assistant";
   }
 
-  const stripImageForOcr =
-    Array.isArray(prepared.model.inputModalities) && !supportsInputModality(prepared.model, "IMAGE");
+  const stripImageForOcr = !supportsInputModality(prepared.model, "IMAGE");
   const hasImages = stripImageForOcr
     ? false
     : prepared.messages.some((msg) => {

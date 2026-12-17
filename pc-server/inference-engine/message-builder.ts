@@ -69,11 +69,7 @@ export const NON_VISION_ATTACHED_IMAGE_PLACEHOLDER =
   "<attached_image note=\"The user attached an image to this message (no OCR text available). Your current chat model cannot inspect raw image pixels directly, but image tools such as generate_image (with source_image='latest_user_image') can directly read and edit the attached image.\" />";
 
 export function materializeMessageParts(parts: MessagePart[], targetModel?: Model): MaterializedPart[] {
-  const stripImageForOcr = Boolean(
-    targetModel &&
-      Array.isArray(targetModel.inputModalities) &&
-      !supportsInputModality(targetModel, "IMAGE"),
-  );
+  const stripImageForOcr = Boolean(targetModel && !supportsInputModality(targetModel, "IMAGE"));
   const result: MaterializedPart[] = [];
   for (const part of documentPartsFirst(parts)) {
     if (!isRecord(part)) continue;

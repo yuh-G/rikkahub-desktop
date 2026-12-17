@@ -104,7 +104,7 @@ function extractPrecedingUserPrompt(conversation: Conversation, assistantMessage
 }
 
 /**
- * 幂等归档主对话助手消息中产出的图像（Gemini 原生 inlineData / OpenAI Responses image_generation_call / 工具输出图）
+ * 幂等归档主对话助手消息中原生直出的图像（Gemini 原生 inlineData / OpenAI Responses image_generation_call）
  * 至全局 `state.generatedImages` 作品库：
  * - 若该 `(conversationId, messageId)` 已归档过相同图片则自动跳过；
  * - 若图片已是 `/api/files/{id}/content`（如工具落盘产物），直接关联该 `fileId` 登记元数据，零重复写盘；
@@ -126,17 +126,12 @@ export async function archiveChatConversationImages(
   }
   if (!targetMessage || targetMessage.role !== "ASSISTANT") return [];
 
+  // 只归档助手消息顶层的原生直出图。工具输出图一律不收：generate_image 产图在 ImageService.generate
+  // 内已入账；其余工具(MCP 截图、工作区 read 读到的图片等)本就不是「生成作品」。
   const candidateUrls: string[] = [];
   for (const part of targetMessage.parts) {
-    if (!isRecord(part)) continue;
-    if (part.type === "image" && typeof part.url === "string" && part.url.trim()) {
+    if (isRecord(part) && part.type === "image" && typeof part.url === "string" && part.url.trim()) {
       candidateUrls.push(part.url.trim());
-    } else if (part.type === "tool" && Array.isArray(part.output)) {
-      for (const out of part.output) {
-        if (isRecord(out) && out.type === "image" && typeof out.url === "string" && out.url.trim()) {
-          candidateUrls.push(out.url.trim());
-        }
-      }
     }
   }
   if (candidateUrls.length === 0) return [];
@@ -231,7 +226,6 @@ export const ImageService = {
   resolveModel(options?: {
     overrideModelUuid?: string;
     fallbackChatModelUuid?: string;
-    ephemeralTest?: boolean;
   }): ResolvedImageModelTarget | null {
     return resolveTargetImageModel(options);
   },

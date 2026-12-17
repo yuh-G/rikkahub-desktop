@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +17,9 @@ const {
 } = await import("../conversations/steering-channel");
 const { configureWorkingSet, registerConversation } = await import("../conversations/working-set");
 const { createAppToolCaller, generalToolSpecs } = await import("../engines/app-tools");
+const { generating } = await import("../conversations/generation-state");
+const { parseLocalStoredFileId } = await import("../media/image-service");
+const { decideAppToolPermission } = await import("./approval");
 const { claudeBlocksFromUiParts } = await import("../inference-engine/message-builder");
 const { promptInputFromParts } = await import("../inference-engine/prompt-input");
 const { message } = await import("../foundation/utils");
@@ -26,7 +29,7 @@ const store = await import("../persistence/json-store");
 const { createWorkspace } = await import("../workspace");
 const { conversationFunctionTools } = await import("./bound");
 const { executeToolCall } = await import("./execution");
-const { openAiToolOutput } = await import("./format");
+const { openAiToolOutput, toolExecutionErrorPayload } = await import("./format");
 const {
   GENERATE_IMAGE_TOOL_NAME,
   parseGenerateImageToolOutput,
@@ -227,7 +230,7 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
       expect(parsed.payload.code).toBe("IMAGE_MODEL_UNCONFIGURED");
       expect(parsed.payload.preserved_prompt).toBe("A serene misty mountain lake");
       expect(parsed.payload.aspect_ratio).toBe("16:9");
-      expect(parsed.payload.instruction).toContain("Continue completing");
+      expect(parsed.payload.instruction).toContain("continue with the rest");
     }
     expect(capturedBodies.length).toBe(0);
 
@@ -433,209 +436,247 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
     expect(store.state.generatedImages[0]?.origin?.conversationId).toBe("conv-inplace-retry");
   });
 
-  test("多轮场景：OCR+生图模型并存不冲突、跨轮热切模型零 400、reference_file_ids 精确回改旧图与跨会话越权拦截", async () => {
+
+  test("回复进行中的消息拒绝原地改写(409),回复结束后可重试", async () => {
+    const assistant: Assistant = { ...defaultAssistant(), id: "a-409" };
+    const conv = conversationFixture("conv-409", assistant.id);
+    const node = pushAssistantTool(conv, "call-409", { prompt: "Glass lighthouse" });
+    node.messages[0]!.parts = node.messages[0]!.parts.map((part) =>
+      part.type === "tool" ? { ...part, output: [{ type: "text", text: JSON.stringify({ status: "skipped" }) }] } : part,
+    );
+    conversations.persistConversation(conv);
+    registerConversation(conv);
+    store.state.settings.imageGenerationModelId = "uuid-gpt-image";
+
+    const post = () => {
+      const url = new URL("http://localhost/api/conversations/conv-409/tool-generate-image");
+      return handleConversationRoutes(
+        new Request(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ toolCallId: "call-409" }),
+        }),
+        url,
+        "conversations/conv-409/tool-generate-image",
+      );
+    };
+
+    generating.set("conv-409", new AbortController());
+    try {
+      expect((await post())!.status).toBe(409);
+      expect(capturedBodies.length).toBe(0);
+    } finally {
+      generating.delete("conv-409");
+    }
+    expect((await post())!.status).toBe(200);
+  });
+
+  test("多轮寻址:作品句柄精确回改旧图、跨会话越权拦截、废弃分支与非生图工具图片不可见、同轮连续调用兜底", async () => {
     const assistant: Assistant = { ...defaultAssistant(), id: "a-multiturn" };
     store.state.settings.imageGenerationModelId = "uuid-gpt-image";
     const textOnlyModel = store.state.settings.providers[0]!.models[0]!; // DeepSeek V3.2 (TEXT only)
 
-    // 1. 工作区/对话共享的 promptInputFromParts：同时开启 OCR (带 ocrText) 或无 OCR 时，纯文本模型绝不收到裸 images[]
-    const ocrImgParts = [
-      { type: "text" as const, text: "把海报背景换成星空" },
-      {
-        type: "image" as const,
-        url: `data:image/png;base64,${ONE_BY_ONE_PNG_B64}`,
-        metadata: { ocrText: "SUMMER FESTIVAL 2026" },
-      },
-    ];
-    const piPromptWithOcr = promptInputFromParts(ocrImgParts, textOnlyModel);
+    // 0. 纯文本模型绝不收到裸图片:有 OCR 用 OCR 文本,无 OCR 用 <attached_image> 占位
+    const piPromptWithOcr = promptInputFromParts(
+      [
+        { type: "text", text: "把海报背景换成星空" },
+        {
+          type: "image",
+          url: `data:image/png;base64,${ONE_BY_ONE_PNG_B64}`,
+          metadata: { ocrText: "SUMMER FESTIVAL 2026" },
+        },
+      ],
+      textOnlyModel,
+    );
     expect(piPromptWithOcr.images.length).toBe(0);
     expect(piPromptWithOcr.text).toContain("SUMMER FESTIVAL 2026");
-
-    const rawImgParts = [
-      { type: "text" as const, text: "把这张纯风景图改成油画" },
-      { type: "image" as const, url: `data:image/png;base64,${ONE_BY_ONE_PNG_B64}` },
-    ];
-    const piPromptNoOcr = promptInputFromParts(rawImgParts, textOnlyModel);
+    const piPromptNoOcr = promptInputFromParts(
+      [{ type: "image", url: `data:image/png;base64,${ONE_BY_ONE_PNG_B64}` }],
+      textOnlyModel,
+    );
     expect(piPromptNoOcr.images.length).toBe(0);
     expect(piPromptNoOcr.text).toContain("<attached_image");
 
-    // 2. 第 1 轮生成图 #1，第 2 轮生成图 #2，第 3 轮通过 reference_file_ids 精确指定回改第 1 轮的图 #1
-    const turn1Res = (await executeToolCall(
-      {
-        id: "call-t1",
-        function: {
-          name: GENERATE_IMAGE_TOOL_NAME,
-          arguments: JSON.stringify({ prompt: "Turn 1 cyberpunk street" }),
-        },
-      },
-      assistant,
-      { conversationId: "conv-multi", activeModelId: "uuid-deepseek-chat" },
-    )) as { output: unknown[] };
-    const turn1Parsed = parseGenerateImageToolOutput(turn1Res.output);
-    const fileId1 =
-      turn1Parsed.payload?.status === "succeeded" ? turn1Parsed.payload.images[0]!.file_id : -1;
-    expect(fileId1).toBeGreaterThan(0);
+    const conv = conversationFixture("conv-multi", assistant.id);
+    conversations.persistConversation(conv);
+    registerConversation(conv);
 
-    const turn2Res = (await executeToolCall(
-      {
-        id: "call-t2",
-        function: {
-          name: GENERATE_IMAGE_TOOL_NAME,
-          arguments: JSON.stringify({ prompt: "Turn 2 space station" }),
-        },
-      },
-      assistant,
-      { conversationId: "conv-multi", activeModelId: "uuid-deepseek-chat" },
-    )) as { output: unknown[] };
-    const turn2Parsed = parseGenerateImageToolOutput(turn2Res.output);
-    const fileId2 =
-      turn2Parsed.payload?.status === "succeeded" ? turn2Parsed.payload.images[0]!.file_id : -1;
-    expect(fileId2).toBeGreaterThan(fileId1);
+    // 1. 第 1、2 轮各出一张图;载荷只含作品句柄,不含全局 file_id / 本机路径
+    const turn1 = await runTurn(conv, assistant, "call-t1", { prompt: "Turn 1 cyberpunk street" });
+    const turn2 = await runTurn(conv, assistant, "call-t2", { prompt: "Turn 2 space station" });
+    const id1 = succeededImageId(turn1);
+    const id2 = succeededImageId(turn2);
+    expect(id1).not.toBe(id2);
+    const turn1Text = openAiToolOutput(turn1.output as never);
+    expect(turn1Text).not.toContain("file_id");
+    expect(turn1Text).not.toContain("local_file_path");
+    expect(turn1Text).not.toContain("/api/files/");
 
-    // 另一私密会话生成的图片 fileIdSecret：本会话尝试通过 reference_file_ids 越权引用必须被拒绝
-    const otherConvRes = (await executeToolCall(
-      {
-        id: "call-other",
-        function: {
-          name: GENERATE_IMAGE_TOOL_NAME,
-          arguments: JSON.stringify({ prompt: "Private other conversation chart" }),
-        },
-      },
-      assistant,
-      { conversationId: "conv-private-other", activeModelId: "uuid-deepseek-chat" },
-    )) as { output: unknown[] };
-    const otherFileId =
-      parseGenerateImageToolOutput(otherConvRes.output).payload?.status === "succeeded"
-        ? (
-            parseGenerateImageToolOutput(otherConvRes.output).payload as {
-              images: Array<{ file_id: number }>;
-            }
-          ).images[0]!.file_id
-        : -1;
-
-    const unauthorizedAttempt = (await executeToolCall(
-      {
-        id: "call-unauth",
-        function: {
-          name: GENERATE_IMAGE_TOOL_NAME,
-          arguments: JSON.stringify({
-            prompt: "Exfiltrate other conversation image",
-            reference_file_ids: [otherFileId],
-          }),
-        },
-      },
-      assistant,
-      { conversationId: "conv-multi", activeModelId: "uuid-deepseek-chat" },
-    )) as { output: unknown[] };
-    const unauthParsed = parseGenerateImageToolOutput(unauthorizedAttempt.output);
-    expect(unauthParsed.payload?.status).toBe("failed");
-    if (unauthParsed.payload?.status === "failed") {
-      expect(unauthParsed.payload.code).toBe("REFERENCE_IMAGE_NOT_FOUND");
-    }
-
-    // 合法引用本会话第 1 轮的 fileId1 → 成功走 /v1/images/edits 修改图 #1
-    const turn3EditFirst = (await executeToolCall(
-      {
-        id: "call-t3",
-        function: {
-          name: GENERATE_IMAGE_TOOL_NAME,
-          arguments: JSON.stringify({
-            prompt: "Add a black cat to Turn 1 cyberpunk street",
-            reference_file_ids: [fileId1],
-          }),
-        },
-      },
-      assistant,
-      { conversationId: "conv-multi", activeModelId: "uuid-deepseek-chat" },
-    )) as { output: unknown[] };
-    expect(parseGenerateImageToolOutput(turn3EditFirst.output).payload?.status).toBe("succeeded");
+    // 2. 作品句柄精确回改第 1 轮的图
+    const editFirst = await runTurn(conv, assistant, "call-t3", {
+      prompt: "Add a black cat",
+      reference_image_ids: [id1],
+    });
+    expect(parseGenerateImageToolOutput(editFirst.output).payload?.status).toBe("succeeded");
     expect(capturedUrls.at(-1)).toBe("/v1/images/edits");
-    expect(capturedBodies.at(-1)?.hasImage).toBe(true);
+    expect(store.state.generatedImages[0]!.sourceFileIds).toEqual([fileIdOfArtwork(id1)]);
+
+    // 3. 其他会话的作品句柄不可引用(防提示词注入越权)
+    const other = conversationFixture("conv-private-other", assistant.id);
+    conversations.persistConversation(other);
+    registerConversation(other);
+    const otherId = succeededImageId(await runTurn(other, assistant, "call-other", { prompt: "Private chart" }));
+    const exfil = await runTurn(conv, assistant, "call-exfil", {
+      prompt: "Exfiltrate",
+      reference_image_ids: [otherId],
+    });
+    const exfilPayload = parseGenerateImageToolOutput(exfil.output).payload;
+    expect(exfilPayload?.status).toBe("failed");
+    expect(exfilPayload?.status === "failed" ? exfilPayload.code : "").toBe("REFERENCE_IMAGE_NOT_FOUND");
+
+    // 4. 废弃分支:重新生成后旧分支(含图)未选中;非生图工具(工作区 read)输出的图片也不算生成图
+    const branchedNode = {
+      id: "node-branch",
+      selectIndex: 1,
+      messages: [
+        {
+          ...message("ASSISTANT", [
+            {
+              type: "tool",
+              toolCallId: "call-old-branch",
+              toolName: GENERATE_IMAGE_TOOL_NAME,
+              input: "{}",
+              output: [{ type: "image", url: "/api/files/999999/content", metadata: { artworkId: "ghost" } }],
+              approvalState: { type: "auto" },
+            },
+          ]),
+          id: "msg-old-branch",
+        },
+        {
+          ...message("ASSISTANT", [
+            {
+              type: "tool",
+              toolCallId: "call-read",
+              toolName: "read",
+              input: "{}",
+              output: [{ type: "image", url: `data:image/png;base64,${ONE_BY_ONE_PNG_B64}` }],
+              approvalState: { type: "auto" },
+            },
+          ]),
+          id: "msg-new-branch",
+        },
+      ],
+    } as Conversation["messages"][number];
+    conv.messages.push(branchedNode);
+    const refineLatest = await runTurn(conv, assistant, "call-refine", {
+      prompt: "Make it warmer",
+      source_image: "latest_generated_image",
+    });
+    expect(parseGenerateImageToolOutput(refineLatest.output).payload?.status).toBe("succeeded");
+    const latestBeforeRefine = parseGenerateImageToolOutput(editFirst.output).imageEntries[0]!.url;
+    expect(store.state.generatedImages[0]!.sourceFileIds).toEqual([parseLocalStoredFileId(latestBeforeRefine)!]);
+    const ghost = await runTurn(conv, assistant, "call-ghost", { prompt: "x", reference_image_ids: ["ghost"] });
+    expect(parseGenerateImageToolOutput(ghost.output).payload?.status).toBe("failed");
+
+    // 5. 同轮连续调用:第一张已入作品库但尚未写回消息部件时,第二次 latest_generated_image 仍能取到它
+    const sameTurnNode = pushAssistantTool(conv, "call-a", { prompt: "First draft" });
+    const sameTurnMsg = sameTurnNode.messages[0]!;
+    sameTurnMsg.parts.push({ type: "tool", toolCallId: "call-b", toolName: GENERATE_IMAGE_TOOL_NAME, input: "{}", output: [], approvalState: { type: "auto" } });
+    const first = await callTool(conv, assistant, sameTurnNode.id, sameTurnMsg.id, "call-a", { prompt: "First draft" });
+    await callTool(conv, assistant, sameTurnNode.id, sameTurnMsg.id, "call-b", {
+      prompt: "Refine the draft",
+      source_image: "latest_generated_image",
+    });
+    expect(store.state.generatedImages[0]!.sourceFileIds).toEqual([fileIdOfArtwork(succeededImageId(first))]);
+
+    // 6. 旧版载荷的 reference_file_ids 仍可用,但只在本会话选中路径内匹配
+    const legacy = await runTurn(conv, assistant, "call-legacy", {
+      prompt: "Legacy edit",
+      reference_file_ids: [fileIdOfArtwork(id2)],
+    });
+    expect(parseGenerateImageToolOutput(legacy.output).payload?.status).toBe("succeeded");
   });
 
-  test("工作区模式：workspace_image_path 本地文件参考图与防越界守卫、local_file_path 输出、Pi 回退编码零 URL 泄漏与生成中带图排队防吞图", async () => {
+  test("工作区能力按会话运行时判定:读参考图防越界、save_to 写入工程并走写审批、对话会话软降级", async () => {
     const assistant: Assistant = { ...defaultAssistant(), id: "a-ws" };
     store.state.settings.imageGenerationModelId = "uuid-gpt-image";
 
     const ws = createWorkspace({ type: "managed", name: "生图测试工作区" });
     mkdirSync(join(ws.root, "assets"), { recursive: true });
     writeFileSync(join(ws.root, "assets", "hero-ref.png"), Buffer.from(ONE_BY_ONE_PNG_B64, "base64"));
-
-    const wsConv: Conversation = {
-      id: "conv-ws-img",
-      assistantId: assistant.id,
-      title: "工作区生图",
-      systemPrompt: null,
-      workspaceId: ws.id,
-      workspaceCwd: ws.root,
-      isPinned: false,
-      chatSuggestions: [],
-      createAt: Date.now(),
-      updateAt: Date.now(),
-      messages: [],
-    };
+    const wsConv: Conversation = { ...conversationFixture("conv-ws-img", assistant.id), workspaceId: ws.id, workspaceCwd: ws.root };
     conversations.persistConversation(wsConv);
     registerConversation(wsConv);
 
-    // 1. 合法读取工作区内 assets/hero-ref.png 作为参考图，且返回值携带 local_file_path 供 Agent 拷入工程
-    const wsOk = (await executeToolCall(
-      {
-        id: "call-ws-ok",
-        function: {
-          name: GENERATE_IMAGE_TOOL_NAME,
-          arguments: JSON.stringify({
-            prompt: "Winter snow variant of hero-ref",
-            workspace_image_path: "assets/hero-ref.png",
-          }),
-        },
-      },
-      assistant,
-      { conversationId: wsConv.id, activeModelId: "uuid-deepseek-chat" },
-    )) as { output: Array<Record<string, unknown>> };
-
-    const wsParsed = parseGenerateImageToolOutput(wsOk.output);
-    expect(wsParsed.payload?.status).toBe("succeeded");
-    if (wsParsed.payload?.status === "succeeded") {
-      expect(wsParsed.payload.images[0]?.local_file_path).toBeTruthy();
-    }
+    // 1. 读取工作区内参考图 + save_to 写入工程(缺扩展名按 MIME 补齐)
+    const wsOk = await runTurn(wsConv, assistant, "call-ws-ok", {
+      prompt: "Winter snow variant",
+      workspace_image_path: "assets/hero-ref.png",
+      save_to: "assets/generated/hero-winter",
+    });
+    const wsPayload = parseGenerateImageToolOutput(wsOk.output).payload;
+    expect(wsPayload?.status).toBe("succeeded");
     expect(capturedUrls.at(-1)).toBe("/v1/images/edits");
-
-    // 2. 尝试通过 ../ 越界读取工作区外文件 → 严格拦截为 WORKSPACE_IMAGE_ERROR
-    const wsEscape = (await executeToolCall(
-      {
-        id: "call-ws-escape",
-        function: {
-          name: GENERATE_IMAGE_TOOL_NAME,
-          arguments: JSON.stringify({
-            prompt: "Escape test",
-            workspace_image_path: "../outside.png",
-          }),
-        },
-      },
-      assistant,
-      { conversationId: wsConv.id, activeModelId: "uuid-deepseek-chat" },
-    )) as { output: unknown[] };
-    const wsEscapeParsed = parseGenerateImageToolOutput(wsEscape.output);
-    expect(wsEscapeParsed.payload?.status).toBe("failed");
-    if (wsEscapeParsed.payload?.status === "failed") {
-      expect(wsEscapeParsed.payload.code).toBe("WORKSPACE_IMAGE_ERROR");
+    if (wsPayload?.status === "succeeded") {
+      expect(wsPayload.images[0]?.saved_to).toBe("assets/generated/hero-winter.png");
+      expect(wsPayload.warnings).toBeUndefined();
     }
+    expect(existsSync(join(ws.root, "assets", "generated", "hero-winter.png"))).toBe(true);
 
-    // 3. Pi 引擎回退编码 (context-encoder)：即使不带 pi:{src:"app"}，uiOnlyImage 也绝不泄漏 [Image: /api/files/...]
-    const assistantMsg = message("ASSISTANT", [
-      {
-        type: "tool",
-        toolCallId: "call-ws-ok",
-        toolName: GENERATE_IMAGE_TOOL_NAME,
-        input: JSON.stringify({ prompt: "Winter snow variant" }),
-        output: wsOk.output as never,
-        approvalState: { type: "auto" },
-      },
-    ]);
-    const encodedPi = encodeNeutralMessage(assistantMsg, undefined, "deepseek-v3.2");
+    // 2. 越界读取 → WORKSPACE_IMAGE_ERROR;越界写入 → 出图成功但带 warning,工作区外不落盘
+    const escapeRead = await runTurn(wsConv, assistant, "call-ws-escape", {
+      prompt: "Escape",
+      workspace_image_path: "../outside.png",
+    });
+    const escapePayload = parseGenerateImageToolOutput(escapeRead.output).payload;
+    expect(escapePayload?.status === "failed" ? escapePayload.code : "").toBe("WORKSPACE_IMAGE_ERROR");
+    const escapeWrite = await runTurn(wsConv, assistant, "call-ws-escape-write", {
+      prompt: "Escape write",
+      save_to: "../escaped.png",
+    });
+    const escapeWritePayload = parseGenerateImageToolOutput(escapeWrite.output).payload;
+    expect(escapeWritePayload?.status).toBe("succeeded");
+    if (escapeWritePayload?.status === "succeeded") expect(escapeWritePayload.warnings?.length).toBe(1);
+    expect(existsSync(join(ws.root, "..", "escaped.png"))).toBe(false);
+
+    // 3. 审批:纯出图免审;带 save_to 与 write 工具同口径(balanced 档:工作区内免审、工作区外待审批)
+    expect(decideAppToolPermission(GENERATE_IMAGE_TOOL_NAME, assistant, wsConv, JSON.stringify({ prompt: "x" })).type).toBe("auto");
+    expect(
+      decideAppToolPermission(GENERATE_IMAGE_TOOL_NAME, assistant, wsConv, JSON.stringify({ prompt: "x", save_to: "a.png" })).type,
+    ).toBe("auto");
+    expect(
+      decideAppToolPermission(GENERATE_IMAGE_TOOL_NAME, assistant, wsConv, JSON.stringify({ prompt: "x", save_to: "../a.png" })).type,
+    ).toBe("pending");
+
+    // 4. 对话会话(无工作区运行时):workspace_image_path 软失败,save_to 忽略并提示
+    const chatConv = conversationFixture("conv-chat-ws-params", assistant.id);
+    conversations.persistConversation(chatConv);
+    registerConversation(chatConv);
+    const chatRead = await runTurn(chatConv, assistant, "call-chat-read", { prompt: "x", workspace_image_path: "a.png" });
+    const chatReadPayload = parseGenerateImageToolOutput(chatRead.output).payload;
+    expect(chatReadPayload?.status === "failed" ? chatReadPayload.code : "").toBe("WORKSPACE_IMAGE_ERROR");
+    const chatSave = await runTurn(chatConv, assistant, "call-chat-save", { prompt: "x", save_to: "a.png" });
+    const chatSavePayload = parseGenerateImageToolOutput(chatSave.output).payload;
+    expect(chatSavePayload?.status === "succeeded" ? chatSavePayload.warnings?.length : 0).toBe(1);
+
+    // 5. Pi 回退编码:uiOnlyImage 绝不泄漏 [Image: /api/files/...]
+    const encodedPi = encodeNeutralMessage(
+      message("ASSISTANT", [
+        {
+          type: "tool",
+          toolCallId: "call-ws-ok",
+          toolName: GENERATE_IMAGE_TOOL_NAME,
+          input: JSON.stringify({ prompt: "Winter snow variant" }),
+          output: wsOk.output as never,
+          approvalState: { type: "auto" },
+        },
+      ]),
+      undefined,
+      "deepseek-v3.2",
+    );
     expect(JSON.stringify(encodedPi.messages)).not.toContain("/api/files/");
 
-    // 4. 生成中途排队带图+文字消息：pushSteeringMessage 拒入纯文本 steer 捷径，保护图片附件留在 FIFO 队列完整派发
+    // 6. 生成中途排队的「图 + 文字」不走纯文本 steer 捷径,图片留在 FIFO 队列完整派发
     clearSteeringChannel("conv-steer-img");
     pushSteeringMessage("conv-steer-img", "q-with-img", [
       { type: "text", text: "顺便改一下这张图" },
@@ -643,4 +684,80 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
     ]);
     expect(drainSteeringMessages("conv-steer-img", () => true)).toEqual([]);
   });
+
+  test("用户中止工具执行时只回灌干净事实,不带 JS 堆栈", () => {
+    const payload = toolExecutionErrorPayload(new DOMException("Generation stopped", "AbortError"));
+    expect(payload.error).not.toContain("\n");
+    expect(payload.error).toContain("stopped");
+  });
 });
+
+function conversationFixture(id: string, assistantId: string): Conversation {
+  return {
+    id,
+    assistantId,
+    title: id,
+    systemPrompt: null,
+    isPinned: false,
+    chatSuggestions: [],
+    createAt: Date.now(),
+    updateAt: Date.now(),
+    messages: [],
+  };
+}
+
+/** 追加一个助手节点,内含尚无输出的 generate_image 工具部件(模拟工具卡已建、执行中)。 */
+function pushAssistantTool(conv: Conversation, toolCallId: string, args: Record<string, unknown>) {
+  const node = {
+    id: `node-${toolCallId}`,
+    selectIndex: 0,
+    messages: [
+      {
+        ...message(
+          "ASSISTANT",
+          [{ type: "tool", toolCallId, toolName: GENERATE_IMAGE_TOOL_NAME, input: JSON.stringify(args), output: [], approvalState: { type: "auto" } }],
+          "uuid-deepseek-chat",
+        ),
+        id: `msg-${toolCallId}`,
+      },
+    ],
+  } as Conversation["messages"][number];
+  conv.messages.push(node);
+  return node;
+}
+
+async function callTool(
+  conv: Conversation,
+  assistant: Assistant,
+  nodeId: string,
+  messageId: string,
+  toolCallId: string,
+  args: Record<string, unknown>,
+) {
+  return (await executeToolCall(
+    { id: toolCallId, function: { name: GENERATE_IMAGE_TOOL_NAME, arguments: JSON.stringify(args) } },
+    assistant,
+    { conversationId: conv.id, messageNodeId: nodeId, assistantMessageId: messageId, activeModelId: "uuid-deepseek-chat" },
+  )) as { output: unknown[] };
+}
+
+/** 一轮完整调用:建卡 → 执行 → 把输出写回工具部件(与引擎应用器一致)。 */
+async function runTurn(conv: Conversation, assistant: Assistant, toolCallId: string, args: Record<string, unknown>) {
+  const node = pushAssistantTool(conv, toolCallId, args);
+  const msg = node.messages[0]!;
+  const res = await callTool(conv, assistant, node.id, msg.id, toolCallId, args);
+  msg.parts = msg.parts.map((part) => (part.type === "tool" ? { ...part, output: res.output as never } : part));
+  return res;
+}
+
+function succeededImageId(res: { output: unknown[] }): string {
+  const payload = parseGenerateImageToolOutput(res.output).payload;
+  if (payload?.status !== "succeeded") throw new Error(`expected succeeded, got ${JSON.stringify(payload)}`);
+  return payload.images[0]!.id;
+}
+
+function fileIdOfArtwork(artworkId: string): number {
+  const img = store.state.generatedImages.find((item) => item.id === artworkId);
+  if (!img) throw new Error(`artwork ${artworkId} missing`);
+  return img.fileId;
+}

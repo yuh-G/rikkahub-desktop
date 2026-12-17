@@ -21,7 +21,7 @@ import {
   type ToolCategory,
   type WorkspacePolicy,
 } from "./permission";
-import { classifyAppTool } from "./tool-categories";
+import { classifyAppTool, resolveToolCategory } from "./tool-categories";
 
 type ConversationWorkspacePick = Pick<Conversation, "id" | "workspaceId" | "workspaceCwd">;
 
@@ -118,7 +118,8 @@ export function decideAppToolPermission(
 ): PermissionDecision {
   const entry = classifyAppTool(toolName);
   if (!entry) return { type: "auto" };
-  const { category } = entry;
+  const parsedArgs = args === undefined ? undefined : parseArgsRecord(args);
+  const category = resolveToolCategory(entry, parsedArgs);
   const policy: PermissionPolicy = {};
   if (category === "write" || category === "execute") policy.workspace = workspacePolicy(conversation);
   if (category === "mcp") {
@@ -131,7 +132,7 @@ export function decideAppToolPermission(
       conversationId: conversation?.id ?? "",
       toolName,
       category,
-      ...(args === undefined ? {} : { target: entry.target(parseArgsRecord(args)) }),
+      ...(parsedArgs === undefined ? {} : { target: entry.target(parsedArgs) }),
       origin: { kind: "app" },
     },
     policy,
@@ -158,7 +159,8 @@ export function mcpToolSessionKey(toolName: string): string {
 
 /** 应用工具审批时带的会话级免问键:只有工作区会话里的 MCP 工具有;对话模式的 MCP 工具由逐工具设置决定,不记。 */
 export function appToolSessionAllowKey(toolName: string, conversation: ConversationWorkspacePick | null | undefined): string | undefined {
-  if (!conversation?.workspaceId || classifyAppTool(toolName)?.category !== "mcp") return undefined;
+  const entry = classifyAppTool(toolName);
+  if (!conversation?.workspaceId || !entry || resolveToolCategory(entry) !== "mcp") return undefined;
   return mcpToolSessionKey(toolName);
 }
 

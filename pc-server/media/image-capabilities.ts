@@ -223,6 +223,47 @@ export function isImageCapableModel(
   return IMAGE_GENERATION_MODEL_ID_RE.test(model.modelId);
 }
 
+export type ImageModelPickSource = "override" | "scene_default" | "chat_model_fallback";
+
+/**
+ * 生图模型解析的单一权威口径（浏览器安全纯函数，服务端执行与前端卡片展示同源复用）：
+ * 1. 显式覆盖 (`overrideModelId`)：画板局部选定 / 卡片原地选模型 / 连通性测试；优先启用中的供应商，找不到再放宽；
+ * 2. 场景模型 (`sceneModelId`)：【设置 → 模型 → 场景模型 → 图像生成】，要求供应商启用；
+ * 3. 主模型兜底 (`fallbackChatModelId`)：仅当它本身具备原生生图能力 (`isImageCapableModel`) 时借用。
+ * 模型按内部 UUID 或上游 modelId 匹配；空值与 `auto` 视为未指定。
+ */
+export function pickImageGenerationModel<
+  P extends ImageProviderLike & { models: readonly (ImageModelLike & { id: string })[] },
+>(
+  providers: readonly P[],
+  options: {
+    overrideModelId?: string | null;
+    sceneModelId?: string | null;
+    fallbackChatModelId?: string | null;
+  },
+): { provider: P; model: P["models"][number]; source: ImageModelPickSource } | null {
+  const find = (wanted: string | null | undefined, requireEnabled: boolean, requireImageCapable: boolean) => {
+    const trimmed = String(wanted ?? "").trim();
+    if (!trimmed || trimmed === "auto") return null;
+    for (const provider of providers) {
+      if (requireEnabled && provider.enabled === false) continue;
+      const model = provider.models.find((item) => item.id === trimmed || item.modelId === trimmed);
+      if (!model) continue;
+      if (requireImageCapable && !isImageCapableModel(model, provider)) continue;
+      return { provider, model };
+    }
+    return null;
+  };
+
+  const override = find(options.overrideModelId, true, false) ?? find(options.overrideModelId, false, false);
+  if (override) return { ...override, source: "override" };
+  const scene = find(options.sceneModelId, true, false);
+  if (scene) return { ...scene, source: "scene_default" };
+  const chat = find(options.fallbackChatModelId, true, true);
+  if (chat) return { ...chat, source: "chat_model_fallback" };
+  return null;
+}
+
 const STANDARD_WIDE_RATIOS: readonly ImageAspectRatio[] = [
   "1:1",
   "16:9",

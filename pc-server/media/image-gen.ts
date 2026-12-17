@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { bumpAnalyticsImgCount } from "../app-config/analytics";
 import { addLog } from "../api/logs";
 import { isPrivateOrReservedIp, normalizePublicFaviconDomain } from "../assets/favicons";
-import { getConversationsDb } from "../conversations";
+import { collectConversationReferencedFileIds, flushConvDirtyNow, getConversationsDb } from "../conversations";
 import { fetchAuxiliaryText, modelExists } from "../conversations/auxiliary";
 import { extractedTextPath } from "../files/index";
 import { fetchWithTimeout } from "../foundation/net";
@@ -46,11 +46,12 @@ import {
   type ImageProtocolDialect,
   type ImageQualityOption,
   type ImageResolutionTier,
+  type ImageModelPickSource,
   type ImageStyleOption,
-  isImageCapableModel,
   isMultimodalChatImageModelId,
   normalizeImageAspectRatio,
   parseProviderHostname,
+  pickImageGenerationModel,
   resolveDialectPixelSize,
   resolveImageModelCapability,
   sanitizeParamsForCapability,
@@ -339,15 +340,9 @@ function collectStillReferencedFileIds(): Set<number> {
   const db = getConversationsDb();
   if (db) {
     try {
-      const rows = db
-        .prepare("SELECT messages FROM pc_message_node WHERE messages LIKE '%/api/files/%'")
-        .all() as { messages: string }[];
-      for (const row of rows) {
-        for (const m of row.messages.matchAll(/\/api\/files\/(\d+)\/content/g)) {
-          const fid = Number(m[1]);
-          if (Number.isFinite(fid)) keep.add(fid);
-        }
-      }
+      // 先落盘节流中的会话脏写(刚出图的工具输出可能还在 200ms 节流窗口内),再与备份导出同口径扫描全部消息引用。
+      flushConvDirtyNow();
+      collectConversationReferencedFileIds(db, keep);
     } catch {
       /* 会话库尚未初始化(如纯单元测试内存态):仅按内存态判断 */
     }
@@ -800,10 +795,7 @@ async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export type ImageModelResolutionSource =
-  | "override"
-  | "scene_default"
-  | "chat_model_fallback";
+export type ImageModelResolutionSource = ImageModelPickSource;
 
 export interface ResolvedImageModelTarget {
   modelUuid: string;
@@ -813,73 +805,25 @@ export interface ResolvedImageModelTarget {
 }
 
 /**
- * 统一生图模型解析器（单一权威口径，画板工作台与对话生图服务同源复用）：
- * 1. 显式覆盖 (`overrideModelUuid`)：画板局部选定或供应商连通性测试；
- * 2. 场景模型首选 (`settings.imageGenerationModelId`)：【设置 → 模型 → 场景模型 → 图像生成】；
- * 3. 会话主模型智能兜底 (`fallbackChatModelUuid ?? settings.chatModelId`)：仅当用户未配置场景生图模型（或已失效），
- *    且当前主对话模型本身具备原生生图能力 (`isImageCapableModel`) 时自动回退借用。
+ * 服务端生图模型解析：口径完全委托浏览器安全的单源 `pickImageGenerationModel`
+ * （显式覆盖 → 场景模型 → 具备生图能力的主模型兜底），此处只补齐 findModel 的有效供应商视图。
  */
 export function resolveTargetImageModel(options?: {
   overrideModelUuid?: string;
   fallbackChatModelUuid?: string;
-  ephemeralTest?: boolean;
 }): ResolvedImageModelTarget | null {
-  const findInProviders = (
-    wantedId: string | null | undefined,
-    requireEnabled: boolean,
-    requireImageCapable: boolean,
-  ): { provider: Provider; model: Model } | null => {
-    const trimmed = String(wantedId ?? "").trim();
-    if (!trimmed || trimmed === "auto") return null;
-    for (const provider of state.settings.providers) {
-      if (requireEnabled && provider.enabled === false) continue;
-      const modelItem = provider.models.find(
-        (item) => item.id === trimmed || item.modelId === trimmed,
-      );
-      if (!modelItem) continue;
-      if (requireImageCapable && !isImageCapableModel(modelItem, provider)) continue;
-      return { provider: findModel(modelItem.id).provider, model: modelItem };
-    }
-    return null;
+  const picked = pickImageGenerationModel(state.settings.providers, {
+    overrideModelId: options?.overrideModelUuid,
+    sceneModelId: state.settings.imageGenerationModelId,
+    fallbackChatModelId: options?.fallbackChatModelUuid?.trim() || state.settings.chatModelId,
+  });
+  if (!picked) return null;
+  return {
+    modelUuid: picked.model.id,
+    provider: findModel(picked.model.id).provider,
+    model: picked.model,
+    source: picked.source,
   };
-
-  if (options?.overrideModelUuid?.trim()) {
-    const found =
-      findInProviders(options.overrideModelUuid, !options.ephemeralTest, false) ??
-      findInProviders(options.overrideModelUuid, false, false);
-    if (found) {
-      return {
-        modelUuid: found.model.id,
-        provider: found.provider,
-        model: found.model,
-        source: "override",
-      };
-    }
-  }
-
-  const scenePicked = findInProviders(state.settings.imageGenerationModelId, true, false);
-  if (scenePicked) {
-    return {
-      modelUuid: scenePicked.model.id,
-      provider: scenePicked.provider,
-      model: scenePicked.model,
-      source: "scene_default",
-    };
-  }
-
-  const chatCandidateId =
-    options?.fallbackChatModelUuid?.trim() || state.settings.chatModelId;
-  const chatFallback = findInProviders(chatCandidateId, true, true);
-  if (chatFallback) {
-    return {
-      modelUuid: chatFallback.model.id,
-      provider: chatFallback.provider,
-      model: chatFallback.model,
-      source: "chat_model_fallback",
-    };
-  }
-
-  return null;
 }
 
 export interface CallImageGenerationInput {
@@ -921,7 +865,6 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
   const resolvedTarget = resolveTargetImageModel({
     overrideModelUuid: input.overrideModelUuid,
     fallbackChatModelUuid: input.fallbackChatModelUuid,
-    ephemeralTest: input.ephemeralTest,
   });
   if (!resolvedTarget) {
     throw new Error("未配置图像生成模型,请在「设置 → 模型 → 场景模型」或生图工作台左栏中选择一个模型");
