@@ -208,6 +208,16 @@
   "notice": {
     "retry": "重试"
   },
+  "ocr_card": {
+    "unconfigured_title": "当前对话模型不支持直接识图，尚未配置 OCR 模型",
+    "unconfigured_pick_desc": "选定一个视觉模型设为全局 OCR 场景模型，即可无感提取图片内容并重新回答。",
+    "unconfigured_no_model_desc": "尚未找到已启用的视觉模型，请前往场景模型或供应商设置启用支持图片输入的模型。",
+    "failed_title": "OCR 图片识别失败",
+    "failed_default_desc": "OCR 模型未能提取图片内容，请检查场景模型配置后重试。",
+    "select_vision_model": "选择视觉模型",
+    "set_default_and_retry": "设为 OCR 模型并重新回答",
+    "open_scene_settings": "前往场景模型设置"
+  },
   "plugin": {
     "from": "来自插件 {{plugin}}",
     "from_unknown": "来自插件",

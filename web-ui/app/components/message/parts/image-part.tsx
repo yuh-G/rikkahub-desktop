@@ -1,8 +1,7 @@
 import * as React from "react";
-import { CheckCircle2, ImageOff, LoaderCircle, TriangleAlert } from "lucide-react";
+import { ImageOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { IconSwap } from "~/components/ui/motion";
 import { Skeleton } from "~/components/ui/skeleton";
 import { resolveFileUrl } from "~/lib/files";
 import { cn } from "~/lib/utils";
@@ -12,36 +11,6 @@ import { ChatImagePreviewDialog, OpenInStudioButton } from "./chat-image-viewer"
 interface ImagePartProps {
   url: string;
   metadata?: Record<string, unknown> | null;
-}
-
-function OcrStatus({ metadata }: { metadata?: Record<string, unknown> | null }) {
-  const status = typeof metadata?.ocrStatus === "string" ? metadata.ocrStatus : "";
-  if (status !== "pending" && status !== "done" && status !== "failed") return null;
-  return (
-    <div
-      className={cn(
-        "rikkahub-animate-fade-in mt-1 flex items-center gap-1.5 text-xs",
-        status === "failed" ? "text-destructive" : "text-muted-foreground",
-      )}
-    >
-      <IconSwap activeKey={status}>
-        {status === "pending" ? (
-          <LoaderCircle className="size-3 animate-spin" />
-        ) : status === "done" ? (
-          <CheckCircle2 className="size-3 text-success" />
-        ) : (
-          <TriangleAlert className="size-3" />
-        )}
-      </IconSwap>
-      <span>
-        {status === "pending"
-          ? "正在 OCR 识别图片..."
-          : status === "done"
-            ? "OCR 已完成"
-            : "OCR 识别失败"}
-      </span>
-    </div>
-  );
 }
 
 
@@ -102,7 +71,6 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
             />
           </div>
         ) : null}
-        <OcrStatus metadata={metadata} />
       </div>
       <ChatImagePreviewDialog
         rawUrl={url}

@@ -439,58 +439,84 @@ async function fetchAuxiliaryOcrText(imageUrl: string) {
   return cleanAuxiliaryText(await fetchText(endpoint, headers, applyCustomBody(shaped(body), assistant, modelItem), providerItem, completionMessageText));
 }
 
-/** 是否需要 OCR:聊天模型看不见图(inputModalities 无 IMAGE)。**不再**在判据里
- *  连带要求 OCR 模型已配置——未配置时也要走到 attachOcrToImageParts,让图片 part
- *  落成"failed + 人话错误"而非静默无痕(报错档语义,见 requireOcrModelId 注)。 */
+/** 是否需要 OCR:聊天模型看不见图(inputModalities 无 IMAGE)。 */
 function needsOcrForModel(modelItem: Model) {
   return !supportsInputModality(modelItem, "IMAGE");
 }
 
-export async function attachOcrToImageParts(parts: MessagePart[], modelItem: Model) {
+function stripTransientOcrStatusMeta(metadata: Record<string, any>): Record<string, any> {
+  const { ocrStatus: _status, ocrError: _error, ...rest } = metadata;
+  return rest;
+}
+
+export async function attachOcrToImageParts(
+  parts: MessagePart[],
+  modelItem: Model,
+  options: { retryFailed?: boolean } = {},
+) {
   if (!needsOcrForModel(modelItem)) return parts;
+  // 未配置 OCR 模型时绝不前置抛错或给用户图片打 failed 标记:
+  // 先放行主模型推理(若本轮调用了 generate_image 生图/改图则无需 OCR,全程静默);
+  // 若本轮未调用生图工具,再由编排层收尾时在模型回复后方挂 ocr_fallback_error 引导卡。
+  if (!modelExists(state.settings.ocrModelId)) {
+    let stripped = false;
+    const cleaned = parts.map((part) => {
+      if (!isRecord(part) || part.type !== "image" || !isRecord(part.metadata)) return part;
+      if (!("ocrStatus" in part.metadata) && !("ocrError" in part.metadata)) return part;
+      stripped = true;
+      return { ...part, metadata: stripTransientOcrStatusMeta(part.metadata) };
+    });
+    return stripped ? cleaned : parts;
+  }
+
+  let changed = false;
   const next = [...parts];
   for (let index = 0; index < next.length; index += 1) {
     const part = next[index];
     if (!isRecord(part) || part.type !== "image") continue;
-    const metadata = isRecord(part.metadata) ? part.metadata : {};
-    if (String(metadata.ocrText ?? "").trim()) continue;
+    const rawMeta = isRecord(part.metadata) ? part.metadata : {};
+    if (String(rawMeta.ocrText ?? "").trim() || rawMeta.ocrDone === true) {
+      if ("ocrStatus" in rawMeta || "ocrError" in rawMeta) {
+        next[index] = { ...part, metadata: stripTransientOcrStatusMeta(rawMeta) };
+        changed = true;
+      }
+      continue;
+    }
+    if (!options.retryFailed && typeof rawMeta.ocrError === "string" && rawMeta.ocrError.trim()) {
+      continue;
+    }
     const url = String(part.url ?? "");
     if (!url) continue;
+    const cleanMeta = stripTransientOcrStatusMeta(rawMeta);
     try {
       const ocrText = await fetchAuxiliaryOcrText(url);
       next[index] = {
         ...part,
         metadata: {
-          ...metadata,
+          ...cleanMeta,
           ...(ocrText ? { ocrText } : {}),
-          ocrStatus: "done",
+          ocrDone: true,
         },
       };
+      changed = true;
     } catch (err) {
       next[index] = {
         ...part,
         metadata: {
-          ...metadata,
-          ocrStatus: "failed",
+          ...cleanMeta,
           ocrError: err instanceof Error ? err.message : String(err),
         },
       };
-      // info 级(错误中心留痕,不弹全局 toast):失败已就地落在图片 part 上,用户在
-      // 会话里看得到红色提示——再弹全局 toast 是双重打扰(多图场景会连环弹)。
+      changed = true;
       reportError("provider", "info", "OCR 识别失败", err, "ocr_failed");
     }
   }
-  return next;
+  return changed ? next : parts;
 }
 
-export function markOcrPendingParts(parts: MessagePart[], modelItem: Model) {
-  if (!needsOcrForModel(modelItem)) return parts;
-  return parts.map((part) => {
-    if (!isRecord(part) || part.type !== "image") return part;
-    const metadata = isRecord(part.metadata) ? part.metadata : {};
-    if (String(metadata.ocrText ?? "").trim()) return part;
-    return { ...part, metadata: { ...metadata, ocrStatus: "pending" } };
-  });
+/** 已配好 OCR 时无感获得多模态能力,未配时亦不在用户图片下方展示状态小字:恒原样透传。 */
+export function markOcrPendingParts(parts: MessagePart[], _modelItem: Model) {
+  return parts;
 }
 
 /** 建议回复生成。modelId 必传(快速模型):未配置时调用方不该调到这里。 */

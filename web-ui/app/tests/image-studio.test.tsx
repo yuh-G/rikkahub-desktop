@@ -31,6 +31,10 @@ import {
   WaterRippleWaitingFrame,
 } from "~/components/image-studio/water-ripple-surface";
 import { ImagePart } from "~/components/message/parts/image-part";
+import {
+  isVisionCapableTextModel,
+  OcrFallbackCard,
+} from "~/components/message/ocr-fallback-card";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import "~/i18n";
 import { useImageStudioStore } from "~/stores/image-studio-store";
@@ -669,11 +673,89 @@ describe("Image Creation Studio 前端核心契约", () => {
     // 已锁定 Seed 时载入其他作品不得冲掉当前锁定的种子值
     expect(afterLoad.params.seed).toBe(9999);
 
-    // ImagePart 在脱离 React Router 的静态渲染环境下（如单元测试/离线导出）不得因 useNavigate 抛错
+    // ImagePart 在脱离 React Router 的静态渲染环境下（如单元测试/离线导出）不得因 useNavigate 抛错，
+    // 且即使传入历史遗留的 ocrStatus(pending/done/failed)，用户气泡图片下方也绝不再渲染任何 OCR 小字
     const standaloneImagePartHtml = renderToStaticMarkup(
-      <ImagePart url="/api/files/333/content" />,
+      <ImagePart
+        url="/api/files/333/content"
+        metadata={{ ocrStatus: "failed", ocrError: "legacy error" }}
+      />,
     );
     expect(standaloneImagePartHtml).toContain("/api/files/333/content");
+    expect(standaloneImagePartHtml).not.toContain("OCR");
+
+    // 模型气泡后方的 OcrFallbackCard（做法 A）：有可用视觉文本模型时提供下拉选择 + 一键设为 OCR 并重新回答（自动过滤纯 IMAGE 专用生图模型）
+    const unconfiguredWithVisionHtml = renderToStaticMarkup(
+      <OcrFallbackCard
+        annotations={[{ type: "ocr_fallback_error", reason: "unconfigured" }]}
+        onRetry={() => {}}
+        settingsOverride={{
+          providers: [
+            {
+              id: "p-mix",
+              name: "OpenAI",
+              type: "openai",
+              enabled: true,
+              models: [
+                {
+                  id: "m-dalle",
+                  modelId: "dall-e-3",
+                  displayName: "DALL-E 3",
+                  type: "IMAGE",
+                  inputModalities: ["TEXT", "IMAGE"],
+                  outputModalities: ["IMAGE"],
+                },
+                {
+                  id: "m-gpt4o",
+                  modelId: "gpt-4o",
+                  displayName: "GPT-4o Vision",
+                  type: "CHAT",
+                  inputModalities: ["TEXT", "IMAGE"],
+                  outputModalities: ["TEXT"],
+                },
+              ],
+            },
+          ],
+        } as any}
+      />,
+    );
+    expect(
+      isVisionCapableTextModel({
+        id: "m-dalle",
+        modelId: "dall-e-3",
+        displayName: "DALL-E 3",
+        type: "IMAGE",
+        inputModalities: ["TEXT", "IMAGE"],
+        outputModalities: ["IMAGE"],
+      }),
+    ).toBe(false);
+    expect(
+      isVisionCapableTextModel({
+        id: "m-gpt4o",
+        modelId: "gpt-4o",
+        displayName: "GPT-4o Vision",
+        type: "CHAT",
+        inputModalities: ["TEXT", "IMAGE"],
+        outputModalities: ["TEXT"],
+      }),
+    ).toBe(true);
+    expect(unconfiguredWithVisionHtml).toContain('data-testid="assistant-ocr-unconfigured-card"');
+    expect(unconfiguredWithVisionHtml).toContain("GPT-4o Vision");
+    expect(unconfiguredWithVisionHtml).not.toContain("DALL-E 3");
+    expect(unconfiguredWithVisionHtml).toContain("设为 OCR 模型并重新回答");
+    expect(unconfiguredWithVisionHtml).toContain("前往场景模型设置");
+
+    const failedOcrCardHtml = renderToStaticMarkup(
+      <OcrFallbackCard
+        annotations={[
+          { type: "ocr_fallback_error", reason: "failed", message: "Upstream 429 quota exceeded" },
+        ]}
+        onRetry={() => {}}
+        settingsOverride={{ providers: [] } as any}
+      />,
+    );
+    expect(failedOcrCardHtml).toContain('data-testid="assistant-ocr-failed-card"');
+    expect(failedOcrCardHtml).toContain("Upstream 429 quota exceeded");
   });
 
   test("跨路由同源架构与反腐败门禁：主对话页与图像工作台共用壁纸底衬与主题菜单，且彻底清退旧四象限分类与二级涂抹弹窗", () => {

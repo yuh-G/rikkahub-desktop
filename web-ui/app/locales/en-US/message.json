@@ -208,6 +208,16 @@
   "notice": {
     "retry": "Retry"
   },
+  "ocr_card": {
+    "unconfigured_title": "Current chat model cannot inspect images directly and no OCR model is set",
+    "unconfigured_pick_desc": "Select a vision-capable model as your scene OCR model to read image contents seamlessly and regenerate this reply.",
+    "unconfigured_no_model_desc": "No enabled vision-capable models found. Open Scene Models or Providers to enable a model that supports image input.",
+    "failed_title": "OCR image recognition failed",
+    "failed_default_desc": "The configured OCR model could not extract image content. Check Scene Models and try again.",
+    "select_vision_model": "Select vision model",
+    "set_default_and_retry": "Set as OCR model & regenerate",
+    "open_scene_settings": "Open Scene Models"
+  },
   "plugin": {
     "from": "From plugin {{plugin}}",
     "from_unknown": "From a plugin",

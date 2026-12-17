@@ -987,10 +987,138 @@ export function resolveEngineForConversation(conversation: Conversation): Engine
   return resolveEngine(conversation).driver;
 }
 
+function findTriggerUserNodeIndex(conversation: Conversation, assistantIdx: number): number {
+  for (let i = assistantIdx - 1; i >= 0; i -= 1) {
+    const node = conversation.messages[i];
+    const msg = node?.messages[node.selectIndex] ?? node?.messages[0];
+    if (msg?.role === "USER") return i;
+  }
+  return -1;
+}
+
+/**
+ * 生成前无感补齐图片 OCR 文本:
+ * - 用户在引导卡点击「设为 OCR 模型并重新回答」或「重试」(retryOcr=true)时,对触发本轮的用户图片重跑 OCR;
+ * - 多轮对话中从原生视觉模型热切到纯文本模型且已配置 OCR 模型时,懒补齐历史未提取图片的 ocrText。
+ */
+async function backfillOcrBeforeGeneration(
+  conversation: Conversation,
+  assistantNode: MessageNode,
+  chatModel: Model,
+  retryOcr: boolean,
+): Promise<void> {
+  if (supportsInputModality(chatModel, "IMAGE") || !modelExists(state.settings.ocrModelId)) {
+    return;
+  }
+  const assistantIdx = conversation.messages.findIndex((n) => n.id === assistantNode.id);
+  const limit = assistantIdx >= 0 ? assistantIdx : conversation.messages.length;
+  const triggerUserIdx = findTriggerUserNodeIndex(conversation, limit);
+  const changedNodes: MessageNode[] = [];
+
+  for (let i = 0; i < limit; i += 1) {
+    const node = conversation.messages[i];
+    const msg = node?.messages[node.selectIndex] ?? node?.messages[0];
+    if (!node || !msg || msg.role !== "USER") continue;
+    const hasCandidateImage = msg.parts.some((p) => {
+      if (!isRecord(p) || p.type !== "image") return false;
+      const meta = isRecord(p.metadata) ? p.metadata : {};
+      if (String(meta.ocrText ?? "").trim() || meta.ocrDone === true) return false;
+      if (!(retryOcr && i === triggerUserIdx) && typeof meta.ocrError === "string" && meta.ocrError.trim()) {
+        return false;
+      }
+      return true;
+    });
+    if (!hasCandidateImage) continue;
+    const nextParts = await attachOcrToImageParts(msg.parts, chatModel, {
+      retryFailed: retryOcr && i === triggerUserIdx,
+    });
+    if (nextParts !== msg.parts) {
+      msg.parts = nextParts;
+      changedNodes.push(node);
+    }
+  }
+
+  if (changedNodes.length > 0 && getConversation(conversation.id) === conversation) {
+    conversation.updateAt = Date.now();
+    persistConversation(conversation);
+    for (const node of changedNodes) {
+      broadcastNodeUpdate(conversation, node);
+    }
+  }
+}
+
+/**
+ * 回合收尾意图感知 OCR 引导裁决:
+ * 仅当同时满足 ① 当前主模型不支持直接看图 ② 触发本轮的最新用户消息上传了未识别图片
+ * ③ 本轮并非生图/改图场景(未调用 generate_image 工具)时,才在模型回复消息上写入 ocr_fallback_error 注解。
+ */
+export function maybeAttachOcrFallbackAnnotation(
+  conversation: Conversation,
+  assistantNode: MessageNode,
+  assistantMessage: Message,
+  chatModel: Model,
+): void {
+  if (supportsInputModality(chatModel, "IMAGE")) return;
+  const assistantIdx = conversation.messages.findIndex((n) => n.id === assistantNode.id);
+  if (assistantIdx <= 0) return;
+
+  const triggerUserIdx = findTriggerUserNodeIndex(conversation, assistantIdx);
+  if (triggerUserIdx < 0) return;
+  const triggerUserNode = conversation.messages[triggerUserIdx]!;
+  const triggerUserMsg =
+    triggerUserNode.messages[triggerUserNode.selectIndex] ?? triggerUserNode.messages[0];
+  if (!triggerUserMsg) return;
+
+  const unreadImageMetas: Record<string, JsonValue>[] = [];
+  for (const part of triggerUserMsg.parts) {
+    if (!isRecord(part) || part.type !== "image") continue;
+    const meta = isRecord(part.metadata) ? part.metadata : {};
+    if (String(meta.ocrText ?? "").trim() || meta.ocrDone === true) continue;
+    unreadImageMetas.push(meta);
+  }
+  if (unreadImageMetas.length === 0) return;
+
+  // 若本轮触发用户消息之后的助手回复调用了 generate_image,说明属于生图/改图工作流,免打扰静默放行
+  for (let i = triggerUserIdx + 1; i <= assistantIdx; i += 1) {
+    const node = conversation.messages[i];
+    const msg =
+      node?.id === assistantNode.id
+        ? assistantMessage
+        : (node?.messages[node.selectIndex] ?? node?.messages[0]);
+    if (!msg || msg.role !== "ASSISTANT") continue;
+    const calledImageTool = msg.parts.some(
+      (part) => isRecord(part) && part.type === "tool" && part.toolName === "generate_image",
+    );
+    if (calledImageTool) return;
+  }
+
+  const ocrConfigured = modelExists(state.settings.ocrModelId);
+  const firstOcrError = unreadImageMetas
+    .map((m) => (typeof m.ocrError === "string" ? m.ocrError.trim() : ""))
+    .find(Boolean);
+
+  assistantMessage.annotations = (assistantMessage.annotations ?? []).filter(
+    (item) =>
+      !(typeof item === "object" && item !== null && (item as { type?: unknown }).type === "ocr_fallback_error"),
+  );
+  if (!ocrConfigured) {
+    assistantMessage.annotations.push({
+      type: "ocr_fallback_error",
+      reason: "unconfigured",
+    });
+  } else {
+    assistantMessage.annotations.push({
+      type: "ocr_fallback_error",
+      reason: "failed",
+      message: firstOcrError || "OCR 模型未能提取图片内容，请检查场景模型配置后重试。",
+    });
+  }
+}
+
 export async function generateAnswer(
   conversation: Conversation,
   regenerateAtNodeId?: string,
-  options: { engineTrigger?: { requestId: string } } = {},
+  options: { engineTrigger?: { requestId: string }; retryOcr?: boolean } = {},
 ) {
   // R2-3:入口自带"先中止旧流"不变式。端点级守卫(send/edit/regenerate 的先 abort)挡不住
   // OCR 续体窗口:两条消息的续体先后异步触发本函数时,后者若直接 generating.set 会顶掉
@@ -1074,7 +1202,13 @@ export async function generateAnswer(
   // 异常数据容忍:annotations 缺失(手改/极老数据)不能让生成入口崩死整个会话——
   // 这里顺手自愈为数组,后续 push 同样安全(用户数据安全优先)。
   currentMessage.annotations = (currentMessage.annotations ?? []).filter(
-    (item) => !(typeof item === "object" && item !== null && (item as { type?: unknown }).type === "model_call_error"),
+    (item) =>
+      !(
+        typeof item === "object" &&
+        item !== null &&
+        ((item as { type?: unknown }).type === "model_call_error" ||
+          (item as { type?: unknown }).type === "ocr_fallback_error")
+      ),
   );
   // Allow createdAt to be re-stamped on the first content chunk of this generation pass —
   // supports regenerate, which reuses the same message object.
@@ -1094,6 +1228,13 @@ export async function generateAnswer(
   try {
     if (resumingApprovedTools) {
       await resumeApprovedToolParts(conversation, assistant, currentMessage, assistantNode, false, controller.signal);
+    } else {
+      await backfillOcrBeforeGeneration(conversation, assistantNode, picked.model, options.retryOcr === true);
+      if (controller.signal.aborted) throw new DOMException("Generation stopped", "AbortError");
+      if (!conversationStillExists(conversation.id) || getConversation(conversation.id) !== conversation) {
+        completeConversationGeneration(conversation.id, controller);
+        return;
+      }
     }
     // 工具执行闭包：把 server.ts 里的 executeToolCall 包装成 ToolExecutor 接口。
     // 这里保留对全局 state 的读写（如 saveToolBinaryContent），因为协调器仍然是唯一拥有
@@ -1184,6 +1325,7 @@ export async function generateAnswer(
         }
         session.message.finishedAt = new Date().toISOString();
       }
+      maybeAttachOcrFallbackAnnotation(conversation, session.node, session.message, picked.model);
     });
     // 只有正常结束的轮次封存,且按收尾后的内容(输出变换会改正文)。
     if (finalized) sessionWriter.seal(conversation);

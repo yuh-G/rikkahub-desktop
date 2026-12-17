@@ -422,7 +422,13 @@ export function filterMessagePartsForAndroid(
  *  保真注解(块结构/思维链签名),纯 PC 工作区语义,同样不得流入安卓;P3.4 起不再写入,
  *  老会话里仍有,剥离保留 [LEGACY-READ: pi-fidelity]。steered 是
  *  steer 插话用户消息的轻量标注(仅 PC 用于将来可选 UI 标记),同样不得流入安卓。 */
-export const PC_ONLY_ANNOTATION_TYPES: ReadonlySet<string> = new Set(["model_call_error", "pi-fidelity", "compaction_boundary", "steered"]);
+export const PC_ONLY_ANNOTATION_TYPES: ReadonlySet<string> = new Set([
+  "model_call_error",
+  "ocr_fallback_error",
+  "pi-fidelity",
+  "compaction_boundary",
+  "steered",
+]);
 
 /** A-2:导出方向的注解清洗。只保留"带字符串判别符且非 PC-only"的注解——缺判别符的
  *  遗留脏对象与 PC-only 类型都会让安卓多态解码即炸;安卓自有/未来新增类型原样透传。 */

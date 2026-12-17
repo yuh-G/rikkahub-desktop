@@ -24,6 +24,7 @@ import { ChatMessageAvatarRow } from "./chat-message-avatar-row";
 import { MessageParts } from "./message-part";
 import { NoticeCard } from "./parts/notice-part";
 import { ModelCallErrorCard } from "./model-call-error-card";
+import { OcrFallbackCard } from "./ocr-fallback-card";
 import Markdown from "~/components/markdown/markdown";
 import { toast } from "sonner";
 import { confirmDialog } from "~/stores/confirm-store";
@@ -84,6 +85,13 @@ function hasRenderablePart(part: UIMessagePart): boolean {
 function messageHasModelCallError(message: MessageDto): boolean {
   if (message.role !== "ASSISTANT") return false;
   return (message.annotations ?? []).some((annotation) => annotation.type === "model_call_error");
+}
+
+function messageHasOcrFallbackError(message: MessageDto): boolean {
+  if (message.role !== "ASSISTANT") return false;
+  return (message.annotations ?? []).some(
+    (annotation) => annotation.type === "ocr_fallback_error",
+  );
 }
 
 function providerIdForMessageModel(
@@ -966,6 +974,7 @@ export const ChatMessage = React.memo(
     const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
     const hasMessageContent = message.parts.some(hasRenderablePart);
     const hasModelCallError = messageHasModelCallError(message);
+    const hasOcrFallbackError = messageHasOcrFallbackError(message);
     const modelProviderId = providerIdForMessageModel(message.modelId, providers);
     const providerModelId = providerModelIdForMessageModel(message.modelId, providers);
     const modelSettingsSearch = modelProviderId
@@ -1116,6 +1125,13 @@ export const ChatMessage = React.memo(
             annotations={message.annotations}
             settingsSearch={modelSettingsSearch}
             onRetry={isLastMessage && !loading && onRegenerate ? () => void onRegenerate(message.id) : undefined}
+          />
+        ) : hasOcrFallbackError ? (
+          <OcrFallbackCard
+            annotations={message.annotations}
+            loading={loading}
+            hasLaterMessages={!isLastMessage}
+            onRetry={!loading && onRegenerate ? () => onRegenerate(message.id) : undefined}
           />
         ) : null}
 

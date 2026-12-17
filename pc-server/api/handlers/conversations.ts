@@ -511,7 +511,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       persistConversation(conversation);
       releaseFilesOfRemovedMessages(nodesBeforeRegenerate, conversation.messages);
       broadcastConversation(conversation);
-      void generateAnswer(conversation, regenerateAtNodeId);
+      void generateAnswer(conversation, regenerateAtNodeId, { retryOcr: true });
       return json({ status: "accepted" }, { status: 202 });
     }
     const nodeSelect = sub.match(/^nodes\/([^/]+)\/select$/);
