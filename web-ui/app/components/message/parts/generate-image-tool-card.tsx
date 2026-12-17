@@ -145,10 +145,15 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
         })
       : null;
     const toolStartedAt = typeof tool.metadata?.toolStartedAt === "string" ? tool.metadata.toolStartedAt : undefined;
+    const waitingRatio = aspectRatioNumericValue(aspectRatio);
     return (
-      <div data-testid="chat-generate-image-waiting" className="my-2 w-full max-w-md">
+      <div
+        data-testid="chat-generate-image-waiting"
+        style={{ width: `min(100%, ${Math.round(420 * waitingRatio)}px)` }}
+        className="my-2 max-w-md"
+      >
         <WaterRippleWaitingFrame
-          aspectRatioNum={aspectRatioNumericValue(aspectRatio)}
+          aspectRatioNum={waitingRatio}
           aspectRatioLabel={aspectRatio}
           modelLabel={
             picked ? getModelDisplayName(picked.model.displayName, picked.model.modelId) : t("tool_part.generate_image_title")
@@ -157,7 +162,7 @@ export const GenerateImageToolCard = React.memo(function GenerateImageToolCard({
           prompt={prompt}
           count={1}
           startedAtIso={retryStartedAt ?? toolStartedAt ?? messageCreatedAt}
-          className="max-h-[420px] w-full"
+          className="w-full"
         />
       </div>
     );
@@ -370,22 +375,26 @@ function SucceededArtwork({
   const [loaded, setLoaded] = React.useState<Record<string, boolean>>({});
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
   const alt = prompt || t("tool_part.generate_image_title");
+  const ratioNum = aspectRatioNumericValue(aspectRatio);
 
   return (
     <>
-      <div data-testid="chat-generate-image-succeeded" className="my-2 flex max-w-md flex-col gap-1.5">
-        <div className={cn("grid gap-2", urls.length > 1 && "grid-cols-2")}>
+      <div data-testid="chat-generate-image-succeeded" className="my-2 flex w-fit max-w-md flex-col gap-1.5">
+        <div className={cn("grid justify-items-start gap-2", urls.length > 1 && "grid-cols-2")}>
           {urls.map((url, index) => {
             const isLoaded = Boolean(loaded[url]);
             return (
               <div
                 key={`${url}-${index}`}
-                className="group/gen-card relative overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)] ring-1 ring-inset ring-[var(--ds-divider)]"
+                className="group/gen-card relative w-fit max-w-full overflow-hidden rounded-[var(--ds-radius-lg)]"
               >
                 {!isLoaded ? (
                   <Skeleton
-                    style={{ aspectRatio: `${aspectRatioNumericValue(aspectRatio)}` }}
-                    className="max-h-[420px] w-full rounded-[var(--ds-radius-lg)]"
+                    style={{
+                      width: `min(28rem, 100%, ${Math.round(440 * ratioNum)}px)`,
+                      aspectRatio: `${ratioNum}`,
+                    }}
+                    className="rounded-[var(--ds-radius-lg)]"
                   />
                 ) : null}
                 <button
@@ -393,7 +402,7 @@ function SucceededArtwork({
                   onClick={() => setPreviewUrl(url)}
                   aria-label={t("tool_part.image_preview_title")}
                   className={cn(
-                    "block w-full cursor-zoom-in text-left transition-[opacity,filter] duration-150 hover:brightness-[0.98]",
+                    "block w-fit max-w-full cursor-zoom-in overflow-hidden rounded-[var(--ds-radius-lg)] text-left transition-[opacity,filter] duration-150 hover:brightness-[0.98]",
                     isLoaded ? "opacity-100" : "pointer-events-none absolute inset-0 opacity-0",
                     emerge && "rk-artwork-emerge",
                   )}
@@ -402,7 +411,7 @@ function SucceededArtwork({
                     src={resolveFileUrl(url)}
                     alt={alt}
                     onLoad={() => setLoaded((prev) => (prev[url] ? prev : { ...prev, [url]: true }))}
-                    className="max-h-[440px] w-full object-contain"
+                    className="block h-auto max-h-[440px] w-auto max-w-full rounded-[var(--ds-radius-lg)]"
                   />
                 </button>
                 {isLoaded ? (

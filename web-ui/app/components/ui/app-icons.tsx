@@ -130,8 +130,9 @@ export function ChecklistSelectIcon(props: AppIconProps) {
 /** 会话多选态行前勾选框：圆润超椭圆微选框，取代粗硬的直角 CheckSquare。 */
 export function SelectionBoxIcon({
   checked = false,
+  checkColor = "var(--ds-brand-primary-text)",
   ...props
-}: AppIconProps & { checked?: boolean }) {
+}: AppIconProps & { checked?: boolean; checkColor?: string }) {
   return (
     <BaseIcon {...props}>
       <rect
@@ -147,8 +148,8 @@ export function SelectionBoxIcon({
       {checked ? (
         <path
           d="M8.3 12.2l2.4 2.4 5-5.2"
-          stroke="var(--background)"
-          strokeWidth="1.75"
+          stroke={checkColor}
+          strokeWidth="1.85"
           strokeLinecap="round"
           strokeLinejoin="round"
         />

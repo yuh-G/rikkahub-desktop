@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   AlertCircle,
+  Check,
   Copy,
   Download,
   ExternalLink,
@@ -32,7 +33,6 @@ import {
   type StudioInspirationTemplate,
 } from "~/components/image-studio/types";
 import { AIIcon } from "~/components/ui/ai-icon";
-import { SelectionBoxIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
 import { StatusBadge } from "~/components/ui/status-badge";
@@ -514,11 +514,19 @@ export function CreationBatchCard({
               {selectionMode ? (
                 <button
                   type="button"
-                  onClick={() => onToggleSelect(item.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleSelect(item.id);
+                  }}
                   aria-label="Select artwork"
-                  className="absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md"
+                  className={cn(
+                    "absolute top-2.5 left-2.5 z-10 flex size-6.5 items-center justify-center rounded-full transition-colors",
+                    isSelected
+                      ? "bg-[var(--ds-brand-primary)] text-[var(--ds-brand-primary-text)] shadow-md ring-2 ring-white/95"
+                      : "border-[1.75px] border-white/95 bg-black/45 text-white shadow-sm backdrop-blur-md hover:bg-black/60",
+                  )}
                 >
-                  <SelectionBoxIcon checked={isSelected} className="size-4.5" />
+                  {isSelected ? <Check className="size-3.5 stroke-[2.5]" /> : null}
                 </button>
               ) : (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between bg-gradient-to-t from-black/65 via-black/20 to-transparent p-2.5 opacity-0 transition-opacity duration-150 group-hover/tile:opacity-100">
@@ -629,6 +637,9 @@ export function GalleryArtworkCard({
 
   return (
     <article
+      onClick={() => {
+        if (selectionMode) onToggleSelect(artwork.id);
+      }}
       onContextMenu={(e) => {
         if (selectionMode) return;
         e.preventDefault();
@@ -636,6 +647,7 @@ export function GalleryArtworkCard({
       }}
       className={cn(
         "group/gal relative mb-3 break-inside-avoid overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)] transition-shadow hover:shadow-[var(--ds-elevation-200)]",
+        selectionMode && "cursor-pointer",
         selected && "ring-2 ring-[var(--ds-brand-primary)]",
       )}
     >
@@ -649,8 +661,15 @@ export function GalleryArtworkCard({
       >
         <button
           type="button"
-          onClick={() => (selectionMode ? onToggleSelect(artwork.id) : onPreview(artwork))}
-          className="block size-full cursor-zoom-in focus:outline-none"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (selectionMode) onToggleSelect(artwork.id);
+            else onPreview(artwork);
+          }}
+          className={cn(
+            "block size-full focus:outline-none",
+            selectionMode ? "cursor-pointer" : "cursor-zoom-in",
+          )}
         >
           <img
             src={appendWebAuthQuery(artwork.url)}
@@ -660,15 +679,22 @@ export function GalleryArtworkCard({
           />
         </button>
 
-        {!selectionMode && (isFromChat || isEdit) ? (
-          <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1">
+        {isFromChat || isEdit ? (
+          <div
+            className={cn(
+              "pointer-events-none absolute top-2.5 flex items-center gap-1",
+              selectionMode ? "right-2.5" : "left-2.5",
+            )}
+          >
             {isFromChat ? (
-              <span className="rounded-[var(--ds-radius-sm)] bg-black/55 px-1.5 py-0.5 text-mini text-white/95 backdrop-blur-md">
-                {t("common:image_page.from_chat_badge")}
+              <span className="rounded-[var(--ds-radius-sm)] bg-black/60 px-1.5 py-0.5 text-mini text-white/95 backdrop-blur-md">
+                {selectionMode && isReadonly
+                  ? t("common:image_page.from_chat_readonly_badge")
+                  : t("common:image_page.from_chat_badge")}
               </span>
             ) : null}
             {isEdit ? (
-              <span className="rounded-[var(--ds-radius-sm)] bg-black/55 px-1.5 py-0.5 text-mini text-white/95 backdrop-blur-md">
+              <span className="rounded-[var(--ds-radius-sm)] bg-black/60 px-1.5 py-0.5 text-mini text-white/95 backdrop-blur-md">
                 {t("common:image_page.badge_edit")}
               </span>
             ) : null}
@@ -678,11 +704,19 @@ export function GalleryArtworkCard({
         {selectionMode ? (
           <button
             type="button"
-            onClick={() => onToggleSelect(artwork.id)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect(artwork.id);
+            }}
             aria-label="Select artwork"
-            className="absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] bg-black/60 text-white backdrop-blur-md"
+            className={cn(
+              "absolute top-2.5 left-2.5 z-10 flex size-6.5 items-center justify-center rounded-full transition-colors",
+              selected
+                ? "bg-[var(--ds-brand-primary)] text-[var(--ds-brand-primary-text)] shadow-md ring-2 ring-white/95"
+                : "border-[1.75px] border-white/95 bg-black/45 text-white shadow-sm backdrop-blur-md hover:bg-black/60",
+            )}
           >
-            <SelectionBoxIcon checked={selected} className="size-4.5" />
+            {selected ? <Check className="size-3.5 stroke-[2.5]" /> : null}
           </button>
         ) : (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end bg-gradient-to-t from-black/60 to-transparent p-2 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
@@ -751,7 +785,11 @@ export function GalleryArtworkCard({
       <div className="space-y-1.5 p-3">
         <button
           type="button"
-          onClick={() => (selectionMode ? onToggleSelect(artwork.id) : onPreview(artwork))}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (selectionMode) onToggleSelect(artwork.id);
+            else onPreview(artwork);
+          }}
           className="block w-full text-left focus:outline-none"
         >
           <p className="line-clamp-2 text-xs leading-relaxed text-[var(--ds-text-primary)] transition-colors group-hover/gal:text-[var(--ds-brand-primary)]">

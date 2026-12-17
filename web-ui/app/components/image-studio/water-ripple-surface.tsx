@@ -277,7 +277,7 @@ export function WaterRippleWaitingFrame({
       data-testid="water-ripple-waiting-frame"
       style={{ aspectRatio: `${aspectRatioNum}` }}
       className={cn(
-        "relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-300)] shadow-[var(--ds-elevation-200)] ring-1 ring-inset ring-[var(--ds-divider)] select-none",
+        "relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-300)] shadow-[var(--ds-elevation-200)] select-none",
         className,
       )}
     >

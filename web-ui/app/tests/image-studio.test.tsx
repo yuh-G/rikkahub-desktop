@@ -169,8 +169,12 @@ describe("Image Creation Studio 前端核心契约", () => {
     );
     expect(galleryHtml).toContain("aspect-ratio:1792 / 1024");
     expect(galleryHtml).toContain("A sunlit Nordic fjord cabin");
+    // 多选态高对比度勾选圆章(品牌主色底 + 高对比前景色对勾,杜绝浅色模式白底白勾隐形)
+    expect(galleryHtml).toContain("bg-[var(--ds-brand-primary)]");
+    expect(galleryHtml).toContain("text-[var(--ds-brand-primary-text)]");
+    expect(galleryHtml).toContain("lucide-check");
 
-    // 来自对话的只读投影卡片：隐藏删除按钮，露出原对话跳转与「在画室中精修」克隆入口
+    // 来自对话的只读投影卡片：常规态隐藏删除按钮；多选态仍常驻展示「对话生成 · 只读」角标供区分不可删原因
     const readonlyChatImg = makeSampleImage({
       id: "chatproj:conv-9:m-1:cimg_1",
       prompt: "Projected chat artwork",
@@ -195,6 +199,21 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(readonlyCardHtml).toContain("lucide-external-link");
     expect(readonlyCardHtml).not.toContain("lucide-trash-2");
     expect(readonlyCardHtml).not.toContain("lucide-message-square-plus");
+
+    const readonlySelectedHtml = renderToStaticMarkup(
+      <GalleryArtworkCard
+        artwork={readonlyChatImg}
+        selectionMode={true}
+        selected={true}
+        onToggleSelect={() => {}}
+        onBeginSelection={() => {}}
+        onPreview={() => {}}
+        onLoadIntoStudio={() => {}}
+        onOpenSourceChat={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    expect(readonlySelectedHtml).toContain("对话生成 · 只读");
   });
 
   test("谷歌风格流体水波纹等待动画：主画板等待框与胶片缩略等待块支持无头 SSR 渲染、比例锁定与一键中止", () => {
@@ -633,6 +652,8 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(conversationsSrc).not.toContain("keepFileOnRemove");
     expect(imagesSrc).toContain("SegmentedTabs");
     expect(imagesSrc).toContain("SearchInput");
+    expect(imagesSrc).toContain("deselect_all");
+    expect(imagesSrc).toContain("onlyReadonlySelected");
 
     const studioFiles = [
       join(appDir, "routes", "images.tsx"),

@@ -114,6 +114,10 @@ describe("对话生图工具 (generate_image) 前端分组与四态内联画框�
     expect(succeededHtml).toContain('data-testid="chat-generate-image-succeeded"');
     expect(succeededHtml).toContain("GPT Image 1.5");
     expect(succeededHtml).toContain("/api/files/99/content");
+    // 无外框黑边、紧贴图片实际尺寸且图片自身直带苹果风圆角
+    expect(succeededHtml).toContain("w-fit");
+    expect(succeededHtml).toContain("rounded-[var(--ds-radius-lg)]");
+    expect(succeededHtml).not.toContain("ring-[var(--ds-divider)]");
 
     // 3. 未配置生图模型 (skipped)：保留提示词并首帧同步选中可用生图模型 + 设为默认并出图按钮
     const skippedPayload = buildGenerateImageSkippedPayload({

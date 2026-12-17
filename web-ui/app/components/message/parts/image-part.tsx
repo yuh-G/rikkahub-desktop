@@ -71,14 +71,14 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
 
   return (
     <>
-      <div className="group/chat-image relative my-2 inline-block max-w-md">
+      <div className="group/chat-image relative my-2 inline-block w-fit max-w-md">
         {!loaded && (
-          <Skeleton className="h-48 w-64 rounded-md border border-border/40" />
+          <Skeleton className="h-48 w-64 rounded-[var(--ds-radius-lg)]" />
         )}
         <button
           type="button"
           className={cn(
-            "block cursor-zoom-in rounded-md text-left transition-[opacity,filter] duration-(--ds-duration-fast) ease-(--ds-ease-soft) hover:brightness-95 active:opacity-80 active:duration-0",
+            "block w-fit max-w-full cursor-zoom-in overflow-hidden rounded-[var(--ds-radius-lg)] text-left transition-[opacity,filter] duration-(--ds-duration-fast) ease-(--ds-ease-soft) hover:brightness-[0.98] active:opacity-80 active:duration-0",
             loaded ? "opacity-100" : "pointer-events-none absolute inset-0 opacity-0",
           )}
           onClick={() => setPreviewOpen(true)}
@@ -87,10 +87,9 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
           <img
             src={imageUrl}
             alt="Message attachment"
-            className="rounded-md border border-muted object-contain"
+            className="block h-auto max-h-[460px] w-auto max-w-full rounded-[var(--ds-radius-lg)]"
             onLoad={() => setLoaded(true)}
             onError={() => setError(true)}
-            style={{ maxHeight: "500px", width: "auto" }}
           />
         </button>
         {loaded ? (

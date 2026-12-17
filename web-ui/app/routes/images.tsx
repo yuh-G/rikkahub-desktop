@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   ArrowLeft,
   Download,
+  ExternalLink,
   ImagePlus,
   LayoutGrid,
   Loader2,
@@ -533,19 +534,31 @@ export default function ImagesPage() {
     });
   }, [galleryFilter, libraryImages, searchQuery]);
 
-  const writableSelectedIds = React.useMemo(
-    () =>
-      filteredLibraryImages
-        .filter((item) => selectedIds.has(item.id) && !item.readonly)
-        .map((item) => item.id),
+  const visibleSelectedImages = React.useMemo(
+    () => filteredLibraryImages.filter((item) => selectedIds.has(item.id)),
     [filteredLibraryImages, selectedIds],
   );
 
+  const allFilteredSelected =
+    filteredLibraryImages.length > 0 &&
+    visibleSelectedImages.length === filteredLibraryImages.length;
+
+  const writableSelectedIds = React.useMemo(
+    () => visibleSelectedImages.filter((item) => !item.readonly).map((item) => item.id),
+    [visibleSelectedImages],
+  );
+
+  const onlyReadonlySelected =
+    visibleSelectedImages.length > 0 && writableSelectedIds.length === 0;
+  const singleReadonlyChatId =
+    onlyReadonlySelected && visibleSelectedImages.length === 1
+      ? (visibleSelectedImages[0]?.origin?.conversationId ?? null)
+      : null;
+
   const handleDownloadSelected = React.useCallback(async () => {
-    const chosen = filteredLibraryImages.filter((item) => selectedIds.has(item.id));
-    if (chosen.length === 0) return;
-    toast.success(t("common:image_page.download_started", { count: chosen.length }));
-    for (const item of chosen) {
+    if (visibleSelectedImages.length === 0) return;
+    toast.success(t("common:image_page.download_started", { count: visibleSelectedImages.length }));
+    for (const item of visibleSelectedImages) {
       try {
         await downloadArtworkBlob(item.url, item.fileName, item.mime);
       } catch (err) {
@@ -553,7 +566,7 @@ export default function ImagesPage() {
         break;
       }
     }
-  }, [filteredLibraryImages, selectedIds, t]);
+  }, [t, visibleSelectedImages]);
 
   // 11. 接入全站快捷键与胶片上下方向键切图
   const hotkeyRef = React.useRef({
@@ -1123,35 +1136,64 @@ export default function ImagesPage() {
                     <span>{t("common:image_page.cancel")}</span>
                   </Button>
                   <span className="text-xs font-medium tabular-nums text-[var(--ds-text-primary)]">
-                    {t("common:image_page.selected_count", { count: selectedIds.size })}
+                    {t("common:image_page.selected_count", { count: visibleSelectedImages.length })}
                   </span>
+                  {onlyReadonlySelected ? (
+                    <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--ds-text-secondary)]">
+                      <span aria-hidden="true" className="text-[var(--ds-text-tertiary)]">
+                        ·
+                      </span>
+                      <span>{t("common:image_page.chat_readonly_hint")}</span>
+                      {singleReadonlyChatId ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="compact"
+                          onClick={() => handleOpenSourceChat(singleReadonlyChatId)}
+                          className="h-6 px-2 text-xs text-[var(--ds-brand-primary)]"
+                        >
+                          <ExternalLink className="size-3" />
+                          <span>{t("common:image_page.open_source_chat")}</span>
+                        </Button>
+                      ) : null}
+                    </span>
+                  ) : null}
                   <div className="ml-auto flex items-center gap-1.5">
                     <Button
                       type="button"
                       variant="tertiary"
                       size="compact"
-                      disabled={
-                        batchBusy || selectedIds.size === filteredLibraryImages.length
-                      }
+                      disabled={batchBusy || filteredLibraryImages.length === 0}
                       onClick={() =>
-                        setSelectedIds(new Set(filteredLibraryImages.map((it) => it.id)))
+                        setSelectedIds((curr) => {
+                          const next = new Set(curr);
+                          if (allFilteredSelected) {
+                            for (const it of filteredLibraryImages) next.delete(it.id);
+                          } else {
+                            for (const it of filteredLibraryImages) next.add(it.id);
+                          }
+                          return next;
+                        })
                       }
                       className="rounded-full"
                     >
                       <SelectionBoxIcon
-                        checked={
-                          filteredLibraryImages.length > 0 &&
-                          selectedIds.size === filteredLibraryImages.length
-                        }
+                        checked={allFilteredSelected}
                         className="size-3.5"
                       />
-                      <span>{t("common:image_page.select_all")}</span>
+                      <span>
+                        {t(
+                          allFilteredSelected
+                            ? "common:image_page.deselect_all"
+                            : "common:image_page.select_all",
+                        )}
+                      </span>
                     </Button>
                     <Button
                       type="button"
                       variant="tertiary"
                       size="compact"
-                      disabled={batchBusy || selectedIds.size === 0}
+                      disabled={batchBusy || visibleSelectedImages.length === 0}
                       onClick={() => void handleDownloadSelected()}
                       className="rounded-full"
                     >
@@ -1164,7 +1206,7 @@ export default function ImagesPage() {
                       size="compact"
                       disabled={batchBusy || writableSelectedIds.length === 0}
                       title={
-                        selectedIds.size > 0 && writableSelectedIds.length === 0
+                        onlyReadonlySelected
                           ? t("common:image_page.chat_readonly_hint")
                           : undefined
                       }
@@ -1183,7 +1225,13 @@ export default function ImagesPage() {
                       ) : (
                         <Trash2 className="size-3.5" />
                       )}
-                      <span>{t("common:image_page.delete_selected")}</span>
+                      <span>
+                        {t("common:image_page.delete_selected")}
+                        {writableSelectedIds.length > 0 &&
+                        writableSelectedIds.length < visibleSelectedImages.length
+                          ? ` (${writableSelectedIds.length})`
+                          : ""}
+                      </span>
                     </Button>
                   </div>
                 </div>
