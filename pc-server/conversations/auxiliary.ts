@@ -457,9 +457,14 @@ export async function attachOcrToImageParts(parts: MessagePart[], modelItem: Mod
     if (!url) continue;
     try {
       const ocrText = await fetchAuxiliaryOcrText(url);
-      if (ocrText) {
-        next[index] = { ...part, metadata: { ...metadata, ocrText, ocrStatus: "done" } };
-      }
+      next[index] = {
+        ...part,
+        metadata: {
+          ...metadata,
+          ...(ocrText ? { ocrText } : {}),
+          ocrStatus: "done",
+        },
+      };
     } catch (err) {
       next[index] = {
         ...part,

@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  NON_VISION_ATTACHED_IMAGE_PLACEHOLDER,
   apiContentFromParts,
   claudeBlocksFromUiParts,
   claudeMessagesFromUiMessages,
@@ -70,6 +71,19 @@ describe("apiContentFromParts", () => {
     expect(stripped).toBe("<image_file_ocr>\nscanned\n</image_file_ocr>");
     const kept = apiContentFromParts(parts, "", visionModel) as Array<{ type: string }>;
     expect(kept.map((p) => p.type)).toEqual(["image_url", "text"]);
+  });
+
+  test("模型不支持 IMAGE 且无 OCR 文本（未配 OCR / 纯图像无字 / 视觉模型发图后热切到纯文本模型）时，剥离原始 image_url 并降级为附图提示，绝不触发 400", () => {
+    const parts: MessagePart[] = [
+      { type: "text", text: "把这张照片改成水彩风" },
+      { type: "image", url: "data:image/png;base64,AA" },
+    ];
+    const encoded = apiContentFromParts(parts, "", textModel) as Array<{ type: string; text?: string }>;
+    expect(encoded).toEqual([
+      { type: "text", text: "把这张照片改成水彩风" },
+      { type: "text", text: NON_VISION_ATTACHED_IMAGE_PLACEHOLDER },
+    ]);
+    expect(JSON.stringify(encoded)).not.toContain("image_url");
   });
 
   test("audio/video 降级为文本占位", () => {

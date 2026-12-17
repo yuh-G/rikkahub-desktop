@@ -28,6 +28,8 @@ export interface NormalizedGenerateImageToolInput {
   prompt: string;
   aspectRatio: GenerateImageToolAspectRatio;
   sourceImage: GenerateImageSourceMode;
+  referenceFileIds: number[];
+  workspaceImagePath: string;
 }
 
 export interface GenerateImageSucceededItem {
@@ -36,6 +38,8 @@ export interface GenerateImageSucceededItem {
   width?: number;
   height?: number;
   revised_prompt?: string;
+  /** 仅在绑定了工作区的会话中返回本地磁盘路径，便于编码 Agent 将生成资产复制进工程目录。 */
+  local_file_path?: string;
 }
 
 export interface GenerateImageSucceededPayload {
@@ -61,7 +65,8 @@ export interface GenerateImageSkippedPayload {
 export type GenerateImageFailureCode =
   | "UPSTREAM_GENERATION_ERROR"
   | "INVALID_ARGUMENTS"
-  | "REFERENCE_IMAGE_NOT_FOUND";
+  | "REFERENCE_IMAGE_NOT_FOUND"
+  | "WORKSPACE_IMAGE_ERROR";
 
 export interface GenerateImageFailedPayload {
   status: "failed";
@@ -82,8 +87,9 @@ export type GenerateImageToolPayload =
 export const GENERATE_IMAGE_TOOL_DESCRIPTION = [
   "Generate or edit an image inline in the conversation.",
   "Call this tool whenever the user asks to draw, illustrate, design, create, or visually edit an image.",
-  "- Write a rich, concrete visual `prompt` describing subject, composition, lighting, and style (or precise edit instructions when modifying an existing image).",
-  "- Set `source_image` to `latest_user_image` when editing an image attached by the user, or `latest_generated_image` when iteratively refining the previous generated image.",
+  "- Write a rich, concrete visual `prompt` describing subject, composition, lighting, and style (or precise edit instructions when modifying a reference image).",
+  "- Set `source_image` to `latest_user_image` to edit image(s) attached by the user (works even if your chat model only sees `<image_file_ocr>` or `<attached_image>` text instead of raw pixels), or `latest_generated_image` to refine the latest generated image.",
+  "- To edit a specific earlier generated image from an older turn, pass its numeric `file_id` in `reference_file_ids`. In Workspace sessions, you may also pass `workspace_image_path` to reference an existing image file inside the workspace.",
   "- The conversation UI renders the generated artwork card (or an interactive setup/retry card if unavailable) directly inline; do NOT output duplicate markdown image tags.",
 ].join("\n");
 
@@ -105,7 +111,18 @@ export function generateImageToolParametersSchema(): Record<string, unknown> {
         type: "string",
         enum: [...GENERATE_IMAGE_SOURCE_MODES],
         description:
-          "Reference image source: 'none' for text-to-image (default), 'latest_user_image' to edit the user's attached image, or 'latest_generated_image' to refine the most recently generated image in this conversation.",
+          "Reference image source: 'none' for text-to-image (default), 'latest_user_image' to edit the user's attached image(s), or 'latest_generated_image' to refine the most recently generated image in this conversation.",
+      },
+      reference_file_ids: {
+        type: "array",
+        items: { type: "integer" },
+        description:
+          "Optional explicit file_id list from earlier `generate_image` results in this conversation when the user asks to modify a specific older generated image rather than the latest one.",
+      },
+      workspace_image_path: {
+        type: "string",
+        description:
+          "Optional (Workspace sessions only): path to an existing image file inside the workspace directory to use as a reference image.",
       },
     },
     required: ["prompt"],
@@ -127,6 +144,18 @@ export function normalizeGenerateImageAspectRatio(raw: unknown): GenerateImageTo
 export function normalizeGenerateImageSourceMode(raw: unknown): GenerateImageSourceMode {
   const trimmed = String(raw ?? "").trim().toLowerCase();
   return SOURCE_MODE_SET.has(trimmed) ? (trimmed as GenerateImageSourceMode) : "none";
+}
+
+function normalizeReferenceFileIds(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const ids: number[] = [];
+  for (const item of raw) {
+    const num = typeof item === "number" ? Math.floor(item) : Number(item);
+    if (Number.isInteger(num) && num > 0 && !ids.includes(num)) {
+      ids.push(num);
+    }
+  }
+  return ids.slice(0, 16);
 }
 
 export function parseGenerateImageToolInput(raw: unknown): NormalizedGenerateImageToolInput {
@@ -151,6 +180,11 @@ export function parseGenerateImageToolInput(raw: unknown): NormalizedGenerateIma
     prompt: typeof obj.prompt === "string" ? obj.prompt.trim() : "",
     aspectRatio: normalizeGenerateImageAspectRatio(obj.aspect_ratio ?? obj.aspectRatio),
     sourceImage: normalizeGenerateImageSourceMode(obj.source_image ?? obj.sourceImage),
+    referenceFileIds: normalizeReferenceFileIds(obj.reference_file_ids ?? obj.referenceFileIds),
+    workspaceImagePath:
+      typeof (obj.workspace_image_path ?? obj.workspaceImagePath) === "string"
+        ? String(obj.workspace_image_path ?? obj.workspaceImagePath).trim()
+        : "",
   };
 }
 
@@ -200,7 +234,9 @@ export function buildGenerateImageFailedPayload(input: {
   const instruction =
     input.code === "REFERENCE_IMAGE_NOT_FOUND"
       ? "No user-attached reference image was found in this conversation. Politely remind the user to attach the image they want to edit, and continue answering any other parts of their message."
-      : "Image generation failed on the upstream provider. An inline retry card preserving your prompt has already been rendered for the user. Proceed with any remaining tasks in your response.";
+      : input.code === "WORKSPACE_IMAGE_ERROR"
+        ? "Could not load the requested workspace reference image. Verify the path inside the workspace (or ask the user to attach the image in chat) and continue your response."
+        : "Image generation failed on the upstream provider. An inline retry card preserving your prompt has already been rendered for the user. Proceed with any remaining tasks in your response.";
   return {
     status: "failed",
     code: input.code,

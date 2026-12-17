@@ -180,20 +180,17 @@ export function shapingContextFromPrepared(prepared: PreparedConversation): Shap
     lastMessageRole = isRecord(lastPart) && lastPart.type === "tool" ? "tool" : "assistant";
   }
 
-  const stripImageForOcr = !supportsInputModality(prepared.model, "IMAGE");
-  const hasImages = prepared.messages.some((msg) => {
-    if (msg.role === "ASSISTANT") return false;
-    return msg.parts.some((part) => {
-      if (!isRecord(part) || part.type !== "image") return false;
-      const url = String(part.url ?? "").trim();
-      if (!url) return false;
-      if (stripImageForOcr) {
-        const metadata = isRecord(part.metadata) ? part.metadata : {};
-        if (String(metadata.ocrText ?? "").trim()) return false;
-      }
-      return true;
-    });
-  });
+  const stripImageForOcr =
+    Array.isArray(prepared.model.inputModalities) && !supportsInputModality(prepared.model, "IMAGE");
+  const hasImages = stripImageForOcr
+    ? false
+    : prepared.messages.some((msg) => {
+        if (msg.role === "ASSISTANT") return false;
+        return msg.parts.some((part) => {
+          if (!isRecord(part) || part.type !== "image") return false;
+          return String(part.url ?? "").trim().length > 0;
+        });
+      });
 
   return { lastMessageRole, hasImages };
 }

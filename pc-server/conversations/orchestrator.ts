@@ -74,7 +74,8 @@ import {
   hasResumableToolParts,
   toolApprovalType,
 } from "./helpers";
-import { generateSuggestionsForConversation, generateTitleForConversation, limitAuxiliaryText, markCompactionBoundary, modelExists, resolvePostGenerationModelIds, shouldAutoGenerateTitle } from "./auxiliary";
+import { attachOcrToImageParts, generateSuggestionsForConversation, generateTitleForConversation, limitAuxiliaryText, markCompactionBoundary, markOcrPendingParts, modelExists, resolvePostGenerationModelIds, shouldAutoGenerateTitle } from "./auxiliary";
+import { supportsInputModality } from "../inference-engine/message-builder";
 
 
 /** 生成会话句柄（steer 边界节点分裂的统一管理核心，对齐 Codex transcript 逐项累积）。
@@ -297,8 +298,13 @@ function dispatchQueuedHead(conversationId: string) {
   if (!conversation) return;
   const next = shiftNextQueued(conversationId);
   if (!next) return;
+  const assistant = conversationAssistant(conversation);
+  const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
+  const hasImageAttachment = next.parts.some((p) => isRecord(p) && p.type === "image");
+  const needsAsyncOcr = hasImageAttachment && !supportsInputModality(picked.model, "IMAGE");
   // 把队首的用户消息本体落库进历史(与 send 入口同构;parts 入队时已做正则变换),再基于最新历史点火下一条。
-  const userMessage = message("USER", next.parts.map((p) => ({ ...p })));
+  const copiedParts = next.parts.map((p) => ({ ...p }));
+  const userMessage = message("USER", needsAsyncOcr ? markOcrPendingParts(copiedParts, picked.model) : copiedParts);
   const userNode = { id: id(), messages: [userMessage], selectIndex: 0 };
   conversation.messages.push(userNode);
   conversation.chatSuggestions = [];
@@ -309,6 +315,22 @@ function dispatchQueuedHead(conversationId: string) {
   broadcastQueueState(conversationId);
   // 语音模式回复通道:登记本条生成源自哪个排队项(经 message-queue 回调,仅 waitingReply 项生效)。
   notifyQueuedGenerationDispatched(conversationId, next);
+  if (needsAsyncOcr) {
+    void (async () => {
+      checkoutConversation(conversation.id);
+      try {
+        userMessage.parts = await attachOcrToImageParts(userMessage.parts, picked.model);
+        if (getConversation(conversation.id) !== conversation) return;
+        conversation.updateAt = Date.now();
+        persistConversation(conversation);
+        broadcastNodeUpdate(conversation, userNode);
+        void generateAnswer(conversation);
+      } finally {
+        releaseConversation(conversation.id);
+      }
+    })();
+    return;
+  }
   // 点火下一条。generateAnswer 入口自带「先中止旧流」不变式,但此处旧流已收尾(generating
   // 登记刚被 completeConversationGeneration 清除),它登记新 controller 并正常驱动。
   void generateAnswer(conversation);

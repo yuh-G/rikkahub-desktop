@@ -927,6 +927,8 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
         prompt: normalizedInput.prompt,
         aspectRatio: normalizedInput.aspectRatio,
         sourceImage: normalizedInput.sourceImage,
+        explicitReferenceFileIds: normalizedInput.referenceFileIds,
+        workspaceImagePath: normalizedInput.workspaceImagePath,
         conversation,
         conversationId: conversation.id,
         conversationTitle: conversation.title,
@@ -935,7 +937,8 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
         toolCallId: wantedCallId,
         overrideModelUuid: String(body.overrideModelUuid ?? "").trim() || defaultModelCandidate || undefined,
         fallbackChatModelUuid,
-        preserveTextMetadata: preservedPiMeta,
+        preserveTextMetadata:
+          preservedPiMeta ?? (conversation.workspaceId ? { pi: { src: "app" } } : undefined),
         signal: request.signal,
       });
 
