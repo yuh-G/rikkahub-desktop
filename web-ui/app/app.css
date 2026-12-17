@@ -1956,7 +1956,8 @@
    停靠双栏页在容器宽 >=45rem(= 扣除 px-6 后的 SettingsSplit @2xl 42rem)时锁死 100% 高度由双栏各自内滚,
    窄于 45rem 堆叠成单栏时退回自然高度,由外层悬浮滚动条整页接管。 */
 [data-settings-scroll] > [data-slot="scroll-area-viewport"] > div,
-[data-studio-scroll] > [data-slot="scroll-area-viewport"] > div {
+[data-studio-scroll] > [data-slot="scroll-area-viewport"] > div,
+[data-update-scroll] > [data-slot="scroll-area-viewport"] > div {
   display: block !important;
 }
 @container (min-width: 45rem) {
@@ -2063,4 +2064,134 @@ body.rk-dragging-cursor * {
   .rk-artwork-emerge {
     animation: none !important;
   }
+}
+
+/* ===== 更新引导弹窗：出版级紧凑 Release Notes 排版与进度流光 ===== */
+.markdown.rk-update-notes {
+  font-family: var(--rikkahub-ui-font, var(--font-sans));
+  font-size: 0.8125rem;
+  line-height: 1.64;
+  color: var(--ds-text-secondary);
+}
+
+.markdown.rk-update-notes h1,
+.markdown.rk-update-notes h2 {
+  font-size: 0.90625rem;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ds-text-primary);
+  margin-top: 0.95rem;
+  margin-bottom: 0.35rem;
+}
+
+.markdown.rk-update-notes h3,
+.markdown.rk-update-notes h4 {
+  font-size: 0.84375rem;
+  line-height: 1.45;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ds-text-primary);
+  margin-top: 0.8rem;
+  margin-bottom: 0.25rem;
+}
+
+.markdown.rk-update-notes > .rk-markdown-live-tail:first-child > .rk-markdown-tail-inner:first-child > :is(h1, h2, h3, h4, p):first-child,
+.markdown.rk-update-notes > :is(h1, h2, h3, h4, p):first-child {
+  margin-top: 0;
+}
+
+.markdown.rk-update-notes p {
+  font-size: 0.8125rem;
+  line-height: 1.64;
+  margin-top: 0.35rem;
+}
+
+.markdown.rk-update-notes p + p {
+  margin-top: 0.5rem;
+}
+
+.markdown.rk-update-notes ul,
+.markdown.rk-update-notes ol {
+  margin-left: 1.15rem;
+  margin-top: 0.3rem;
+  margin-bottom: 0.3rem;
+}
+
+.markdown.rk-update-notes li {
+  font-size: 0.8125rem;
+  line-height: 1.62;
+  margin-top: 0.25rem;
+}
+
+.markdown.rk-update-notes li::marker {
+  color: var(--ds-text-tertiary);
+}
+
+.markdown.rk-update-notes strong {
+  color: var(--ds-text-primary);
+  font-weight: 500;
+}
+
+.markdown.rk-update-notes code.inline-code {
+  font-size: 0.75rem;
+  padding: 0.1rem 0.35rem;
+  border-radius: 5px;
+  background-color: var(--ds-on-surface);
+  color: var(--ds-text-primary);
+}
+
+.markdown.rk-update-notes blockquote {
+  margin-top: 0.55rem;
+  margin-bottom: 0.55rem;
+  padding: 0.375rem 0.75rem;
+  font-size: 0.78125rem;
+}
+
+.markdown.rk-update-notes hr {
+  margin-top: 0.75rem;
+  margin-bottom: 0.75rem;
+  border-color: var(--ds-divider);
+}
+
+.markdown.rk-update-notes > * + * {
+  margin-top: 0.45rem;
+}
+
+@keyframes rk-update-sheen {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes rk-update-orbit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.rk-update-sheen {
+  animation: rk-update-sheen 1.8s var(--ds-ease-soft) infinite;
+}
+
+.rk-update-orbit {
+  animation: rk-update-orbit 1.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rk-update-sheen,
+  .rk-update-orbit {
+    animation: none !important;
+  }
+}
+
+[data-reduce-motion="true"] .rk-update-sheen,
+[data-reduce-motion="true"] .rk-update-orbit {
+  animation: none !important;
 }
