@@ -26,7 +26,6 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -60,7 +59,6 @@ import {
 import { SegmentedControl } from "~/components/ui/segmented-tabs";
 import { Slider } from "~/components/ui/slider";
 import { extractErrorMessage } from "~/lib/error";
-import { MOTION_TRANSITION } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
 
@@ -189,6 +187,11 @@ export function StudioArtboard({
 
   // 切换作品或底图时重置画板几何变换与对比/涂抹开关
   const targetKey = activeArtwork ? `art:${activeArtwork.id}` : canvasTargetAsset ? `ref:${canvasTargetAsset.id}` : "empty";
+  const initialTargetKeyRef = React.useRef(targetKey);
+  const hasSwitchedTargetRef = React.useRef(false);
+  if (initialTargetKeyRef.current !== targetKey) {
+    hasSwitchedTargetRef.current = true;
+  }
   React.useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
@@ -965,11 +968,8 @@ export function StudioArtboard({
           }}
           className="relative inline-flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-[var(--ds-radius-md)] shadow-[var(--ds-elevation-300)] ring-1 ring-[var(--ds-divider)] transition-transform duration-75 ease-out"
         >
-          <motion.img
+          <img
             key={canvasTargetAsset.url}
-            initial={isNewlyRevealed ? false : { opacity: 0.38 }}
-            animate={{ opacity: 1 }}
-            transition={MOTION_TRANSITION.enterFast}
             src={displayUrl}
             alt={activeArtwork?.prompt || canvasTargetAsset.fileName}
             draggable={false}
@@ -981,7 +981,9 @@ export function StudioArtboard({
             }}
             className={cn(
               "block max-h-[56vh] w-auto max-w-full object-contain select-none",
-              isNewlyRevealed && "rk-artwork-emerge",
+              isNewlyRevealed
+                ? "rk-artwork-emerge"
+                : hasSwitchedTargetRef.current && "rk-content-enter",
             )}
           />
 

@@ -15,7 +15,6 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -30,7 +29,7 @@ import { Button } from "~/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { StatusBadge } from "~/components/ui/status-badge";
-import { MOTION_TRANSITION, useStableDialogData } from "~/lib/motion";
+import { useStableDialogData } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 import { appendWebAuthQuery } from "~/services/api";
 
@@ -295,11 +294,8 @@ export function ArtworkLightbox({
                   </button>
                 ) : null}
 
-                <motion.img
+                <img
                   key={active.id}
-                  initial={{ opacity: 0.38 }}
-                  animate={{ opacity: 1 }}
-                  transition={MOTION_TRANSITION.enterFast}
                   src={displayUrl}
                   alt={active.prompt}
                   draggable={false}
@@ -313,7 +309,7 @@ export function ArtworkLightbox({
                     ...TRANSPARENT_CHECKERBOARD_STYLE,
                     transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom}) rotate(${rotation}deg) scaleX(${flippedH ? -1 : 1})`,
                   }}
-                  className="max-h-full max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-75 ease-out"
+                  className="rk-content-enter max-h-full max-w-full rounded-lg object-contain shadow-2xl transition-transform duration-75 ease-out"
                 />
 
                 {hasNext ? (

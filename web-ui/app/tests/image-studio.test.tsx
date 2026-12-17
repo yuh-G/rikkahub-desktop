@@ -705,11 +705,12 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(imagesSrc).toContain("deselect_all");
     expect(imagesSrc).toContain("onlyReadonlySelected");
 
-    // 统一顶栏零位移与双向阻尼转场门禁：全页仅存在唯一「返回对话」锚点、三栏锁定顶栏与 STAGE_VARIANTS 转场
+    // 统一顶栏零位移与设置页同源切换动效门禁：全页仅存在唯一「返回对话」锚点、三栏锁定顶栏与 .rk-content-enter 原地零位移切换
     expect(imagesSrc.match(/common:image_page\.back_to_chat/g)?.length).toBe(1);
     expect(imagesSrc).toContain('data-testid="image-studio-header"');
     expect(imagesSrc).toContain("grid-cols-[1fr_auto_1fr]");
-    expect(imagesSrc).toContain("STAGE_VARIANTS");
+    expect(imagesSrc).toContain("rk-content-enter");
+    expect(imagesSrc).toContain("animateModeSwitch");
     expect(imagesSrc).toContain("distributeIntoColumns");
     expect(imagesSrc).toContain("empty_filtered_gallery");
     expect(imagesSrc).toContain("reset_filters");

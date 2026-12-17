@@ -11,7 +11,6 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -67,7 +66,6 @@ import i18n from "~/i18n";
 import { extractErrorMessage } from "~/lib/error";
 import { onHotkeyAction } from "~/lib/hotkey-events";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
-import { MOTION_TRANSITION } from "~/lib/motion";
 import { patchSettingsLocal } from "~/lib/settings-patch";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
@@ -79,29 +77,6 @@ const FALLBACK_CAPABILITY: ImageModelCapabilitySpec = resolveImageModelCapabilit
   undefined,
   undefined,
 );
-
-/**
- * 画板工作台 (左) ↔ 作品库 (右) 空间方向转场变体：
- * 与顶栏中央 SegmentedTabs 阻尼滑块移动方向 1:1 物理同向（切作品库向右推进，回画板向左归位），
- * 离场层立即释放指针事件（零交互迟滞），且双层均挂载于 absolute inset-0 满高视口以保障 ScrollArea 滚轮永不失焦。
- */
-const STAGE_VARIANTS = {
-  enter: (direction: number) => ({
-    opacity: 0,
-    x: direction >= 0 ? 18 : -18,
-  }),
-  center: {
-    opacity: 1,
-    x: 0,
-    transition: MOTION_TRANSITION.enterBase,
-  },
-  exit: (direction: number) => ({
-    opacity: 0,
-    x: direction >= 0 ? -18 : 18,
-    pointerEvents: "none" as const,
-    transition: MOTION_TRANSITION.exitBase,
-  }),
-};
 
 export function meta() {
   return [{ title: `${i18n.t("common:image_page.title")} - RikkaHub` }];
@@ -159,14 +134,22 @@ export default function ImagesPage() {
   const cancelPendingBatch = useImageStudioStore((s) => s.cancelPendingBatch);
   const dismissPendingBatch = useImageStudioStore((s) => s.dismissPendingBatch);
 
-  // 同步追踪所有入口触发的一级模式切换方向（顶栏 Tab 点击 / 作品卡「载入精修」/ 快捷键 / 拖拽上传均自动同向过渡）
-  const prevModeRef = React.useRef<ImageStudioPrimaryMode>(primaryMode);
-  const modeDirectionRef = React.useRef<1 | -1>(1);
-  if (prevModeRef.current !== primaryMode) {
-    modeDirectionRef.current = primaryMode === "library" ? 1 : -1;
-    prevModeRef.current = primaryMode;
+  // 与设置页 (SettingsDialogBody) 严格同源的页签切换动效门控：
+  // 首次进入路由直出零双重淡入；发生模式切换或二级筛选切换后，旧视图同帧移除、新视图以 .rk-content-enter (140ms var(--ds-ease-soft) 0.65→1 原地无位移纯透明度落定) 柔和承接。
+  const initialModeRef = React.useRef<ImageStudioPrimaryMode>(primaryMode);
+  const hasSwitchedModeRef = React.useRef(false);
+  if (initialModeRef.current !== primaryMode) {
+    hasSwitchedModeRef.current = true;
   }
-  const modeDirection = modeDirectionRef.current;
+  const animateModeSwitch = hasSwitchedModeRef.current;
+
+  const prevFilterRef = React.useRef<ImageGalleryFilter>(galleryFilter);
+  const hasSwitchedFilterRef = React.useRef(false);
+  if (prevFilterRef.current !== galleryFilter) {
+    hasSwitchedFilterRef.current = true;
+    prevFilterRef.current = galleryFilter;
+  }
+  const animateFilterSwitch = hasSwitchedFilterRef.current;
 
   const [uploadingReferences, setUploadingReferences] = React.useState(false);
   const [dragActive, setDragActive] = React.useState(false);
@@ -862,43 +845,39 @@ export default function ImagesPage() {
               <span>{t("common:image_page.back_to_chat")}</span>
             </Button>
 
-            <AnimatePresence initial={false}>
-              {primaryMode === "studio" ? (
-                <motion.div
-                  key="inspector-toggles"
-                  initial={{ opacity: 0, scale: 0.94 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.94 }}
-                  transition={MOTION_TRANSITION.micro}
-                  className="flex items-center gap-1.5"
+            {primaryMode === "studio" ? (
+              <div
+                className={cn(
+                  "flex items-center gap-1.5",
+                  animateModeSwitch && "rk-content-enter",
+                )}
+              >
+                <span aria-hidden="true" className="h-4 w-px bg-[var(--ds-divider)]" />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => setMobileInspectorOpen(true)}
+                  aria-label={t("common:image_page.toggle_sidebar")}
+                  title={t("common:image_page.toggle_sidebar")}
+                  className="size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:hidden"
                 >
-                  <span aria-hidden="true" className="h-4 w-px bg-[var(--ds-divider)]" />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={() => setMobileInspectorOpen(true)}
-                    aria-label={t("common:image_page.toggle_sidebar")}
-                    title={t("common:image_page.toggle_sidebar")}
-                    className="size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:hidden"
-                  >
-                    <SidebarToggleIcon collapsed className="size-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={() => setInspectorCollapsed((v) => !v)}
-                    aria-pressed={!inspectorCollapsed}
-                    aria-label={t("common:image_page.toggle_sidebar")}
-                    title={t("common:image_page.toggle_sidebar")}
-                    className="hidden size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
-                  >
-                    <SidebarToggleIcon collapsed={inspectorCollapsed} className="size-4" />
-                  </Button>
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
+                  <SidebarToggleIcon collapsed className="size-4" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => setInspectorCollapsed((v) => !v)}
+                  aria-pressed={!inspectorCollapsed}
+                  aria-label={t("common:image_page.toggle_sidebar")}
+                  title={t("common:image_page.toggle_sidebar")}
+                  className="hidden size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
+                >
+                  <SidebarToggleIcon collapsed={inspectorCollapsed} className="size-4" />
+                </Button>
+              </div>
+            ) : null}
           </div>
 
           {/* 中锚点：双模式统一分段滑块 */}
@@ -941,32 +920,25 @@ export default function ImagesPage() {
 
           {/* 右锚点：后台生成进度指示 + 常驻设置/主题工具带 */}
           <div className="flex min-w-0 items-center justify-end gap-1 sm:justify-self-end">
-            <AnimatePresence initial={false}>
-              {runningBatchCount > 0 ? (
-                <motion.button
-                  key="running-batches-pill"
-                  type="button"
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.95 }}
-                  transition={MOTION_TRANSITION.micro}
-                  onClick={() => {
-                    const running = pendingBatches.find((b) => b.status === "running");
-                    if (running) {
-                      selectPendingBatchOnCanvas(running.batchId);
-                    } else {
-                      setPrimaryMode("studio");
-                    }
-                  }}
-                  className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-2.5 text-xs tabular-nums text-[var(--ds-brand-primary)] transition-colors hover:bg-[var(--ds-on-surface-hover)]"
-                >
-                  <Loader2 className="size-3.5 animate-spin" />
-                  <span className="hidden md:inline">
-                    {t("common:image_page.running_batches", { count: runningBatchCount })}
-                  </span>
-                </motion.button>
-              ) : null}
-            </AnimatePresence>
+            {runningBatchCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const running = pendingBatches.find((b) => b.status === "running");
+                  if (running) {
+                    selectPendingBatchOnCanvas(running.batchId);
+                  } else {
+                    setPrimaryMode("studio");
+                  }
+                }}
+                className="rk-content-enter mr-1 inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-2.5 text-xs tabular-nums text-[var(--ds-brand-primary)] transition-colors hover:bg-[var(--ds-on-surface-hover)]"
+              >
+                <Loader2 className="size-3.5 animate-spin" />
+                <span className="hidden md:inline">
+                  {t("common:image_page.running_batches", { count: runningBatchCount })}
+                </span>
+              </button>
+            ) : null}
 
             <Button
               asChild
@@ -989,21 +961,17 @@ export default function ImagesPage() {
           </div>
         </header>
 
-        {/* 主体舞台视口：画板工作台与作品库在此共享满高绝对坐标系并执行双向阻尼滑动转场 */}
-        <div className="relative z-[1] min-h-0 flex-1 overflow-hidden">
-          <AnimatePresence initial={false} custom={modeDirection}>
-            {primaryMode === "studio" ? (
-              /* ==================== 视图 1：专业画板工作台 (Studio) ==================== */
-              <motion.div
-                key="studio"
-                role="tabpanel"
-                custom={modeDirection}
-                variants={STAGE_VARIANTS}
-                initial="enter"
-                animate="center"
-                exit="exit"
-                className="absolute inset-0 flex overflow-hidden"
-              >
+        {/* 主体舞台视口：与设置页 (SettingsDialogBody) 完全一致的原地零位移 .rk-content-enter 切换动效 */}
+        {primaryMode === "studio" ? (
+          /* ==================== 视图 1：专业画板工作台 (Studio) ==================== */
+          <div
+            key="studio"
+            role="tabpanel"
+            className={cn(
+              "relative z-[1] flex min-h-0 flex-1 overflow-hidden",
+              animateModeSwitch && "rk-content-enter",
+            )}
+          >
                 {/* 左侧可阻尼折叠专业参数栏（内聚于同一工作台外壳，零硬切重排） */}
                 <aside
                   data-sidebar-surface=""
@@ -1153,18 +1121,16 @@ export default function ImagesPage() {
                     )
                   }
                 />
-              </motion.div>
+              </div>
             ) : (
               /* ==================== 视图 2：全局统一作品库 (Library) ==================== */
-              <motion.div
+              <div
                 key="library"
                 role="tabpanel"
-                custom={modeDirection}
-                variants={STAGE_VARIANTS}
-                initial="enter"
-                animate="center"
-                exit="exit"
-                className="absolute inset-0 flex flex-col overflow-hidden"
+                className={cn(
+                  "relative z-[1] flex min-h-0 flex-1 flex-col overflow-hidden",
+                  animateModeSwitch && "rk-content-enter",
+                )}
               >
                 {/* 作品库专属二级控制栏：全宽自适应筛选标签 + 搜索框 + 批量管理（与顶栏解耦，窄窗口亦不丢失筛选能力） */}
                 {libraryImages.length > 0 ? (
@@ -1373,15 +1339,15 @@ export default function ImagesPage() {
                         ) : null}
                       </div>
                     ) : (
-                      <motion.div
+                      <div
                         key={galleryFilter}
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={MOTION_TRANSITION.enterFast}
                         style={{
                           gridTemplateColumns: `repeat(${masonryColumns.length}, minmax(0, 1fr))`,
                         }}
-                        className="grid items-start gap-3.5"
+                        className={cn(
+                          "grid items-start gap-3.5",
+                          animateFilterSwitch && "rk-content-enter",
+                        )}
                       >
                         {masonryColumns.map((column, colIdx) => (
                           <div
@@ -1419,14 +1385,12 @@ export default function ImagesPage() {
                             ))}
                           </div>
                         ))}
-                      </motion.div>
+                      </div>
                     )}
                   </div>
                 </ScrollArea>
-              </motion.div>
+              </div>
             )}
-          </AnimatePresence>
-        </div>
       </main>
 
       {/* 作品库大图检视灯箱 */}
