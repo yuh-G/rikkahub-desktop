@@ -201,7 +201,12 @@ describe("modelsEndpointFor URL 拼接", () => {
     const prevState = store.state;
     store.setState({
       ...prevState,
-      settings: prevState?.settings ?? defaultSettings(),
+      settings: {
+        ...structuredClone(defaultSettings()),
+        ...(prevState?.settings ?? {}),
+        assistants: prevState?.settings?.assistants ?? structuredClone(defaultSettings().assistants),
+        providers: prevState?.settings?.providers ?? structuredClone(defaultSettings().providers),
+      },
       stats: prevState?.stats ?? { totalRequests: 0, failedRequests: 0, byProvider: {}, byGroup: {} },
       logs: [],
     });

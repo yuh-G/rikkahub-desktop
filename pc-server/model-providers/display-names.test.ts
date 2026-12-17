@@ -3,12 +3,17 @@
 // 前缀行不取(那是同家族另一个模型的名字)、(latest) 噪音剥除、幂等零写。
 // 「谁规范谁获胜」:与 id 排版等价的官方名不认领(无增量,落库只会占坑锁死启发式)。
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 
 import { setState, state } from "../persistence/json-store";
 import { backfillModelDisplayNames, isUnclaimedDisplayName, officialDisplayNameFor } from "./display-names";
 import { model } from "./index";
 import type { ModelCatalog } from "./model-limits";
+
+const priorState = state;
+afterAll(() => {
+  if (priorState) setState(priorState);
+});
 
 function makeCatalog(): ModelCatalog {
   return {

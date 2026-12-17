@@ -2,7 +2,7 @@
 // ①新建(createOnly)不得覆盖同名的已有技能(旧行为静默覆盖,原内容找不回来);
 // ②改 frontmatter 的 name = 改名:整个目录(连随附文件)搬到新名下,助手已勾选的技能一并改名,
 //   不留旧目录(旧行为是多出一个技能,打字途中停顿还会留下半截名字的目录)。
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,13 @@ import type { State } from "../foundation/types";
 import { skillsDir } from "../foundation/paths";
 import { setState, state } from "../persistence/json-store";
 import { handleSkillRoutes } from "./handlers/skills";
-import { getConversationsDb, openConversationsDb } from "../conversations";
+import { deletePcConversations, getConversationsDb, openConversationsDb } from "../conversations";
+
+const priorState = state;
+afterAll(() => {
+  deletePcConversations(["c1"]);
+  if (priorState) setState(priorState);
+});
 
 const skillMd = (name: string, body = "正文") => `---\nname: ${name}\ndescription: 测试技能\n---\n\n${body}\n`;
 

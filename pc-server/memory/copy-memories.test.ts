@@ -1,6 +1,6 @@
 // memory/copy-memories.test.ts — copyAssistantMemories 行为锁(复制助手时的「同时复制记忆」)。
 // 纪律:逐条分配新 id、内容保留(对齐 APP copyMemories)——副本与源各自演化,互不影响。
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,9 +8,13 @@ import { join } from "node:path";
 process.env.RIKKAHUB_PC_DATA_DIR = mkdtempSync(join(tmpdir(), "rkh-memcopy-test-"));
 
 const { setState, state } = await import("../persistence/json-store");
+const priorState = state;
 // addMemory 建新组时反查 state.settings.assistants 取助手名;测试环境没有完整启动
 // 流程,喂最小 State(state 是 live binding 的命名导出,须经 setState 写)。
 setState({ ...state, settings: { assistants: [] } } as unknown as typeof state);
+afterAll(() => {
+  if (priorState) setState(priorState);
+});
 
 const { memoryStore } = await import("./index");
 

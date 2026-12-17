@@ -2,17 +2,21 @@
 // 契约:①输出逐字不变——历史消息的渲染结果一变,上游的前缀缓存就失效;把改前的 templateVariables /
 // renderAssistantMessageTemplate / applyTemplateToMessage / 时间提醒原样抄进来当参照物,固定时间与一组模板、
 // 消息对照;②构造次数——默认模板 {{ message }} 下一个日期格式化器都不建,模板含 {{time}} 时次数与消息条数无关。
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 
 import type { Assistant, Message, Model, State } from "../foundation/types";
 import { applyPlaceholders, message, renderTemplate, textFromParts } from "../foundation/utils";
 import { osType } from "../foundation/platform";
-import { setState } from "../persistence/json-store";
+import { setState, state } from "../persistence/json-store";
 import { createTemplateContext, renderAssistantMessageTemplate, templateVariables } from "./index";
 import { applyTemplateToMessage, applyTimeReminders, enrichMessages } from "../inference-engine/message-enrichment";
 
+const priorState = state;
 beforeAll(() => {
   setState({ settings: { displaySetting: { userNickname: "测试用户" }, lorebooks: [], modeInjections: [] } } as unknown as State);
+});
+afterAll(() => {
+  if (priorState) setState(priorState);
 });
 
 // ---- 改前实现(PF.3 之前原样抄来,仅作对照) ----

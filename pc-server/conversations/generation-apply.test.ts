@@ -4,10 +4,20 @@
 // - 建卡事件落 metadata.toolStartedAt;
 // - 终局 tool_result(final 缺省/true)落 metadata.toolFinishedAt,只补不覆盖;
 // - partial(final:false)与 pending 哨兵只刷 output,不落终点戳(秒数继续走表)。
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
+import { defaultState } from "../app-config/defaults";
 import type { Conversation, Message, MessageNode } from "../foundation/types";
+import { setState, state } from "../persistence/json-store";
 import { createGenerationEventApplier } from "./generation-apply";
+
+const priorState = state;
+beforeAll(() => {
+  setState(defaultState());
+});
+afterAll(() => {
+  if (priorState) setState(priorState);
+});
 
 function makeTarget() {
   const message: Message = {
