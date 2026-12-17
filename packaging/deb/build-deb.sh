@@ -115,7 +115,8 @@ dpkg-deb --root-owner-group -Zxz --build "${ROOTFS}" "${OUT_DEB}"
 
 # 完整性门禁：验证 .deb 头部元数据与核心运行文件完整就位
 dpkg-deb --info "${OUT_DEB}"
-CONTENTS="$(dpkg-deb --contents "${OUT_DEB}")"
+CONTENTS_FILE="${STAGE_DIR}/contents.txt"
+dpkg-deb --contents "${OUT_DEB}" > "${CONTENTS_FILE}"
 for expected in \
   "./opt/rikkahub-desktop/rikkahub" \
   "./opt/rikkahub-desktop/rikkahub-server" \
@@ -124,7 +125,7 @@ for expected in \
   "./usr/bin/rikkahub-server" \
   "./usr/share/applications/rikkahub.desktop" \
   "./usr/share/icons/hicolor/256x256/apps/rikkahub.png"; do
-  if ! printf '%s\n' "${CONTENTS}" | grep -Fq "${expected}"; then
+  if ! grep -Fq "${expected}" "${CONTENTS_FILE}"; then
     echo "错误：.deb 包缺少关键文件 ${expected}" >&2
     exit 1
   fi
