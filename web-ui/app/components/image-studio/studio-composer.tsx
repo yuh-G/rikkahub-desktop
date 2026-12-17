@@ -38,6 +38,7 @@ import { SearchInput } from "~/components/ui/search-input";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
+import { useSettingsStore } from "~/stores/app-store";
 
 export function StudioComposer({
   prompt,
@@ -92,6 +93,7 @@ export function StudioComposer({
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   const { t } = useTranslation();
+  const sendOnEnter = useSettingsStore((s) => s.settings?.displaySetting.sendOnEnter ?? true);
   const internalTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const resolvedTextareaRef = textareaRef ?? internalTextareaRef;
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -282,11 +284,13 @@ export function StudioComposer({
             }
           }}
           onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-              e.preventDefault();
-              if (canSubmit) {
-                onSubmit();
-              }
+            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+            const isModEnter = e.ctrlKey || e.metaKey;
+            const shouldSubmit = isModEnter || (sendOnEnter ? !e.shiftKey : e.shiftKey);
+            if (!shouldSubmit) return;
+            e.preventDefault();
+            if (canSubmit) {
+              onSubmit();
             }
           }}
           onPaste={(e) => {
@@ -589,7 +593,11 @@ export function StudioComposer({
       </div>
 
       <div className="mt-1.5 text-center text-mini text-[var(--ds-composer-hint-text)] select-none">
-        {t("common:image_page.composer_shortcut_hint")}
+        {t(
+          sendOnEnter
+            ? "common:image_page.composer_shortcut_enter_hint"
+            : "common:image_page.composer_shortcut_shift_hint",
+        )}
       </div>
     </div>
   );

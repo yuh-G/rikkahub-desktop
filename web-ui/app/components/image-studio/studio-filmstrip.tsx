@@ -40,7 +40,7 @@ export function StudioFilmstrip({
   return (
     <aside
       data-testid="studio-filmstrip"
-      className="hidden w-[80px] shrink-0 flex-col items-center border-l border-[var(--ds-divider)] py-3 sm:flex"
+      className="hidden w-[80px] shrink-0 flex-col items-center border-l border-[var(--ds-divider)] bg-[var(--ds-sidebar-surface)]/45 py-3 sm:flex"
     >
       <button
         type="button"

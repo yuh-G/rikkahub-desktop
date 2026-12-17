@@ -646,7 +646,7 @@ export function GalleryArtworkCard({
         onBeginSelection(artwork.id);
       }}
       className={cn(
-        "group/gal relative mb-3 break-inside-avoid overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)] transition-shadow hover:shadow-[var(--ds-elevation-200)]",
+        "group/gal relative overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)] transition-shadow hover:shadow-[var(--ds-elevation-200)]",
         selectionMode && "cursor-pointer",
         selected && "ring-2 ring-[var(--ds-brand-primary)]",
       )}

@@ -26,6 +26,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -33,10 +34,12 @@ import {
   aspectRatioNumericValue,
   normalizeImageAspectRatio,
 } from "@server/media/image-capabilities";
+import { AspectRatioGlyph } from "~/components/image-studio/aspect-ratio-glyph";
 import {
   copyArtworkToClipboard,
   downloadArtworkBlob,
   resolveArtworkSourceUrl,
+  STUDIO_INSPIRATION_TEMPLATES,
   type GeneratedImage,
   type ImageAspectRatio,
   type ImageModelCapabilitySpec,
@@ -57,6 +60,7 @@ import {
 import { SegmentedControl } from "~/components/ui/segmented-tabs";
 import { Slider } from "~/components/ui/slider";
 import { extractErrorMessage } from "~/lib/error";
+import { MOTION_TRANSITION } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
 
@@ -80,6 +84,8 @@ export interface StudioArtboardProps {
   capability: ImageModelCapabilitySpec;
   targetAspectRatio: ImageAspectRatio;
   newlyRevealedIds: ReadonlySet<string>;
+  showInspirations?: boolean;
+  onApplyInspiration?: (tpl: { prompt: string; aspectRatio: ImageAspectRatio }) => void;
   onCancelPending: (batchId: string) => void;
   onRetryPending: (batch: PendingImageBatch) => void;
   onDismissPending: (batchId: string) => void;
@@ -111,6 +117,8 @@ export function StudioArtboard({
   capability,
   targetAspectRatio,
   newlyRevealedIds,
+  showInspirations = false,
+  onApplyInspiration,
   onCancelPending,
   onRetryPending,
   onDismissPending,
@@ -431,7 +439,6 @@ export function StudioArtboard({
                 variant="ghost"
                 size="compact"
                 onClick={() => onDismissPending(activePendingBatch.batchId)}
-                className="rounded-full"
               >
                 <X className="size-3.5" />
                 <span>{t("common:image_page.dismiss_batch")}</span>
@@ -440,7 +447,6 @@ export function StudioArtboard({
                 type="button"
                 size="compact"
                 onClick={() => onRetryPending(activePendingBatch)}
-                className="rounded-full"
               >
                 <RefreshCw className="size-3.5" />
                 <span>{t("common:image_page.retry_batch")}</span>
@@ -484,17 +490,17 @@ export function StudioArtboard({
     return (
       <div
         data-testid="studio-artboard"
-        className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-5"
+        className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden px-5 py-3"
       >
         <div
           style={{ aspectRatio: `${blankRatioNum}` }}
           className={cn(
-            "flex max-h-[56vh] w-full flex-col items-center justify-center gap-3 rounded-[var(--ds-radius-lg)] border border-dashed border-[var(--ds-divider)] bg-[var(--ds-surface-300)]/45 p-6 text-center transition-all",
+            "flex max-h-[46vh] min-h-[190px] w-full flex-col items-center justify-center gap-3 rounded-[var(--ds-radius-lg)] border border-dashed border-[var(--ds-divider)] bg-[var(--ds-surface-300)]/45 p-6 text-center transition-[aspect-ratio,max-width] duration-(--ds-duration-base) ease-(--ds-ease-soft)",
             blankRatioNum >= 1.45
-              ? "max-w-[720px]"
+              ? "max-w-[700px]"
               : blankRatioNum <= 0.8
-                ? "max-w-[390px]"
-                : "max-w-[500px]",
+                ? "max-w-[360px]"
+                : "max-w-[480px]",
           )}
         >
           <div className="flex size-11 items-center justify-center rounded-2xl bg-[var(--ds-on-surface)] text-[var(--ds-icon)]">
@@ -536,6 +542,40 @@ export function StudioArtboard({
             ) : null}
           </div>
         </div>
+
+        {showInspirations && onApplyInspiration ? (
+          <div className="hidden w-full max-w-[700px] grid-cols-3 gap-2 sm:grid">
+            {STUDIO_INSPIRATION_TEMPLATES.slice(0, 3).map((tpl) => {
+              const promptText = t(tpl.promptKey);
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() =>
+                    onApplyInspiration({
+                      prompt: promptText,
+                      aspectRatio: tpl.aspectRatio,
+                    })
+                  }
+                  className="group flex flex-col gap-1 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)]/85 px-3 py-2 text-left shadow-[var(--ds-elevation-100)] transition-[background-color,box-shadow,transform] duration-(--ds-duration-fast) ease-(--ds-ease-soft) hover:-translate-y-0.5 hover:bg-[var(--ds-surface-elevated)] hover:shadow-[var(--ds-elevation-200)]"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate text-xs font-medium text-[var(--ds-text-primary)]">
+                      {t(tpl.titleKey)}
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-mini tabular-nums text-[var(--ds-text-tertiary)]">
+                      <AspectRatioGlyph ratio={tpl.aspectRatio} className="size-3" />
+                      <span>{tpl.aspectRatio}</span>
+                    </span>
+                  </div>
+                  <p className="line-clamp-1 text-mini text-[var(--ds-text-secondary)]">
+                    {promptText}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -925,7 +965,11 @@ export function StudioArtboard({
           }}
           className="relative inline-flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-[var(--ds-radius-md)] shadow-[var(--ds-elevation-300)] ring-1 ring-[var(--ds-divider)] transition-transform duration-75 ease-out"
         >
-          <img
+          <motion.img
+            key={canvasTargetAsset.url}
+            initial={isNewlyRevealed ? false : { opacity: 0.38 }}
+            animate={{ opacity: 1 }}
+            transition={MOTION_TRANSITION.enterFast}
             src={displayUrl}
             alt={activeArtwork?.prompt || canvasTargetAsset.fileName}
             draggable={false}

@@ -39,6 +39,8 @@ interface ImageStudioStoreState {
   primaryMode: ImageStudioPrimaryMode;
   galleryFilter: ImageGalleryFilter;
   searchQuery: string;
+  /** 进入 /images 前所在的对话路由（如 `/c/xxx` 或 `/`），点击「返回对话」时原路精准归位而非丢失当前会话。 */
+  lastChatPath: string;
 
   /** 画板工作台当前检视态：空白新画板 / 选中某幅作品 / 选中某组生成中任务。 */
   isBlankCanvas: boolean;
@@ -70,6 +72,7 @@ interface ImageStudioStoreState {
   setPrimaryMode: (mode: ImageStudioPrimaryMode) => void;
   setGalleryFilter: (filter: ImageGalleryFilter) => void;
   setSearchQuery: (q: string) => void;
+  rememberChatPath: (path?: string) => void;
 
   startNewBlankCanvas: () => void;
   selectArtworkOnCanvas: (artwork: GeneratedImage | null) => void;
@@ -125,6 +128,7 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
   primaryMode: "studio",
   galleryFilter: "all",
   searchQuery: "",
+  lastChatPath: "/",
 
   isBlankCanvas: false,
   selectedArtworkId: null,
@@ -165,6 +169,16 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
   setPrimaryMode: (primaryMode) => set({ primaryMode }),
   setGalleryFilter: (galleryFilter) => set({ galleryFilter }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
+  rememberChatPath: (explicitPath) => {
+    const candidate =
+      explicitPath ??
+      (typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "");
+    if (candidate && !candidate.startsWith("/images") && !candidate.startsWith("/settings")) {
+      set({ lastChatPath: candidate });
+    }
+  },
 
   startNewBlankCanvas: () =>
     set({

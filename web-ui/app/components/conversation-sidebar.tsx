@@ -1510,7 +1510,10 @@ export const ConversationSidebar = React.memo(
               aria-label={t("conversation_sidebar.image_generation")}
               title={t("conversation_sidebar.image_generation")}
             >
-              <Link to="/images">
+              <Link
+                to="/images"
+                onClick={() => useImageStudioStore.getState().rememberChatPath()}
+              >
                 <ImageCanvasIcon className="size-4" />
                 {hasRunningImageGeneration ? (
                   <span

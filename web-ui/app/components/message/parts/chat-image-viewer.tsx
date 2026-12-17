@@ -70,7 +70,9 @@ function OpenInStudioButtonInner({
     if (busy) return;
     setBusy(true);
     try {
-      await useImageStudioStore.getState().openExternalImageInStudio(rawUrl, {
+      const store = useImageStudioStore.getState();
+      store.rememberChatPath();
+      await store.openExternalImageInStudio(rawUrl, {
         prompt,
         aspectRatio,
       });

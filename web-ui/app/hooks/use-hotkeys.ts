@@ -18,6 +18,7 @@ import { areHotkeysPaused, emitHotkeyAction, type HotkeyBusAction } from "~/lib/
 import { DEFAULT_KEYBINDINGS, eventToTokens, hasModifier, isTextInputFocused, tokensEqual } from "~/lib/hotkeys";
 import api from "~/services/api";
 import { useSettingsStore } from "~/stores";
+import { useImageStudioStore } from "~/stores/image-studio-store";
 import {
   closeSettingsDialog,
   toggleSettingsDialog,
@@ -106,7 +107,12 @@ export function useHotkeys(): void {
       } else if (matched === "openImageGeneration") {
         closeSettingsDialog();
         const atImages = typeof window !== "undefined" && window.location.pathname === "/images";
-        navigateRef.current(atImages ? "/" : "/images");
+        if (atImages) {
+          navigateRef.current(useImageStudioStore.getState().lastChatPath || "/");
+        } else {
+          useImageStudioStore.getState().rememberChatPath();
+          navigateRef.current("/images");
+        }
       }
       // zoomInOut 无 keys,keydown 永远匹配不到;缩放在 onWheel 里处理。
     };

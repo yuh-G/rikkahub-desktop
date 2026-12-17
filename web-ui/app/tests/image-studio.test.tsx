@@ -17,8 +17,10 @@ import { StudioComposer } from "~/components/image-studio/studio-composer";
 import { StudioFilmstrip } from "~/components/image-studio/studio-filmstrip";
 import { StudioInspector } from "~/components/image-studio/studio-inspector";
 import {
+  distributeIntoColumns,
   groupImagesIntoBatches,
   resolveArtworkSourceUrl,
+  resolveMasonryColumnCount,
   STUDIO_INSPIRATION_TEMPLATES,
   type GeneratedImage,
   type ImageModelOption,
@@ -370,6 +372,54 @@ describe("Image Creation Studio 前端核心契约", () => {
       />,
     );
     expect(filmstripHtml).toContain('data-testid="studio-filmstrip"');
+
+    // 空白新画板就绪态：未输入提示词时提供 3 组克制一键起稿灵感卡
+    const blankArtboardHtml = renderToStaticMarkup(
+      <StudioArtboard
+        activeArtwork={null}
+        allArtworks={[]}
+        libraryTotalCount={5}
+        activePendingBatch={null}
+        primaryReference={null}
+        maskAsset={null}
+        capability={gptCap}
+        targetAspectRatio="16:9"
+        newlyRevealedIds={new Set()}
+        showInspirations={true}
+        onApplyInspiration={() => {}}
+        onCancelPending={() => {}}
+        onRetryPending={() => {}}
+        onDismissPending={() => {}}
+        onUseArtworkAsBase={() => {}}
+        onEnsureAssetAsPrimaryBase={() => {}}
+        onApplyMaskAsset={() => {}}
+        onReuseParams={() => {}}
+        onLockArtworkSeed={() => {}}
+        onDeleteArtwork={() => {}}
+        onPickUploadFiles={() => {}}
+        onSwitchToLibrary={() => {}}
+      />,
+    );
+    expect(blankArtboardHtml).toContain("电影感自然光影");
+    expect(blankArtboardHtml).toContain("浏览作品库 (5)");
+  });
+
+  test("先行后列瀑布流分栏与原路返回会话路由记忆契约：最新作品从左向右严格按序排列，返回对话精准归位原会话", () => {
+    expect(resolveMasonryColumnCount(480)).toBe(1);
+    expect(resolveMasonryColumnCount(760)).toBe(2);
+    expect(resolveMasonryColumnCount(1024)).toBe(3);
+    expect(resolveMasonryColumnCount(1280)).toBe(4);
+    expect(resolveMasonryColumnCount(1600)).toBe(5);
+
+    const cols = distributeIntoColumns(["#1", "#2", "#3", "#4", "#5", "#6"], 4);
+    expect(cols).toEqual([["#1", "#5"], ["#2", "#6"], ["#3"], ["#4"]]);
+
+    useImageStudioStore.getState().rememberChatPath("/c/conv-target-42");
+    expect(useImageStudioStore.getState().lastChatPath).toBe("/c/conv-target-42");
+    // 在 /images 或 /settings 内重复调用不得覆盖进入前的真实会话路由
+    useImageStudioStore.getState().rememberChatPath("/images?refine=1");
+    useImageStudioStore.getState().rememberChatPath("/settings?section=models");
+    expect(useImageStudioStore.getState().lastChatPath).toBe("/c/conv-target-42");
   });
 
   test("ScrollArea 滚轮滑动契约与历史提示词回看入口：Root 必带 overflow-hidden 且 Viewport 继承 max-h，历史提示词按钮在有作品时自动挂载", () => {
@@ -654,6 +704,22 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(imagesSrc).toContain("SearchInput");
     expect(imagesSrc).toContain("deselect_all");
     expect(imagesSrc).toContain("onlyReadonlySelected");
+
+    // 统一顶栏零位移与双向阻尼转场门禁：全页仅存在唯一「返回对话」锚点、三栏锁定顶栏与 STAGE_VARIANTS 转场
+    expect(imagesSrc.match(/common:image_page\.back_to_chat/g)?.length).toBe(1);
+    expect(imagesSrc).toContain('data-testid="image-studio-header"');
+    expect(imagesSrc).toContain("grid-cols-[1fr_auto_1fr]");
+    expect(imagesSrc).toContain("STAGE_VARIANTS");
+    expect(imagesSrc).toContain("distributeIntoColumns");
+    expect(imagesSrc).toContain("empty_filtered_gallery");
+    expect(imagesSrc).toContain("reset_filters");
+
+    const toolCardSrc = readFileSync(
+      join(appDir, "components", "message", "parts", "generate-image-tool-card.tsx"),
+      "utf8",
+    );
+    expect(toolCardSrc).toContain("?section=models&sub=scenes");
+    expect(toolCardSrc).not.toContain("?section=models&sub=default-models");
 
     const studioFiles = [
       join(appDir, "routes", "images.tsx"),

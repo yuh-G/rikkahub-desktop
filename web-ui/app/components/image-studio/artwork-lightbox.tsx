@@ -15,6 +15,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -29,7 +30,7 @@ import { Button } from "~/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { StatusBadge } from "~/components/ui/status-badge";
-import { useStableDialogData } from "~/lib/motion";
+import { MOTION_TRANSITION, useStableDialogData } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 import { appendWebAuthQuery } from "~/services/api";
 
@@ -294,7 +295,11 @@ export function ArtworkLightbox({
                   </button>
                 ) : null}
 
-                <img
+                <motion.img
+                  key={active.id}
+                  initial={{ opacity: 0.38 }}
+                  animate={{ opacity: 1 }}
+                  transition={MOTION_TRANSITION.enterFast}
                   src={displayUrl}
                   alt={active.prompt}
                   draggable={false}
@@ -486,7 +491,7 @@ export function ArtworkLightbox({
                 <div className="space-y-2 border-t border-[var(--ds-divider)] p-3.5">
                   <Button
                     type="button"
-                    className="w-full justify-center rounded-full"
+                    className="w-full justify-center"
                     onClick={() => {
                       onLoadIntoStudio(active);
                       onClose();
@@ -505,7 +510,7 @@ export function ArtworkLightbox({
                       type="button"
                       variant="tertiary"
                       size="sm"
-                      className="w-full justify-center rounded-full"
+                      className="w-full justify-center"
                       onClick={() => {
                         onOpenSourceChat(active.origin!.conversationId!);
                         onClose();
@@ -520,7 +525,6 @@ export function ArtworkLightbox({
                       type="button"
                       variant="tertiary"
                       size="sm"
-                      className="rounded-full"
                       onClick={() => {
                         void copyArtworkToClipboard(active.url)
                           .then(() => toast.success(t("common:image_page.image_copied")))
@@ -534,7 +538,6 @@ export function ArtworkLightbox({
                       type="button"
                       variant="tertiary"
                       size="sm"
-                      className="rounded-full"
                       onClick={() => {
                         void downloadArtworkBlob(active.url, active.fileName, active.mime)
                           .then(() => toast.success(t("common:image_page.image_saved")))
@@ -551,7 +554,7 @@ export function ArtworkLightbox({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="w-full justify-center rounded-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      className="w-full justify-center text-destructive hover:bg-destructive/10 hover:text-destructive"
                       onClick={() => onDelete(active)}
                     >
                       <Trash2 className="size-3.5" />

@@ -6,12 +6,14 @@ import {
   ImagePlus,
   LayoutGrid,
   Loader2,
+  RotateCcw,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 
 import {
@@ -30,10 +32,13 @@ import { StudioComposer } from "~/components/image-studio/studio-composer";
 import { StudioFilmstrip } from "~/components/image-studio/studio-filmstrip";
 import { StudioInspector } from "~/components/image-studio/studio-inspector";
 import {
+  distributeIntoColumns,
   downloadArtworkBlob,
+  resolveMasonryColumnCount,
   type GeneratedImage,
   type ImageGalleryFilter,
   type ImageModelOption,
+  type ImageStudioPrimaryMode,
   type PendingImageBatch,
   type UploadedImageAsset,
 } from "~/components/image-studio/types";
@@ -48,6 +53,7 @@ import {
   SidebarToggleIcon,
 } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
+import { Collapse } from "~/components/ui/collapse";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { SearchInput } from "~/components/ui/search-input";
 import { SegmentedTabs } from "~/components/ui/segmented-tabs";
@@ -61,6 +67,7 @@ import i18n from "~/i18n";
 import { extractErrorMessage } from "~/lib/error";
 import { onHotkeyAction } from "~/lib/hotkey-events";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
+import { MOTION_TRANSITION } from "~/lib/motion";
 import { patchSettingsLocal } from "~/lib/settings-patch";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
@@ -72,6 +79,29 @@ const FALLBACK_CAPABILITY: ImageModelCapabilitySpec = resolveImageModelCapabilit
   undefined,
   undefined,
 );
+
+/**
+ * 画板工作台 (左) ↔ 作品库 (右) 空间方向转场变体：
+ * 与顶栏中央 SegmentedTabs 阻尼滑块移动方向 1:1 物理同向（切作品库向右推进，回画板向左归位），
+ * 离场层立即释放指针事件（零交互迟滞），且双层均挂载于 absolute inset-0 满高视口以保障 ScrollArea 滚轮永不失焦。
+ */
+const STAGE_VARIANTS = {
+  enter: (direction: number) => ({
+    opacity: 0,
+    x: direction >= 0 ? 18 : -18,
+  }),
+  center: {
+    opacity: 1,
+    x: 0,
+    transition: MOTION_TRANSITION.enterBase,
+  },
+  exit: (direction: number) => ({
+    opacity: 0,
+    x: direction >= 0 ? -18 : 18,
+    pointerEvents: "none" as const,
+    transition: MOTION_TRANSITION.exitBase,
+  }),
+};
 
 export function meta() {
   return [{ title: `${i18n.t("common:image_page.title")} - RikkaHub` }];
@@ -94,6 +124,7 @@ export default function ImagesPage() {
   const primaryMode = useImageStudioStore((s) => s.primaryMode);
   const galleryFilter = useImageStudioStore((s) => s.galleryFilter);
   const searchQuery = useImageStudioStore((s) => s.searchQuery);
+  const lastChatPath = useImageStudioStore((s) => s.lastChatPath);
   const isBlankCanvas = useImageStudioStore((s) => s.isBlankCanvas);
   const selectedArtworkId = useImageStudioStore((s) => s.selectedArtworkId);
   const selectedPendingBatchId = useImageStudioStore((s) => s.selectedPendingBatchId);
@@ -128,6 +159,15 @@ export default function ImagesPage() {
   const cancelPendingBatch = useImageStudioStore((s) => s.cancelPendingBatch);
   const dismissPendingBatch = useImageStudioStore((s) => s.dismissPendingBatch);
 
+  // 同步追踪所有入口触发的一级模式切换方向（顶栏 Tab 点击 / 作品卡「载入精修」/ 快捷键 / 拖拽上传均自动同向过渡）
+  const prevModeRef = React.useRef<ImageStudioPrimaryMode>(primaryMode);
+  const modeDirectionRef = React.useRef<1 | -1>(1);
+  if (prevModeRef.current !== primaryMode) {
+    modeDirectionRef.current = primaryMode === "library" ? 1 : -1;
+    prevModeRef.current = primaryMode;
+  }
+  const modeDirection = modeDirectionRef.current;
+
   const [uploadingReferences, setUploadingReferences] = React.useState(false);
   const [dragActive, setDragActive] = React.useState(false);
   const dragDepthRef = React.useRef(0);
@@ -135,10 +175,28 @@ export default function ImagesPage() {
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(new Set());
   const [batchBusy, setBatchBusy] = React.useState(false);
+  const [masonryCols, setMasonryCols] = React.useState(4);
 
   const composerTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
   const quickUploadInputRef = React.useRef<HTMLInputElement | null>(null);
+  const galleryHostRef = React.useRef<HTMLDivElement | null>(null);
+
+  // 作品库先行后列自适应列数监听
+  React.useEffect(() => {
+    if (primaryMode !== "library") return;
+    const host = galleryHostRef.current;
+    if (!host) return;
+    const updateCols = () => {
+      const next = resolveMasonryColumnCount(host.clientWidth);
+      setMasonryCols((prev) => (prev === next ? prev : next));
+    };
+    updateCols();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateCols);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [primaryMode]);
 
   // 1. 单源生图模型发现与严格优先级解析（与后端 ImageService 同源对齐：
   //    ① 画板显式选定 → ②【设置-模型-场景模型-图像生成】→ ③ 主对话生图模型智能兜底 → ④ 首个可用生图模型）
@@ -255,8 +313,6 @@ export default function ImagesPage() {
   const handleSelectModel = React.useCallback(
     (modelUuid: string) => {
       const currentSceneId = settings?.imageGenerationModelId?.trim() || "";
-      // 若用户尚未在设置中配置任何场景生图模型，首次选定即顺手写入场景默认；
-      // 若已有配置，则在工作台局部切换供对比抽卡，不静默篡改用户的对话场景默认模型（可点「设为默认生图模型」显式固化）。
       if (!currentSceneId) {
         void handleSaveAsSceneDefault(modelUuid);
         return;
@@ -402,7 +458,11 @@ export default function ImagesPage() {
     [setMaskAsset, setReferenceImages],
   );
 
-  // 6. 定位原对话（单向只读溯源）
+  // 6. 返回进入前对话路由 & 定位原对话（单向只读溯源）
+  const handleBackToChat = React.useCallback(() => {
+    navigate(lastChatPath || "/");
+  }, [lastChatPath, navigate]);
+
   const handleOpenSourceChat = React.useCallback(
     (conversationId: string) => {
       navigate(`/c/${encodeURIComponent(conversationId)}`);
@@ -534,6 +594,13 @@ export default function ImagesPage() {
     });
   }, [galleryFilter, libraryImages, searchQuery]);
 
+  const masonryColumns = React.useMemo(
+    () => distributeIntoColumns(filteredLibraryImages, masonryCols),
+    [filteredLibraryImages, masonryCols],
+  );
+
+  const hasActiveLibraryFilters = galleryFilter !== "all" || Boolean(searchQuery.trim());
+
   const visibleSelectedImages = React.useMemo(
     () => filteredLibraryImages.filter((item) => selectedIds.has(item.id)),
     [filteredLibraryImages, selectedIds],
@@ -632,113 +699,49 @@ export default function ImagesPage() {
 
   const showDesktopInspector = primaryMode === "studio" && !inspectorCollapsed;
 
-  const renderInspectorCardBody = (inSheet: boolean) => (
-    <>
-      <div className="flex items-center justify-between px-3 pt-2.5 pb-1.5">
-        <Button
-          asChild
-          variant="ghost"
-          size="compact"
-          className="h-8 gap-1.5 rounded-full px-2.5 text-xs text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
-        >
-          <Link to="/">
-            <ArrowLeft className="size-3.5" />
-            <span>{t("common:image_page.back_to_chat")}</span>
-          </Link>
-        </Button>
-
-        {!inSheet ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => setInspectorCollapsed(true)}
-            aria-label={t("common:image_page.toggle_sidebar")}
-            title={t("common:image_page.toggle_sidebar")}
-            className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
-          >
-            <SidebarToggleIcon className="size-4" />
-          </Button>
-        ) : null}
-      </div>
-
-      <div className="min-h-0 flex-1">
-        <StudioInspector
-          models={imageModels}
-          selectedModel={selectedModel}
-          modelResolutionBadge={modelResolutionBadge}
-          onSelectModel={handleSelectModel}
-          onSaveAsSceneDefault={(uuid) => void handleSaveAsSceneDefault(uuid)}
-          capability={capability}
-          params={params}
-          count={count}
-          seedLocked={seedLocked}
-          onToggleSeedLock={() => {
-            setSeedLocked((prev) => {
-              const next = !prev;
-              if (next && params.seed == null && activeArtwork?.seed !== undefined) {
-                setParams((p) => ({ ...p, seed: activeArtwork.seed }));
-              }
-              return next;
-            });
-          }}
-          onPatchParams={(patch) =>
-            setParams((prev) => sanitizeParamsForCapability({ ...prev, ...patch }, capability))
+  const renderStudioInspector = () => (
+    <StudioInspector
+      models={imageModels}
+      selectedModel={selectedModel}
+      modelResolutionBadge={modelResolutionBadge}
+      onSelectModel={handleSelectModel}
+      onSaveAsSceneDefault={(uuid) => void handleSaveAsSceneDefault(uuid)}
+      capability={capability}
+      params={params}
+      count={count}
+      seedLocked={seedLocked}
+      onToggleSeedLock={() => {
+        setSeedLocked((prev) => {
+          const next = !prev;
+          if (next && params.seed == null && activeArtwork?.seed !== undefined) {
+            setParams((p) => ({ ...p, seed: activeArtwork.seed }));
           }
-          onChangeCount={(n) => setCount(Math.max(1, Math.min(capability.maxCount, n)))}
-          onResetParams={() => {
-            setCount(1);
-            setSeedLocked(false);
-            setParams(sanitizeParamsForCapability({}, capability));
-          }}
-          referenceImages={referenceImages}
-          maskAsset={maskAsset}
-          uploadingReferences={uploadingReferences}
-          recentArtworks={studioImages}
-          onUploadFiles={handleUploadFiles}
-          onAddRecentArtworkAsReference={handleUseArtworkAsBase}
-          onImportReferenceUrl={handleImportReferenceUrl}
-          onRemoveReference={handleRemoveReference}
-          onClearReferences={() => {
-            setReferenceImages([]);
-            setMaskAsset(null);
-          }}
-          onClearMask={() => setMaskAsset(null)}
-        />
-      </div>
-
-      {/* 侧栏底栏：与主对话侧栏严格保持同源工具带 */}
-      <div className="flex items-center gap-1 border-t border-[var(--ds-divider)] px-3 py-2">
-        <Button
-          asChild
-          variant="ghost"
-          size="icon-sm"
-          className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
-        >
-          <SettingsLink
-            search="?section=models&sub=scenes"
-            title={t("common:image_page.model_settings")}
-            aria-label={t("common:image_page.model_settings")}
-          >
-            <SettingsHexNutIcon className="size-4" />
-          </SettingsLink>
-        </Button>
-
-        <ThemePaletteMenu align="start" triggerClassName="size-8 rounded-full" />
-
-        <ThemeModeToggle />
-
-        <a
-          href="https://rikkahub-desktop.pages.dev/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="ml-auto truncate whitespace-nowrap text-xs font-normal text-foreground/80 transition-colors hover:text-foreground"
-          title="RikkaHub"
-        >
-          RikkaHub
-        </a>
-      </div>
-    </>
+          return next;
+        });
+      }}
+      onPatchParams={(patch) =>
+        setParams((prev) => sanitizeParamsForCapability({ ...prev, ...patch }, capability))
+      }
+      onChangeCount={(n) => setCount(Math.max(1, Math.min(capability.maxCount, n)))}
+      onResetParams={() => {
+        setCount(1);
+        setSeedLocked(false);
+        setParams(sanitizeParamsForCapability({}, capability));
+      }}
+      referenceImages={referenceImages}
+      maskAsset={maskAsset}
+      uploadingReferences={uploadingReferences}
+      recentArtworks={studioImages}
+      onUploadFiles={handleUploadFiles}
+      onAddRecentArtworkAsReference={handleUseArtworkAsBase}
+      onImportReferenceUrl={handleImportReferenceUrl}
+      onRemoveReference={handleRemoveReference}
+      onClearReferences={() => {
+        setReferenceImages([]);
+        setMaskAsset(null);
+      }}
+      onClearMask={() => setMaskAsset(null)}
+    />
   );
 
   return (
@@ -781,76 +784,95 @@ export default function ImagesPage() {
           showCloseButton={true}
           className="flex w-[284px] flex-col gap-0 border-r border-[var(--ds-divider)] bg-[var(--ds-sidebar-surface)] p-0"
         >
-          <SheetTitle className="sr-only">{t("common:image_page.params_title")}</SheetTitle>
-          {renderInspectorCardBody(true)}
+          <div className="flex h-11 shrink-0 items-center border-b border-[var(--ds-divider)] px-4">
+            <SheetTitle className="text-compact font-medium text-[var(--ds-text-primary)]">
+              {t("common:image_page.params_title")}
+            </SheetTitle>
+          </div>
+          <div className="min-h-0 flex-1">{renderStudioInspector()}</div>
         </SheetContent>
       </Sheet>
 
-      {/* 双浮卡空间主体 */}
-      <div className="relative z-[1] flex min-h-0 flex-1 gap-2 overflow-clip px-2 pb-2">
-        {/* 左侧常驻专业参数与素材操控浮卡（仅在「画板工作台」模式下展开） */}
-        {showDesktopInspector ? (
-          <aside
-            data-sidebar-surface=""
-            className="hidden w-[276px] shrink-0 flex-col overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-sidebar-surface)] shadow-[var(--ds-sidebar-shadow)] lg:flex"
-          >
-            {renderInspectorCardBody(false)}
-          </aside>
+      {/* 单一一体化工作台大浮卡外壳：画板工作台与作品库共享完全同源的顶栏锚点与材质体系 */}
+      <main
+        data-primary-pane-frame=""
+        onDragEnter={(e) => {
+          if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setDragActive(true);
+        }}
+        onDragOver={(e) => {
+          if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+          e.preventDefault();
+        }}
+        onDragLeave={(e) => {
+          if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
+          e.preventDefault();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDragActive(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          dragDepthRef.current = 0;
+          setDragActive(false);
+          if (e.dataTransfer?.files?.length) {
+            void handleUploadFiles(e.dataTransfer.files);
+          }
+        }}
+        className="relative z-[1] mx-2 mb-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-primary-pane-surface)] shadow-[var(--ds-elevation-100)]"
+      >
+        {activeWallpaperMode === "pane" ? (
+          <WallpaperPaneStageUnderlay
+            isHero={primaryMode === "studio" && !activeArtwork && !activePendingBatch}
+          />
         ) : null}
 
-        {/* 右侧主画板 / 全局作品库浮卡 */}
-        <main
-          data-primary-pane-frame=""
-          onDragEnter={(e) => {
-            if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-            e.preventDefault();
-            dragDepthRef.current += 1;
-            setDragActive(true);
-          }}
-          onDragOver={(e) => {
-            if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-            e.preventDefault();
-          }}
-          onDragLeave={(e) => {
-            if (!Array.from(e.dataTransfer?.types ?? []).includes("Files")) return;
-            e.preventDefault();
-            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-            if (dragDepthRef.current === 0) setDragActive(false);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            dragDepthRef.current = 0;
-            setDragActive(false);
-            if (e.dataTransfer?.files?.length) {
-              void handleUploadFiles(e.dataTransfer.files);
-            }
-          }}
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-primary-pane-surface)] shadow-[var(--ds-elevation-100)]"
-        >
-          {activeWallpaperMode === "pane" ? (
-            <WallpaperPaneStageUnderlay
-              isHero={primaryMode === "studio" && !activeArtwork && !activePendingBatch}
-            />
-          ) : null}
-
-          {/* 全局拖拽图片直达画板精修浮层 */}
-          {dragActive ? (
-            <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-[var(--ds-radius-lg)] border-2 border-dashed border-[var(--ds-brand-primary)] bg-[var(--ds-surface-elevated)]/88 backdrop-blur-md">
-              <ImagePlus className="size-8 text-[var(--ds-brand-primary)]" />
-              <div className="text-sm font-medium text-[var(--ds-text-primary)]">
-                {t("common:image_page.drop_overlay_title")}
-              </div>
-              <div className="text-xs text-[var(--ds-text-secondary)]">
-                {t("common:image_page.drop_overlay_desc")}
-              </div>
+        {/* 全局拖拽图片直达画板精修浮层 */}
+        {dragActive ? (
+          <div className="pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-2 rounded-[var(--ds-radius-lg)] border-2 border-dashed border-[var(--ds-brand-primary)] bg-[var(--ds-surface-elevated)]/88 backdrop-blur-md">
+            <ImagePlus className="size-8 text-[var(--ds-brand-primary)]" />
+            <div className="text-sm font-medium text-[var(--ds-text-primary)]">
+              {t("common:image_page.drop_overlay_title")}
             </div>
-          ) : null}
+            <div className="text-xs text-[var(--ds-text-secondary)]">
+              {t("common:image_page.drop_overlay_desc")}
+            </div>
+          </div>
+        ) : null}
 
-          {/* 极简建筑感顶栏：接入应用原生 SegmentedTabs 阻尼滑块与 SearchInput，彻底消除满栏胶囊 */}
-          <header className="relative z-[2] flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-divider)] px-4 py-2">
-            <div className="flex min-w-0 items-center gap-2">
+        {/* 常驻零位移三栏锚定顶栏：
+            - 左锚点：[← 返回对话] 在两种模式下像素级固定不动，旁侧按需平滑浮现画板参数栏开关；
+            - 中锚点：[画板工作台 | 作品库] 分段滑块居中锁定（切换模式或折叠侧栏均 0px 位移）；
+            - 右锚点：[设置 / 主题色 / 明暗模式] 全局镀铬工具固定于右上角。 */}
+        <header
+          data-testid="image-studio-header"
+          className="relative z-[2] flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ds-divider)] px-3.5 sm:grid sm:grid-cols-[1fr_auto_1fr]"
+        >
+          {/* 左锚点 */}
+          <div className="flex min-w-0 items-center gap-1.5 sm:justify-self-start">
+            <Button
+              type="button"
+              variant="ghost"
+              size="compact"
+              onClick={handleBackToChat}
+              className="h-8 shrink-0 gap-1.5 px-2.5 text-xs font-medium text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+            >
+              <ArrowLeft className="size-3.5" />
+              <span>{t("common:image_page.back_to_chat")}</span>
+            </Button>
+
+            <AnimatePresence initial={false}>
               {primaryMode === "studio" ? (
-                <>
+                <motion.div
+                  key="inspector-toggles"
+                  initial={{ opacity: 0, scale: 0.94 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.94 }}
+                  transition={MOTION_TRANSITION.micro}
+                  className="flex items-center gap-1.5"
+                >
+                  <span aria-hidden="true" className="h-4 w-px bg-[var(--ds-divider)]" />
                   <Button
                     type="button"
                     variant="ghost"
@@ -858,443 +880,554 @@ export default function ImagesPage() {
                     onClick={() => setMobileInspectorOpen(true)}
                     aria-label={t("common:image_page.toggle_sidebar")}
                     title={t("common:image_page.toggle_sidebar")}
-                    className="size-7 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:hidden"
+                    className="size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:hidden"
                   >
                     <SidebarToggleIcon collapsed className="size-4" />
                   </Button>
-                  {inspectorCollapsed ? (
-                    <>
-                      <Button
-                        asChild
-                        variant="ghost"
-                        size="compact"
-                        className="hidden text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
-                      >
-                        <Link to="/">
-                          <ArrowLeft className="size-3.5" />
-                          <span>{t("common:image_page.back_to_chat")}</span>
-                        </Link>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => setInspectorCollapsed(false)}
-                        aria-label={t("common:image_page.toggle_sidebar")}
-                        title={t("common:image_page.toggle_sidebar")}
-                        className="hidden size-7 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
-                      >
-                        <SidebarToggleIcon collapsed className="size-4" />
-                      </Button>
-                    </>
-                  ) : null}
-                </>
-              ) : (
-                <Button
-                  asChild
-                  variant="ghost"
-                  size="compact"
-                  className="text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                >
-                  <Link to="/">
-                    <ArrowLeft className="size-3.5" />
-                    <span>{t("common:image_page.back_to_chat")}</span>
-                  </Link>
-                </Button>
-              )}
-
-              <SegmentedTabs
-                size="default"
-                aria-label={t("common:image_page.title")}
-                value={primaryMode}
-                onChange={(mode) => {
-                  setPrimaryMode(mode);
-                  if (mode === "studio") clearSelection();
-                }}
-                items={[
-                  {
-                    value: "studio",
-                    label: (
-                      <>
-                        <Sparkles className="size-3.5" />
-                        <span>{t("common:image_page.mode_studio")}</span>
-                      </>
-                    ),
-                  },
-                  {
-                    value: "library",
-                    label: (
-                      <>
-                        <LayoutGrid className="size-3.5" />
-                        <span>{t("common:image_page.mode_library")}</span>
-                        {libraryImages.length > 0 ? (
-                          <span className="text-mini font-normal tabular-nums text-[var(--ds-text-tertiary)]">
-                            {libraryImages.length}
-                          </span>
-                        ) : null}
-                      </>
-                    ),
-                  },
-                ]}
-              />
-
-              {runningBatchCount > 0 ? (
-                <span className="inline-flex items-center gap-1.5 px-1 text-xs tabular-nums text-[var(--ds-brand-primary)]">
-                  <Loader2 className="size-3.5 animate-spin" />
-                  <span>{t("common:image_page.running_batches", { count: runningBatchCount })}</span>
-                </span>
-              ) : null}
-            </div>
-
-            {/* 顶栏右侧：工作台模式下保持安静留白；作品库模式下接入原生筛选滑块与标准搜索框 */}
-            {primaryMode === "studio" ? (
-              inspectorCollapsed ? (
-                <div className="flex items-center gap-1">
-                  <ThemePaletteMenu align="end" triggerClassName="size-8" />
-                  <ThemeModeToggle />
-                </div>
-              ) : null
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                {libraryImages.length > 0 ? (
-                  <div className="hidden md:block">
-                    <SegmentedTabs<ImageGalleryFilter>
-                      size="sm"
-                      aria-label={t("common:image_page.mode_library")}
-                      value={galleryFilter}
-                      onChange={setGalleryFilter}
-                      items={[
-                        { value: "all", label: t("common:image_page.filter_all") },
-                        { value: "studio", label: t("common:image_page.filter_studio") },
-                        { value: "chat", label: t("common:image_page.filter_chat") },
-                        { value: "edit", label: t("common:image_page.filter_edit") },
-                      ]}
-                    />
-                  </div>
-                ) : null}
-
-                {libraryImages.length > 0 ? (
-                  <div className="hidden w-48 sm:block">
-                    <SearchInput
-                      ref={searchInputRef}
-                      value={searchQuery}
-                      onValueChange={setSearchQuery}
-                      clearLabel={t("common:image_page.cancel")}
-                      placeholder={t("common:image_page.search_placeholder")}
-                    />
-                  </div>
-                ) : null}
-
-                {filteredLibraryImages.length > 0 ? (
                   <Button
                     type="button"
-                    variant={selectionMode ? "secondary" : "ghost"}
-                    size="compact"
-                    onClick={() => (selectionMode ? clearSelection() : setSelectionMode(true))}
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => setInspectorCollapsed((v) => !v)}
+                    aria-pressed={!inspectorCollapsed}
+                    aria-label={t("common:image_page.toggle_sidebar")}
+                    title={t("common:image_page.toggle_sidebar")}
+                    className="hidden size-8 text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)] lg:inline-flex"
                   >
-                    <ChecklistSelectIcon className="size-3.5" />
-                    <span className="hidden sm:inline">{t("common:image_page.select")}</span>
+                    <SidebarToggleIcon collapsed={inspectorCollapsed} className="size-4" />
                   </Button>
-                ) : null}
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+          </div>
 
-                <ThemePaletteMenu align="end" triggerClassName="size-8" />
-                <ThemeModeToggle />
-              </div>
-            )}
-          </header>
+          {/* 中锚点：双模式统一分段滑块 */}
+          <div className="flex items-center justify-center sm:justify-self-center">
+            <SegmentedTabs<ImageStudioPrimaryMode>
+              size="default"
+              aria-label={t("common:image_page.title")}
+              value={primaryMode}
+              onChange={(mode) => {
+                setPrimaryMode(mode);
+                if (mode === "studio") clearSelection();
+              }}
+              items={[
+                {
+                  value: "studio",
+                  label: (
+                    <>
+                      <Sparkles className="size-3.5" />
+                      <span>{t("common:image_page.mode_studio")}</span>
+                    </>
+                  ),
+                },
+                {
+                  value: "library",
+                  label: (
+                    <>
+                      <LayoutGrid className="size-3.5" />
+                      <span>{t("common:image_page.mode_library")}</span>
+                      {libraryImages.length > 0 ? (
+                        <span className="text-mini font-normal tabular-nums text-[var(--ds-text-tertiary)]">
+                          {libraryImages.length}
+                        </span>
+                      ) : null}
+                    </>
+                  ),
+                },
+              ]}
+            />
+          </div>
 
-          {/* ==================== 视图 1：专业画板工作台 (Studio) ==================== */}
-          {primaryMode === "studio" ? (
-            <div className="relative z-[1] flex min-h-0 flex-1 overflow-hidden">
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <StudioArtboard
-                  activeArtwork={activeArtwork}
-                  allArtworks={studioImages}
-                  libraryTotalCount={libraryImages.length}
-                  activePendingBatch={activePendingBatch}
-                  primaryReference={referenceImages[0] ?? null}
-                  maskAsset={maskAsset}
-                  capability={capability}
-                  targetAspectRatio={normalizeImageAspectRatio(
-                    params.aspectRatio ?? capability.defaultAspectRatio,
+          {/* 右锚点：后台生成进度指示 + 常驻设置/主题工具带 */}
+          <div className="flex min-w-0 items-center justify-end gap-1 sm:justify-self-end">
+            <AnimatePresence initial={false}>
+              {runningBatchCount > 0 ? (
+                <motion.button
+                  key="running-batches-pill"
+                  type="button"
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  transition={MOTION_TRANSITION.micro}
+                  onClick={() => {
+                    const running = pendingBatches.find((b) => b.status === "running");
+                    if (running) {
+                      selectPendingBatchOnCanvas(running.batchId);
+                    } else {
+                      setPrimaryMode("studio");
+                    }
+                  }}
+                  className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-2.5 text-xs tabular-nums text-[var(--ds-brand-primary)] transition-colors hover:bg-[var(--ds-on-surface-hover)]"
+                >
+                  <Loader2 className="size-3.5 animate-spin" />
+                  <span className="hidden md:inline">
+                    {t("common:image_page.running_batches", { count: runningBatchCount })}
+                  </span>
+                </motion.button>
+              ) : null}
+            </AnimatePresence>
+
+            <Button
+              asChild
+              variant="ghost"
+              size="icon-sm"
+              className="size-8 rounded-full text-[var(--ds-icon)] hover:text-[var(--ds-text-primary)]"
+            >
+              <SettingsLink
+                search="?section=models&sub=scenes"
+                title={t("common:image_page.model_settings")}
+                aria-label={t("common:image_page.model_settings")}
+              >
+                <SettingsHexNutIcon className="size-4" />
+              </SettingsLink>
+            </Button>
+
+            <ThemePaletteMenu align="end" triggerClassName="size-8 rounded-full" />
+
+            <ThemeModeToggle />
+          </div>
+        </header>
+
+        {/* 主体舞台视口：画板工作台与作品库在此共享满高绝对坐标系并执行双向阻尼滑动转场 */}
+        <div className="relative z-[1] min-h-0 flex-1 overflow-hidden">
+          <AnimatePresence initial={false} custom={modeDirection}>
+            {primaryMode === "studio" ? (
+              /* ==================== 视图 1：专业画板工作台 (Studio) ==================== */
+              <motion.div
+                key="studio"
+                role="tabpanel"
+                custom={modeDirection}
+                variants={STAGE_VARIANTS}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                className="absolute inset-0 flex overflow-hidden"
+              >
+                {/* 左侧可阻尼折叠专业参数栏（内聚于同一工作台外壳，零硬切重排） */}
+                <aside
+                  data-sidebar-surface=""
+                  aria-hidden={inspectorCollapsed || undefined}
+                  inert={inspectorCollapsed || undefined}
+                  className={cn(
+                    "hidden h-full shrink-0 overflow-hidden border-r bg-[var(--ds-sidebar-surface)]/65 transition-[width,opacity,border-color] duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none lg:flex lg:flex-col",
+                    inspectorCollapsed
+                      ? "w-0 border-r-transparent opacity-0"
+                      : "w-[272px] border-r-[var(--ds-divider)] opacity-100",
                   )}
-                  newlyRevealedIds={newlyRevealedIds}
-                  onCancelPending={cancelPendingBatch}
-                  onRetryPending={(failed: PendingImageBatch) => {
-                    const modelOpt =
-                      imageModels.find((m) => m.id === failed.modelUuid) ?? selectedModel;
-                    if (!modelOpt) return;
-                    void dispatchGenerationBatch({
-                      promptText: failed.prompt,
-                      modelOption: modelOpt,
-                      fallbackChatModelUuid: settings?.chatModelId || undefined,
-                      parentImageId: failed.parentImageId,
-                      batchCount: failed.count,
-                      batchParams: failed.params,
-                      refs: failed.referenceImages,
-                      mask: failed.maskAsset ?? null,
-                      reuseBatchId: failed.batchId,
-                    });
+                >
+                  <div
+                    className={cn(
+                      "flex h-full min-h-0 w-[272px] flex-col transition-transform duration-(--ds-duration-base) ease-(--ds-ease-soft) motion-reduce:transition-none",
+                      inspectorCollapsed ? "-translate-x-3" : "translate-x-0",
+                    )}
+                  >
+                    {renderStudioInspector()}
+                  </div>
+                </aside>
+
+                {/* 中央交互式大画板 + 常驻专业指令台 */}
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  <StudioArtboard
+                    activeArtwork={activeArtwork}
+                    allArtworks={studioImages}
+                    libraryTotalCount={libraryImages.length}
+                    activePendingBatch={activePendingBatch}
+                    primaryReference={referenceImages[0] ?? null}
+                    maskAsset={maskAsset}
+                    capability={capability}
+                    targetAspectRatio={normalizeImageAspectRatio(
+                      params.aspectRatio ?? capability.defaultAspectRatio,
+                    )}
+                    newlyRevealedIds={newlyRevealedIds}
+                    showInspirations={!prompt.trim()}
+                    onApplyInspiration={(tpl) => {
+                      setPrompt(tpl.prompt);
+                      setParams((prev) =>
+                        sanitizeParamsForCapability(
+                          { ...prev, aspectRatio: tpl.aspectRatio },
+                          capability,
+                        ),
+                      );
+                      requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                    }}
+                    onCancelPending={cancelPendingBatch}
+                    onRetryPending={(failed: PendingImageBatch) => {
+                      const modelOpt =
+                        imageModels.find((m) => m.id === failed.modelUuid) ?? selectedModel;
+                      if (!modelOpt) return;
+                      void dispatchGenerationBatch({
+                        promptText: failed.prompt,
+                        modelOption: modelOpt,
+                        fallbackChatModelUuid: settings?.chatModelId || undefined,
+                        parentImageId: failed.parentImageId,
+                        batchCount: failed.count,
+                        batchParams: failed.params,
+                        refs: failed.referenceImages,
+                        mask: failed.maskAsset ?? null,
+                        reuseBatchId: failed.batchId,
+                      });
+                    }}
+                    onDismissPending={dismissPendingBatch}
+                    onUseArtworkAsBase={handleUseArtworkAsBase}
+                    onEnsureAssetAsPrimaryBase={handleEnsureAssetAsPrimaryBase}
+                    onApplyMaskAsset={setMaskAsset}
+                    onReuseParams={(art) => handleLoadArtworkIntoStudio(art, false)}
+                    onLockArtworkSeed={(seed) => {
+                      setSeedLocked(true);
+                      setParams((prev) => ({ ...prev, seed }));
+                    }}
+                    onOpenSourceChat={handleOpenSourceChat}
+                    onDeleteArtwork={(art) =>
+                      void handleDeleteArtworks(
+                        [art.id],
+                        t("common:image_page.delete_selected_confirm", { count: 1 }),
+                      )
+                    }
+                    onPickUploadFiles={() => quickUploadInputRef.current?.click()}
+                    onSwitchToLibrary={() => setPrimaryMode("library")}
+                  />
+
+                  <div className="relative z-[2] shrink-0">
+                    <StudioComposer
+                      prompt={prompt}
+                      onPromptChange={setPrompt}
+                      models={imageModels}
+                      selectedModel={selectedModel}
+                      onSelectModel={handleSelectModel}
+                      capability={capability}
+                      params={params}
+                      count={count}
+                      onPatchParams={(patch) =>
+                        setParams((prev) =>
+                          sanitizeParamsForCapability({ ...prev, ...patch }, capability),
+                        )
+                      }
+                      onChangeCount={(n) =>
+                        setCount(Math.max(1, Math.min(capability.maxCount, n)))
+                      }
+                      onResetParams={() => {
+                        setCount(1);
+                        setSeedLocked(false);
+                        setParams(sanitizeParamsForCapability({}, capability));
+                      }}
+                      referenceImages={referenceImages}
+                      maskAsset={maskAsset}
+                      uploadingReferences={uploadingReferences}
+                      recentArtworks={studioImages}
+                      inspectorVisible={showDesktopInspector}
+                      onUploadFiles={handleUploadFiles}
+                      onAddRecentArtworkAsReference={handleUseArtworkAsBase}
+                      onImportReferenceUrl={handleImportReferenceUrl}
+                      onRemoveReference={handleRemoveReference}
+                      onClearReferences={() => {
+                        setReferenceImages([]);
+                        setMaskAsset(null);
+                      }}
+                      onClearMask={() => setMaskAsset(null)}
+                      onSubmit={handleSubmitFromComposer}
+                      textareaRef={composerTextareaRef}
+                    />
+                  </div>
+                </div>
+
+                {/* 右侧紧凑胶片与版本演进条 */}
+                <StudioFilmstrip
+                  artworks={studioImages}
+                  pendingBatches={pendingBatches}
+                  selectedArtworkId={activeArtwork?.id ?? null}
+                  selectedPendingBatchId={selectedPendingBatchId}
+                  isBlankCanvas={
+                    isBlankCanvas && referenceImages.length === 0 && !activePendingBatch
+                  }
+                  onNewBlankCanvas={() => {
+                    startNewBlankCanvas();
+                    requestAnimationFrame(() => composerTextareaRef.current?.focus());
                   }}
-                  onDismissPending={dismissPendingBatch}
-                  onUseArtworkAsBase={handleUseArtworkAsBase}
-                  onEnsureAssetAsPrimaryBase={handleEnsureAssetAsPrimaryBase}
-                  onApplyMaskAsset={setMaskAsset}
-                  onReuseParams={(art) => handleLoadArtworkIntoStudio(art, false)}
-                  onLockArtworkSeed={(seed) => {
-                    setSeedLocked(true);
-                    setParams((prev) => ({ ...prev, seed }));
-                  }}
-                  onOpenSourceChat={handleOpenSourceChat}
+                  onSelectArtwork={(art) => selectArtworkOnCanvas(art)}
+                  onSelectPendingBatch={(batchId) => selectPendingBatchOnCanvas(batchId)}
                   onDeleteArtwork={(art) =>
                     void handleDeleteArtworks(
                       [art.id],
                       t("common:image_page.delete_selected_confirm", { count: 1 }),
                     )
                   }
-                  onPickUploadFiles={() => quickUploadInputRef.current?.click()}
-                  onSwitchToLibrary={() => setPrimaryMode("library")}
                 />
-
-                {/* 常驻专业指令台（不随视图乱闪消失，生成后保留 Prompt 供连续微调抽卡） */}
-                <div className="relative z-[2] shrink-0">
-                  <StudioComposer
-                    prompt={prompt}
-                    onPromptChange={setPrompt}
-                    models={imageModels}
-                    selectedModel={selectedModel}
-                    onSelectModel={handleSelectModel}
-                    capability={capability}
-                    params={params}
-                    count={count}
-                    onPatchParams={(patch) =>
-                      setParams((prev) =>
-                        sanitizeParamsForCapability({ ...prev, ...patch }, capability),
-                      )
-                    }
-                    onChangeCount={(n) => setCount(Math.max(1, Math.min(capability.maxCount, n)))}
-                    onResetParams={() => {
-                      setCount(1);
-                      setSeedLocked(false);
-                      setParams(sanitizeParamsForCapability({}, capability));
-                    }}
-                    referenceImages={referenceImages}
-                    maskAsset={maskAsset}
-                    uploadingReferences={uploadingReferences}
-                    recentArtworks={studioImages}
-                    inspectorVisible={showDesktopInspector}
-                    onUploadFiles={handleUploadFiles}
-                    onAddRecentArtworkAsReference={handleUseArtworkAsBase}
-                    onImportReferenceUrl={handleImportReferenceUrl}
-                    onRemoveReference={handleRemoveReference}
-                    onClearReferences={() => {
-                      setReferenceImages([]);
-                      setMaskAsset(null);
-                    }}
-                    onClearMask={() => setMaskAsset(null)}
-                    onSubmit={handleSubmitFromComposer}
-                    textareaRef={composerTextareaRef}
-                  />
-                </div>
-              </div>
-
-              {/* 右侧紧凑胶片与版本演进条 */}
-              <StudioFilmstrip
-                artworks={studioImages}
-                pendingBatches={pendingBatches}
-                selectedArtworkId={activeArtwork?.id ?? null}
-                selectedPendingBatchId={selectedPendingBatchId}
-                isBlankCanvas={isBlankCanvas && referenceImages.length === 0 && !activePendingBatch}
-                onNewBlankCanvas={() => {
-                  startNewBlankCanvas();
-                  requestAnimationFrame(() => composerTextareaRef.current?.focus());
-                }}
-                onSelectArtwork={(art) => selectArtworkOnCanvas(art)}
-                onSelectPendingBatch={(batchId) => selectPendingBatchOnCanvas(batchId)}
-                onDeleteArtwork={(art) =>
-                  void handleDeleteArtworks(
-                    [art.id],
-                    t("common:image_page.delete_selected_confirm", { count: 1 }),
-                  )
-                }
-              />
-            </div>
-          ) : (
-            /* ==================== 视图 2：全局统一作品库 (Library) ==================== */
-            <>
-              {selectionMode ? (
-                <div className="relative z-[2] flex flex-wrap items-center gap-2 border-b border-[var(--ds-divider)] bg-[var(--ds-surface-elevated)] px-4 py-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="compact"
-                    onClick={clearSelection}
-                    disabled={batchBusy}
-                    className="rounded-full"
-                  >
-                    <X className="size-3.5" />
-                    <span>{t("common:image_page.cancel")}</span>
-                  </Button>
-                  <span className="text-xs font-medium tabular-nums text-[var(--ds-text-primary)]">
-                    {t("common:image_page.selected_count", { count: visibleSelectedImages.length })}
-                  </span>
-                  {onlyReadonlySelected ? (
-                    <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--ds-text-secondary)]">
-                      <span aria-hidden="true" className="text-[var(--ds-text-tertiary)]">
-                        ·
+              </motion.div>
+            ) : (
+              /* ==================== 视图 2：全局统一作品库 (Library) ==================== */
+              <motion.div
+                key="library"
+                role="tabpanel"
+                custom={modeDirection}
+                variants={STAGE_VARIANTS}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                className="absolute inset-0 flex flex-col overflow-hidden"
+              >
+                {/* 作品库专属二级控制栏：全宽自适应筛选标签 + 搜索框 + 批量管理（与顶栏解耦，窄窗口亦不丢失筛选能力） */}
+                {libraryImages.length > 0 ? (
+                  <div className="relative z-[2] flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--ds-divider)] bg-[var(--ds-sidebar-surface)]/40 px-4 py-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="-mx-1 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                        <SegmentedTabs<ImageGalleryFilter>
+                          size="sm"
+                          aria-label={t("common:image_page.mode_library")}
+                          value={galleryFilter}
+                          onChange={setGalleryFilter}
+                          items={[
+                            { value: "all", label: t("common:image_page.filter_all") },
+                            { value: "studio", label: t("common:image_page.filter_studio") },
+                            { value: "chat", label: t("common:image_page.filter_chat") },
+                            { value: "edit", label: t("common:image_page.filter_edit") },
+                          ]}
+                        />
+                      </div>
+                      <span className="hidden text-xs tabular-nums text-[var(--ds-text-tertiary)] md:inline">
+                        {t("common:image_page.total_count", {
+                          count: filteredLibraryImages.length,
+                        })}
                       </span>
-                      <span>{t("common:image_page.chat_readonly_hint")}</span>
-                      {singleReadonlyChatId ? (
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="w-44 sm:w-56">
+                        <SearchInput
+                          ref={searchInputRef}
+                          value={searchQuery}
+                          onValueChange={setSearchQuery}
+                          clearLabel={t("common:image_page.cancel")}
+                          placeholder={t("common:image_page.search_placeholder")}
+                        />
+                      </div>
+
+                      {filteredLibraryImages.length > 0 || selectionMode ? (
                         <Button
                           type="button"
-                          variant="ghost"
+                          variant={selectionMode ? "secondary" : "tertiary"}
                           size="compact"
-                          onClick={() => handleOpenSourceChat(singleReadonlyChatId)}
-                          className="h-6 px-2 text-xs text-[var(--ds-brand-primary)]"
+                          onClick={() => (selectionMode ? clearSelection() : setSelectionMode(true))}
                         >
-                          <ExternalLink className="size-3" />
-                          <span>{t("common:image_page.open_source_chat")}</span>
+                          <ChecklistSelectIcon className="size-3.5" />
+                          <span>{t("common:image_page.select")}</span>
                         </Button>
                       ) : null}
-                    </span>
-                  ) : null}
-                  <div className="ml-auto flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="tertiary"
-                      size="compact"
-                      disabled={batchBusy || filteredLibraryImages.length === 0}
-                      onClick={() =>
-                        setSelectedIds((curr) => {
-                          const next = new Set(curr);
-                          if (allFilteredSelected) {
-                            for (const it of filteredLibraryImages) next.delete(it.id);
-                          } else {
-                            for (const it of filteredLibraryImages) next.add(it.id);
-                          }
-                          return next;
-                        })
-                      }
-                      className="rounded-full"
-                    >
-                      <SelectionBoxIcon
-                        checked={allFilteredSelected}
-                        className="size-3.5"
-                      />
-                      <span>
-                        {t(
-                          allFilteredSelected
-                            ? "common:image_page.deselect_all"
-                            : "common:image_page.select_all",
-                        )}
-                      </span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="tertiary"
-                      size="compact"
-                      disabled={batchBusy || visibleSelectedImages.length === 0}
-                      onClick={() => void handleDownloadSelected()}
-                      className="rounded-full"
-                    >
-                      <Download className="size-3.5" />
-                      <span>{t("common:image_page.download_selected")}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      size="compact"
-                      disabled={batchBusy || writableSelectedIds.length === 0}
-                      title={
-                        onlyReadonlySelected
-                          ? t("common:image_page.chat_readonly_hint")
-                          : undefined
-                      }
-                      onClick={() =>
-                        void handleDeleteArtworks(
-                          writableSelectedIds,
-                          t("common:image_page.delete_selected_confirm", {
-                            count: writableSelectedIds.length,
-                          }),
-                        )
-                      }
-                      className="rounded-full"
-                    >
-                      {batchBusy ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="size-3.5" />
-                      )}
-                      <span>
-                        {t("common:image_page.delete_selected")}
-                        {writableSelectedIds.length > 0 &&
-                        writableSelectedIds.length < visibleSelectedImages.length
-                          ? ` (${writableSelectedIds.length})`
-                          : ""}
-                      </span>
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-
-              <ScrollArea data-studio-scroll="" className="relative z-[1] min-h-0 flex-1">
-                {filteredLibraryImages.length === 0 ? (
-                  <div className="flex min-h-[360px] flex-col items-center justify-center gap-3 px-4 py-16 text-center">
-                    <ImageCanvasIcon className="size-8 text-[var(--ds-text-tertiary)]" />
-                    <p className="text-sm text-[var(--ds-text-secondary)]">
-                      {t("common:image_page.empty_gallery")}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="tertiary"
-                      size="compact"
-                      onClick={() => setPrimaryMode("studio")}
-                      className="rounded-full"
-                    >
-                      <Sparkles className="size-3.5" />
-                      <span>{t("common:image_page.mode_studio")}</span>
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="mx-auto max-w-7xl px-4 py-5">
-                    <div className="columns-1 gap-3 sm:columns-2 lg:columns-3 xl:columns-4 2xl:columns-5">
-                      {filteredLibraryImages.map((artwork) => (
-                        <GalleryArtworkCard
-                          key={artwork.id}
-                          artwork={artwork}
-                          selectionMode={selectionMode}
-                          selected={selectedIds.has(artwork.id)}
-                          onToggleSelect={(id) =>
-                            setSelectedIds((curr) => {
-                              const next = new Set(curr);
-                              if (next.has(id)) next.delete(id);
-                              else next.add(id);
-                              return next;
-                            })
-                          }
-                          onBeginSelection={(id) => {
-                            setSelectionMode(true);
-                            setSelectedIds(new Set([id]));
-                          }}
-                          onPreview={setLightboxArtwork}
-                          onLoadIntoStudio={(art) => handleLoadArtworkIntoStudio(art, true)}
-                          onOpenSourceChat={handleOpenSourceChat}
-                          onDelete={(art) =>
-                            void handleDeleteArtworks(
-                              [art.id],
-                              t("common:image_page.delete_selected_confirm", { count: 1 }),
-                            )
-                          }
-                        />
-                      ))}
                     </div>
                   </div>
-                )}
-              </ScrollArea>
-            </>
-          )}
-        </main>
-      </div>
+                ) : null}
+
+                {/* 阻尼高度展开/收起的批量管理操作条 */}
+                <Collapse open={selectionMode} className="relative z-[2] shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-[var(--ds-divider)] bg-[var(--ds-surface-elevated)] px-4 py-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="compact"
+                      onClick={clearSelection}
+                      disabled={batchBusy}
+                    >
+                      <X className="size-3.5" />
+                      <span>{t("common:image_page.cancel")}</span>
+                    </Button>
+                    <span className="text-xs font-medium tabular-nums text-[var(--ds-text-primary)]">
+                      {t("common:image_page.selected_count", {
+                        count: visibleSelectedImages.length,
+                      })}
+                    </span>
+                    {onlyReadonlySelected ? (
+                      <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--ds-text-secondary)]">
+                        <span aria-hidden="true" className="text-[var(--ds-text-tertiary)]">
+                          ·
+                        </span>
+                        <span>{t("common:image_page.chat_readonly_hint")}</span>
+                        {singleReadonlyChatId ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="compact"
+                            onClick={() => handleOpenSourceChat(singleReadonlyChatId)}
+                            className="h-6 px-2 text-xs text-[var(--ds-brand-primary)]"
+                          >
+                            <ExternalLink className="size-3" />
+                            <span>{t("common:image_page.open_source_chat")}</span>
+                          </Button>
+                        ) : null}
+                      </span>
+                    ) : null}
+
+                    <div className="ml-auto flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="tertiary"
+                        size="compact"
+                        disabled={batchBusy || filteredLibraryImages.length === 0}
+                        onClick={() =>
+                          setSelectedIds((curr) => {
+                            const next = new Set(curr);
+                            if (allFilteredSelected) {
+                              for (const it of filteredLibraryImages) next.delete(it.id);
+                            } else {
+                              for (const it of filteredLibraryImages) next.add(it.id);
+                            }
+                            return next;
+                          })
+                        }
+                      >
+                        <SelectionBoxIcon checked={allFilteredSelected} className="size-3.5" />
+                        <span>
+                          {t(
+                            allFilteredSelected
+                              ? "common:image_page.deselect_all"
+                              : "common:image_page.select_all",
+                          )}
+                        </span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="tertiary"
+                        size="compact"
+                        disabled={batchBusy || visibleSelectedImages.length === 0}
+                        onClick={() => void handleDownloadSelected()}
+                      >
+                        <Download className="size-3.5" />
+                        <span>{t("common:image_page.download_selected")}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="compact"
+                        disabled={batchBusy || writableSelectedIds.length === 0}
+                        title={
+                          onlyReadonlySelected
+                            ? t("common:image_page.chat_readonly_hint")
+                            : undefined
+                        }
+                        onClick={() =>
+                          void handleDeleteArtworks(
+                            writableSelectedIds,
+                            t("common:image_page.delete_selected_confirm", {
+                              count: writableSelectedIds.length,
+                            }),
+                          )
+                        }
+                      >
+                        {batchBusy ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="size-3.5" />
+                        )}
+                        <span>
+                          {t("common:image_page.delete_selected")}
+                          {writableSelectedIds.length > 0 &&
+                          writableSelectedIds.length < visibleSelectedImages.length
+                            ? ` (${writableSelectedIds.length})`
+                            : ""}
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
+                </Collapse>
+
+                <ScrollArea data-studio-scroll="" className="relative z-[1] min-h-0 flex-1">
+                  <div ref={galleryHostRef} className="mx-auto w-full max-w-7xl px-4 py-5">
+                    {libraryImages.length === 0 ? (
+                      <div className="flex min-h-[360px] flex-col items-center justify-center gap-3 py-16 text-center">
+                        <div className="flex size-11 items-center justify-center rounded-2xl bg-[var(--ds-on-surface)] text-[var(--ds-icon)]">
+                          <ImageCanvasIcon className="size-5" />
+                        </div>
+                        <p className="text-sm text-[var(--ds-text-secondary)]">
+                          {t("common:image_page.empty_library_title")}
+                        </p>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="compact"
+                          onClick={() => setPrimaryMode("studio")}
+                        >
+                          <Sparkles className="size-3.5" />
+                          <span>{t("common:image_page.mode_studio")}</span>
+                        </Button>
+                      </div>
+                    ) : filteredLibraryImages.length === 0 ? (
+                      <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 py-14 text-center">
+                        <div className="flex size-11 items-center justify-center rounded-2xl bg-[var(--ds-on-surface)] text-[var(--ds-icon)]">
+                          <ImageCanvasIcon className="size-5" />
+                        </div>
+                        <p className="text-sm text-[var(--ds-text-secondary)]">
+                          {t("common:image_page.empty_filtered_gallery")}
+                        </p>
+                        {hasActiveLibraryFilters ? (
+                          <Button
+                            type="button"
+                            variant="tertiary"
+                            size="compact"
+                            onClick={() => {
+                              setGalleryFilter("all");
+                              setSearchQuery("");
+                            }}
+                          >
+                            <RotateCcw className="size-3.5" />
+                            <span>{t("common:image_page.reset_filters")}</span>
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <motion.div
+                        key={galleryFilter}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={MOTION_TRANSITION.enterFast}
+                        style={{
+                          gridTemplateColumns: `repeat(${masonryColumns.length}, minmax(0, 1fr))`,
+                        }}
+                        className="grid items-start gap-3.5"
+                      >
+                        {masonryColumns.map((column, colIdx) => (
+                          <div
+                            key={`col-${colIdx}`}
+                            className="flex min-w-0 flex-col gap-3.5"
+                          >
+                            {column.map((artwork) => (
+                              <GalleryArtworkCard
+                                key={artwork.id}
+                                artwork={artwork}
+                                selectionMode={selectionMode}
+                                selected={selectedIds.has(artwork.id)}
+                                onToggleSelect={(id) =>
+                                  setSelectedIds((curr) => {
+                                    const next = new Set(curr);
+                                    if (next.has(id)) next.delete(id);
+                                    else next.add(id);
+                                    return next;
+                                  })
+                                }
+                                onBeginSelection={(id) => {
+                                  setSelectionMode(true);
+                                  setSelectedIds(new Set([id]));
+                                }}
+                                onPreview={setLightboxArtwork}
+                                onLoadIntoStudio={(art) => handleLoadArtworkIntoStudio(art, true)}
+                                onOpenSourceChat={handleOpenSourceChat}
+                                onDelete={(art) =>
+                                  void handleDeleteArtworks(
+                                    [art.id],
+                                    t("common:image_page.delete_selected_confirm", { count: 1 }),
+                                  )
+                                }
+                              />
+                            ))}
+                          </div>
+                        ))}
+                      </motion.div>
+                    )}
+                  </div>
+                </ScrollArea>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </main>
 
       {/* 作品库大图检视灯箱 */}
       <ArtworkLightbox

@@ -380,7 +380,11 @@ export function StudioParamsPopover({
         </Button>
       </PopoverTrigger>
 
-      <PopoverContent align="start" side="top" className="w-80 space-y-3.5 p-3.5">
+      <PopoverContent
+        align="start"
+        side="top"
+        className="max-h-[min(70vh,520px)] w-80 space-y-3.5 overflow-y-auto p-3.5"
+      >
         <div className="flex items-center justify-between">
           <span className="text-compact font-medium text-[var(--ds-text-primary)]">
             {t("common:image_page.params_title")}

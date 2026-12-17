@@ -500,7 +500,7 @@ function OpenSettingsButtonInner() {
       type="button"
       variant="secondary"
       size="compact"
-      onClick={() => openSettings(navigate, "?section=models&sub=default-models")}
+      onClick={() => openSettings(navigate, "?section=models&sub=scenes")}
     >
       <Settings2 className="size-3.5" />
       <span>{t("tool_part.image_open_settings")}</span>
@@ -524,6 +524,7 @@ function PrefillStudioButtonInner({ prompt, aspectRatio }: { prompt: string; asp
       size="compact"
       onClick={() => {
         const store = useImageStudioStore.getState();
+        store.rememberChatPath();
         store.startNewBlankCanvas();
         store.setPrimaryMode("studio");
         if (prompt) store.setPrompt(prompt);
