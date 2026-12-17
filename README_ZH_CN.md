@@ -65,7 +65,7 @@
 
 ## ✨ 功能特色
 
-Rikkahub Desktop 是一款桌面客户端，基于 RikkaHub Android 重构。它可以作为原生 Windows 应用运行，也可以作为自包含的 Linux 二进制或 Docker 容器运行，在浏览器中使用。macOS 用户可以使用[社区构建](#社区构建)。
+Rikkahub Desktop 是一款桌面客户端，基于 RikkaHub Android 重构。它可以作为 Windows 和 Linux 原生桌面应用运行，也可以作为无头服务或 Docker 容器运行，在浏览器中使用。macOS 用户可以使用[社区构建](#社区构建)。
 
 <table>
   <tr>
@@ -106,7 +106,7 @@ Rikkahub Desktop 是一款桌面客户端，基于 RikkaHub Android 重构。它
 
 - **性能优化**：超长对话依旧流畅运行。
 - **消息队列**：模型回答时也能继续发送，排队的消息会在下一个自然间隙依次发出。
-- **流式 Markdown 渲染**：代码高亮、LaTeX 与表格；HTML、SVG 和 Mermaid 代码块就地预览。
+- **流式 Markdown 渲染**：代码高亮、LaTeX、可导出 CSV 的表格与内联链接图标；HTML、SVG 和离线 Mermaid 代码块就地预览。
 - **消息分支**：编辑任意消息或重新生成任意回复，保留每个版本，并可以从任意位置分叉出新会话。
 - **助手**：独立的系统提示词、模型、参数、预设消息、正则替换，以及 `{{model_name}}`、`{{cur_datetime}}` 等模板变量。
 - **记忆**：支持助手记忆与全局记忆两个层级，支持参考最近的对话，并在长时间无消息后注入模型当前时间。
@@ -120,10 +120,10 @@ Rikkahub Desktop 是一款桌面客户端，基于 RikkaHub Android 重构。它
 
 - **原生协议**：OpenAI Chat Completions 与 Responses、Anthropic Messages、Google Gemini 以及 Gemini Interactions API。任意 OpenAI 兼容端点都能接入，包括 [Ollama][ollama]、[LM Studio][lmstudio] 和 [llama.cpp][llamacpp] 提供的本地模型。
 - **多种供应商支持**：OpenAI / Anthropic / Google Gemini + 任意 OpenAI 兼容接口。
-- **订阅登录**，无需 API Key：ChatGPT、Claude Pro / Max、SuperGrok / X Premium、GitHub Copilot 与 Kimi Code，凭证自动续期。Claude 订阅仅可用于工作区会话。
+- **订阅登录**，无需 API Key：ChatGPT、Claude Pro / Max、SuperGrok / X Premium、GitHub Copilot 与 Kimi Code，支持多账号并存、实时拉取模型与凭证自动续期。Claude 订阅仅可用于工作区会话。
 - **支持本地模型**：通过 Ollama / LM Studio / llama.cpp server，将 OpenAI 兼容供应商指向本地地址即可（如 Ollama 的 `http://localhost:11434/v1`）。
 - **缓存优化**：多种缓存优化设计，拯救你的 Token。
-- **七档推理强度**，从「关闭」到「最大」，按各供应商自己的参数映射。
+- **自动规格与推理映射**：自动识别各模型的推理挡位与上下文长度，按供应商协议原生映射，内置余额与订阅配额探测。
 
 ### 🛠️ 工作区会话
 
@@ -156,10 +156,10 @@ Rikkahub Desktop 是一款桌面客户端，基于 RikkaHub Android 重构。它
 
 ### 🔍 搜索、语音与图像
 
-- **20 种联网搜索服务**：包括 Tavily、Exa、Brave、Perplexity、Jina、Firecrawl、SearXNG、自定义 JS、…
+- **19 种联网搜索服务**：包括 Tavily、Exa、Brave、Perplexity、Jina、Firecrawl、SearXNG、自定义 JS、…
 - **多 Key 管理**：失效或额度用尽时自动切换到下一个。
 - **文字转语音**：支持 12 种引擎，搭配实时语音识别与免手动语音模式。
-- **图像生成与编辑**：兼容 OpenAI 风格的图像接口与 Google Imagen，附带图库。
+- **图像生成与编辑**：支持在对话与工作区中直接生图和改图，并配有独立的画板工作台与作品库，支持多供应商协议、参考图与局部重绘。
 - **附件**：图片、PDF、DOCX、PPTX 与 EPUB。不支持视觉输入的模型可以交由 OCR 模型识别图片。
 
 ### 💾 数据与备份
@@ -172,7 +172,7 @@ Rikkahub Desktop 是一款桌面客户端，基于 RikkaHub Android 重构。它
 
 <!-- ![设置页](docs/screenshots/settings.png) -->
 
-- 多套主题色（Claude / Mono / Vermillion / 自定义） + 🌙 深色模式
+- 9 套内置明暗主题、自定义配色与自定义壁纸。
 - 多标签页，支持左右分栏。
 - 自定义快捷键位设计。
 - 默认跟随系统代理，也可以手动指定或强制直连，支持代理白名单与自定义 User-Agent。
@@ -304,7 +304,7 @@ services:
 
 然后打开 `http://localhost:8080`。
 
-- **镜像标签**跟随发布版本（`v2.0.0-preview-v5` 等），`latest` 为最新发布版，`main` 跟随主分支。镜像使用 cosign 签名。
+- **镜像标签**跟随发布版本（`v2.0.0-preview-v7` 等），`latest` 为最新发布版，`main` 跟随主分支。镜像使用 cosign 签名。
 - **更新**时拉取新镜像并重建容器即可，容器内不提供应用内更新。
 - **代理**跟随容器的 `HTTP_PROXY`、`HTTPS_PROXY` 与 `NO_PROXY` 环境变量。
 - 镜像已内置 `unzip` / `zip`；无头容器中没有剪贴板和系统语音。
@@ -384,7 +384,7 @@ server {
 ## 🔒 隐私与安全
 
 - **本地优先**：无需注册账号。会话、设置和 Key 都保存在你的数据目录中，模型请求从你的电脑（或你设置的代理）直接发往你配置的供应商。
-- **其他网络请求** 检查更新会访问 GitHub；上下文长度等模型元数据每天最多从 [models.dev](https://models.dev) 获取一次；插件市场查询 npm registry；搜索结果的网站图标与 Mermaid 预览从公共服务加载。
+- **其他网络请求**：检查更新会访问 GitHub；上下文长度等模型元数据每天最多从 [models.dev](https://models.dev) 获取一次；插件市场查询 npm registry；链接与搜索结果的网站图标从公共服务加载。Mermaid 图表完全离线渲染。
 - **匿名日活统计**：发布版会在启动时及每 10 分钟发送一次简短请求，内容为随机设备 ID、应用版本、操作系统，以及发送消息数、活跃分钟数、失败请求数等每日计数。不收集会话内容、提示词、模型名称或文件名。设置 `RIKKAHUB_ANALYTICS=0` 即可关闭；从源码运行时从不发送。
 - **默认仅本机访问**：桌面版只监听回环地址，并拒绝来自其他网页来源的 API 请求。将服务暴露到网络之前，请先设置访问密码。
 - **工作区边界**：除「完全访问」外，写入工作区文件夹以外的位置都需要你批准。读取工具与终端命令可以访问文件夹以外的文件。
@@ -402,10 +402,10 @@ server {
 ```mermaid
 flowchart LR
   subgraph Shell["桌面壳（Tauri v2，Rust）"]
-    W["WebView2 窗口"]
+    W["WebView2 / WebKitGTK 窗口"]
   end
   W -- "HTTP + SSE<br/>localhost:17455" --> S
-  B["浏览器<br/>（Linux / Docker）"] -- "HTTP + SSE" --> S
+  B["浏览器<br/>（便携版 / 无头 / Docker）"] -- "HTTP + SSE" --> S
   subgraph S["rikkahub-pc（单个 Bun 可执行文件）"]
     API["API、SSE 与静态界面"] --> O["会话编排器"]
     O --> C["聊天引擎"]
@@ -421,7 +421,7 @@ flowchart LR
   PI --> P
 ```
 
-- **单个可执行文件**：`bun build --compile` 把后端与 Bun 运行时编译成一个文件。React 界面从同目录的 `web-ui/` 文件夹加载，因此同一个二进制既能服务桌面窗口，也能服务浏览器或容器。在 Windows 上，一个小型 Tauri 壳以 sidecar 方式启动它，并负责窗口、托盘与安装程序。
+- **单个可执行文件**：`bun build --compile` 把后端与 Bun 运行时编译成一个文件。React 界面从同目录的 `web-ui/` 文件夹加载，因此同一个二进制既能服务桌面窗口，也能服务浏览器或容器。在 Windows 与 Linux 上，一个小型 Tauri 壳以 sidecar 方式启动它，负责窗口与系统托盘，Windows 另附原生 NSIS 安装程序。
 - **引擎通过契约接入**：编排器只通过一套可 JSON 序列化的契约与引擎交互：开始一轮、推送事件、请求审批、读取与追加会话条目。聊天引擎在主进程内运行；Pi 及其插件运行在引擎宿主进程中，由监管器按需启动、每 2 秒检查一次存活，崩溃后重启，插件变更后换用新进程。
 - **两层存储**：每个会话都以引擎无关的记录保存，界面、搜索和导出到 APP 都只读这一层。各引擎在旁边保存自己的原生条目，只在与这层记录一致时复用，因此编辑、分支和切换引擎都不会让引擎基于过时的历史工作。
 - **为长会话设计**：保存时只对账有变化的节点，全文索引按节点更新，跨进程传输只发送每段输出与请求正文的新增部分。一旦这些开销开始随会话长度增长，测试就会失败。
@@ -434,7 +434,7 @@ flowchart LR
 | 层 | 技术 |
 | :-- | :-- |
 | 运行时与构建 | [Bun][bun] 1.4（`bun build --compile`）、TypeScript（strict） |
-| 桌面壳 | [Tauri v2][tauri]、Rust、NSIS 安装程序、WebView2 |
+| 桌面壳 | [Tauri v2][tauri]、Rust、WebView2 / WebKitGTK、NSIS 安装程序 |
 | 前端 | [React 19][react]、[React Router 7][react-router]（SPA 模式）、[Tailwind CSS v4][tailwind]、[shadcn/ui][shadcn]、[Zustand][zustand]、[TanStack Query][tanstack-query] |
 | 渲染 | [Streamdown][streamdown]、[Shiki][shiki]、[KaTeX][katex]、Mermaid |
 | 存储 | `bun:sqlite` + FTS5（trigram） |
@@ -463,7 +463,7 @@ rikkahub-desktop/
 │   ├── pi-engine/          #   Pi 驱动，以及与 Pi 源码之间的胶水层
 │   ├── subprocess-engine/  #   引擎宿主进程：通道、帧、握手、监管器
 │   └── scripts/            #   冒烟测试与构建脚本
-├── web-ui/                 # React 19 单页应用；src-tauri/ 是 Windows 桌面壳
+├── web-ui/                 # React 19 单页应用；src-tauri/ 是 Windows 与 Linux 桌面壳
 ├── pi/                     # 固定版本的 Pi 源码（不在仓库中，按下文还原）
 ├── pi-patches/             # 本项目对 Pi 的补丁
 ├── pi-model-data/          # Pi 内置模型目录的离线快照

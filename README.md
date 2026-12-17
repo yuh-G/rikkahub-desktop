@@ -65,7 +65,7 @@ Reconstructed on top of the [Android edition of RikkaHub][rikkahub] by [@RE][re-
 
 ## ✨ Features
 
-Rikkahub Desktop is a desktop client rebuilt from the RikkaHub Android app. It runs as a native Windows app, as a self-contained Linux binary, or in Docker, where you open it in a browser. A [community build](#community-builds) is available for macOS.
+Rikkahub Desktop is a desktop client rebuilt from the RikkaHub Android app. It runs as a native app on Windows and Linux, or headlessly as a standalone binary or Docker container accessed in a browser. A [community build](#community-builds) is available for macOS.
 
 <table>
   <tr>
@@ -106,7 +106,7 @@ Rikkahub Desktop is a desktop client rebuilt from the RikkaHub Android app. It r
 
 - **Built for long conversations**: very long chats stay smooth.
 - **Message queue**: keep typing while the model answers. Queued messages are sent at the next break, in order.
-- **Streaming Markdown** with code highlighting, LaTeX and tables. HTML, SVG and Mermaid blocks render in place.
+- **Streaming Markdown** with code highlighting, LaTeX, CSV-exportable tables and inline link favicons. HTML, SVG and offline Mermaid blocks render in place.
 - **Branches**: edit any message or regenerate any reply, keep every version, and fork a conversation from any point.
 - **Assistants** with their own system prompt, model, parameters, preset messages, regex replacement and template variables such as `{{model_name}}` and `{{cur_datetime}}`.
 - **Memory**, per assistant or shared across assistants, with recent-chat references and the current time injected after a long pause.
@@ -120,10 +120,10 @@ Rikkahub Desktop is a desktop client rebuilt from the RikkaHub Android app. It r
 
 - **Native protocols**: OpenAI Chat Completions and Responses, Anthropic Messages, Google Gemini and the Gemini Interactions API. Any OpenAI-compatible endpoint works, including local models served by [Ollama][ollama], [LM Studio][lmstudio] or [llama.cpp][llamacpp].
 - **Many providers**: OpenAI / Anthropic / Google Gemini, plus any OpenAI-compatible API.
-- **Subscription sign-in** instead of an API key: ChatGPT, Claude Pro / Max, SuperGrok / X Premium, GitHub Copilot and Kimi Code. Tokens refresh automatically. Claude subscriptions work in workspace sessions only.
+- **Subscription sign-in** instead of an API key: ChatGPT, Claude Pro / Max, SuperGrok / X Premium, GitHub Copilot and Kimi Code, with multi-account support, live model discovery and automatic token refresh. Claude subscriptions work in workspace sessions only.
 - **Local models** through Ollama, LM Studio or the llama.cpp server: point an OpenAI-compatible provider at the local address, such as `http://localhost:11434/v1` for Ollama.
 - **Cache optimization**: several caching measures that save you tokens.
-- **Seven reasoning levels** from *Off* to *Max*, mapped to each provider's own parameters.
+- **Adaptive reasoning and metadata**: automatically detects each model's reasoning levels and context limit, mapped to each provider's own parameters, with built-in balance and subscription quota probes.
 
 ### 🛠️ Workspace sessions
 
@@ -156,10 +156,10 @@ Workspace sessions sit in the same library as your chats, and Rikkahub Desktop s
 
 ### 🔍 Search, voice and images
 
-- **20 web-search services**, including Tavily, Exa, Brave, Perplexity, Jina, Firecrawl, SearXNG, custom JS, …
+- **19 web-search services**, including Tavily, Exa, Brave, Perplexity, Jina, Firecrawl, SearXNG, custom JS, …
 - **Multiple keys per service**: when a key is rejected or runs out of quota, the next one takes over automatically.
 - **Text to speech** with 12 engines, plus real-time speech recognition and a hands-free voice mode.
-- **Image generation and editing** with OpenAI-style image APIs and Google Imagen, plus a gallery.
+- **Image generation and editing**: generate and refine images directly inside chats and workspaces, or use the dedicated Studio workbench and library with multi-provider protocols, reference images and inpainting.
 - **Attachments**: images, PDF, DOCX, PPTX and EPUB. Models without vision input can fall back to an OCR model.
 
 ### 💾 Data and backup
@@ -172,7 +172,7 @@ Workspace sessions sit in the same library as your chats, and Rikkahub Desktop s
 
 <!-- ![Settings](docs/screenshots/settings.png) -->
 
-- Color themes (Claude / Mono / Vermillion / your own) + 🌙 dark mode.
+- 9 built-in light and dark themes, custom color themes, and a custom wallpaper engine.
 - Multiple tabs, with side-by-side split view.
 - Customizable keyboard shortcuts.
 - System proxy by default, with manual and direct modes, a bypass list and a custom User-Agent.
@@ -305,7 +305,7 @@ services:
 
 Then open `http://localhost:8080`.
 
-- **Tags** follow releases (`v2.0.0-preview-v5`, …), `latest` is the newest release and `main` tracks the main branch. Images are signed with cosign.
+- **Tags** follow releases (`v2.0.0-preview-v7`, …), `latest` is the newest release and `main` tracks the main branch. Images are signed with cosign.
 - **To update**, pull the new image and recreate the container. The in-app updater is disabled in containers.
 - **Proxy** settings come from the container's `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` environment variables.
 - `unzip` and `zip` are included. Clipboard and system speech are not available in a headless container.
@@ -390,7 +390,7 @@ Please report packaging issues to their maintainers.
   requests go directly from your machine, or through the proxy you set, to the providers you configure.
 - **Other network requests.** Update checks query GitHub, model metadata such as context limits comes from
   [models.dev](https://models.dev) at most once a day, the plugin marketplace queries the npm registry, and
-  search-result favicons and Mermaid previews load from public services.
+  link and search-result favicons load from public services. Mermaid diagrams render completely offline.
 - **Anonymous active-user statistics.** Release builds send a small request at startup and every 10 minutes with a random
   device ID, the app version, the OS and daily counters such as messages sent, active minutes and failed requests.
   No conversation content, prompts, model names or file names are collected. Set `RIKKAHUB_ANALYTICS=0` to turn it
@@ -415,10 +415,10 @@ Please report packaging issues to their maintainers.
 ```mermaid
 flowchart LR
   subgraph Shell["Desktop shell (Tauri v2, Rust)"]
-    W["WebView2 window"]
+    W["WebView2 / WebKitGTK window"]
   end
   W -- "HTTP + SSE<br/>localhost:17455" --> S
-  B["Browser<br/>(Linux / Docker)"] -- "HTTP + SSE" --> S
+  B["Browser<br/>(Portable / Headless / Docker)"] -- "HTTP + SSE" --> S
   subgraph S["rikkahub-pc (single Bun executable)"]
     API["API, SSE and static UI"] --> O["Conversation orchestrator"]
     O --> C["Chat engine"]
@@ -436,7 +436,7 @@ flowchart LR
 
 - **One executable**: `bun build --compile` packs the backend and the Bun runtime into a single file. The React UI
   is served from the `web-ui/` folder next to it, so the same binary serves the desktop window, a browser or a
-  container. On Windows, a small Tauri shell starts it as a sidecar and owns the window, tray and installer.
+  container. On Windows and Linux, a small Tauri shell starts it as a sidecar and owns the window and tray, with a native NSIS installer on Windows.
 - **Engines behind a contract**: The orchestrator talks to engines only through a JSON-serializable contract: start a
   turn, stream events, request approval, load and append session entries. The chat engine runs in process; Pi and
   its plugins run in an engine host process that a supervisor starts on demand, health-checks every 2 seconds,
@@ -456,7 +456,7 @@ flowchart LR
 | Layer | Technology |
 | :-- | :-- |
 | Runtime and build | [Bun][bun] 1.4 (`bun build --compile`), TypeScript (strict) |
-| Desktop shell | [Tauri v2][tauri], Rust, NSIS installer, WebView2 |
+| Desktop shell | [Tauri v2][tauri], Rust, WebView2 / WebKitGTK, NSIS installer |
 | Frontend | [React 19][react], [React Router 7][react-router] (SPA mode), [Tailwind CSS v4][tailwind], [shadcn/ui][shadcn], [Zustand][zustand], [TanStack Query][tanstack-query] |
 | Rendering | [Streamdown][streamdown], [Shiki][shiki], [KaTeX][katex], Mermaid |
 | Storage | `bun:sqlite` with FTS5 (trigram) |
@@ -485,7 +485,7 @@ rikkahub-desktop/
 │   ├── pi-engine/          #   the Pi driver and the glue over Pi's sources
 │   ├── subprocess-engine/  #   engine host process: channel, framing, handshake, supervisor
 │   └── scripts/            #   smoke tests and build scripts
-├── web-ui/                 # React 19 single-page app; src-tauri/ is the Windows desktop shell
+├── web-ui/                 # React 19 single-page app; src-tauri/ is the Windows & Linux desktop shell
 ├── pi/                     # pinned Pi sources (not in this repository; restore as shown below)
 ├── pi-patches/             # this project's patches to Pi
 ├── pi-model-data/          # offline snapshot of Pi's built-in model catalog
