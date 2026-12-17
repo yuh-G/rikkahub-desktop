@@ -407,7 +407,12 @@ function SucceededArtwork({
                 </button>
                 {isLoaded ? (
                   <div className="pointer-events-none absolute top-2.5 right-2.5 flex items-center gap-0.5 rounded-[var(--ds-radius-md)] bg-black/62 p-1 text-white opacity-0 shadow-[var(--ds-elevation-200)] ring-1 ring-inset ring-white/15 backdrop-blur-md transition-opacity duration-150 group-focus-within/gen-card:pointer-events-auto group-focus-within/gen-card:opacity-100 group-hover/gen-card:pointer-events-auto group-hover/gen-card:opacity-100">
-                    <OpenInStudioButton rawUrl={url} variant="overlay" />
+                    <OpenInStudioButton
+                      rawUrl={url}
+                      variant="overlay"
+                      prompt={prompt}
+                      aspectRatio={aspectRatio}
+                    />
                     <Button
                       type="button"
                       variant="ghost"
@@ -456,6 +461,8 @@ function SucceededArtwork({
         open={previewUrl !== null}
         onOpenChange={(open) => !open && setPreviewUrl(null)}
         alt={alt}
+        prompt={prompt}
+        aspectRatio={aspectRatio}
         meta={
           <>
             <AIIcon name={modelName} role="model" size={15} />

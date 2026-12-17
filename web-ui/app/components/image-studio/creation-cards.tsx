@@ -3,9 +3,9 @@ import {
   AlertCircle,
   Copy,
   Download,
+  ExternalLink,
   ImagePlus,
   Loader2,
-  MessageSquarePlus,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -605,7 +605,7 @@ export function GalleryArtworkCard({
   onBeginSelection,
   onPreview,
   onLoadIntoStudio,
-  onSendToChat,
+  onOpenSourceChat,
   onDelete,
 }: {
   artwork: GeneratedImage;
@@ -615,12 +615,17 @@ export function GalleryArtworkCard({
   onBeginSelection: (id: string) => void;
   onPreview: (artwork: GeneratedImage) => void;
   onLoadIntoStudio: (artwork: GeneratedImage) => void;
-  onSendToChat?: (artwork: GeneratedImage) => void;
-  onDelete: (artwork: GeneratedImage) => void;
+  onOpenSourceChat?: (conversationId: string) => void;
+  onDelete?: (artwork: GeneratedImage) => void;
 }) {
   const { t } = useTranslation();
-  const isFromChat = artwork.origin?.surface === "chat";
+  const isFromChat = Boolean(artwork.readonly || artwork.origin?.surface === "chat");
+  const isReadonly = Boolean(artwork.readonly);
+  const sourceConversationId = artwork.origin?.conversationId;
   const isEdit = artwork.type === "image_edit" || Boolean(artwork.parentImageId);
+  const studioActionLabel = isReadonly
+    ? t("common:image_page.open_in_studio")
+    : t("common:image_page.load_into_studio");
 
   return (
     <article
@@ -688,25 +693,25 @@ export function GalleryArtworkCard({
                   e.stopPropagation();
                   onLoadIntoStudio(artwork);
                 }}
-                title={t("common:image_page.load_into_studio")}
-                aria-label={t("common:image_page.load_into_studio")}
+                title={studioActionLabel}
+                aria-label={studioActionLabel}
                 className="inline-flex h-6.5 items-center gap-1 rounded-[0.375rem] px-2 text-xs text-white/95 transition-colors hover:bg-white/20 hover:text-white"
               >
                 <WandSparkles className="size-3" />
-                <span>{t("common:image_page.load_into_studio")}</span>
+                <span>{studioActionLabel}</span>
               </button>
-              {onSendToChat ? (
+              {isFromChat && sourceConversationId && onOpenSourceChat ? (
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSendToChat(artwork);
+                    onOpenSourceChat(sourceConversationId);
                   }}
-                  title={t("common:image_page.send_to_chat")}
-                  aria-label={t("common:image_page.send_to_chat")}
+                  title={t("common:image_page.open_source_chat")}
+                  aria-label={t("common:image_page.open_source_chat")}
                   className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/90 transition-colors hover:bg-white/20 hover:text-white"
                 >
-                  <MessageSquarePlus className="size-3.5" />
+                  <ExternalLink className="size-3.5" />
                 </button>
               ) : null}
               <button
@@ -723,18 +728,20 @@ export function GalleryArtworkCard({
               >
                 <Download className="size-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete(artwork);
-                }}
-                title={t("common:image_page.delete")}
-                aria-label={t("common:image_page.delete")}
-                className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/80 transition-colors hover:bg-red-500/80 hover:text-white"
-              >
-                <Trash2 className="size-3.5" />
-              </button>
+              {!isReadonly && onDelete ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(artwork);
+                  }}
+                  title={t("common:image_page.delete")}
+                  aria-label={t("common:image_page.delete")}
+                  className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/80 transition-colors hover:bg-red-500/80 hover:text-white"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              ) : null}
             </div>
           </div>
         )}

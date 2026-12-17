@@ -164,12 +164,37 @@ describe("Image Creation Studio 前端核心契约", () => {
         onBeginSelection={() => {}}
         onPreview={() => {}}
         onLoadIntoStudio={() => {}}
-        onSendToChat={() => {}}
         onDelete={() => {}}
       />,
     );
     expect(galleryHtml).toContain("aspect-ratio:1792 / 1024");
     expect(galleryHtml).toContain("A sunlit Nordic fjord cabin");
+
+    // 来自对话的只读投影卡片：隐藏删除按钮，露出原对话跳转与「在画室中精修」克隆入口
+    const readonlyChatImg = makeSampleImage({
+      id: "chatproj:conv-9:m-1:cimg_1",
+      prompt: "Projected chat artwork",
+      readonly: true,
+      origin: { surface: "chat", conversationId: "conv-9", conversationTitle: "测试对话" },
+    });
+    const readonlyCardHtml = renderToStaticMarkup(
+      <GalleryArtworkCard
+        artwork={readonlyChatImg}
+        selectionMode={false}
+        selected={false}
+        onToggleSelect={() => {}}
+        onBeginSelection={() => {}}
+        onPreview={() => {}}
+        onLoadIntoStudio={() => {}}
+        onOpenSourceChat={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    expect(readonlyCardHtml).toContain("对话生成");
+    expect(readonlyCardHtml).toContain("在画室中精修");
+    expect(readonlyCardHtml).toContain("lucide-external-link");
+    expect(readonlyCardHtml).not.toContain("lucide-trash-2");
+    expect(readonlyCardHtml).not.toContain("lucide-message-square-plus");
   });
 
   test("谷歌风格流体水波纹等待动画：主画板等待框与胶片缩略等待块支持无头 SSR 渲染、比例锁定与一键中止", () => {
@@ -300,7 +325,6 @@ describe("Image Creation Studio 前端核心契约", () => {
         onApplyMaskAsset={() => {}}
         onReuseParams={() => {}}
         onLockArtworkSeed={() => {}}
-        onSendToChat={() => {}}
         onOpenSourceChat={() => {}}
         onDeleteArtwork={() => {}}
         onPickUploadFiles={() => {}}
@@ -533,7 +557,7 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(editRequiredHtml).toContain("disabled");
   });
 
-  test("useImageStudioStore 与跨端双向桥接契约：正交视图状态、Seed 锁定保护、对话回传单次消费与无 Router 静态渲染兼容", () => {
+  test("useImageStudioStore 单归属双域隔离契约：studioImages 与只读 chatImages 分离、Seed 锁定保护与无 Router 静态渲染兼容", () => {
     const cap = resolveImageModelCapability(
       { type: "openai", baseUrl: "https://api.siliconflow.cn/v1" },
       { modelId: "black-forest-labs/FLUX.1-Kontext-pro" },
@@ -546,6 +570,23 @@ describe("Image Creation Studio 前端核心契约", () => {
       aspectRatio: "16:9",
       seed: 2048,
     });
+    const chatProjected = makeSampleImage({
+      id: "chatproj:c1:m1:cimg_1",
+      fileId: 444,
+      url: "/api/files/444/content",
+      prompt: "Chat projected sketch",
+      readonly: true,
+      origin: { surface: "chat", conversationId: "c1" },
+    });
+
+    useImageStudioStore.getState().setStudioImages([]);
+    useImageStudioStore.getState().setChatImages([chatProjected]);
+    // 只有只读对话投影、无画室作品时，画板工作台不会把只读对话图误选上主画板
+    expect(useImageStudioStore.getState().selectedArtworkId).toBeNull();
+    expect(useImageStudioStore.getState().chatImages).toHaveLength(1);
+
+    useImageStudioStore.getState().setStudioImages([sample]);
+    expect(useImageStudioStore.getState().selectedArtworkId).toBe("art-bridge");
 
     useImageStudioStore.getState().setSeedLocked(true);
     useImageStudioStore.getState().setParams({ aspectRatio: "1:1", seed: 9999 });
@@ -558,16 +599,6 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(afterLoad.referenceImages[0]?.id).toBe(333);
     // 已锁定 Seed 时载入其他作品不得冲掉当前锁定的种子值
     expect(afterLoad.params.seed).toBe(9999);
-
-    useImageStudioStore.getState().setPendingChatHandoff({
-      id: 333,
-      url: "/api/files/333/content",
-      fileName: "lighthouse.png",
-      mime: "image/png",
-    });
-    const consumed = useImageStudioStore.getState().consumePendingChatHandoff();
-    expect(consumed?.id).toBe(333);
-    expect(useImageStudioStore.getState().consumePendingChatHandoff()).toBeNull();
 
     // ImagePart 在脱离 React Router 的静态渲染环境下（如单元测试/离线导出）不得因 useNavigate 抛错
     const standaloneImagePartHtml = renderToStaticMarkup(
@@ -595,6 +626,11 @@ describe("Image Creation Studio 前端核心契约", () => {
     expect(imagesSrc).not.toContain("legacy_archive");
     expect(imagesSrc).not.toContain("view_feed");
     expect(imagesSrc).not.toContain("MaskEditorDialog");
+    expect(imagesSrc).not.toContain("onSendToChat");
+    expect(imagesSrc).not.toContain("pendingChatHandoff");
+    expect(conversationsSrc).not.toContain("useImageStudioStore");
+    expect(conversationsSrc).not.toContain("pendingChatHandoff");
+    expect(conversationsSrc).not.toContain("keepFileOnRemove");
     expect(imagesSrc).toContain("SegmentedTabs");
     expect(imagesSrc).toContain("SearchInput");
 

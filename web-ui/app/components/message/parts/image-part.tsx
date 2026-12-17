@@ -51,6 +51,12 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
   const [loaded, setLoaded] = React.useState(false);
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const imageUrl = resolveFileUrl(url);
+  const metaPrompt =
+    typeof metadata?.prompt === "string" && metadata.prompt.trim() ? metadata.prompt.trim() : undefined;
+  const metaAspectRatio =
+    typeof metadata?.aspectRatio === "string" && metadata.aspectRatio.trim()
+      ? metadata.aspectRatio.trim()
+      : undefined;
 
   if (!url) return null;
 
@@ -89,7 +95,12 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
         </button>
         {loaded ? (
           <div className="pointer-events-none absolute top-2 right-2 rounded-[var(--ds-radius-md)] bg-black/62 p-0.5 opacity-0 shadow-[var(--ds-elevation-200)] ring-1 ring-inset ring-white/15 backdrop-blur-md transition-opacity duration-150 group-focus-within/chat-image:pointer-events-auto group-focus-within/chat-image:opacity-100 group-hover/chat-image:pointer-events-auto group-hover/chat-image:opacity-100">
-            <OpenInStudioButton rawUrl={url} variant="overlay" />
+            <OpenInStudioButton
+              rawUrl={url}
+              variant="overlay"
+              prompt={metaPrompt}
+              aspectRatio={metaAspectRatio}
+            />
           </div>
         ) : null}
         <OcrStatus metadata={metadata} />
@@ -99,6 +110,8 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
         open={previewOpen}
         onOpenChange={setPreviewOpen}
         alt="Message attachment preview"
+        prompt={metaPrompt}
+        aspectRatio={metaAspectRatio}
       />
     </>
   );

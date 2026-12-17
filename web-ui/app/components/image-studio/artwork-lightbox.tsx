@@ -7,7 +7,6 @@ import {
   Eye,
   FlipHorizontal2,
   Maximize2,
-  MessageSquarePlus,
   PanelRight,
   RotateCw,
   Trash2,
@@ -47,7 +46,6 @@ export function ArtworkLightbox({
   onSelectArtwork,
   onClose,
   onLoadIntoStudio,
-  onSendToChat,
   onOpenSourceChat,
   onDelete,
 }: {
@@ -56,9 +54,8 @@ export function ArtworkLightbox({
   onSelectArtwork: (next: GeneratedImage) => void;
   onClose: () => void;
   onLoadIntoStudio: (target: GeneratedImage) => void;
-  onSendToChat?: (target: GeneratedImage) => void;
   onOpenSourceChat?: (conversationId: string) => void;
-  onDelete: (target: GeneratedImage) => void;
+  onDelete?: (target: GeneratedImage) => void;
 }) {
   const { t } = useTranslation();
   const active = useStableDialogData(artwork);
@@ -496,7 +493,9 @@ export function ArtworkLightbox({
                     }}
                   >
                     <WandSparkles className="size-4" />
-                    {t("common:image_page.load_into_studio")}
+                    {active.readonly
+                      ? t("common:image_page.open_in_studio")
+                      : t("common:image_page.load_into_studio")}
                   </Button>
 
                   {active.origin?.surface === "chat" &&
@@ -517,26 +516,11 @@ export function ArtworkLightbox({
                   ) : null}
 
                   <div className="grid grid-cols-2 gap-1.5">
-                    {onSendToChat ? (
-                      <Button
-                        type="button"
-                        variant="tertiary"
-                        size="sm"
-                        className="rounded-full"
-                        onClick={() => {
-                          onSendToChat(active);
-                          onClose();
-                        }}
-                      >
-                        <MessageSquarePlus className="size-3.5" />
-                        {t("common:image_page.send_to_chat")}
-                      </Button>
-                    ) : null}
                     <Button
                       type="button"
                       variant="tertiary"
                       size="sm"
-                      className={cn("rounded-full", !onSendToChat && "col-span-2")}
+                      className="rounded-full"
                       onClick={() => {
                         void copyArtworkToClipboard(active.url)
                           .then(() => toast.success(t("common:image_page.image_copied")))
@@ -546,14 +530,11 @@ export function ArtworkLightbox({
                       <Copy className="size-3.5" />
                       {t("common:image_page.copy_image")}
                     </Button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1.5">
                     <Button
                       type="button"
-                      variant="ghost"
+                      variant="tertiary"
                       size="sm"
-                      className="rounded-full bg-[var(--ds-on-surface)] hover:bg-[var(--ds-on-surface-hover)]"
+                      className="rounded-full"
                       onClick={() => {
                         void downloadArtworkBlob(active.url, active.fileName, active.mime)
                           .then(() => toast.success(t("common:image_page.image_saved")))
@@ -563,17 +544,24 @@ export function ArtworkLightbox({
                       <Download className="size-3.5" />
                       {t("common:image_page.save_image")}
                     </Button>
+                  </div>
+
+                  {!active.readonly && onDelete ? (
                     <Button
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="rounded-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      className="w-full justify-center rounded-full text-destructive hover:bg-destructive/10 hover:text-destructive"
                       onClick={() => onDelete(active)}
                     >
                       <Trash2 className="size-3.5" />
                       {t("common:image_page.delete")}
                     </Button>
-                  </div>
+                  ) : (
+                    <p className="px-1 text-center text-mini leading-relaxed text-[var(--ds-text-tertiary)]">
+                      {t("common:image_page.chat_readonly_hint")}
+                    </p>
+                  )}
                 </div>
               </aside>
             ) : null}

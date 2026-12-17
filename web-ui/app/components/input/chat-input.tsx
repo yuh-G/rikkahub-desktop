@@ -859,9 +859,7 @@ function ChatInputInner({
                     onReplacePastedText={
                       onReplacePart
                         ? async (nextPart) => {
-                            const canDeleteServerFile =
-                              part.metadata?.keepFileOnRemove !== true &&
-                              (shouldDeleteFileOnRemove?.(part) ?? true);
+                            const canDeleteServerFile = shouldDeleteFileOnRemove?.(part) ?? true;
                             if (fileId != null && canDeleteServerFile) {
                               await api.delete<{ status: string }>(`files/${fileId}`).catch(() => {});
                             }
@@ -871,9 +869,7 @@ function ChatInputInner({
                     }
                     onRemove={async () => {
                       if (!ready || disabled || submitting) return;
-                      const canDeleteServerFile =
-                        part.metadata?.keepFileOnRemove !== true &&
-                        (shouldDeleteFileOnRemove?.(part) ?? true);
+                      const canDeleteServerFile = shouldDeleteFileOnRemove?.(part) ?? true;
                       if (fileId != null && canDeleteServerFile) {
                         try {
                           await api.delete<{ status: string }>(`files/${fileId}`);

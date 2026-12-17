@@ -22,9 +22,17 @@ import { extractErrorMessage } from "~/lib/error";
 import { serverNow } from "~/lib/utils";
 import api from "~/services/api";
 
+export interface OpenExternalImageOptions {
+  prompt?: string;
+  aspectRatio?: string;
+}
+
 interface ImageStudioStoreState {
   hydrated: boolean;
-  images: GeneratedImage[];
+  /** 画室域独占作品账本：供画板工作台、右侧胶片条与最近参考作品独占使用。 */
+  studioImages: GeneratedImage[];
+  /** 来自存活会话选中分支的只读投影视图：仅在作品库 (Library) 中聚合展示。 */
+  chatImages: GeneratedImage[];
   sessions: ImageCreationSession[];
 
   /** 顶层唯一正交视图模式：专业画板工作台 ("studio") vs 全局作品库 ("library")。 */
@@ -50,13 +58,15 @@ interface ImageStudioStoreState {
   referenceImages: UploadedImageAsset[];
   maskAsset: UploadedImageAsset | null;
 
-  /** 从画室/作品库一键「发送到对话」的待挂载图像资产（主对话页挂载后即时消费清空）。 */
-  pendingChatHandoff: UploadedImageAsset | null;
-
   /** 在飞并发生成批次（不随 /images 路由卸载而中止）。 */
   pendingBatches: PendingImageBatch[];
 
-  setImages: (updater: GeneratedImage[] | ((prev: GeneratedImage[]) => GeneratedImage[])) => void;
+  setStudioImages: (
+    updater: GeneratedImage[] | ((prev: GeneratedImage[]) => GeneratedImage[]),
+  ) => void;
+  setChatImages: (
+    updater: GeneratedImage[] | ((prev: GeneratedImage[]) => GeneratedImage[]),
+  ) => void;
   setPrimaryMode: (mode: ImageStudioPrimaryMode) => void;
   setGalleryFilter: (filter: ImageGalleryFilter) => void;
   setSearchQuery: (q: string) => void;
@@ -77,18 +87,18 @@ interface ImageStudioStoreState {
   ) => void;
   setMaskAsset: (next: UploadedImageAsset | null) => void;
 
-  setPendingChatHandoff: (asset: UploadedImageAsset | null) => void;
-  consumePendingChatHandoff: () => UploadedImageAsset | null;
-
-  /** 将任意作品完整载入画板精修（恢复该图到画板、挂载为主底图并同步其提示词与参数）。 */
+  /** 将画室作品完整载入画板精修（恢复该图到画板、挂载为主底图并同步其提示词与参数）。 */
   loadArtworkIntoStudio: (
     artwork: GeneratedImage,
     capability: ImageModelCapabilitySpec,
     asBaseForEdit?: boolean,
   ) => void;
 
-  /** 从主对话任意图片（本地文件 URL / 内联 Base64 / 外链）一键送入画板精修。 */
-  openExternalImageInStudio: (rawUrl: string) => Promise<void>;
+  /** Copy-on-Edit：将对话图片或只读会话投影图片物理克隆为全新独立底图并送入画板开启新创作（1 变 2，绝不覆盖原会话）。 */
+  openExternalImageInStudio: (
+    rawUrl: string,
+    options?: OpenExternalImageOptions,
+  ) => Promise<void>;
 
   refreshStudioData: () => Promise<void>;
   dispatchGenerationBatch: (spec: {
@@ -108,7 +118,8 @@ interface ImageStudioStoreState {
 
 export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => ({
   hydrated: false,
-  images: [],
+  studioImages: [],
+  chatImages: [],
   sessions: [],
 
   primaryMode: "studio",
@@ -129,16 +140,15 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
   referenceImages: [],
   maskAsset: null,
 
-  pendingChatHandoff: null,
   pendingBatches: [],
 
-  setImages: (updater) =>
+  setStudioImages: (updater) =>
     set((s) => {
-      const nextImages = typeof updater === "function" ? updater(s.images) : updater;
+      const nextImages = typeof updater === "function" ? updater(s.studioImages) : updater;
       const stillHasSelected =
         s.selectedArtworkId !== null && nextImages.some((img) => img.id === s.selectedArtworkId);
       return {
-        images: nextImages,
+        studioImages: nextImages,
         selectedArtworkId: stillHasSelected
           ? s.selectedArtworkId
           : s.isBlankCanvas
@@ -146,6 +156,11 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
             : (nextImages[0]?.id ?? null),
       };
     }),
+
+  setChatImages: (updater) =>
+    set((s) => ({
+      chatImages: typeof updater === "function" ? updater(s.chatImages) : updater,
+    })),
 
   setPrimaryMode: (primaryMode) => set({ primaryMode }),
   setGalleryFilter: (galleryFilter) => set({ galleryFilter }),
@@ -194,15 +209,6 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
     })),
   setMaskAsset: (maskAsset) => set({ maskAsset }),
 
-  setPendingChatHandoff: (pendingChatHandoff) => set({ pendingChatHandoff }),
-  consumePendingChatHandoff: () => {
-    const current = get().pendingChatHandoff;
-    if (current) {
-      set({ pendingChatHandoff: null });
-    }
-    return current;
-  },
-
   loadArtworkIntoStudio: (artwork, capability, asBaseForEdit = true) => {
     const baseAsset: UploadedImageAsset = {
       id: artwork.fileId,
@@ -242,34 +248,47 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
     }));
   },
 
-  openExternalImageInStudio: async (rawUrl) => {
-    const response = await api.post<{
-      file: UploadedImageAsset;
-      artwork?: GeneratedImage;
-    }>("images/ensure-asset", { url: rawUrl });
-
-    set((s) => {
-      const matched =
-        response.artwork ?? s.images.find((img) => img.fileId === response.file.id) ?? null;
-      return {
-        primaryMode: "studio",
-        isBlankCanvas: matched === null,
-        selectedArtworkId: matched?.id ?? null,
-        selectedPendingBatchId: null,
-        maskAsset: null,
-        referenceImages: [response.file],
-        ...(matched?.prompt && !s.prompt.trim() ? { prompt: matched.prompt } : {}),
-      };
+  openExternalImageInStudio: async (rawUrl, options) => {
+    const response = await api.post<{ file: UploadedImageAsset }>("images/clone-to-studio", {
+      url: rawUrl,
     });
+    const nextPrompt = options?.prompt?.trim();
+    const nextRatio = options?.aspectRatio?.trim();
+
+    set((s) => ({
+      primaryMode: "studio",
+      isBlankCanvas: true,
+      selectedArtworkId: null,
+      selectedPendingBatchId: null,
+      maskAsset: null,
+      referenceImages: [response.file],
+      ...(nextPrompt ? { prompt: nextPrompt } : {}),
+      ...(nextRatio
+        ? {
+            params: {
+              ...s.params,
+              aspectRatio: normalizeImageAspectRatio(nextRatio),
+            },
+          }
+        : {}),
+    }));
   },
 
   refreshStudioData: async () => {
     const wasHydrated = get().hydrated;
     const response = await api.get<{
-      images: GeneratedImage[];
+      studioImages?: GeneratedImage[];
+      chatImages?: GeneratedImage[];
+      images?: GeneratedImage[];
       sessions?: ImageCreationSession[];
     }>("images");
-    const loadedImages = response.images ?? [];
+    const fallbackAll = response.images ?? [];
+    const loadedStudio =
+      response.studioImages ??
+      fallbackAll.filter((img) => !img.readonly && img.origin?.surface !== "chat");
+    const loadedChat =
+      response.chatImages ??
+      fallbackAll.filter((img) => Boolean(img.readonly || img.origin?.surface === "chat"));
     const loadedSessions = response.sessions ?? [];
 
     set((s) => {
@@ -279,19 +298,20 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
         nextSelectedId === null &&
         !s.isBlankCanvas &&
         s.referenceImages.length === 0 &&
-        loadedImages.length > 0
+        loadedStudio.length > 0
       ) {
-        nextSelectedId = loadedImages[0]!.id;
+        nextSelectedId = loadedStudio[0]!.id;
       } else if (
         nextSelectedId !== null &&
-        !loadedImages.some((img) => img.id === nextSelectedId)
+        !loadedStudio.some((img) => img.id === nextSelectedId)
       ) {
-        nextSelectedId = s.isBlankCanvas ? null : (loadedImages[0]?.id ?? null);
+        nextSelectedId = s.isBlankCanvas ? null : (loadedStudio[0]?.id ?? null);
       }
 
       return {
         hydrated: true,
-        images: loadedImages,
+        studioImages: loadedStudio,
+        chatImages: loadedChat,
         sessions: loadedSessions,
         selectedArtworkId: nextSelectedId,
       };
@@ -346,7 +366,6 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
           modelUuid: spec.modelOption.id,
           fallbackChatModelUuid: spec.fallbackChatModelUuid,
           parentImageId: spec.parentImageId,
-          origin: { surface: "studio" },
           numberOfImages: spec.batchCount,
           aspectRatio: spec.batchParams.aspectRatio,
           resolution: spec.batchParams.resolution,
@@ -375,7 +394,10 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
 
         return {
           pendingBatches: s.pendingBatches.filter((b) => b.batchId !== batchId),
-          images: [...response.images, ...s.images.filter((img) => !incomingIds.has(img.id))],
+          studioImages: [
+            ...response.images,
+            ...s.studioImages.filter((img) => !incomingIds.has(img.id)),
+          ],
           newlyRevealedIds: nextRevealed,
           ...(wasWatchingThisBatch
             ? {

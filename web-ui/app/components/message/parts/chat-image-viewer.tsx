@@ -23,25 +23,41 @@ export function downloadChatImage(rawUrl: string, errorFallback: string) {
 export function OpenInStudioButton({
   rawUrl,
   variant,
+  prompt,
+  aspectRatio,
   onBeforeNavigate,
 }: {
   rawUrl: string;
   /** overlay:悬浮在图片上的深色玻璃按钮;toolbar:预览对话框工具栏按钮。 */
   variant: "overlay" | "toolbar";
+  prompt?: string;
+  aspectRatio?: string;
   onBeforeNavigate?: () => void;
 }) {
   const inRouter = useInRouterContext();
   if (!inRouter) return null;
-  return <OpenInStudioButtonInner rawUrl={rawUrl} variant={variant} onBeforeNavigate={onBeforeNavigate} />;
+  return (
+    <OpenInStudioButtonInner
+      rawUrl={rawUrl}
+      variant={variant}
+      prompt={prompt}
+      aspectRatio={aspectRatio}
+      onBeforeNavigate={onBeforeNavigate}
+    />
+  );
 }
 
 function OpenInStudioButtonInner({
   rawUrl,
   variant,
+  prompt,
+  aspectRatio,
   onBeforeNavigate,
 }: {
   rawUrl: string;
   variant: "overlay" | "toolbar";
+  prompt?: string;
+  aspectRatio?: string;
   onBeforeNavigate?: () => void;
 }) {
   const { t } = useTranslation();
@@ -54,7 +70,10 @@ function OpenInStudioButtonInner({
     if (busy) return;
     setBusy(true);
     try {
-      await useImageStudioStore.getState().openExternalImageInStudio(rawUrl);
+      await useImageStudioStore.getState().openExternalImageInStudio(rawUrl, {
+        prompt,
+        aspectRatio,
+      });
       onBeforeNavigate?.();
       navigate("/images");
     } catch (err) {
@@ -88,12 +107,16 @@ export function ChatImagePreviewDialog({
   onOpenChange,
   alt,
   meta,
+  prompt,
+  aspectRatio,
 }: {
   rawUrl: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   alt: string;
   meta?: React.ReactNode;
+  prompt?: string;
+  aspectRatio?: string;
 }) {
   const { t } = useTranslation("message");
   const close = () => onOpenChange(false);
@@ -108,7 +131,13 @@ export function ChatImagePreviewDialog({
           <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--ds-text-secondary)]">{meta}</div>
           {rawUrl ? (
             <div className="flex shrink-0 items-center gap-1.5">
-              <OpenInStudioButton rawUrl={rawUrl} variant="toolbar" onBeforeNavigate={close} />
+              <OpenInStudioButton
+                rawUrl={rawUrl}
+                variant="toolbar"
+                prompt={prompt}
+                aspectRatio={aspectRatio}
+                onBeforeNavigate={close}
+              />
               <Button
                 type="button"
                 variant="ghost"

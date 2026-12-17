@@ -87,7 +87,9 @@ export default function ImagesPage() {
   const [mobileInspectorOpen, setMobileInspectorOpen] = React.useState(false);
 
   // 常驻单源画室状态机：唯一一级正交模式 primaryMode ("studio" | "library")
-  const images = useImageStudioStore((s) => s.images);
+  // 画室域 (studioImages) 独占驱动画板、胶片条与最近参考图；会话域 (chatImages) 仅在作品库只读聚合。
+  const studioImages = useImageStudioStore((s) => s.studioImages);
+  const chatImages = useImageStudioStore((s) => s.chatImages);
   const primaryMode = useImageStudioStore((s) => s.primaryMode);
   const galleryFilter = useImageStudioStore((s) => s.galleryFilter);
   const searchQuery = useImageStudioStore((s) => s.searchQuery);
@@ -104,7 +106,7 @@ export default function ImagesPage() {
   const maskAsset = useImageStudioStore((s) => s.maskAsset);
   const pendingBatches = useImageStudioStore((s) => s.pendingBatches);
 
-  const setImages = useImageStudioStore((s) => s.setImages);
+  const setStudioImages = useImageStudioStore((s) => s.setStudioImages);
   const setPrimaryMode = useImageStudioStore((s) => s.setPrimaryMode);
   const setGalleryFilter = useImageStudioStore((s) => s.setGalleryFilter);
   const setSearchQuery = useImageStudioStore((s) => s.setSearchQuery);
@@ -118,7 +120,6 @@ export default function ImagesPage() {
   const setParams = useImageStudioStore((s) => s.setParams);
   const setReferenceImages = useImageStudioStore((s) => s.setReferenceImages);
   const setMaskAsset = useImageStudioStore((s) => s.setMaskAsset);
-  const setPendingChatHandoff = useImageStudioStore((s) => s.setPendingChatHandoff);
   const loadArtworkIntoStudio = useImageStudioStore((s) => s.loadArtworkIntoStudio);
   const openExternalImageInStudio = useImageStudioStore((s) => s.openExternalImageInStudio);
   const refreshStudioData = useImageStudioStore((s) => s.refreshStudioData);
@@ -354,6 +355,20 @@ export default function ImagesPage() {
 
   const handleLoadArtworkIntoStudio = React.useCallback(
     (artwork: GeneratedImage, asBase = true) => {
+      // 来自对话的只读投影图片：物理克隆独立底图开启全新画室创作（Copy-on-Edit，1 变 2，绝不覆盖原会话）
+      if (artwork.readonly) {
+        void openExternalImageInStudio(artwork.url, {
+          prompt: artwork.prompt,
+          aspectRatio: artwork.aspectRatio,
+        })
+          .then(() => {
+            requestAnimationFrame(() => composerTextareaRef.current?.focus());
+          })
+          .catch((err) => {
+            toast.error(extractErrorMessage(err, t("common:errors.read_image_failed")));
+          });
+        return;
+      }
       const targetModel =
         imageModels.find((m) => m.id === artwork.modelId || m.modelId === artwork.modelId) ??
         selectedModel;
@@ -363,7 +378,15 @@ export default function ImagesPage() {
       loadArtworkIntoStudio(artwork, targetModel?.capability ?? capability, asBase);
       requestAnimationFrame(() => composerTextareaRef.current?.focus());
     },
-    [capability, handleSelectModel, imageModels, loadArtworkIntoStudio, selectedModel],
+    [
+      capability,
+      handleSelectModel,
+      imageModels,
+      loadArtworkIntoStudio,
+      openExternalImageInStudio,
+      selectedModel,
+      t,
+    ],
   );
 
   const handleRemoveReference = React.useCallback(
@@ -378,25 +401,7 @@ export default function ImagesPage() {
     [setMaskAsset, setReferenceImages],
   );
 
-  // 6. 发送作品到主对话 & 定位原对话
-  const handleSendArtworkToChat = React.useCallback(
-    (artwork: GeneratedImage) => {
-      setPendingChatHandoff({
-        id: artwork.fileId,
-        url: artwork.url,
-        fileName: artwork.fileName,
-        mime: artwork.mime,
-      });
-      toast.success(t("common:image_page.sent_to_chat"));
-      navigate(
-        artwork.origin?.surface === "chat" && artwork.origin.conversationId
-          ? `/c/${encodeURIComponent(artwork.origin.conversationId)}`
-          : "/",
-      );
-    },
-    [navigate, setPendingChatHandoff, t],
-  );
-
+  // 6. 定位原对话（单向只读溯源）
   const handleOpenSourceChat = React.useCallback(
     (conversationId: string) => {
       navigate(`/c/${encodeURIComponent(conversationId)}`);
@@ -404,11 +409,11 @@ export default function ImagesPage() {
     [navigate],
   );
 
-  // 7. 当前画板激活作品与父图血缘计算
+  // 7. 当前画板激活作品与父图血缘计算（严格仅消费画室域 studioImages）
   const activeArtwork = React.useMemo<GeneratedImage | null>(() => {
     if (isBlankCanvas || selectedArtworkId === null) return null;
-    return images.find((img) => img.id === selectedArtworkId) ?? images[0] ?? null;
-  }, [images, isBlankCanvas, selectedArtworkId]);
+    return studioImages.find((img) => img.id === selectedArtworkId) ?? studioImages[0] ?? null;
+  }, [isBlankCanvas, selectedArtworkId, studioImages]);
 
   const activePendingBatch = React.useMemo<PendingImageBatch | null>(() => {
     if (!selectedPendingBatchId) return null;
@@ -429,7 +434,7 @@ export default function ImagesPage() {
     const primaryBaseId = referenceImages[0]?.id;
     const matchedParent =
       primaryBaseId !== undefined
-        ? images.find((img) => img.fileId === primaryBaseId)?.id
+        ? studioImages.find((img) => img.fileId === primaryBaseId)?.id
         : undefined;
 
     void dispatchGenerationBatch({
@@ -445,13 +450,13 @@ export default function ImagesPage() {
   }, [
     count,
     dispatchGenerationBatch,
-    images,
     maskAsset,
     params,
     prompt,
     referenceImages,
     selectedModel,
     settings?.chatModelId,
+    studioImages,
     t,
   ]);
 
@@ -463,7 +468,8 @@ export default function ImagesPage() {
 
   const handleDeleteArtworks = React.useCallback(
     async (targetIds: string[], confirmTitle: string) => {
-      if (targetIds.length === 0 || batchBusy) return;
+      const writableIds = targetIds.filter((id) => !id.startsWith("chatproj:"));
+      if (writableIds.length === 0 || batchBusy) return;
       if (
         !(await confirmDialog({
           title: confirmTitle,
@@ -475,18 +481,18 @@ export default function ImagesPage() {
       }
       setBatchBusy(true);
       try {
-        await api.post("images/batch-delete", { ids: targetIds });
-        const idSet = new Set(targetIds);
-        setImages((curr) => curr.filter((img) => !idSet.has(img.id)));
+        await api.post("images/batch-delete", { ids: writableIds });
+        const idSet = new Set(writableIds);
+        setStudioImages((curr) => curr.filter((img) => !idSet.has(img.id)));
         setLightboxArtwork((curr) => (curr && idSet.has(curr.id) ? null : curr));
         setSelectedIds((curr) => {
           const next = new Set(curr);
-          for (const id of targetIds) next.delete(id);
+          for (const id of writableIds) next.delete(id);
           return next;
         });
         toast.success(
-          targetIds.length > 1
-            ? t("common:image_page.delete_selected_done", { count: targetIds.length })
+          writableIds.length > 1
+            ? t("common:image_page.delete_selected_done", { count: writableIds.length })
             : t("common:image_page.delete_done"),
         );
       } catch (err) {
@@ -495,15 +501,22 @@ export default function ImagesPage() {
         setBatchBusy(false);
       }
     },
-    [batchBusy, setImages, t],
+    [batchBusy, setStudioImages, t],
   );
 
-  // 10. 作品库筛选派生
+  // 10. 作品库聚合视图（画室可写作品 + 来自对话的只读投影）与筛选派生
+  const libraryImages = React.useMemo<GeneratedImage[]>(() => {
+    if (chatImages.length === 0) return studioImages;
+    if (studioImages.length === 0) return chatImages;
+    return [...studioImages, ...chatImages].sort((a, b) => b.createdAt - a.createdAt);
+  }, [chatImages, studioImages]);
+
   const filteredLibraryImages = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return images.filter((img) => {
-      if (galleryFilter === "chat" && img.origin?.surface !== "chat") return false;
-      if (galleryFilter === "studio" && img.origin?.surface === "chat") return false;
+    return libraryImages.filter((img) => {
+      const isChat = Boolean(img.readonly || img.origin?.surface === "chat");
+      if (galleryFilter === "chat" && !isChat) return false;
+      if (galleryFilter === "studio" && isChat) return false;
       if (galleryFilter === "edit" && img.type !== "image_edit" && !img.parentImageId) {
         return false;
       }
@@ -518,7 +531,15 @@ export default function ImagesPage() {
       }
       return true;
     });
-  }, [galleryFilter, images, searchQuery]);
+  }, [galleryFilter, libraryImages, searchQuery]);
+
+  const writableSelectedIds = React.useMemo(
+    () =>
+      filteredLibraryImages
+        .filter((item) => selectedIds.has(item.id) && !item.readonly)
+        .map((item) => item.id),
+    [filteredLibraryImages, selectedIds],
+  );
 
   const handleDownloadSelected = React.useCallback(async () => {
     const chosen = filteredLibraryImages.filter((item) => selectedIds.has(item.id));
@@ -563,7 +584,7 @@ export default function ImagesPage() {
   }, []);
 
   React.useEffect(() => {
-    if (primaryMode !== "studio" || lightboxArtwork || images.length <= 1) return;
+    if (primaryMode !== "studio" || lightboxArtwork || studioImages.length <= 1) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -575,17 +596,17 @@ export default function ImagesPage() {
         return;
       }
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-      const idx = activeArtwork ? images.findIndex((it) => it.id === activeArtwork.id) : -1;
+      const idx = activeArtwork ? studioImages.findIndex((it) => it.id === activeArtwork.id) : -1;
       if (idx < 0) return;
       const nextIdx = e.key === "ArrowUp" ? idx - 1 : idx + 1;
-      if (nextIdx >= 0 && nextIdx < images.length) {
+      if (nextIdx >= 0 && nextIdx < studioImages.length) {
         e.preventDefault();
-        selectArtworkOnCanvas(images[nextIdx]!);
+        selectArtworkOnCanvas(studioImages[nextIdx]!);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeArtwork, images, lightboxArtwork, primaryMode, selectArtworkOnCanvas]);
+  }, [activeArtwork, lightboxArtwork, primaryMode, selectArtworkOnCanvas, studioImages]);
 
   React.useEffect(() => {
     if (!selectionMode) return;
@@ -660,7 +681,7 @@ export default function ImagesPage() {
           referenceImages={referenceImages}
           maskAsset={maskAsset}
           uploadingReferences={uploadingReferences}
-          recentArtworks={images}
+          recentArtworks={studioImages}
           onUploadFiles={handleUploadFiles}
           onAddRecentArtworkAsReference={handleUseArtworkAsBase}
           onImportReferenceUrl={handleImportReferenceUrl}
@@ -893,9 +914,9 @@ export default function ImagesPage() {
                       <>
                         <LayoutGrid className="size-3.5" />
                         <span>{t("common:image_page.mode_library")}</span>
-                        {images.length > 0 ? (
+                        {libraryImages.length > 0 ? (
                           <span className="text-mini font-normal tabular-nums text-[var(--ds-text-tertiary)]">
-                            {images.length}
+                            {libraryImages.length}
                           </span>
                         ) : null}
                       </>
@@ -922,7 +943,7 @@ export default function ImagesPage() {
               ) : null
             ) : (
               <div className="flex flex-wrap items-center gap-2">
-                {images.length > 0 ? (
+                {libraryImages.length > 0 ? (
                   <div className="hidden md:block">
                     <SegmentedTabs<ImageGalleryFilter>
                       size="sm"
@@ -939,7 +960,7 @@ export default function ImagesPage() {
                   </div>
                 ) : null}
 
-                {images.length > 0 ? (
+                {libraryImages.length > 0 ? (
                   <div className="hidden w-48 sm:block">
                     <SearchInput
                       ref={searchInputRef}
@@ -975,7 +996,8 @@ export default function ImagesPage() {
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <StudioArtboard
                   activeArtwork={activeArtwork}
-                  allArtworks={images}
+                  allArtworks={studioImages}
+                  libraryTotalCount={libraryImages.length}
                   activePendingBatch={activePendingBatch}
                   primaryReference={referenceImages[0] ?? null}
                   maskAsset={maskAsset}
@@ -1010,7 +1032,6 @@ export default function ImagesPage() {
                     setSeedLocked(true);
                     setParams((prev) => ({ ...prev, seed }));
                   }}
-                  onSendToChat={handleSendArtworkToChat}
                   onOpenSourceChat={handleOpenSourceChat}
                   onDeleteArtwork={(art) =>
                     void handleDeleteArtworks(
@@ -1047,7 +1068,7 @@ export default function ImagesPage() {
                     referenceImages={referenceImages}
                     maskAsset={maskAsset}
                     uploadingReferences={uploadingReferences}
-                    recentArtworks={images}
+                    recentArtworks={studioImages}
                     inspectorVisible={showDesktopInspector}
                     onUploadFiles={handleUploadFiles}
                     onAddRecentArtworkAsReference={handleUseArtworkAsBase}
@@ -1066,7 +1087,7 @@ export default function ImagesPage() {
 
               {/* 右侧紧凑胶片与版本演进条 */}
               <StudioFilmstrip
-                artworks={images}
+                artworks={studioImages}
                 pendingBatches={pendingBatches}
                 selectedArtworkId={activeArtwork?.id ?? null}
                 selectedPendingBatchId={selectedPendingBatchId}
@@ -1141,12 +1162,17 @@ export default function ImagesPage() {
                       type="button"
                       variant="destructive"
                       size="compact"
-                      disabled={batchBusy || selectedIds.size === 0}
+                      disabled={batchBusy || writableSelectedIds.length === 0}
+                      title={
+                        selectedIds.size > 0 && writableSelectedIds.length === 0
+                          ? t("common:image_page.chat_readonly_hint")
+                          : undefined
+                      }
                       onClick={() =>
                         void handleDeleteArtworks(
-                          [...selectedIds],
+                          writableSelectedIds,
                           t("common:image_page.delete_selected_confirm", {
-                            count: selectedIds.size,
+                            count: writableSelectedIds.length,
                           }),
                         )
                       }
@@ -1204,7 +1230,7 @@ export default function ImagesPage() {
                           }}
                           onPreview={setLightboxArtwork}
                           onLoadIntoStudio={(art) => handleLoadArtworkIntoStudio(art, true)}
-                          onSendToChat={handleSendArtworkToChat}
+                          onOpenSourceChat={handleOpenSourceChat}
                           onDelete={(art) =>
                             void handleDeleteArtworks(
                               [art.id],
@@ -1225,11 +1251,10 @@ export default function ImagesPage() {
       {/* 作品库大图检视灯箱 */}
       <ArtworkLightbox
         artwork={lightboxArtwork}
-        galleryList={filteredLibraryImages.length > 0 ? filteredLibraryImages : images}
+        galleryList={filteredLibraryImages.length > 0 ? filteredLibraryImages : libraryImages}
         onSelectArtwork={setLightboxArtwork}
         onClose={() => setLightboxArtwork(null)}
         onLoadIntoStudio={(art) => handleLoadArtworkIntoStudio(art, true)}
-        onSendToChat={handleSendArtworkToChat}
         onOpenSourceChat={handleOpenSourceChat}
         onDelete={(art) =>
           void handleDeleteArtworks(

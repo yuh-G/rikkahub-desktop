@@ -13,7 +13,6 @@ import {
   LayoutGrid,
   Loader2,
   Lock,
-  MessageSquarePlus,
   MoreHorizontal,
   Paintbrush,
   RefreshCw,
@@ -73,6 +72,8 @@ type InpaintToolKind = "brush" | "marquee" | "eraser";
 export interface StudioArtboardProps {
   activeArtwork: GeneratedImage | null;
   allArtworks: readonly GeneratedImage[];
+  /** 作品库总作品数（画室作品 + 来自对话只读投影），用于空白画板「浏览作品库」快捷按钮计数。 */
+  libraryTotalCount?: number;
   activePendingBatch: PendingImageBatch | null;
   primaryReference: UploadedImageAsset | null;
   maskAsset: UploadedImageAsset | null;
@@ -87,8 +88,7 @@ export interface StudioArtboardProps {
   onApplyMaskAsset: (mask: UploadedImageAsset | null) => void;
   onReuseParams: (artwork: GeneratedImage) => void;
   onLockArtworkSeed: (seed: number) => void;
-  onSendToChat: (artwork: GeneratedImage) => void;
-  onOpenSourceChat: (conversationId: string) => void;
+  onOpenSourceChat?: (conversationId: string) => void;
   onDeleteArtwork: (artwork: GeneratedImage) => void;
   onPickUploadFiles: () => void;
   onSwitchToLibrary: () => void;
@@ -104,6 +104,7 @@ export interface StudioArtboardProps {
 export function StudioArtboard({
   activeArtwork,
   allArtworks,
+  libraryTotalCount,
   activePendingBatch,
   primaryReference,
   maskAsset,
@@ -118,13 +119,13 @@ export function StudioArtboard({
   onApplyMaskAsset,
   onReuseParams,
   onLockArtworkSeed,
-  onSendToChat,
   onOpenSourceChat,
   onDeleteArtwork,
   onPickUploadFiles,
   onSwitchToLibrary,
 }: StudioArtboardProps) {
   const { t } = useTranslation();
+  const effectiveLibraryCount = libraryTotalCount ?? allArtworks.length;
 
   // 当前画板承载的视觉主体：优先展示选中的生成作品；若处于空白起稿态但已放入主参考底图，则直接将主底图铺上大画板供检视与涂抹遮罩
   const canvasTargetAsset = React.useMemo<UploadedImageAsset | null>(() => {
@@ -519,7 +520,7 @@ export function StudioArtboard({
                 <span>{t("common:image_page.quick_upload_edit")}</span>
               </Button>
             ) : null}
-            {allArtworks.length > 0 ? (
+            {effectiveLibraryCount > 0 ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -529,7 +530,7 @@ export function StudioArtboard({
               >
                 <LayoutGrid className="size-3.5" />
                 <span>
-                  {t("common:image_page.quick_browse_library", { count: allArtworks.length })}
+                  {t("common:image_page.quick_browse_library", { count: effectiveLibraryCount })}
                 </span>
               </Button>
             ) : null}
@@ -699,11 +700,16 @@ export function StudioArtboard({
               <span aria-hidden="true" className="mx-1 h-4 w-px bg-[var(--ds-divider)]" />
               <button
                 type="button"
-                onClick={() => onSendToChat(activeArtwork)}
-                className="inline-flex h-7 items-center gap-1.5 rounded-[var(--ds-radius-sm)] px-2 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+                onClick={() => {
+                  void copyArtworkToClipboard(activeArtwork.url)
+                    .then(() => toast.success(t("common:image_page.image_copied")))
+                    .catch(() => toast.error(t("common:image_page.copy_image_failed")));
+                }}
+                title={t("common:image_page.copy_image")}
+                aria-label={t("common:image_page.copy_image")}
+                className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
               >
-                <MessageSquarePlus className="size-3.5" />
-                <span className="hidden md:inline">{t("common:image_page.send_to_chat")}</span>
+                <Copy className="size-3.5" />
               </button>
               <button
                 type="button"
@@ -762,7 +768,8 @@ export function StudioArtboard({
                     </DropdownMenuItem>
                   ) : null}
                   {activeArtwork.origin?.surface === "chat" &&
-                  activeArtwork.origin.conversationId ? (
+                  activeArtwork.origin.conversationId &&
+                  onOpenSourceChat ? (
                     <DropdownMenuItem
                       onSelect={() => onOpenSourceChat(activeArtwork.origin!.conversationId!)}
                     >
@@ -1101,7 +1108,9 @@ export function StudioArtboard({
             </button>
           ) : null}
 
-          {activeArtwork.origin?.surface === "chat" && activeArtwork.origin.conversationId ? (
+          {activeArtwork.origin?.surface === "chat" &&
+          activeArtwork.origin.conversationId &&
+          onOpenSourceChat ? (
             <button
               type="button"
               onClick={() => onOpenSourceChat(activeArtwork.origin!.conversationId!)}
