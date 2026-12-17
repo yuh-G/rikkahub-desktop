@@ -1,7 +1,7 @@
 // api/handlers/media.ts — 媒体路由（settings/asr-provider/*、settings/tts-provider/*、tts/*、asr/*、images/*）
 // 纪律：纯搬迁自 server.ts routeApi()；TTS/ASR provider 契约冻结。
 
-import type { AsrProvider, GeneratedImageOrigin, TtsProvider } from "../../foundation/types";
+import type { AsrProvider, TtsProvider } from "../../foundation/types";
 import type {
   ImageBackgroundOption,
   ImageOutputFormat,
@@ -221,17 +221,17 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
       return error(err instanceof Error ? err.message : String(err), 400);
     }
   }
-  if (path === "images/ensure-asset" && request.method === "POST") {
+  // Copy-on-Edit:任何来源的图片进画室一律物理复制为全新独立文件(ensure-asset 为旧客户端别名,同一实现)。
+  if ((path === "images/clone-to-studio" || path === "images/ensure-asset") && request.method === "POST") {
     const body = await readJson<{ url?: string; fileId?: number }>(request);
     try {
-      const stored = await ImageService.ensureAsset(
+      const stored = await ImageService.cloneAssetForStudio(
         {
           fileId: typeof body.fileId === "number" && Number.isFinite(body.fileId) ? body.fileId : undefined,
           url: typeof body.url === "string" ? body.url : undefined,
         },
         request.signal,
       );
-      const matchedArtwork = state.generatedImages.find((img) => img.fileId === stored.id);
       return json({
         file: {
           id: stored.id,
@@ -240,7 +240,6 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
           mime: stored.mime,
           size: stored.size,
         },
-        ...(matchedArtwork ? { artwork: matchedArtwork } : {}),
       });
     } catch (err) {
       return error(err instanceof Error ? err.message : String(err), 400);
@@ -269,7 +268,6 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
       modelUuid?: string;
       fallbackChatModelUuid?: string;
       parentImageId?: string;
-      origin?: GeneratedImageOrigin;
       sessionId?: string;
       sessionTitle?: string;
       batchId?: string;
@@ -293,7 +291,7 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
         typeof body.fallbackChatModelUuid === "string" && body.fallbackChatModelUuid.trim()
           ? body.fallbackChatModelUuid.trim()
           : undefined;
-      const images = await ImageService.generate({
+      const images = await ImageService.generateStudio({
         prompt: String(body.prompt).trim(),
         overrideModelUuid,
         fallbackChatModelUuid,
@@ -301,10 +299,6 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
           typeof body.parentImageId === "string" && body.parentImageId.trim()
             ? body.parentImageId.trim()
             : undefined,
-        origin:
-          body.origin && (body.origin.surface === "chat" || body.origin.surface === "studio")
-            ? body.origin
-            : { surface: "studio" },
         sessionId: typeof body.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : undefined,
         sessionTitle: typeof body.sessionTitle === "string" && body.sessionTitle.trim() ? body.sessionTitle.trim() : undefined,
         batchId: typeof body.batchId === "string" && body.batchId.trim() ? body.batchId.trim() : undefined,

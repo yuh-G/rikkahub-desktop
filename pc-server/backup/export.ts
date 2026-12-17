@@ -22,9 +22,10 @@ import { state } from "../persistence/json-store";
 import { BACKUP_CARRIED_MIGRATIONS } from "../persistence/state-load";
 import { claudePromptCachingEnabled } from "../model-providers/prompt-cache-defaults";
 import { GLOBAL_MEMORY_ID, memoryStore } from "../memory/index";
-import { DEFAULT_ASSISTANT_ID, collectConversationReferencedFileIds, exportPcConversationsDump, flushConvDirtyNow, getConversationsDb, loadConversationNodesFromDb } from "../conversations";
+import { DEFAULT_ASSISTANT_ID, exportPcConversationsDump, flushConvDirtyNow, getConversationsDb, loadConversationNodesFromDb } from "../conversations";
+import { collectLiveReferencedFileIds } from "../files/live-refs";
 import { listAllConversationMetas } from "../conversations/read-queries";
-import { collectPcFileRefs, hashFileSha256 } from "./file-refs";
+import { hashFileSha256 } from "./file-refs";
 import { createZipFromDirectory } from "./zip";
 import { adaptWorkspaceToolPartForAndroid } from "./workspace-android-export";
 import androidSchemaV24 from "./android-schema-v24.json";
@@ -794,26 +795,9 @@ export function stageUploadFilesInto(
   return { staged, failed, firstError };
 }
 
-// R1-13:数据目录卫生的孤儿附件统计复用本扫描器,导出。
+// R1-13:数据目录卫生的孤儿附件统计复用本扫描器,导出。口径与运行时文件回收同源(files/live-refs)。
 export function collectReferencedFileIds(): Set<number> {
-  const ids = new Set<number>();
-  collectPcFileRefs(safeJsonStringify(state), ids);
-  for (const img of state.generatedImages ?? []) {
-    if (typeof img.fileId === "number") ids.add(img.fileId);
-    if (typeof img.maskFileId === "number") ids.add(img.maskFileId);
-    if (Array.isArray(img.sourceFileIds)) {
-      for (const sid of img.sourceFileIds) {
-        if (typeof sid === "number") ids.add(sid);
-      }
-    }
-  }
-  const db = getConversationsDb();
-  if (db) {
-    // B1:消息节点引用收集经 SQL LIKE 预筛(只把含 /api/files/ 的节点搬进 JS 抽取),
-    // 不再把全库 messages 文本搬进 JS 堆——海量会话库的导出峰值从「全库文本」降到「仅命中行」。
-    collectConversationReferencedFileIds(db, ids);
-  }
-  return ids;
+  return collectLiveReferencedFileIds();
 }
 
 type UploadStagingPlan = {

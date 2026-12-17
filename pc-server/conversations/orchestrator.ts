@@ -12,7 +12,7 @@ import { state } from "../persistence/json-store";
 import { addLog } from "../api/logs";
 import { broadcastConversation, broadcastEngineStatus, broadcastList, broadcastNodeUpdate, flushPendingNodeBroadcast, touchStream } from "../api/sse";
 import { findModel } from "../model-providers";
-import { ImageService } from "../media/image-service";
+import { externalizeConversationInlineImages } from "./inline-image-externalizer";
 import {
   finishReasoningParts,
   finishToolParts,
@@ -410,9 +410,11 @@ setEngineHostStateHandler(onEngineHostState);
 
 async function runPostGenerationTasks(conversationId: string, snapshot: Conversation, assistantMessageId: string) {
   const liveConversation = () => getConversation(conversationId);
-  // 对话中原生直出的图片（Gemini inlineData / OpenAI Responses image_generation_call）幂等归档进全局作品库
-  // (generate_image 工具产图在出图时已入账,这里不再重复处理)
-  await ImageService.archiveChatImages(snapshot, assistantMessageId).catch(() => {});
+  // 对话中原生直出的内联图片(Gemini inlineData / OpenAI Responses image_generation_call)原位外部化为
+  // 会话域独立文件;图片只归会话所有,作品库经只读投影展示。
+  await externalizeConversationInlineImages(conversationId, assistantMessageId).catch((err) => {
+    console.warn("[conv-image] 内联图片外部化失败", conversationId, err);
+  });
   // 快速模型解析一次,两个后台任务共用。null = 没配(空/出厂哨兵/指向已删模型)或对应
   // 子功能被用户在设置里关停 → 两者都静默跳过:标题退成首条消息文本,建议不生成,不弹
   // 任何失败提示,也不擅自拿主模型跑(建议回复每轮一次,用主模型不划算)。用户想要 AI

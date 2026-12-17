@@ -556,6 +556,8 @@ export interface GeneratedImage {
   seed?: number;
   revisedPrompt?: string;
   createdAt: number;
+  /** 作品库只读投影项(来自存活会话的生成图,非画室账本条目):不可删除,只能跳回来源会话或克隆进画室。 */
+  readonly?: boolean;
 }
 
 export interface State {

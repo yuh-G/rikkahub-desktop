@@ -68,6 +68,9 @@ const mockServer = Bun.serve({
         model: form.get("model"),
         prompt: form.get("prompt"),
         hasImage: Boolean(form.get("image") || form.get("image[]")),
+        imageNames: [...form.getAll("image"), ...form.getAll("image[]")].map((entry) =>
+          typeof entry === "string" ? entry : entry.name,
+        ),
       });
     } else {
       const json = (await req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -432,8 +435,10 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
     const updatedParsed = parseGenerateImageToolOutput(updatedPart.output);
     expect(updatedParsed.payload?.status).toBe("succeeded");
     expect(updatedParsed.imageEntries.length).toBe(1);
-    expect(store.state.generatedImages[0]?.origin?.surface).toBe("chat");
-    expect(store.state.generatedImages[0]?.origin?.conversationId).toBe("conv-inplace-retry");
+    // 单归属:会话生图只落会话域独立文件,绝不写入画室账本
+    expect(store.state.generatedImages).toHaveLength(0);
+    const retriedFileId = parseLocalStoredFileId(updatedParsed.imageEntries[0]!.url)!;
+    expect(store.state.files.find((f) => f.id === retriedFileId)?.fileName.startsWith("convimg-")).toBe(true);
   });
 
 
@@ -519,7 +524,7 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
     });
     expect(parseGenerateImageToolOutput(editFirst.output).payload?.status).toBe("succeeded");
     expect(capturedUrls.at(-1)).toBe("/v1/images/edits");
-    expect(store.state.generatedImages[0]!.sourceFileIds).toEqual([fileIdOfArtwork(id1)]);
+    expect(lastReferenceFileIds()).toEqual([fileIdOfArtwork(id1)]);
 
     // 3. 其他会话的作品句柄不可引用(防提示词注入越权)
     const other = conversationFixture("conv-private-other", assistant.id);
@@ -574,11 +579,11 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
     });
     expect(parseGenerateImageToolOutput(refineLatest.output).payload?.status).toBe("succeeded");
     const latestBeforeRefine = parseGenerateImageToolOutput(editFirst.output).imageEntries[0]!.url;
-    expect(store.state.generatedImages[0]!.sourceFileIds).toEqual([parseLocalStoredFileId(latestBeforeRefine)!]);
+    expect(lastReferenceFileIds()).toEqual([parseLocalStoredFileId(latestBeforeRefine)!]);
     const ghost = await runTurn(conv, assistant, "call-ghost", { prompt: "x", reference_image_ids: ["ghost"] });
     expect(parseGenerateImageToolOutput(ghost.output).payload?.status).toBe("failed");
 
-    // 5. 同轮连续调用:第一张已入作品库但尚未写回消息部件时,第二次 latest_generated_image 仍能取到它
+    // 5. 同轮连续调用:第一张已生成但尚未写回消息部件时,第二次 latest_generated_image 仍能经同轮窗口取到它
     const sameTurnNode = pushAssistantTool(conv, "call-a", { prompt: "First draft" });
     const sameTurnMsg = sameTurnNode.messages[0]!;
     sameTurnMsg.parts.push({ type: "tool", toolCallId: "call-b", toolName: GENERATE_IMAGE_TOOL_NAME, input: "{}", output: [], approvalState: { type: "auto" } });
@@ -587,7 +592,8 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
       prompt: "Refine the draft",
       source_image: "latest_generated_image",
     });
-    expect(store.state.generatedImages[0]!.sourceFileIds).toEqual([fileIdOfArtwork(succeededImageId(first))]);
+    expect(lastReferenceFileIds()).toEqual([fileIdOfArtwork(succeededImageId(first))]);
+    expect(store.state.generatedImages).toHaveLength(0);
 
     // 6. 旧版载荷的 reference_file_ids 仍可用,但只在本会话选中路径内匹配
     const legacy = await runTurn(conv, assistant, "call-legacy", {
@@ -734,11 +740,13 @@ async function callTool(
   toolCallId: string,
   args: Record<string, unknown>,
 ) {
-  return (await executeToolCall(
+  const res = (await executeToolCall(
     { id: toolCallId, function: { name: GENERATE_IMAGE_TOOL_NAME, arguments: JSON.stringify(args) } },
     assistant,
     { conversationId: conv.id, messageNodeId: nodeId, assistantMessageId: messageId, activeModelId: "uuid-deepseek-chat" },
   )) as { output: unknown[] };
+  rememberArtworkFiles(res.output);
+  return res;
 }
 
 /** 一轮完整调用:建卡 → 执行 → 把输出写回工具部件(与引擎应用器一致)。 */
@@ -756,8 +764,25 @@ function succeededImageId(res: { output: unknown[] }): string {
   return payload.images[0]!.id;
 }
 
+/** 作品句柄 → 会话域文件 ID(从工具输出的图片部件解析,会话图不进画室账本)。 */
+const artworkFileIds = new Map<string, number>();
+
+function rememberArtworkFiles(output: unknown[]): void {
+  for (const entry of parseGenerateImageToolOutput(output).imageEntries) {
+    const artworkId = (entry as { metadata?: { artworkId?: string } }).metadata?.artworkId;
+    const fileId = parseLocalStoredFileId(entry.url);
+    if (artworkId && fileId) artworkFileIds.set(artworkId, fileId);
+  }
+}
+
 function fileIdOfArtwork(artworkId: string): number {
-  const img = store.state.generatedImages.find((item) => item.id === artworkId);
-  if (!img) throw new Error(`artwork ${artworkId} missing`);
-  return img.fileId;
+  const fileId = artworkFileIds.get(artworkId);
+  if (!fileId) throw new Error(`artwork ${artworkId} missing`);
+  return fileId;
+}
+
+/** 最近一次上游改图请求实际携带的参考图(按 multipart 文件名回查 files 账本)。 */
+function lastReferenceFileIds(): number[] {
+  const names = (capturedBodies.at(-1)?.imageNames as string[] | undefined) ?? [];
+  return names.map((name) => store.state.files.find((file) => file.fileName === name)?.id ?? -1);
 }

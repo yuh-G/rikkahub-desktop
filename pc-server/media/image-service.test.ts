@@ -1,5 +1,5 @@
 // media/image-service.test.ts — 统一生图服务 (ImageService) 回归测试：
-// 覆盖「场景模型优先 → 主对话生图模型智能兜底 → 纯文本主模型拦截」模型解析规则、改图血缘链自动关联、跨端资产归一化与对话图片幂等归档。
+// 覆盖「场景模型优先 → 主对话生图模型智能兜底 → 纯文本主模型拦截」模型解析规则、画室/会话双域归属拆分、Copy-on-Edit 克隆与参考图只读解析。
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ process.env.RIKKAHUB_PC_DATA_DIR ??= isolatedDataDir;
 const { defaultState } = await import("../app-config/defaults");
 const { filesDir } = await import("../foundation/paths");
 const jsonStore = await import("../persistence/json-store");
-const { ImageService, parseLocalStoredFileId } = await import("./image-service");
+const { ImageService, parseLocalStoredFileId, resolveReferenceImageFile } = await import("./image-service");
 
 const priorState = jsonStore.state;
 
@@ -162,23 +162,24 @@ describe("ImageService model resolution priority", () => {
   });
 });
 
-describe("ImageService lineage, asset resolution, and chat archiving", () => {
-  test("automatically links parentImageId and origin when editing a previous generated artwork", async () => {
-    const fakeFetch = async () =>
-      new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+describe("ImageService domain split: studio ledger vs conversation-owned files", () => {
+  const fakeFetch = async () =>
+    new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG_B64 }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
 
-    const first = await ImageService.generate({
+  test("studio generation writes the studio ledger and links parentImageId on edits", async () => {
+    const first = await ImageService.generateStudio({
       prompt: "A minimalist ceramic mug on oak table",
       fetchImpl: fakeFetch,
     });
     expect(first).toHaveLength(1);
     expect(first[0]!.origin?.surface).toBe("studio");
     expect(first[0]!.parentImageId).toBeUndefined();
+    expect(jsonStore.state.generatedImages).toHaveLength(1);
 
-    const edited = await ImageService.generate({
+    const edited = await ImageService.generateStudio({
       prompt: "Change the ceramic mug color to matte forest green",
       referenceFileIds: [first[0]!.fileId],
       fetchImpl: fakeFetch,
@@ -188,95 +189,54 @@ describe("ImageService lineage, asset resolution, and chat archiving", () => {
     expect(edited[0]!.parentImageId).toBe(first[0]!.id);
   });
 
-  test("ensureAsset reuses existing StoredFile zero-copy and materializes data:image URIs", async () => {
+  test("conversation generation only registers an owned file and never touches the studio ledger", async () => {
+    const out = await ImageService.generateForConversation({
+      prompt: "A shiba inu wearing aviator goggles",
+      aspectRatio: "16:9",
+      fetchImpl: fakeFetch,
+    });
+    expect(out).toHaveLength(1);
+    expect(out[0]!.artworkId).toMatch(/^cimg_/);
+    expect(out[0]!.url).toBe(`/api/files/${out[0]!.fileId}/content`);
+    expect(out[0]!.fileName.startsWith("convimg-")).toBe(true);
+    expect(out[0]!.width).toBe(96);
+    expect(out[0]!.aspectRatio).toBe("16:9");
+    expect(jsonStore.state.generatedImages).toHaveLength(0);
+    expect(jsonStore.state.imageSessions ?? []).toHaveLength(0);
+    expect(jsonStore.state.files.some((f) => f.id === out[0]!.fileId)).toBe(true);
+  });
+
+  test("cloneAssetForStudio always copies into a brand-new independent file", async () => {
     expect(parseLocalStoredFileId("/api/files/42/content?token=secret")).toBe(42);
     expect(parseLocalStoredFileId("http://127.0.0.1:4191/api/files/7/content")).toBe(7);
 
     const diskPath = join(filesDir, "existing-test.png");
     writeFileSync(diskPath, makeTinyPng(48, 48));
-    jsonStore.state.files.push({
-      id: 42,
-      path: diskPath,
-      fileName: "existing-test.png",
-      mime: "image/png",
-      size: 33,
-    });
+    jsonStore.state.files.push({ id: 42, path: diskPath, fileName: "existing-test.png", mime: "image/png", size: 33 });
     const filesCountBefore = jsonStore.state.files.length;
 
-    const reused = await ImageService.ensureAsset({
-      url: "/api/files/42/content?webAuth=123",
-    });
-    expect(reused.id).toBe(42);
-    expect(jsonStore.state.files.length).toBe(filesCountBefore);
-
-    const created = await ImageService.ensureAsset({
-      url: `data:image/png;base64,${TINY_PNG_B64}`,
-    });
-    expect(created.id).toBeGreaterThan(0);
-    expect(created.mime).toBe("image/png");
+    const cloned = await ImageService.cloneAssetForStudio({ url: "/api/files/42/content?webAuth=123" });
+    expect(cloned.id).not.toBe(42);
+    expect(cloned.path).not.toBe(diskPath);
+    expect(cloned.fileName.startsWith("studioref-")).toBe(true);
     expect(jsonStore.state.files.length).toBe(filesCountBefore + 1);
+
+    const fromData = await ImageService.cloneAssetForStudio({ url: `data:image/png;base64,${TINY_PNG_B64}` });
+    expect(fromData.id).toBeGreaterThan(0);
+    expect(fromData.mime).toBe("image/png");
+    expect(jsonStore.state.files.length).toBe(filesCountBefore + 2);
   });
 
-  test("archiveChatImages idempotently archives native assistant image parts into global library", async () => {
-    const conv = {
-      id: "conv-hero-1",
-      assistantId: "default",
-      title: "品牌插画探索",
-      messages: [
-        {
-          id: "node-u1",
-          selectIndex: 0,
-          messages: [
-            {
-              id: "msg-u1",
-              role: "USER" as const,
-              parts: [{ type: "text" as const, text: "画一只戴飞行护目镜的柴犬" }],
-              annotations: [],
-              createdAt: new Date().toISOString(),
-              finishedAt: new Date().toISOString(),
-              translation: null,
-            },
-          ],
-        },
-        {
-          id: "node-a1",
-          selectIndex: 0,
-          messages: [
-            {
-              id: "msg-a1",
-              role: "ASSISTANT" as const,
-              modelId: "uuid-gemini-image",
-              parts: [
-                { type: "text" as const, text: "这是为你绘制的插画：" },
-                { type: "image" as const, url: `data:image/png;base64,${TINY_PNG_B64}` },
-              ],
-              annotations: [],
-              createdAt: new Date().toISOString(),
-              finishedAt: new Date().toISOString(),
-              translation: null,
-            },
-          ],
-        },
-      ],
-      createAt: Date.now(),
-      updateAt: Date.now(),
-    };
+  test("resolveReferenceImageFile reads local files zero-copy and marks other sources transient", async () => {
+    const diskPath = join(filesDir, "ref-test.png");
+    writeFileSync(diskPath, makeTinyPng(32, 32));
+    jsonStore.state.files.push({ id: 77, path: diskPath, fileName: "ref-test.png", mime: "image/png", size: 33 });
 
-    const firstArchive = await ImageService.archiveChatImages(conv as never, "msg-a1");
-    expect(firstArchive).toHaveLength(1);
-    expect(firstArchive[0]!.prompt).toBe("画一只戴飞行护目镜的柴犬");
-    expect(firstArchive[0]!.origin).toEqual({
-      surface: "chat",
-      conversationId: "conv-hero-1",
-      conversationTitle: "品牌插画探索",
-      messageId: "msg-a1",
-    });
-    expect(firstArchive[0]!.width).toBe(96);
-    expect(firstArchive[0]!.height).toBe(64);
+    const local = await resolveReferenceImageFile("/api/files/77/content");
+    expect(local).toEqual({ file: expect.objectContaining({ id: 77 }), transient: false });
 
-    // 重复调用保持幂等，不产生重复作品记录
-    const secondArchive = await ImageService.archiveChatImages(conv as never, "msg-a1");
-    expect(secondArchive).toHaveLength(0);
-    expect(jsonStore.state.generatedImages).toHaveLength(1);
+    const inline = await resolveReferenceImageFile(`data:image/png;base64,${TINY_PNG_B64}`);
+    expect(inline.transient).toBe(true);
+    expect(inline.file.id).not.toBe(77);
   });
 });
