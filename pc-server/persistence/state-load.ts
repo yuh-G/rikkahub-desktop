@@ -23,6 +23,7 @@ import {
 } from "./json-store";
 import { reportError } from "../observability/app-errors";
 import { DEFAULT_ASSISTANT_ID, getConversationsDb, migrateConversationsIntoDbBatched, openConversationsDb, resetConversationsDbTo } from "../conversations";
+import { pruneDuplicatedChatImagesFromStudioLedger } from "../conversations/image-projection";
 import { DEFAULT_ASSISTANT_NAME, SECOND_DEFAULT_ASSISTANT_ID } from "../assistants";
 import { reconcileSingleDefaultAssistant } from "../assistants/default-migration";
 import { setStartupPhase } from "../foundation/startup-gate";
@@ -648,6 +649,7 @@ export async function loadState(): Promise<State> {
   repairRelocatedFilePaths(state);
   migrateExtractedTextToSidecars(state);
   await migrateFileDedupIfNeeded(state);
+  pruneDuplicatedChatImagesFromStudioLedger(state, { persist: false });
   sweepStaleStateTempFiles(); // 1-4:此刻本进程尚未开始任何原子写,清扫安全
   sweepAgedRecoveryArchives(); // R1-2 ③:.applied 归档(已采用的 recovery)超龄 30 天清扫
   return state;

@@ -649,6 +649,60 @@ export function wrapToolOutputEntriesForAndroid(output: unknown[]): unknown[] {
   );
 }
 
+/** PC → Android 导出净化:剥离早期历史 generate_image 工具载荷与元数据中可能残留的本机磁盘路径
+ *  (local_file_path / localFilePath) 与仅本机有效的数字 file_id / fileId,保留图片部件供 APP 展示。 */
+export function adaptGenerateImageToolPartForAndroid(part: Record<string, unknown>): Record<string, unknown> {
+  if (part.type !== "tool" || part.toolName !== "generate_image" || !Array.isArray(part.output)) return part;
+  let mutated = false;
+  const cleanedOutput = part.output.map((entry) => {
+    if (!isRecord(entry)) return entry;
+    if (entry.type === "text" && typeof entry.text === "string") {
+      try {
+        const parsed = JSON.parse(entry.text);
+        if (!isRecord(parsed)) return entry;
+        let payloadChanged = false;
+        const nextPayload: Record<string, unknown> = { ...parsed };
+        if ("local_file_path" in nextPayload) {
+          delete nextPayload.local_file_path;
+          payloadChanged = true;
+        }
+        if ("file_id" in nextPayload) {
+          delete nextPayload.file_id;
+          payloadChanged = true;
+        }
+        if (Array.isArray(nextPayload.images)) {
+          let itemChanged = false;
+          const nextImages = nextPayload.images.map((item) => {
+            if (!isRecord(item)) return item;
+            if (!("local_file_path" in item) && !("file_id" in item)) return item;
+            itemChanged = true;
+            const { local_file_path: _lfp, file_id: _fid, ...rest } = item;
+            return rest;
+          });
+          if (itemChanged) {
+            nextPayload.images = nextImages;
+            payloadChanged = true;
+          }
+        }
+        if (!payloadChanged) return entry;
+        mutated = true;
+        return { ...entry, text: JSON.stringify(nextPayload) };
+      } catch {
+        return entry;
+      }
+    }
+    if (entry.type === "image" && isRecord(entry.metadata)) {
+      const meta = entry.metadata;
+      if (!("fileId" in meta) && !("local_file_path" in meta) && !("localFilePath" in meta)) return entry;
+      mutated = true;
+      const { fileId: _fid, local_file_path: _lfp, localFilePath: _lfp2, ...restMeta } = meta;
+      return { ...entry, metadata: restMeta };
+    }
+    return entry;
+  });
+  return mutated ? { ...part, output: cleanedOutput } : part;
+}
+
 const ANDROID_UPLOAD_URI_PREFIX = "file:///data/user/0/me.rerere.rikkahub/files/upload/";
 export function rewritePcUrlsToAndroidUpload(jsonText: string, backupNameById: Map<number, string>): string {
   return jsonText.replace(/\/api\/files\/(\d+)\/content/g, (whole, idStr: string) => {
@@ -702,6 +756,7 @@ function insertConversationsIntoDb(db: InstanceType<typeof Database>, backupName
             if (fixed.type === "tool") {
               // M3-2(§9.1B 增强层):pi 形状 → 安卓 workspace_* 原生形状,换原生 diff/终端卡渲染。
               fixed = adaptWorkspaceToolPartForAndroid(fixed);
+              fixed = adaptGenerateImageToolPartForAndroid(fixed);
               // 安卓对齐批6(审查A P0):无判别符工具载荷包装成 text part,详见 wrapToolOutputEntriesForAndroid。
               if (Array.isArray(fixed.output)) {
                 fixed.output = wrapToolOutputEntriesForAndroid(fixed.output);

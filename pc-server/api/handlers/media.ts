@@ -19,6 +19,7 @@ import {
   upsertImageSession,
 } from "../../media/image-gen";
 import { ImageService } from "../../media/image-service";
+import { projectConversationGeneratedImages } from "../../conversations/image-projection";
 import { defaultAsrProvider, isPcKnownAsrType, normalizeAsrProviders, transcribeAudioWithAsrProvider } from "../../media/asr";
 import { DEFAULT_SYSTEM_TTS_ID, defaultTtsProvider, generateSpeechWithTtsProvider, normalizeTtsProviders } from "../../media/tts";
 import { TTS_PROVIDER_TYPES } from "../../media/tts-providers/registry";
@@ -176,8 +177,16 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
   }
 
   if (path === "images" && request.method === "GET") {
+    const studioImages = state.generatedImages;
+    const chatImages = projectConversationGeneratedImages();
+    const images =
+      chatImages.length === 0
+        ? studioImages
+        : [...studioImages, ...chatImages].sort((a, b) => b.createdAt - a.createdAt);
     return json({
-      images: state.generatedImages,
+      studioImages,
+      chatImages,
+      images,
       sessions: state.imageSessions ?? [],
     });
   }
@@ -338,17 +347,19 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
       return error(friendlyRequestError(err, state.settings.proxyConfig), 502);
     }
   }
-  // 批量删除(图片多选):一次请求一次 saveState,原子;逐张删与单删同纪律(账本+字节+旁车)。
+  // 批量删除(图片多选):只删除 state.generatedImages 中的画室可写作品(自动忽略 chatproj: 只读投影 ID)。
   if (path === "images/batch-delete" && request.method === "POST") {
     const body = await readJson<{ ids?: unknown }>(request);
     const ids = Array.isArray(body.ids) ? body.ids.map(String).filter((s) => s.trim().length > 0) : [];
     if (ids.length === 0) return error("ids required", 400);
-    const deleted = ImageService.deleteByIds(ids);
+    const writableIds = ids.filter((id) => !id.startsWith("chatproj:"));
+    const deleted = writableIds.length > 0 ? ImageService.deleteByIds(writableIds) : 0;
     return json({ status: "deleted", deleted });
   }
   const generatedImageDelete = path.match(/^images\/([^/]+)$/);
   if (generatedImageDelete && request.method === "DELETE") {
     const imageId = decodeURIComponent(generatedImageDelete[1]);
+    if (imageId.startsWith("chatproj:")) return error("Read-only conversation image cannot be deleted from studio", 403);
     const deleted = ImageService.deleteByIds([imageId]);
     if (deleted === 0) return error("Image not found", 404);
     return json({ status: "deleted" });
