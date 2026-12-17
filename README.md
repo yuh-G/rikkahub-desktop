@@ -240,21 +240,31 @@ Each release also has `Rikkahub_<version>_portable.zip`. Unzip it and run `rikka
 
 ### Linux
 
-Each release has `Rikkahub_<version>_linux_x64.tar.gz`, a self-contained portable folder (`rikkahub-app/`) that ships both the native Tauri v2 desktop client and the standalone zero-GUI headless server:
+Rikkahub Desktop provides both a native Tauri v2 desktop GUI client and a zero-GUI headless server for Linux x64.
+
+**Debian / Ubuntu / Mint installer:** download `Rikkahub_<version>_amd64.deb` from the [latest release][releases-latest] and install it:
+
+```bash
+sudo apt install ./Rikkahub_<version>_amd64.deb
+```
+
+This installs the native desktop app into `/opt/rikkahub-desktop/`, registers the application-menu icon and the `rikkahub` / `rikkahub-server` commands, and keeps user data in `~/.local/share/rikkahub-desktop/`. Launch **RikkaHub** from your app menu or run `rikkahub`.
+
+**Portable archive:** works on any Linux x64 distribution. Extract `Rikkahub_<version>_linux_x64.tar.gz` and run either mode directly:
 
 ```bash
 tar xzf Rikkahub_<version>_linux_x64.tar.gz
 cd rikkahub-app
 
-# Mode A — Native desktop GUI (Tauri v2 window + system tray; data goes to ./pc-data/)
+# Native desktop GUI client; data goes to ./pc-data/
 ./rikkahub
-./install-desktop.sh     # optional: register an application-menu launcher icon (--uninstall to remove)
+./install-desktop.sh     # register an application-menu launcher icon; pass --uninstall to remove
 
-# Mode B — Headless server / NAS (no GUI libraries needed; serves http://localhost:17455)
+# Headless server / NAS; serves http://localhost:17455 without GUI libraries
 ./rikkahub-server --no-open
 ```
 
-For LAN access in headless mode, add `--host 0.0.0.0` and set `--password` (see [Command-line options](#command-line-options)). The Linux build updates itself in place: the new version atomically replaces both binaries and the frontend assets in the same folder, and automatically restarts when triggered from the desktop window.
+For LAN access in headless mode, add `--host 0.0.0.0` and set `--password` (see [Command-line options](#command-line-options)). The portable `tar.gz` build updates itself in place; `.deb` installs are upgraded through `apt`.
 
 Runtime system packages:
 
@@ -580,8 +590,9 @@ If the build cannot find MSVC's `link.exe` (Git Bash ships its own `link`) or fa
 cd web-ui && bun run build                  # builds the UI and copies it to dist/web-ui/
 cd ../pc-server && bun run compile          # → dist/rikkahub-pc.exe, and syncs icons/ and fonts/
 
-# Linux native desktop + headless server archive (requires Rust + libwebkit2gtk-4.1-dev + libgtk-3-dev + libayatana-appindicator3-dev + librsvg2-dev)
+# Linux native desktop + headless server archive and Debian/Ubuntu .deb package
 bash web-ui/src-tauri/build-linux.sh        # → dist/rikkahub-app/ and dist/Rikkahub_<version>_linux_x64.tar.gz
+bash packaging/deb/build-deb.sh             # → dist/Rikkahub_<version>_amd64.deb
 
 # Linux standalone headless server binary only (no Rust/GTK toolchain required)
 cd web-ui && bun run build
@@ -597,7 +608,7 @@ docker build -t rikkahub .
 ### Versioning and releases
 
 - **The version number** appears in four places: `pc-server/updates/index.ts`, `web-ui/src-tauri/tauri.conf.json`, `web-ui/src-tauri/Cargo.toml` and the About page. `cd pc-server && bun run version:bump <version>` changes all four, and CI checks that they agree. The version pointer in `dist/latest.txt` is updated by hand.
-- **Pushing a `v*.*.*` tag** makes GitHub Actions build the Linux `tar.gz`, attach it to the matching Release, and publish the Docker image. The Windows installer and portable build are made locally and uploaded to the same Release.
+- **Pushing a `v*.*.*` tag** makes GitHub Actions build the Linux `tar.gz` and `.deb` packages, attach them to the matching Release, and publish the Docker image. The Windows installer and portable build are made locally and uploaded to the same Release.
 - **In-app updates** find release assets by file name (`Rikkahub_<tag>_x64-setup.exe`, `Rikkahub_<tag>_linux_x64.tar.gz`), so do not rename them when uploading.
 
 ### Maintaining Pi

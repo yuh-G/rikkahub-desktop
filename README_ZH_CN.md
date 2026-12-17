@@ -239,21 +239,31 @@ Rikkahub Desktop 是一款桌面客户端，基于 RikkaHub Android 重构。它
 
 ### Linux
 
-每个版本都提供 `Rikkahub_<版本号>_linux_x64.tar.gz`，解压即自包含的 `rikkahub-app/` 目录，同时包含原生 Tauri v2 桌面客户端与零图形依赖的独立服务端：
+Rikkahub Desktop 为 Linux x64 同时提供原生 Tauri v2 桌面客户端与零图形依赖的无头服务端。
+
+**Debian / Ubuntu / Mint 安装包**：从[最新发布][releases-latest]下载 `Rikkahub_<版本号>_amd64.deb` 并安装：
+
+```bash
+sudo apt install ./Rikkahub_<版本号>_amd64.deb
+```
+
+安装后会自动配置系统依赖、注册应用菜单图标，并注册 `rikkahub` 与 `rikkahub-server` 命令；用户数据保存在 `~/.local/share/rikkahub-desktop/`。在应用菜单点击 **RikkaHub** 或终端运行 `rikkahub` 即可启动原生桌面端。
+
+**通用便携包**：适用于所有 Linux x64 发行版，下载 `Rikkahub_<版本号>_linux_x64.tar.gz` 解压即可运行：
 
 ```bash
 tar xzf Rikkahub_<版本号>_linux_x64.tar.gz
 cd rikkahub-app
 
-# 方式一：原生桌面 GUI 客户端（Tauri v2 窗口 + 系统托盘；数据保存在 ./pc-data/）
+# 原生桌面 GUI 客户端，数据保存在 ./pc-data/
 ./rikkahub
-./install-desktop.sh     # 可选：免 root 向系统应用菜单注册启动器图标（--uninstall 可卸载）
+./install-desktop.sh     # 免 root 注册系统应用菜单图标，加 --uninstall 可卸载
 
-# 方式二：无头服务器 / NAS（无需安装图形库；在 http://localhost:17455 提供网页服务）
+# 无头服务器 / NAS，无需图形库，在 http://localhost:17455 提供网页服务
 ./rikkahub-server --no-open
 ```
 
-无头模式下如需从局域网访问，加上 `--host 0.0.0.0` 并设置 `--password`（见[命令行参数](#命令行参数)）。Linux 版支持应用内原地更新：新版本会在原目录中原子替换两个可执行文件与前端资源，桌面窗口点击「应用并重启」即可自动重启生效。
+无头模式下如需局域网访问，加上 `--host 0.0.0.0` 并设置 `--password`（见[命令行参数](#命令行参数)）。便携版支持应用内原地更新；`.deb` 安装请通过 `apt` 覆盖升级。
 
 运行时系统软件包：
 
@@ -558,8 +568,9 @@ bun run tauri:build
 cd web-ui && bun run build                  # 构建界面并复制到 dist/web-ui/
 cd ../pc-server && bun run compile          # → dist/rikkahub-pc.exe，同时同步 icons/ 与 fonts/
 
-# Linux 原生桌面 + 无头服务完整发布包（需安装 Rust 与 libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev）
+# Linux 原生桌面 + 无头服务发布包与 Debian/Ubuntu .deb 安装包
 bash web-ui/src-tauri/build-linux.sh        # → dist/rikkahub-app/ 与 dist/Rikkahub_<版本号>_linux_x64.tar.gz
+bash packaging/deb/build-deb.sh             # → dist/Rikkahub_<版本号>_amd64.deb
 
 # 仅编译 Linux 独立无头服务端二进制（无需 Rust / GTK 工具链）
 cd web-ui && bun run build
@@ -575,7 +586,7 @@ docker build -t rikkahub .
 ### 版本与发布
 
 - **版本号**出现在四处：`pc-server/updates/index.ts`、`web-ui/src-tauri/tauri.conf.json`、`web-ui/src-tauri/Cargo.toml` 和关于页。用 `cd pc-server && bun run version:bump <版本号>` 一次改完，CI 会检查四处是否一致。`dist/latest.txt` 中的版本指针需要另外手动更新。
-- **推送 `v*.*.*` 标签**后，GitHub Actions 会构建 Linux 的 `tar.gz` 并附加到对应的 Release，同时发布 Docker 镜像。Windows 安装包与便携版在本地构建后上传到同一个 Release。
+- **推送 `v*.*.*` 标签**后，GitHub Actions 会构建 Linux 的 `tar.gz` 与 `.deb` 并附加到对应的 Release，同时发布 Docker 镜像。Windows 安装包与便携版在本地构建后上传到同一个 Release。
 - **应用内更新**按文件名匹配 Release 中的资产（`Rikkahub_<标签>_x64-setup.exe`、`Rikkahub_<标签>_linux_x64.tar.gz`），上传时请不要改名。
 
 ### 维护 Pi

@@ -1,17 +1,17 @@
 name: Build Linux Desktop & Server Archive
 
-# 产出 Linux x64 自包含双形态 tar.gz 包(rikkahub-app/)并在正式版发版后自动同步到 Arch Linux AUR(rikkahub-desktop-bin):
-#   - rikkahub          : Tauri v2 原生桌面 GUI 客户端
-#   - rikkahub-server   : 零 GUI 依赖的独立后端服务 / sidecar (无头模式: ./rikkahub-server --no-open)
-#   - install-desktop.sh: 免 root 注册 XDG 桌面启动器图标
-#   - web-ui/build/client/ + icons/ + fonts/ + LICENSE
+# 产出 Linux x64 自包含双形态 tar.gz 包（rikkahub-app/）与 Debian/Ubuntu 官方 .deb 安装包，
+# 并在正式版发版后自动同步到 Arch Linux AUR（rikkahub-desktop-bin）：
+#   - Rikkahub_<ver>_linux_x64.tar.gz : 通用便携包（rikkahub 桌面 GUI + rikkahub-server 无头后端 + install-desktop.sh）
+#   - Rikkahub_<ver>_amd64.deb        : Debian / Ubuntu / Mint 官方安装包（安装至 /opt/rikkahub-desktop，含菜单图标与命令）
 #
 # 后端 update/check 按 *_linux_x64.tar.gz 命名约定匹配 Release asset,文件名不能改。
 #
 # 两种触发:
-#   - tag 推送(v*.*.*):打包并自动附加到对应版本的 Release;若为正式版 tag(不含 `-` 预览后缀)且已配置
+#   - tag 推送(v*.*.*):打包并自动附加 tar.gz 与 .deb 到对应版本的 Release;若为正式版 tag(不含 `-` 预览后缀)且已配置
 #     AUR_SSH_PRIVATE_KEY Secret,则在 Release 资产就绪后自动推送更新 AUR 软件包 `rikkahub-desktop-bin`。
-#   - 手动触发(workflow_dispatch):产出 tar.gz 与 AUR 元数据 artifact;勾选 publish_aur 可按指定已发布版本号手动初始化/同步 AUR。
+#   - 手动触发(workflow_dispatch):默认仅产出 artifact 供下载;勾选 attach_release 可补传产物到指定 v<version> Release;
+#     勾选 publish_aur 可按指定已发布版本号手动初始化/同步 AUR。
 on:
   workflow_dispatch:
     inputs:
@@ -19,6 +19,11 @@ on:
         description: '版本号(用于产物文件名,例如 2.0.0)'
         required: true
         default: '2.0.0'
+      attach_release:
+        description: '将产出的 tar.gz 与 .deb 附加到已存在的 v<version> GitHub Release'
+        required: false
+        type: boolean
+        default: false
       publish_aur:
         description: '同步推送 PKGBUILD/.SRCINFO 到 Arch Linux AUR (需对应 v<version> Release 已存在且已配置 AUR_SSH_PRIVATE_KEY)'
         required: false
@@ -98,6 +103,13 @@ jobs:
           RIKKAHUB_RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: bash web-ui/src-tauri/build-linux.sh --skip-install
 
+      - name: Build Debian/Ubuntu .deb package
+        run: |
+          bash packaging/deb/build-deb.sh \
+            --app-dir dist/rikkahub-app \
+            --version "${{ steps.ver.outputs.version }}" \
+            --out "dist/Rikkahub_${{ steps.ver.outputs.version }}_amd64.deb"
+
       - name: Compute SHA-256 and render AUR package metadata
         id: aur_meta
         run: |
@@ -116,6 +128,13 @@ jobs:
           path: dist/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz
           retention-days: 30
 
+      - name: Upload Debian .deb artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Rikkahub_${{ steps.ver.outputs.version }}_amd64_deb
+          path: dist/Rikkahub_${{ steps.ver.outputs.version }}_amd64.deb
+          retention-days: 30
+
       - name: Upload generated AUR package metadata
         uses: actions/upload-artifact@v7
         with:
@@ -124,12 +143,15 @@ jobs:
           include-hidden-files: true
           retention-days: 30
 
-      # tag 触发时自动附加到对应版本的 GitHub Release;手动触发只产出 artifact 供下载。
+      # tag 触发（或手动勾选 attach_release）时自动附加 tar.gz 与 .deb 到对应版本的 GitHub Release。
       - name: Attach to Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.attach_release == true
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz
+          tag_name: v${{ steps.ver.outputs.version }}
+          files: |
+            dist/Rikkahub_${{ steps.ver.outputs.version }}_linux_x64.tar.gz
+            dist/Rikkahub_${{ steps.ver.outputs.version }}_amd64.deb
 
   publish-aur:
     name: Publish to Arch Linux AUR (rikkahub-desktop-bin)
