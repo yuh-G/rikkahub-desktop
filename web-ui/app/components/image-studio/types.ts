@@ -1,4 +1,8 @@
-import type { GeneratedImage, ImageCreationSession } from "@server/foundation/types";
+import type {
+  GeneratedImage,
+  GeneratedImageOrigin,
+  ImageCreationSession,
+} from "@server/foundation/types";
 import type {
   ImageAspectRatio,
   ImageBackgroundOption,
@@ -15,6 +19,7 @@ import type { ProviderModel } from "~/types";
 
 export type {
   GeneratedImage,
+  GeneratedImageOrigin,
   ImageAspectRatio,
   ImageBackgroundOption,
   ImageCreationSession,
@@ -43,12 +48,14 @@ export type ImageModelOption = ProviderModel & {
   capability: ImageModelCapabilitySpec;
 };
 
+export type ImageStudioPrimaryMode = "studio" | "library";
 export type ImageStudioViewMode = "feed" | "gallery";
-export type ImageGalleryFilter = "all" | "generation" | "edit";
+export type ImageGalleryFilter = "all" | "studio" | "chat" | "edit" | "generation";
 
 export interface PendingImageBatch {
   batchId: string;
   sessionId?: string;
+  parentImageId?: string;
   prompt: string;
   modelUuid: string;
   modelLabel: string;
@@ -219,6 +226,48 @@ export function groupImagesIntoBatches(
  * 跨平台（Windows WebView2 / Linux WebKitGTK / 浏览器）稳健的 Blob 下载保存：
  * 先经受鉴权 URL 拉取字节生成同源 ObjectURL 再触发下载，彻底规避 WebKitGTK 对跨域/动态 API 路由忽略 download 属性的缺陷。
  */
+export function resolveMasonryColumnCount(containerWidth: number): number {
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) return 4;
+  if (containerWidth < 520) return 1;
+  if (containerWidth < 820) return 2;
+  if (containerWidth < 1120) return 3;
+  if (containerWidth < 1440) return 4;
+  return 5;
+}
+
+/**
+ * 将按时间倒序排列的作品按「先行后列 (Row-First)」均匀分发至 N 条纵向瀑布流轨道：
+ * 既完整保留每张作品的原始自然宽高比，又保证最新作品从左向右严格满足人类阅读与灯箱 `← / →` 视觉顺序。
+ */
+export function distributeIntoColumns<T>(items: readonly T[], columnCount: number): T[][] {
+  const safeCount = Math.max(1, Math.floor(columnCount) || 1);
+  const columns: T[][] = Array.from({ length: safeCount }, () => []);
+  for (let i = 0; i < items.length; i += 1) {
+    columns[i % safeCount]!.push(items[i]!);
+  }
+  return columns;
+}
+
+/**
+ * 查找某幅精修作品对应的直接前驱原图 URL（优先匹配 `parentImageId`，次选 `sourceFileIds[0]`），
+ * 供主画板「前后滑动分割对比 (Before/After Split Compare)」与灯箱原图比对同源调用。
+ */
+export function resolveArtworkSourceUrl(
+  artwork: GeneratedImage | null | undefined,
+  allImages: readonly GeneratedImage[],
+): string | null {
+  if (!artwork) return null;
+  if (artwork.parentImageId) {
+    const parent = allImages.find((it) => it.id === artwork.parentImageId);
+    if (parent?.url) return parent.url;
+  }
+  const firstSourceId = artwork.sourceFileIds?.[0];
+  if (typeof firstSourceId === "number" && Number.isFinite(firstSourceId)) {
+    return `/api/files/${firstSourceId}/content`;
+  }
+  return null;
+}
+
 export async function downloadArtworkBlob(
   rawUrl: string,
   preferredName?: string,

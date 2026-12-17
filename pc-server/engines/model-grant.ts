@@ -79,7 +79,8 @@ export function modelGrantFor(
     modelId: model.modelId,
     displayName: model.displayName,
     reasoning: model.abilities.includes("REASONING"),
-    imageInput: model.inputModalities.includes("IMAGE"),
+    // 与 supportsInputModality 同口径:大小写不敏感,缺省视为不支持图片输入。
+    imageInput: (model.inputModalities ?? []).some((item) => String(item).toUpperCase() === "IMAGE"),
     limits: {
       contextWindow: contextWindowFor(modelsDevCache, provider, model),
       maxTokens: requiredOutputCap(modelsDevCache, provider, model.modelId, assistant?.maxTokens),

@@ -14,13 +14,12 @@ import { state } from "../../persistence/json-store";
 import { friendlyRequestError } from "../../foundation/net";
 import { cancelAllSystemTts } from "../../tools/platform";
 import {
-  callImageGeneration,
-  deleteGeneratedImagesById,
   deleteImageSession,
   importReferenceImageFromUrl,
-  optimizeImagePrompt,
   upsertImageSession,
 } from "../../media/image-gen";
+import { ImageService } from "../../media/image-service";
+import { projectConversationGeneratedImages } from "../../conversations/image-projection";
 import { defaultAsrProvider, isPcKnownAsrType, normalizeAsrProviders, transcribeAudioWithAsrProvider } from "../../media/asr";
 import { DEFAULT_SYSTEM_TTS_ID, defaultTtsProvider, generateSpeechWithTtsProvider, normalizeTtsProviders } from "../../media/tts";
 import { TTS_PROVIDER_TYPES } from "../../media/tts-providers/registry";
@@ -178,8 +177,16 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
   }
 
   if (path === "images" && request.method === "GET") {
+    const studioImages = state.generatedImages;
+    const chatImages = projectConversationGeneratedImages();
+    const images =
+      chatImages.length === 0
+        ? studioImages
+        : [...studioImages, ...chatImages].sort((a, b) => b.createdAt - a.createdAt);
     return json({
-      images: state.generatedImages,
+      studioImages,
+      chatImages,
+      images,
       sessions: state.imageSessions ?? [],
     });
   }
@@ -223,12 +230,36 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
       return error(err instanceof Error ? err.message : String(err), 400);
     }
   }
+  // Copy-on-Edit:任何来源的图片进画室一律物理复制为全新独立文件(ensure-asset 为旧客户端别名,同一实现)。
+  if ((path === "images/clone-to-studio" || path === "images/ensure-asset") && request.method === "POST") {
+    const body = await readJson<{ url?: string; fileId?: number }>(request);
+    try {
+      const stored = await ImageService.cloneAssetForStudio(
+        {
+          fileId: typeof body.fileId === "number" && Number.isFinite(body.fileId) ? body.fileId : undefined,
+          url: typeof body.url === "string" ? body.url : undefined,
+        },
+        request.signal,
+      );
+      return json({
+        file: {
+          id: stored.id,
+          url: `/api/files/${stored.id}/content`,
+          fileName: stored.fileName,
+          mime: stored.mime,
+          size: stored.size,
+        },
+      });
+    } catch (err) {
+      return error(err instanceof Error ? err.message : String(err), 400);
+    }
+  }
   if (path === "images/optimize-prompt" && request.method === "POST") {
     const body = await readJson<{ prompt?: string; hasReferences?: boolean }>(request);
     const rawPrompt = String(body.prompt ?? "").trim();
     if (!rawPrompt) return error("提示词不能为空", 400);
     try {
-      const optimized = await optimizeImagePrompt(rawPrompt, body.hasReferences === true, request.signal);
+      const optimized = await ImageService.optimizePrompt(rawPrompt, body.hasReferences === true, request.signal);
       return json({ status: "ok", prompt: optimized });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -244,6 +275,8 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
     const body = await readJson<{
       prompt: string;
       modelUuid?: string;
+      fallbackChatModelUuid?: string;
+      parentImageId?: string;
       sessionId?: string;
       sessionTitle?: string;
       batchId?: string;
@@ -261,9 +294,20 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
     }>(request);
     if (!String(body.prompt ?? "").trim()) return error("Prompt is required", 400);
     try {
-      const images = await callImageGeneration({
+      const overrideModelUuid =
+        typeof body.modelUuid === "string" && body.modelUuid.trim() ? body.modelUuid.trim() : undefined;
+      const fallbackChatModelUuid =
+        typeof body.fallbackChatModelUuid === "string" && body.fallbackChatModelUuid.trim()
+          ? body.fallbackChatModelUuid.trim()
+          : undefined;
+      const images = await ImageService.generateStudio({
         prompt: String(body.prompt).trim(),
-        overrideModelUuid: typeof body.modelUuid === "string" && body.modelUuid.trim() ? body.modelUuid.trim() : undefined,
+        overrideModelUuid,
+        fallbackChatModelUuid,
+        parentImageId:
+          typeof body.parentImageId === "string" && body.parentImageId.trim()
+            ? body.parentImageId.trim()
+            : undefined,
         sessionId: typeof body.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : undefined,
         sessionTitle: typeof body.sessionTitle === "string" && body.sessionTitle.trim() ? body.sessionTitle.trim() : undefined,
         batchId: typeof body.batchId === "string" && body.batchId.trim() ? body.batchId.trim() : undefined,
@@ -281,10 +325,15 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
         // 域10-2:客户端取消/断开即中止上游生成,不再空转到自然超时。
         signal: request.signal,
       });
+      const resolvedModel = ImageService.resolveModel({
+        overrideModelUuid,
+        fallbackChatModelUuid,
+      });
       return json({
         status: "ok",
         images,
         sessions: state.imageSessions ?? [],
+        ...(resolvedModel ? { resolvedSource: resolvedModel.source } : {}),
       });
     } catch (err) {
       // 客户端主动取消(AbortError)/断开:不算失败,回 499 与压缩中止同款口径,前端静默忽略。
@@ -292,24 +341,26 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
         return error("Client cancelled", 499);
       }
       // 未配置生图模型或当前模型不支持参考图编辑:400 引导用户调整,非上游 502 故障。
-      if (err instanceof Error && (err.message.includes("未配置图像生成模型") || err.message.includes("不支持参考图编辑"))) {
+      if (err instanceof Error && (err.message.includes("未配置图像生成模型") || err.message.includes("不支持参考图编辑") || err.message.includes("专用图像编辑模型"))) {
         return error(err.message, 400);
       }
       return error(friendlyRequestError(err, state.settings.proxyConfig), 502);
     }
   }
-  // 批量删除(图片多选):一次请求一次 saveState,原子;逐张删与单删同纪律(账本+字节+旁车)。
+  // 批量删除(图片多选):只删除 state.generatedImages 中的画室可写作品(自动忽略 chatproj: 只读投影 ID)。
   if (path === "images/batch-delete" && request.method === "POST") {
     const body = await readJson<{ ids?: unknown }>(request);
     const ids = Array.isArray(body.ids) ? body.ids.map(String).filter((s) => s.trim().length > 0) : [];
     if (ids.length === 0) return error("ids required", 400);
-    const deleted = deleteGeneratedImagesById(ids);
+    const writableIds = ids.filter((id) => !id.startsWith("chatproj:"));
+    const deleted = writableIds.length > 0 ? ImageService.deleteByIds(writableIds) : 0;
     return json({ status: "deleted", deleted });
   }
   const generatedImageDelete = path.match(/^images\/([^/]+)$/);
   if (generatedImageDelete && request.method === "DELETE") {
     const imageId = decodeURIComponent(generatedImageDelete[1]);
-    const deleted = deleteGeneratedImagesById([imageId]);
+    if (imageId.startsWith("chatproj:")) return error("Read-only conversation image cannot be deleted from studio", 403);
+    const deleted = ImageService.deleteByIds([imageId]);
     if (deleted === 0) return error("Image not found", 404);
     return json({ status: "deleted" });
   }

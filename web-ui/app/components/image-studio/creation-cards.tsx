@@ -1,14 +1,17 @@
 import * as React from "react";
 import {
   AlertCircle,
+  Check,
   Copy,
   Download,
+  ExternalLink,
   ImagePlus,
   Loader2,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  WandSparkles,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -30,7 +33,6 @@ import {
   type StudioInspirationTemplate,
 } from "~/components/image-studio/types";
 import { AIIcon } from "~/components/ui/ai-icon";
-import { SelectionBoxIcon } from "~/components/ui/app-icons";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
 import { StatusBadge } from "~/components/ui/status-badge";
@@ -168,7 +170,7 @@ export function PendingBatchCard({
               : t("common:image_page.badge_generate")}
           </StatusBadge>
           {batch.params.aspectRatio ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-on-surface)] px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ds-text-secondary)]">
+            <span className="inline-flex items-center gap-1 rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2 py-0.5 text-mini tabular-nums text-[var(--ds-text-secondary)]">
               <AspectRatioGlyph ratio={batch.params.aspectRatio} className="size-3" />
               {batch.params.aspectRatio === "auto"
                 ? t("common:image_page.ratio_auto")
@@ -179,7 +181,7 @@ export function PendingBatchCard({
 
         {batch.status === "running" ? (
           <div className="flex items-center gap-1.5">
-            <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums text-[var(--ds-text-secondary)]">
+            <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-[var(--ds-text-secondary)]">
               <Loader2 className="size-3.5 animate-spin text-[var(--ds-brand-primary)]" />
               {elapsedSeconds !== null
                 ? t("common:image_page.waiting_seconds", { seconds: elapsedSeconds })
@@ -358,7 +360,7 @@ export function CreationBatchCard({
               : t("common:image_page.badge_generate")}
           </StatusBadge>
           {batch.aspectRatio ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-on-surface)] px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ds-text-secondary)]">
+            <span className="inline-flex items-center gap-1 rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2 py-0.5 text-mini tabular-nums text-[var(--ds-text-secondary)]">
               <AspectRatioGlyph ratio={batch.aspectRatio} className="size-3" />
               {batch.aspectRatio === "auto"
                 ? t("common:image_page.ratio_auto")
@@ -512,16 +514,24 @@ export function CreationBatchCard({
               {selectionMode ? (
                 <button
                   type="button"
-                  onClick={() => onToggleSelect(item.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleSelect(item.id);
+                  }}
                   aria-label="Select artwork"
-                  className="absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md"
+                  className={cn(
+                    "absolute top-2.5 left-2.5 z-10 flex size-6.5 items-center justify-center rounded-full transition-colors",
+                    isSelected
+                      ? "bg-[var(--ds-brand-primary)] text-[var(--ds-brand-primary-text)] shadow-md ring-2 ring-white/95"
+                      : "border-[1.75px] border-white/95 bg-black/45 text-white shadow-sm backdrop-blur-md hover:bg-black/60",
+                  )}
                 >
-                  <SelectionBoxIcon checked={isSelected} className="size-4.5" />
+                  {isSelected ? <Check className="size-3.5 stroke-[2.5]" /> : null}
                 </button>
               ) : (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between bg-gradient-to-t from-black/65 via-black/20 to-transparent p-2.5 opacity-0 transition-opacity duration-150 group-hover/tile:opacity-100">
                   {item.width && item.height ? (
-                    <span className="rounded-full bg-black/45 px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-white/85 backdrop-blur-md">
+                    <span className="rounded-[var(--ds-radius-sm)] bg-black/50 px-2 py-0.5 text-mini tabular-nums text-white/85 backdrop-blur-md">
                       {item.width}×{item.height}
                     </span>
                   ) : (
@@ -602,7 +612,8 @@ export function GalleryArtworkCard({
   onToggleSelect,
   onBeginSelection,
   onPreview,
-  onUseAsReference,
+  onLoadIntoStudio,
+  onOpenSourceChat,
   onDelete,
 }: {
   artwork: GeneratedImage;
@@ -611,24 +622,36 @@ export function GalleryArtworkCard({
   onToggleSelect: (id: string) => void;
   onBeginSelection: (id: string) => void;
   onPreview: (artwork: GeneratedImage) => void;
-  onUseAsReference: (artwork: GeneratedImage) => void;
-  onDelete: (artwork: GeneratedImage) => void;
+  onLoadIntoStudio: (artwork: GeneratedImage) => void;
+  onOpenSourceChat?: (conversationId: string) => void;
+  onDelete?: (artwork: GeneratedImage) => void;
 }) {
   const { t } = useTranslation();
+  const isFromChat = Boolean(artwork.readonly || artwork.origin?.surface === "chat");
+  const isReadonly = Boolean(artwork.readonly);
+  const sourceConversationId = artwork.origin?.conversationId;
+  const isEdit = artwork.type === "image_edit" || Boolean(artwork.parentImageId);
+  const studioActionLabel = isReadonly
+    ? t("common:image_page.open_in_studio")
+    : t("common:image_page.load_into_studio");
 
   return (
     <article
+      onClick={() => {
+        if (selectionMode) onToggleSelect(artwork.id);
+      }}
       onContextMenu={(e) => {
         if (selectionMode) return;
         e.preventDefault();
         onBeginSelection(artwork.id);
       }}
       className={cn(
-        "group/gal relative mb-3 break-inside-avoid overflow-hidden rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-tool-card-shadow)] ring-1 ring-[var(--ds-divider)] transition-shadow",
+        "group/gal relative overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)] transition-shadow hover:shadow-[var(--ds-elevation-200)]",
+        selectionMode && "cursor-pointer",
         selected && "ring-2 ring-[var(--ds-brand-primary)]",
       )}
     >
-      {/* 上半部：自然比例画面 + 悬浮快捷操作 */}
+      {/* 上半部：自然比例画面 + 克制来源角标 + 一体化悬浮操作坞 */}
       <div
         style={{
           ...resolveTileAspectStyle(artwork),
@@ -638,41 +661,93 @@ export function GalleryArtworkCard({
       >
         <button
           type="button"
-          onClick={() => (selectionMode ? onToggleSelect(artwork.id) : onPreview(artwork))}
-          className="block size-full cursor-zoom-in focus:outline-none"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (selectionMode) onToggleSelect(artwork.id);
+            else onPreview(artwork);
+          }}
+          className={cn(
+            "block size-full focus:outline-none",
+            selectionMode ? "cursor-pointer" : "cursor-zoom-in",
+          )}
         >
           <img
             src={appendWebAuthQuery(artwork.url)}
             alt={artwork.prompt}
             loading="lazy"
-            className="size-full object-cover transition-transform duration-300 ease-out group-hover/gal:scale-[1.02]"
+            className="size-full object-cover transition-transform duration-300 ease-out group-hover/gal:scale-[1.015]"
           />
         </button>
+
+        {isFromChat || isEdit ? (
+          <div
+            className={cn(
+              "pointer-events-none absolute top-2.5 flex items-center gap-1",
+              selectionMode ? "right-2.5" : "left-2.5",
+            )}
+          >
+            {isFromChat ? (
+              <span className="rounded-[var(--ds-radius-sm)] bg-black/60 px-1.5 py-0.5 text-mini text-white/95 backdrop-blur-md">
+                {selectionMode && isReadonly
+                  ? t("common:image_page.from_chat_readonly_badge")
+                  : t("common:image_page.from_chat_badge")}
+              </span>
+            ) : null}
+            {isEdit ? (
+              <span className="rounded-[var(--ds-radius-sm)] bg-black/60 px-1.5 py-0.5 text-mini text-white/95 backdrop-blur-md">
+                {t("common:image_page.badge_edit")}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
 
         {selectionMode ? (
           <button
             type="button"
-            onClick={() => onToggleSelect(artwork.id)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect(artwork.id);
+            }}
             aria-label="Select artwork"
-            className="absolute top-2.5 left-2.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md"
+            className={cn(
+              "absolute top-2.5 left-2.5 z-10 flex size-6.5 items-center justify-center rounded-full transition-colors",
+              selected
+                ? "bg-[var(--ds-brand-primary)] text-[var(--ds-brand-primary-text)] shadow-md ring-2 ring-white/95"
+                : "border-[1.75px] border-white/95 bg-black/45 text-white shadow-sm backdrop-blur-md hover:bg-black/60",
+            )}
           >
-            <SelectionBoxIcon checked={selected} className="size-4.5" />
+            {selected ? <Check className="size-3.5 stroke-[2.5]" /> : null}
           </button>
         ) : (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-1 bg-gradient-to-t from-black/60 to-transparent p-2.5 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
-            <div className="pointer-events-auto flex items-center gap-1">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end bg-gradient-to-t from-black/60 to-transparent p-2 opacity-0 transition-opacity duration-150 group-hover/gal:opacity-100">
+            <div className="pointer-events-auto inline-flex items-center gap-0.5 rounded-[var(--ds-radius-sm)] bg-black/65 p-0.5 text-white backdrop-blur-md">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onUseAsReference(artwork);
+                  onLoadIntoStudio(artwork);
                 }}
-                title={t("common:image_page.use_as_reference")}
-                aria-label={t("common:image_page.use_as_reference")}
-                className="flex size-7 items-center justify-center rounded-full bg-black/55 text-white/90 backdrop-blur-md transition-colors hover:bg-white/25 hover:text-white"
+                title={studioActionLabel}
+                aria-label={studioActionLabel}
+                className="inline-flex h-6.5 items-center gap-1 rounded-[0.375rem] px-2 text-xs text-white/95 transition-colors hover:bg-white/20 hover:text-white"
               >
-                <ImagePlus className="size-3.5" />
+                <WandSparkles className="size-3" />
+                <span>{studioActionLabel}</span>
               </button>
+              {isFromChat && sourceConversationId && onOpenSourceChat ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenSourceChat(sourceConversationId);
+                  }}
+                  title={t("common:image_page.open_source_chat")}
+                  aria-label={t("common:image_page.open_source_chat")}
+                  className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/90 transition-colors hover:bg-white/20 hover:text-white"
+                >
+                  <ExternalLink className="size-3.5" />
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={(e) => {
@@ -683,22 +758,24 @@ export function GalleryArtworkCard({
                 }}
                 title={t("common:image_page.save_image")}
                 aria-label={t("common:image_page.save_image")}
-                className="flex size-7 items-center justify-center rounded-full bg-black/55 text-white/90 backdrop-blur-md transition-colors hover:bg-white/25 hover:text-white"
+                className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/90 transition-colors hover:bg-white/20 hover:text-white"
               >
                 <Download className="size-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete(artwork);
-                }}
-                title={t("common:image_page.delete")}
-                aria-label={t("common:image_page.delete")}
-                className="flex size-7 items-center justify-center rounded-full bg-black/55 text-white/80 backdrop-blur-md transition-colors hover:bg-red-500/80 hover:text-white"
-              >
-                <Trash2 className="size-3.5" />
-              </button>
+              {!isReadonly && onDelete ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(artwork);
+                  }}
+                  title={t("common:image_page.delete")}
+                  aria-label={t("common:image_page.delete")}
+                  className="flex size-6.5 items-center justify-center rounded-[0.375rem] text-white/80 transition-colors hover:bg-red-500/80 hover:text-white"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              ) : null}
             </div>
           </div>
         )}
@@ -708,14 +785,18 @@ export function GalleryArtworkCard({
       <div className="space-y-1.5 p-3">
         <button
           type="button"
-          onClick={() => (selectionMode ? onToggleSelect(artwork.id) : onPreview(artwork))}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (selectionMode) onToggleSelect(artwork.id);
+            else onPreview(artwork);
+          }}
           className="block w-full text-left focus:outline-none"
         >
           <p className="line-clamp-2 text-xs leading-relaxed text-[var(--ds-text-primary)] transition-colors group-hover/gal:text-[var(--ds-brand-primary)]">
             {artwork.prompt}
           </p>
         </button>
-        <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-[var(--ds-text-tertiary)]">
+        <div className="flex items-center justify-between gap-2 text-mini text-[var(--ds-text-tertiary)]">
           <span className="flex min-w-0 items-center gap-1.5 truncate">
             <AIIcon name={artwork.model || artwork.providerName || "auto"} role="model" size={13} />
             <span className="truncate">{artwork.model}</span>
@@ -729,7 +810,7 @@ export function GalleryArtworkCard({
             }}
             title={t("common:image_page.copy_prompt")}
             aria-label={t("common:image_page.copy_prompt")}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--ds-text-tertiary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+            className="flex size-6 shrink-0 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-tertiary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
           >
             <Copy className="size-3" />
           </button>

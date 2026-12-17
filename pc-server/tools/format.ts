@@ -31,6 +31,10 @@ export function toolArgumentsJson(input: unknown): string {
 }
 
 export function toolExecutionErrorPayload(err: unknown): ToolErrorOutput {
+  // 用户停止生成导致的中止:给模型一句干净的事实,绝不把 JS 堆栈回灌进下一轮上下文。
+  if ((err instanceof Error || err instanceof DOMException) && err.name === "AbortError") {
+    return { error: "Tool execution was interrupted because the user stopped the generation." };
+  }
   if (err instanceof Error) {
     return {
       error: `[${err.name || "Error"}] ${err.message}${err.stack ? `\n${err.stack}` : ""}`,

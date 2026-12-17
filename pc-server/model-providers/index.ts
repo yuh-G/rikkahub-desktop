@@ -112,10 +112,11 @@ export function inferModelAbilities(modelId: string, options?: ModelFactLookupOp
   if (typeof catalogToolCall === "boolean") {
     if (catalogToolCall) abilities.push("TOOL");
   } else if (
-    /(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse|ernie|mai-(?:code|\d))/i.test(
+    !IMAGE_GENERATION_MODEL_ID_RE.test(canonical) &&
+    (/(^|[/:_-])(gpt-[4-6]|o[134]|claude|gemini|deepseek|qwen|qwq|qvq|glm|kimi|moonshot|doubao|hunyuan|hy[3-9]|grok|llama|mistral|mixtral|command|sonar|perplexity|mimo|minimax|longcat|step|muse|ernie|mai-(?:code|\d))/i.test(
       canonical,
     ) ||
-    isKimiK3Model(canonical)
+      isKimiK3Model(canonical))
   ) {
     abilities.push("TOOL");
   }

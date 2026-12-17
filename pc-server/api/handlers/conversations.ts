@@ -38,10 +38,12 @@ import { DEFAULT_TRANSLATION_PROMPT } from "../../app-config/prompts";
 import { attachOcrToImageParts, compressConversation, conversationModelIdFor, englishLanguageName, fetchAuxiliaryText, generateTitleForConversation, isQwenMtModel, markOcrPendingParts, modelExists, resolveFastModelId } from "../../conversations/auxiliary";
 import { compactEngineConversation, dispatchMessageQueue, generateAnswer, resolveEngineForConversation } from "../../conversations/orchestrator";
 import { deleteConversationsById, ensureConversation, findAssistant, finishInterruptedPendingToolsInConversation, hasPendingToolApproval } from "../../conversations/helpers";
+import { releaseFilesOfRemovedMessages } from "../../files/live-refs";
 import { forkConversationTitle } from "../../conversations/fork-title";
 import { editQueuedMessage, enqueueMessage, holdMessageQueue, pauseMessageQueue, releaseMessageQueueHold, removeQueuedMessage, resumeMessageQueue, waitForQueuedReply } from "../../conversations/message-queue";
 import { pushSteeringMessage, removeSteeringMessage } from "../../conversations/steering-channel";
 import { abortGeneration, compressing, generating, standingEngineStatuses } from "../../conversations/generation-state";
+import { retryImageToolCall, ImageToolRetryError } from "../../conversations/image-tool-retry";
 import { getWorkspace } from "../../workspace";
 import { allowToolForSession, resolveToolApproval } from "../../inference-engine/approval-gate";
 import { appToolSessionAllowKey } from "../../tools/approval";
@@ -473,6 +475,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       abortGeneration(conversation.id, "replaced");
       generating.delete(conversation.id);
       finishInterruptedPendingToolsInConversation(conversation);
+      const nodesBeforeRegenerate = [...conversation.messages];
       let regenerateAtNodeId: string | undefined;
       if (body.messageId) {
         const nodeIndex = conversation.messages.findIndex((n) =>
@@ -506,8 +509,9 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       }
       conversation.updateAt = Date.now();
       persistConversation(conversation);
+      releaseFilesOfRemovedMessages(nodesBeforeRegenerate, conversation.messages);
       broadcastConversation(conversation);
-      void generateAnswer(conversation, regenerateAtNodeId);
+      void generateAnswer(conversation, regenerateAtNodeId, { retryOcr: true });
       return json({ status: "accepted" }, { status: 202 });
     }
     const nodeSelect = sub.match(/^nodes\/([^/]+)\/select$/);
@@ -529,6 +533,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     const messageDelete = sub.match(/^messages\/([^/]+)$/);
     if (messageDelete && request.method === "DELETE") {
       const messageId = decodeURIComponent(messageDelete[1]);
+      const nodesBeforeDelete = conversation.messages;
       let changed = false;
       let survivingChangedNode: MessageNode | null = null;
       conversation.messages = conversation.messages
@@ -543,6 +548,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       if (!changed) return error("Message not found", 404);
       conversation.updateAt = Date.now();
       persistConversation(conversation);
+      releaseFilesOfRemovedMessages(nodesBeforeDelete, conversation.messages);
       // I-2:删的是节点内某个分支(节点留存)时,同样按 id 推 node_update(理由同分支切换)。
       // 整节点消失是结构变化,由快照清单比对捕获,无需单帧。
       if (survivingChangedNode) broadcastNodeUpdate(conversation, survivingChangedNode);
@@ -581,11 +587,16 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       node.messages.push(edited);
       node.selectIndex = node.messages.length - 1;
       if (msg.role === "USER") {
+        const nodesBeforeEdit = conversation.messages;
         conversation.messages = conversation.messages.slice(0, nodeIndex + 1);
         conversation.chatSuggestions = [];
+        conversation.updateAt = Date.now();
+        persistConversation(conversation);
+        releaseFilesOfRemovedMessages(nodesBeforeEdit, conversation.messages);
+      } else {
+        conversation.updateAt = Date.now();
+        persistConversation(conversation);
       }
-      conversation.updateAt = Date.now();
-      persistConversation(conversation);
       // I-2:被编辑节点按 id 推 node_update(理由同分支切换);其后的截断由快照清单捕获。
       broadcastNodeUpdate(conversation, node);
       broadcastConversation(conversation);
@@ -856,6 +867,27 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       }
       resolveToolApproval(conversation.id, requestId, decision);
       return json({ status: "accepted" }, { status: 202 });
+    }
+    if (sub === "tool-generate-image" && request.method === "POST") {
+      const body = await readJson<{ toolCallId?: string; setAsDefaultModelUuid?: string; overrideModelUuid?: string }>(request);
+      const toolCallId = String(body.toolCallId ?? "").trim();
+      if (!toolCallId) return error("toolCallId is required", 400);
+      try {
+        const outcome = await retryImageToolCall(conversation, {
+          toolCallId,
+          setAsDefaultModelUuid: body.setAsDefaultModelUuid,
+          overrideModelUuid: body.overrideModelUuid,
+          signal: request.signal,
+        });
+        const { payload } = outcome;
+        if (payload.status !== "succeeded") {
+          return error(payload.status === "failed" ? payload.error : "No image generation model is configured", 400);
+        }
+        return json({ status: "ok", images: outcome.images, output: outcome.output });
+      } catch (err) {
+        if (err instanceof ImageToolRetryError) return error(err.message, err.status);
+        throw err;
+      }
     }
     } finally {
       releaseConversation(conversation.id);

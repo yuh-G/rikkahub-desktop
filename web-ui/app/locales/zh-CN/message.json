@@ -146,7 +146,24 @@
     "deny_dialog_desc": "可以填写拒绝原因（可选），会一并反馈给 AI，帮助它调整后续做法。",
     "deny_dialog_placeholder": "拒绝原因（可选）",
     "deny_dialog_confirm": "确认拒绝",
-    "deny_dialog_cancel": "取消"
+    "deny_dialog_cancel": "取消",
+    "generate_image_title": "图像生成",
+    "generate_image_with_prompt": "图像生成：{{prompt}}",
+    "image_unconfigured_title": "尚未指定图像生成模型",
+    "image_unconfigured_desc": "AI 已构思好画面提示词。选择一个生图模型即可在当前消息原地出图，无需重新生成整条回复。",
+    "image_unconfigured_no_model_desc": "AI 已构思好画面提示词。请先在设置中启用一个图像生成模型，随后即可原地补画。",
+    "image_select_model_placeholder": "选择图像生成模型…",
+    "image_set_default_and_generate": "设为默认并出图",
+    "image_open_settings": "前往设置",
+    "image_open_prompt_in_studio": "在画室中打开",
+    "image_failed_title": "图像生成未完成",
+    "image_retry_now": "重试出图",
+    "image_copy_prompt": "复制提示词",
+    "image_prompt_copied": "已复制提示词",
+    "image_download": "下载图片",
+    "image_preview_title": "生成图像预览",
+    "image_preview_close": "关闭预览",
+    "image_retry_after_reply": "回复完成后即可重试"
   },
   "media_part": {
     "video_load_failed": "加载视频失败：{{url}}",
@@ -190,6 +207,16 @@
   },
   "notice": {
     "retry": "重试"
+  },
+  "ocr_card": {
+    "unconfigured_title": "当前对话模型不支持直接识图，尚未配置 OCR 模型",
+    "unconfigured_pick_desc": "选定一个视觉模型设为全局 OCR 场景模型，即可无感提取图片内容并重新回答。",
+    "unconfigured_no_model_desc": "尚未找到已启用的视觉模型，请前往场景模型或供应商设置启用支持图片输入的模型。",
+    "failed_title": "OCR 图片识别失败",
+    "failed_default_desc": "OCR 模型未能提取图片内容，请检查场景模型配置后重试。",
+    "select_vision_model": "选择视觉模型",
+    "set_default_and_retry": "设为 OCR 模型并重新回答",
+    "open_scene_settings": "前往场景模型设置"
   },
   "plugin": {
     "from": "来自插件 {{plugin}}",

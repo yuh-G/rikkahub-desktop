@@ -7,25 +7,25 @@
 //    带 SSRF 防护的外链参考图导入与 AI 绘画提示词润色。
 
 import { lookup } from "node:dns/promises";
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { bumpAnalyticsImgCount } from "../app-config/analytics";
 import { addLog } from "../api/logs";
 import { isPrivateOrReservedIp, normalizePublicFaviconDomain } from "../assets/favicons";
-import { getConversationsDb } from "../conversations";
 import { fetchAuxiliaryText, modelExists } from "../conversations/auxiliary";
-import { extractedTextPath } from "../files/index";
+import { generatedImageFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
 import { fetchWithTimeout } from "../foundation/net";
 import { filesDir } from "../foundation/paths";
 import type {
   GeneratedImage,
+  GeneratedImageOrigin,
   ImageCreationSession,
   JsonValue,
   Model,
   Provider,
   StoredFile,
 } from "../foundation/types";
-import { id, safeJsonStringify } from "../foundation/utils";
+import { id } from "../foundation/utils";
 import { hostOfProvider } from "../inference-engine/message-builder";
 import {
   applyModelCustomBody,
@@ -45,10 +45,12 @@ import {
   type ImageProtocolDialect,
   type ImageQualityOption,
   type ImageResolutionTier,
+  type ImageModelPickSource,
   type ImageStyleOption,
   isMultimodalChatImageModelId,
   normalizeImageAspectRatio,
   parseProviderHostname,
+  pickImageGenerationModel,
   resolveDialectPixelSize,
   resolveImageModelCapability,
   sanitizeParamsForCapability,
@@ -234,7 +236,7 @@ interface ParsedRawImage {
   revisedPrompt?: string;
 }
 
-async function decodeDataUriOrRemoteUrl(
+export async function decodeDataUriOrRemoteUrl(
   rawUrl: string,
   defaultFormat: string,
   fetchFn: ImageFetchFn,
@@ -314,84 +316,13 @@ async function parseImageDataItem(
   return decoded ? { ...decoded, ...(revisedPrompt ? { revisedPrompt } : {}) } : null;
 }
 
-/**
- * 收集全系统仍在使用中的文件 ID 集合（存活生成图的产物/参考图/遮罩、设置头像、以及会话库消息引用），
- * 确保删除单张生成图或历史满额淘汰时绝不误删仍在被引用的底层文件。
- */
-function collectStillReferencedFileIds(): Set<number> {
-  const keep = new Set<number>();
-  for (const img of state.generatedImages ?? []) {
-    if (typeof img.fileId === "number") keep.add(img.fileId);
-    if (typeof img.maskFileId === "number") keep.add(img.maskFileId);
-    if (Array.isArray(img.sourceFileIds)) {
-      for (const sid of img.sourceFileIds) {
-        if (typeof sid === "number") keep.add(sid);
-      }
-    }
-  }
-  const settingsJson = safeJsonStringify(state.settings);
-  for (const m of settingsJson.matchAll(/\/api\/files\/(\d+)\/content/g)) {
-    const fid = Number(m[1]);
-    if (Number.isFinite(fid)) keep.add(fid);
-  }
-  const db = getConversationsDb();
-  if (db) {
-    try {
-      const rows = db
-        .prepare("SELECT messages FROM pc_message_node WHERE messages LIKE '%/api/files/%'")
-        .all() as { messages: string }[];
-      for (const row of rows) {
-        for (const m of row.messages.matchAll(/\/api\/files\/(\d+)\/content/g)) {
-          const fid = Number(m[1]);
-          if (Number.isFinite(fid)) keep.add(fid);
-        }
-      }
-    } catch {
-      /* 会话库尚未初始化(如纯单元测试内存态):仅按内存态判断 */
-    }
-  }
-  return keep;
-}
-
-function releaseUnreferencedFileIds(candidateFileIds: Iterable<number>): void {
-  const candidates = [...new Set(candidateFileIds)].filter((fid) => Number.isFinite(fid));
-  if (candidates.length === 0) return;
-  const stillReferenced = collectStillReferencedFileIds();
-  for (const fid of candidates) {
-    if (stillReferenced.has(fid)) continue;
-    const filePath = state.files.find((file) => file.id === fid)?.path;
-    state.files = state.files.filter((file) => file.id !== fid);
-    if (filePath && !state.files.some((file) => file.path === filePath)) {
-      try {
-        unlinkSync(filePath);
-      } catch {
-        /* 文件已被清理或瞬时句柄占用:忽略 */
-      }
-    }
-    try {
-      unlinkSync(extractedTextPath(fid));
-    } catch {
-      /* 无抽取旁车:忽略 */
-    }
-  }
-}
-
+/** 删除画室作品(只作用于 state.generatedImages),其独占文件交由单源引用裁决回收。 */
 export function deleteGeneratedImagesById(ids: string[]): number {
   const idSet = new Set(ids.map(String));
   const targets = state.generatedImages.filter((image) => idSet.has(image.id));
   if (targets.length === 0) return 0;
   state.generatedImages = state.generatedImages.filter((image) => !idSet.has(image.id));
-  const candidateFileIds: number[] = [];
-  for (const target of targets) {
-    if (typeof target.fileId === "number") candidateFileIds.push(target.fileId);
-    if (typeof target.maskFileId === "number") candidateFileIds.push(target.maskFileId);
-    if (Array.isArray(target.sourceFileIds)) {
-      for (const sid of target.sourceFileIds) {
-        if (typeof sid === "number") candidateFileIds.push(sid);
-      }
-    }
-  }
-  releaseUnreferencedFileIds(candidateFileIds);
+  releaseUnreferencedFileIds(targets.flatMap(generatedImageFileIds));
   saveState();
   return targets.length;
 }
@@ -475,19 +406,21 @@ export function deleteImageSession(
   return { deletedSession: existed, deletedImages };
 }
 
-interface SaveGeneratedImageMeta {
+export interface SaveGeneratedImageMeta {
   provider: Provider;
   model: Model;
   type: GeneratedImage["type"];
   sourceFileIds: number[];
   maskFileId?: number | null;
+  parentImageId?: string;
+  origin?: GeneratedImageOrigin;
   sessionId?: string;
   batchId?: string;
   params: ImageGenerationParams;
   revisedPrompt?: string;
 }
 
-async function saveGeneratedImageBytes(
+export async function saveGeneratedImageBytes(
   bytes: Buffer,
   rawMime: string,
   prompt: string,
@@ -524,6 +457,8 @@ async function saveGeneratedImageBytes(
     sourceFileIds: meta.sourceFileIds,
     sourcePaths: meta.sourceFileIds.length ? meta.sourceFileIds.join(",") : "",
     ...(meta.maskFileId ? { maskFileId: meta.maskFileId } : {}),
+    ...(meta.parentImageId ? { parentImageId: meta.parentImageId } : {}),
+    ...(meta.origin ? { origin: meta.origin } : {}),
     ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
     ...(meta.batchId ? { batchId: meta.batchId } : {}),
     ...(meta.params.aspectRatio ? { aspectRatio: meta.params.aspectRatio } : {}),
@@ -542,12 +477,7 @@ async function saveGeneratedImageBytes(
   if (state.generatedImages.length > MAX_GENERATED_IMAGES) {
     const evicted = state.generatedImages.slice(MAX_GENERATED_IMAGES);
     state.generatedImages = state.generatedImages.slice(0, MAX_GENERATED_IMAGES);
-    releaseUnreferencedFileIds(
-      evicted.flatMap((img) => [
-        img.fileId,
-        ...(typeof img.maskFileId === "number" ? [img.maskFileId] : []),
-      ]),
-    );
+    releaseUnreferencedFileIds(evicted.flatMap(generatedImageFileIds));
   }
   saveState();
   return generated;
@@ -794,6 +724,37 @@ async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+export type ImageModelResolutionSource = ImageModelPickSource;
+
+export interface ResolvedImageModelTarget {
+  modelUuid: string;
+  provider: Provider;
+  model: Model;
+  source: ImageModelResolutionSource;
+}
+
+/**
+ * 服务端生图模型解析：口径完全委托浏览器安全的单源 `pickImageGenerationModel`
+ * （显式覆盖 → 场景模型 → 具备生图能力的主模型兜底），此处只补齐 findModel 的有效供应商视图。
+ */
+export function resolveTargetImageModel(options?: {
+  overrideModelUuid?: string;
+  fallbackChatModelUuid?: string;
+}): ResolvedImageModelTarget | null {
+  const picked = pickImageGenerationModel(state.settings.providers, {
+    overrideModelId: options?.overrideModelUuid,
+    sceneModelId: state.settings.imageGenerationModelId,
+    fallbackChatModelId: options?.fallbackChatModelUuid?.trim() || state.settings.chatModelId,
+  });
+  if (!picked) return null;
+  return {
+    modelUuid: picked.model.id,
+    provider: findModel(picked.model.id).provider,
+    model: picked.model,
+    source: picked.source,
+  };
+}
+
 export interface CallImageGenerationInput {
   prompt: string;
   numberOfImages?: number;
@@ -807,11 +768,15 @@ export interface CallImageGenerationInput {
   seed?: number | null;
   referenceFileIds?: number[];
   maskFileId?: number | null;
+  /** 显式指定的直接父作品 ID；若未传且首张参考图来自既有作品，自动回溯关联以串起版本演进链。 */
+  parentImageId?: string;
   sessionId?: string;
   sessionTitle?: string;
   batchId?: string;
   /** 显式指定本次生图使用的模型 UUID(生图工作台局部切换或 provider 测试)。 */
   overrideModelUuid?: string;
+  /** 对话侧发起调用时传入当前会话生效的聊天模型 UUID，供未配置场景生图模型时按能力兜底。 */
+  fallbackChatModelUuid?: string;
   /** 设置页连通性测试模式:仅返回内存 data:URI 预览,不落盘不污染用户作品画廊。 */
   ephemeralTest?: boolean;
   signal?: AbortSignal;
@@ -819,19 +784,34 @@ export interface CallImageGenerationInput {
   fetchImpl?: ImageFetchFn;
 }
 
-export async function callImageGeneration(input: CallImageGenerationInput): Promise<GeneratedImage[]> {
+/** 协议层产出:已完成上游请求与解析的原始字节 + 本次实际生效的模型/参数/参考图,尚未决定归属。 */
+interface ImageGenerationRun {
+  provider: Provider;
+  model: Model;
+  params: ImageGenerationParams;
+  generationType: GeneratedImage["type"];
+  references: StoredFile[];
+  maskFile: StoredFile | null;
+  parsed: ParsedRawImage[];
+  batchId: string;
+  sessionId?: string;
+}
+
+async function runImageGeneration(input: CallImageGenerationInput): Promise<ImageGenerationRun> {
   bumpAnalyticsImgCount();
   const fetchFn: ImageFetchFn =
     input.fetchImpl ?? ((url, opts) => fetchWithTimeout(url, opts));
 
-  const targetModelUuid = input.overrideModelUuid || state.settings.imageGenerationModelId;
-  if (!input.overrideModelUuid && !modelExists(targetModelUuid)) {
+  const resolvedTarget = resolveTargetImageModel({
+    overrideModelUuid: input.overrideModelUuid,
+    fallbackChatModelUuid: input.fallbackChatModelUuid,
+  });
+  if (!resolvedTarget) {
     throw new Error("未配置图像生成模型,请在「设置 → 模型 → 场景模型」或生图工作台左栏中选择一个模型");
   }
 
-  const picked = findModel(targetModelUuid);
-  const providerItem = picked.provider;
-  const modelItem = picked.model;
+  const providerItem = resolvedTarget.provider;
+  const modelItem = resolvedTarget.model;
   const capability = resolveImageModelCapability(providerItem, modelItem);
 
   const references = (input.referenceFileIds ?? [])
@@ -1645,6 +1625,9 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         if (params.outputFormat) form.append("output_format", params.outputFormat);
       } else if (capability.dialect === "openai_dalle2") {
         form.append("response_format", "b64_json");
+      } else {
+        if (params.negativePrompt) form.append("negative_prompt", params.negativePrompt);
+        if (chunkSeed !== undefined) form.append("seed", String(chunkSeed));
       }
       const field = refPayloads.length === 1 ? "image" : "image[]";
       for (const ref of refPayloads) {
@@ -1758,6 +1741,28 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
     throw new Error("上游服务响应成功但未返回任何有效图像，请检查该模型是否为生图模型");
   }
 
+  return {
+    provider: providerItem,
+    model: modelItem,
+    params,
+    generationType,
+    references,
+    maskFile,
+    parsed: allParsed,
+    batchId,
+    sessionId: activeSessionId,
+  };
+}
+
+/**
+ * 画室域生图(/images 专业画板 + 设置页连通性测试):产物独占写入 state.generatedImages 并受 500 张上限管理。
+ * ephemeralTest 时仅返回内存 data:URI,零写盘、零改 state。
+ */
+export async function callImageGeneration(input: CallImageGenerationInput): Promise<GeneratedImage[]> {
+  const run = await runImageGeneration(input);
+  const { provider: providerItem, model: modelItem, params, generationType, references, maskFile } = run;
+  const allParsed = run.parsed;
+
   if (input.ephemeralTest) {
     const first = allParsed[0]!;
     const sniffed = sniffImageDimensions(first.bytes);
@@ -1783,6 +1788,11 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
 
   const saved: GeneratedImage[] = [];
   const sourceIds = references.map((f) => f.id);
+  const resolvedParentImageId =
+    input.parentImageId?.trim() ||
+    (sourceIds.length > 0
+      ? state.generatedImages.find((img) => img.fileId === sourceIds[0])?.id
+      : undefined);
   for (let i = 0; i < allParsed.length; i++) {
     const item = allParsed[i]!;
     const itemSeed = typeof params.seed === "number" ? params.seed + i : undefined;
@@ -1793,8 +1803,10 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         type: generationType,
         sourceFileIds: sourceIds,
         maskFileId: maskFile?.id ?? null,
-        sessionId: activeSessionId,
-        batchId,
+        parentImageId: resolvedParentImageId,
+        origin: { surface: "studio" },
+        sessionId: run.sessionId,
+        batchId: run.batchId,
         params: {
           ...params,
           aspectRatio: normalizeImageAspectRatio(params.aspectRatio),
@@ -1805,6 +1817,91 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
     );
   }
   return saved;
+}
+
+/** 会话域生图产物:只存在于会话消息里,不进画室账本。 */
+export interface ConversationGeneratedImage {
+  /** 会话内稳定冻结的作品句柄(跨机备份恢复、模式互转均不变),形如 `cimg_<ts36>_<rand>`。 */
+  artworkId: string;
+  fileId: number;
+  url: string;
+  fileName: string;
+  mime: string;
+  width?: number;
+  height?: number;
+  prompt: string;
+  revisedPrompt?: string;
+  aspectRatio?: string;
+  type: GeneratedImage["type"];
+  model: string;
+  modelId: string;
+  providerId: string;
+  providerName: string;
+  createdAt: number;
+}
+
+export type ConversationImageGenerationInput = Omit<
+  CallImageGenerationInput,
+  "sessionId" | "sessionTitle" | "batchId" | "parentImageId" | "ephemeralTest"
+>;
+
+export function newConversationArtworkId(): string {
+  return `cimg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * 把一份图像字节落盘为全新独立的 StoredFile(只登记 state.files,不入任何作品账本)。
+ * prefix 标注归属域:`convimg`(会话生成图)/ `studioref`(克隆进画室的参考底图)。
+ */
+export async function writeOwnedImageFile(
+  bytes: Buffer,
+  rawMime: string,
+  prefix: "convimg" | "studioref",
+): Promise<{ file: StoredFile; width?: number; height?: number }> {
+  mkdirSync(filesDir, { recursive: true });
+  const sniffed = sniffImageDimensions(bytes);
+  const mime = sniffed?.mime ?? rawMime;
+  const fileId = state.nextFileId++;
+  const fileName = `${prefix}-${Date.now()}-${fileId}${imageFileExtension(mime)}`;
+  const target = join(filesDir, fileName);
+  await Bun.write(target, bytes);
+  const file: StoredFile = { id: fileId, path: target, fileName, mime, size: statSync(target).size };
+  state.files.push(file);
+  saveState();
+  return { file, ...(sniffed ? { width: sniffed.width, height: sniffed.height } : {}) };
+}
+
+/**
+ * 会话域生图(generate_image 工具):复用同一套方言协议内核,产物只落盘为独立 StoredFile,
+ * 绝不写入 state.generatedImages / state.imageSessions——归属与生命周期完全跟随会话消息。
+ */
+export async function generateConversationImages(
+  input: ConversationImageGenerationInput,
+): Promise<ConversationGeneratedImage[]> {
+  const run = await runImageGeneration(input);
+  const aspectRatio = normalizeImageAspectRatio(run.params.aspectRatio);
+  const out: ConversationGeneratedImage[] = [];
+  for (const item of run.parsed) {
+    const { file, width, height } = await writeOwnedImageFile(item.bytes, item.mime, "convimg");
+    out.push({
+      artworkId: newConversationArtworkId(),
+      fileId: file.id,
+      url: `/api/files/${file.id}/content`,
+      fileName: file.fileName,
+      mime: file.mime,
+      ...(width && height ? { width, height } : {}),
+      prompt: input.prompt,
+      ...(item.revisedPrompt ? { revisedPrompt: item.revisedPrompt } : {}),
+      ...(aspectRatio ? { aspectRatio } : {}),
+      type: run.generationType,
+      model: run.model.displayName || run.model.modelId,
+      modelId: run.model.id,
+      providerId: run.provider.id,
+      providerName: run.provider.name,
+      createdAt: Date.now(),
+    });
+  }
+  return out;
 }
 
 /**

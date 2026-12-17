@@ -146,7 +146,24 @@
     "deny_dialog_desc": "Optionally tell the AI why you're denying it — this helps it adjust what it does next.",
     "deny_dialog_placeholder": "Rejection reason (optional)",
     "deny_dialog_confirm": "Deny",
-    "deny_dialog_cancel": "Cancel"
+    "deny_dialog_cancel": "Cancel",
+    "generate_image_title": "Image generation",
+    "generate_image_with_prompt": "Image generation: {{prompt}}",
+    "image_unconfigured_title": "No image generation model selected",
+    "image_unconfigured_desc": "Your visual prompt is preserved. Pick an image model to generate right here without re-running the reply.",
+    "image_unconfigured_no_model_desc": "Your visual prompt is preserved. Enable an image generation model in Settings, then generate right here.",
+    "image_select_model_placeholder": "Select an image model…",
+    "image_set_default_and_generate": "Set default & generate",
+    "image_open_settings": "Open Settings",
+    "image_open_prompt_in_studio": "Open in Studio",
+    "image_failed_title": "Image generation incomplete",
+    "image_retry_now": "Retry image",
+    "image_copy_prompt": "Copy prompt",
+    "image_prompt_copied": "Prompt copied",
+    "image_download": "Download image",
+    "image_preview_title": "Generated image preview",
+    "image_preview_close": "Close preview",
+    "image_retry_after_reply": "Available once the reply finishes"
   },
   "media_part": {
     "video_load_failed": "Failed to load video: {{url}}",
@@ -190,6 +207,16 @@
   },
   "notice": {
     "retry": "Retry"
+  },
+  "ocr_card": {
+    "unconfigured_title": "Current chat model cannot inspect images directly and no OCR model is set",
+    "unconfigured_pick_desc": "Select a vision-capable model as your scene OCR model to read image contents seamlessly and regenerate this reply.",
+    "unconfigured_no_model_desc": "No enabled vision-capable models found. Open Scene Models or Providers to enable a model that supports image input.",
+    "failed_title": "OCR image recognition failed",
+    "failed_default_desc": "The configured OCR model could not extract image content. Check Scene Models and try again.",
+    "select_vision_model": "Select vision model",
+    "set_default_and_retry": "Set as OCR model & regenerate",
+    "open_scene_settings": "Open Scene Models"
   },
   "plugin": {
     "from": "From plugin {{plugin}}",

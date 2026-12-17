@@ -22,9 +22,10 @@ import { state } from "../persistence/json-store";
 import { BACKUP_CARRIED_MIGRATIONS } from "../persistence/state-load";
 import { claudePromptCachingEnabled } from "../model-providers/prompt-cache-defaults";
 import { GLOBAL_MEMORY_ID, memoryStore } from "../memory/index";
-import { DEFAULT_ASSISTANT_ID, collectConversationReferencedFileIds, exportPcConversationsDump, flushConvDirtyNow, getConversationsDb, loadConversationNodesFromDb } from "../conversations";
+import { DEFAULT_ASSISTANT_ID, exportPcConversationsDump, flushConvDirtyNow, getConversationsDb, loadConversationNodesFromDb } from "../conversations";
+import { collectLiveReferencedFileIds } from "../files/live-refs";
 import { listAllConversationMetas } from "../conversations/read-queries";
-import { collectPcFileRefs, hashFileSha256 } from "./file-refs";
+import { hashFileSha256 } from "./file-refs";
 import { createZipFromDirectory } from "./zip";
 import { adaptWorkspaceToolPartForAndroid } from "./workspace-android-export";
 import androidSchemaV24 from "./android-schema-v24.json";
@@ -421,7 +422,13 @@ export function filterMessagePartsForAndroid(
  *  保真注解(块结构/思维链签名),纯 PC 工作区语义,同样不得流入安卓;P3.4 起不再写入,
  *  老会话里仍有,剥离保留 [LEGACY-READ: pi-fidelity]。steered 是
  *  steer 插话用户消息的轻量标注(仅 PC 用于将来可选 UI 标记),同样不得流入安卓。 */
-export const PC_ONLY_ANNOTATION_TYPES: ReadonlySet<string> = new Set(["model_call_error", "pi-fidelity", "compaction_boundary", "steered"]);
+export const PC_ONLY_ANNOTATION_TYPES: ReadonlySet<string> = new Set([
+  "model_call_error",
+  "ocr_fallback_error",
+  "pi-fidelity",
+  "compaction_boundary",
+  "steered",
+]);
 
 /** A-2:导出方向的注解清洗。只保留"带字符串判别符且非 PC-only"的注解——缺判别符的
  *  遗留脏对象与 PC-only 类型都会让安卓多态解码即炸;安卓自有/未来新增类型原样透传。 */
@@ -648,6 +655,60 @@ export function wrapToolOutputEntriesForAndroid(output: unknown[]): unknown[] {
   );
 }
 
+/** PC → Android 导出净化:剥离早期历史 generate_image 工具载荷与元数据中可能残留的本机磁盘路径
+ *  (local_file_path / localFilePath) 与仅本机有效的数字 file_id / fileId,保留图片部件供 APP 展示。 */
+export function adaptGenerateImageToolPartForAndroid(part: Record<string, unknown>): Record<string, unknown> {
+  if (part.type !== "tool" || part.toolName !== "generate_image" || !Array.isArray(part.output)) return part;
+  let mutated = false;
+  const cleanedOutput = part.output.map((entry) => {
+    if (!isRecord(entry)) return entry;
+    if (entry.type === "text" && typeof entry.text === "string") {
+      try {
+        const parsed = JSON.parse(entry.text);
+        if (!isRecord(parsed)) return entry;
+        let payloadChanged = false;
+        const nextPayload: Record<string, unknown> = { ...parsed };
+        if ("local_file_path" in nextPayload) {
+          delete nextPayload.local_file_path;
+          payloadChanged = true;
+        }
+        if ("file_id" in nextPayload) {
+          delete nextPayload.file_id;
+          payloadChanged = true;
+        }
+        if (Array.isArray(nextPayload.images)) {
+          let itemChanged = false;
+          const nextImages = nextPayload.images.map((item) => {
+            if (!isRecord(item)) return item;
+            if (!("local_file_path" in item) && !("file_id" in item)) return item;
+            itemChanged = true;
+            const { local_file_path: _lfp, file_id: _fid, ...rest } = item;
+            return rest;
+          });
+          if (itemChanged) {
+            nextPayload.images = nextImages;
+            payloadChanged = true;
+          }
+        }
+        if (!payloadChanged) return entry;
+        mutated = true;
+        return { ...entry, text: JSON.stringify(nextPayload) };
+      } catch {
+        return entry;
+      }
+    }
+    if (entry.type === "image" && isRecord(entry.metadata)) {
+      const meta = entry.metadata;
+      if (!("fileId" in meta) && !("local_file_path" in meta) && !("localFilePath" in meta)) return entry;
+      mutated = true;
+      const { fileId: _fid, local_file_path: _lfp, localFilePath: _lfp2, ...restMeta } = meta;
+      return { ...entry, metadata: restMeta };
+    }
+    return entry;
+  });
+  return mutated ? { ...part, output: cleanedOutput } : part;
+}
+
 const ANDROID_UPLOAD_URI_PREFIX = "file:///data/user/0/me.rerere.rikkahub/files/upload/";
 export function rewritePcUrlsToAndroidUpload(jsonText: string, backupNameById: Map<number, string>): string {
   return jsonText.replace(/\/api\/files\/(\d+)\/content/g, (whole, idStr: string) => {
@@ -701,6 +762,7 @@ function insertConversationsIntoDb(db: InstanceType<typeof Database>, backupName
             if (fixed.type === "tool") {
               // M3-2(§9.1B 增强层):pi 形状 → 安卓 workspace_* 原生形状,换原生 diff/终端卡渲染。
               fixed = adaptWorkspaceToolPartForAndroid(fixed);
+              fixed = adaptGenerateImageToolPartForAndroid(fixed);
               // 安卓对齐批6(审查A P0):无判别符工具载荷包装成 text part,详见 wrapToolOutputEntriesForAndroid。
               if (Array.isArray(fixed.output)) {
                 fixed.output = wrapToolOutputEntriesForAndroid(fixed.output);
@@ -794,26 +856,9 @@ export function stageUploadFilesInto(
   return { staged, failed, firstError };
 }
 
-// R1-13:数据目录卫生的孤儿附件统计复用本扫描器,导出。
+// R1-13:数据目录卫生的孤儿附件统计复用本扫描器,导出。口径与运行时文件回收同源(files/live-refs)。
 export function collectReferencedFileIds(): Set<number> {
-  const ids = new Set<number>();
-  collectPcFileRefs(safeJsonStringify(state), ids);
-  for (const img of state.generatedImages ?? []) {
-    if (typeof img.fileId === "number") ids.add(img.fileId);
-    if (typeof img.maskFileId === "number") ids.add(img.maskFileId);
-    if (Array.isArray(img.sourceFileIds)) {
-      for (const sid of img.sourceFileIds) {
-        if (typeof sid === "number") ids.add(sid);
-      }
-    }
-  }
-  const db = getConversationsDb();
-  if (db) {
-    // B1:消息节点引用收集经 SQL LIKE 预筛(只把含 /api/files/ 的节点搬进 JS 抽取),
-    // 不再把全库 messages 文本搬进 JS 堆——海量会话库的导出峰值从「全库文本」降到「仅命中行」。
-    collectConversationReferencedFileIds(db, ids);
-  }
-  return ids;
+  return collectLiveReferencedFileIds();
 }
 
 type UploadStagingPlan = {

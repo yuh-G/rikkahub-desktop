@@ -2006,3 +2006,61 @@ body.rk-dragging-cursor * {
 @media (prefers-reduced-motion: reduce) {
   [data-settings-flash] { animation: none; }
 }
+
+/* ===== 图像工作台：谷歌风格流体水波纹生图等待层与光学浮现过渡 ===== */
+@keyframes rk-water-ring {
+  0% {
+    transform: translate(-50%, -50%) scale(0.18);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.52;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes rk-water-caustic-drift {
+  0% {
+    transform: translate3d(-6%, -4%, 0) scale(1.06) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(5%, 4%, 0) scale(1.12) rotate(3deg);
+  }
+  100% {
+    transform: translate3d(-6%, -4%, 0) scale(1.06) rotate(0deg);
+  }
+}
+
+@keyframes rk-artwork-emerge {
+  0% {
+    opacity: 0;
+    filter: blur(18px) saturate(1.14);
+    transform: scale(1.022);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px) saturate(1);
+    transform: scale(1);
+  }
+}
+
+.rk-water-ring {
+  animation: rk-water-ring 3.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.rk-water-caustic {
+  animation: rk-water-caustic-drift 8.5s ease-in-out infinite;
+}
+.rk-artwork-emerge {
+  animation: rk-artwork-emerge 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rk-water-ring,
+  .rk-water-caustic,
+  .rk-artwork-emerge {
+    animation: none !important;
+  }
+}

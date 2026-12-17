@@ -1,8 +1,8 @@
 // tools/tool-categories.test.ts — 应用工具映射表:声明出来的每个工具都有类别;工作区工具名不在表里(由 pi 驱动带表)
 import { describe, expect, test } from "bun:test";
-import { openAiLocalTools, openAiMcpTools, openAiSearchTools, openAiSkillTools } from "./definitions";
+import { openAiImageTools, openAiLocalTools, openAiMcpTools, openAiSearchTools, openAiSkillTools } from "./definitions";
 import type { ToolCategory } from "./permission";
-import { classifyAppTool } from "./tool-categories";
+import { classifyAppTool, resolveToolCategory } from "./tool-categories";
 
 const assistant = {
   id: "a1",
@@ -16,6 +16,7 @@ function declaredGeneralToolNames(): string[] {
   const mcpServers = [{ id: "s1", commonOptions: { enable: true, name: "S", tools: [{ name: "do it", enable: true }] } }];
   return [
     ...openAiSearchTools(true),
+    ...openAiImageTools(),
     ...openAiSkillTools(assistant, () => [{ name: "demo", description: "d" }] as never),
     ...openAiLocalTools(assistant, { globalEnabled: true, writeStrategy: "ask" }),
     ...openAiMcpTools(assistant, mcpServers as never),
@@ -32,10 +33,21 @@ describe("应用工具映射表", () => {
   test("类别:联网工具 network;应用自己的功能 local;ask_user 是 ask;mcp__* 是 mcp", () => {
     const expected: Record<string, ToolCategory> = {
       search_web: "network", scrape_web: "network",
+      generate_image: "local",
       use_skill: "local", save_memory: "local", get_time_info: "local", clipboard_tool: "local", text_to_speech: "local",
       ask_user: "ask", mcp__do_it: "mcp",
     };
-    for (const [name, category] of Object.entries(expected)) expect(classifyAppTool(name)?.category).toBe(category);
+    for (const [name, category] of Object.entries(expected)) expect(resolveToolCategory(classifyAppTool(name)!)).toBe(category);
+  });
+
+  test("类别按参数单调升级:generate_image 纯出图 local,带 save_to 升为 write 并以目标路径为对象", () => {
+    const entry = classifyAppTool("generate_image")!;
+    expect(resolveToolCategory(entry)).toBe("local");
+    expect(resolveToolCategory(entry, { prompt: "x" })).toBe("local");
+    expect(resolveToolCategory(entry, { prompt: "x", save_to: "  " })).toBe("local");
+    expect(resolveToolCategory(entry, { prompt: "x", save_to: "assets/a.png" })).toBe("write");
+    expect(entry.target({ prompt: "x", save_to: "assets/a.png" })).toEqual({ path: "assets/a.png" });
+    expect(entry.target({ prompt: "x" })).toEqual({});
   });
 
   test("对象提取:抓取取 url;形状不对时不编造", () => {

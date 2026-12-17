@@ -6,6 +6,11 @@ import type { Assistant, JsonValue, MemorySettings } from "../foundation/types";
 import { isMcpToolEnabledForAssistant } from "./approval";
 import { listSkills } from "./skills";
 import { ASK_USER_TOOL_DESCRIPTION, ASK_USER_TOOL_NAME, askUserQuestionsSchema } from "./ask-user";
+import {
+  GENERATE_IMAGE_TOOL_DESCRIPTION,
+  GENERATE_IMAGE_TOOL_NAME,
+  generateImageToolParametersSchema,
+} from "./generate-image-contract";
 import { inlineMcpToolSchema } from "./schema-inline";
 import { isMcpServerSelected } from "./mcp-source";
 
@@ -199,6 +204,19 @@ Do not mention to the user that you are saving a memory.`,
     });
   }
   return tools;
+}
+
+export function openAiImageTools() {
+  return [
+    {
+      type: "function" as const,
+      function: {
+        name: GENERATE_IMAGE_TOOL_NAME,
+        description: GENERATE_IMAGE_TOOL_DESCRIPTION,
+        parameters: generateImageToolParametersSchema(),
+      },
+    },
+  ];
 }
 
 export function openAiMcpTools(assistant: Assistant, mcpServers: JsonValue[]) {

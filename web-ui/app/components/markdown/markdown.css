@@ -285,12 +285,11 @@
   transition: background-color var(--ds-motion-micro);
 }
 
-/* Images — 搜索结果配图(§3.1)与 AI 嵌入图的统一呈现。无 1px 线框，采用超椭圆圆角 + 0.5px 光学微环。
-   排除 .rk-site-favicon 行内站点微图标，防止继承段落大图的上下外边距与卡片阴影。 */
+/* Images — 搜索结果配图(§3.1)与 AI 嵌入图的统一呈现。无边框，采用苹果风连续曲率超椭圆圆角。
+   排除 .rk-site-favicon 行内站点微图标，防止继承段落大图的上下外边距与圆角。 */
 .markdown img:not(.rk-site-favicon) {
   @apply my-2 inline-block border-0 align-middle;
-  border-radius: var(--ds-radius-md);
-  box-shadow: var(--ds-tool-card-shadow);
+  border-radius: var(--ds-radius-lg);
   max-width: 100%;
   width: auto;
   height: auto;

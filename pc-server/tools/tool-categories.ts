@@ -9,17 +9,33 @@
 
 import type { JsonValue } from "../foundation/types";
 import { ASK_USER_TOOL_NAME } from "./ask-user";
+import { GENERATE_IMAGE_TOOL_NAME } from "./generate-image-contract";
 import type { PermissionTarget, ToolCategory } from "./permission";
 
 type ToolArgs = Record<string, JsonValue>;
 
 interface ToolCategoryEntry {
-  category: ToolCategory;
+  /** 静态类别;或按参数升级(args 缺省 = 参数未到,取无参数下界)。单调性:参数只能把类别从免审下界
+   *  升级为受控类别(如 generate_image 带 save_to → write),不得反向。 */
+  category: ToolCategory | ((args: ToolArgs | undefined) => ToolCategory);
   target: (args: ToolArgs) => PermissionTarget;
 }
 
 const NO_TARGET = (): PermissionTarget => ({});
 const urlTarget = (args: ToolArgs): PermissionTarget => (typeof args.url === "string" ? { url: args.url } : {});
+
+/** generate_image:纯出图为本地免审;带 save_to(工作区落盘)时与 write 工具同口径走工作区三档审批。 */
+function generateImageSaveTo(args: ToolArgs | undefined): string {
+  const raw = args?.save_to ?? args?.saveTo;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+const generateImageEntry: ToolCategoryEntry = {
+  category: (args) => (generateImageSaveTo(args) ? "write" : "local"),
+  target: (args) => {
+    const path = generateImageSaveTo(args);
+    return path ? { path } : {};
+  },
+};
 
 /** 应用自己的通用工具(tools/definitions.ts 声明)。 */
 const GENERAL_TOOL_CATEGORIES: Readonly<Record<string, ToolCategoryEntry>> = {
@@ -30,6 +46,7 @@ const GENERAL_TOOL_CATEGORIES: Readonly<Record<string, ToolCategoryEntry>> = {
   get_time_info: { category: "local", target: NO_TARGET },
   clipboard_tool: { category: "local", target: NO_TARGET },
   text_to_speech: { category: "local", target: NO_TARGET },
+  [GENERATE_IMAGE_TOOL_NAME]: generateImageEntry,
   [ASK_USER_TOOL_NAME]: { category: "ask", target: NO_TARGET },
 };
 
@@ -40,4 +57,9 @@ export function classifyAppTool(toolName: string): ToolCategoryEntry | null {
   if (Object.hasOwn(GENERAL_TOOL_CATEGORIES, toolName)) return GENERAL_TOOL_CATEGORIES[toolName]!;
   if (toolName.startsWith("mcp__")) return MCP_TOOL_ENTRY;
   return null;
+}
+
+/** 按本次参数得出类别(args 缺省取下界)。 */
+export function resolveToolCategory(entry: ToolCategoryEntry, args?: ToolArgs): ToolCategory {
+  return typeof entry.category === "function" ? entry.category(args) : entry.category;
 }

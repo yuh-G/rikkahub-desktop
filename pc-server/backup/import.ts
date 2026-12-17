@@ -26,6 +26,7 @@ import { GLOBAL_MEMORY_ID, memoryStore } from "../memory/index";
 import { invalidateContextSnapshots } from "../inference-engine/context-snapshots";
 import { readEngineTables } from "../conversations/engine-entries";
 import { clearConvDirtyState, DEFAULT_ASSISTANT_ID, getConversationsDb, loadAllConversationsFromDb, loadConversationNodesFromDb, resetConversationsDbTo, snapshotConversationsDbBeforeImport } from "../conversations";
+import { pruneDuplicatedChatImagesFromStudioLedger } from "../conversations/image-projection";
 import { reportError } from "../observability/app-errors";
 import { hashFileSha256, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } from "./file-refs";
 import { clearWorkingSet } from "../conversations/working-set";
@@ -1398,6 +1399,8 @@ function finalizeConversationImport(): void {
     delete state.pcEngineTables;
   }
   clearWorkingSet();
+  // 旧版 PC 备份的 generatedImages 可能含双写过的 chat 条目:活库就绪后幂等去重,防止作品库重影。
+  pruneDuplicatedChatImagesFromStudioLedger(state, { persist: false });
   // R2-4:待发节点广播挂着旧实例引用,定时器触发会把导入前的陈旧帧广播出去,整表清空。
   clearAllPendingBroadcasts();
   // 备份恢复后供应商集合与凭据全部重建，进程内用量快照一并作废。

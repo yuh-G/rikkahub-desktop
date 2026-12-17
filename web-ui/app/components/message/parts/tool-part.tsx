@@ -19,6 +19,7 @@ import {
   Send,
   Sparkles,
   Video,
+  WandSparkles,
   Wrench,
   X,
 } from "lucide-react";
@@ -44,6 +45,7 @@ import {
   serializeAskUserAnswer,
   type AskUserQuestion,
 } from "@server/tools/ask-user";
+import { GENERATE_IMAGE_TOOL_NAME } from "@server/tools/generate-image-contract";
 
 import { ControlledChainOfThoughtStep } from "../chain-of-thought";
 import {
@@ -88,6 +90,7 @@ const TOOL_NAMES = {
   CLIPBOARD: "clipboard_tool",
   ASK_USER: "ask_user",
   USE_SKILL: "use_skill",
+  GENERATE_IMAGE: GENERATE_IMAGE_TOOL_NAME,
 } as const;
 
 const MEMORY_ACTIONS = {
@@ -243,6 +246,7 @@ function getToolIcon(toolName: string, action?: string) {
 
   if (toolName === TOOL_NAMES.ASK_USER) return MessageCircleQuestion;
   if (toolName === TOOL_NAMES.USE_SKILL) return Sparkles;
+  if (toolName === TOOL_NAMES.GENERATE_IMAGE) return WandSparkles;
 
   return Wrench;
 }
@@ -279,6 +283,12 @@ function getToolTitle(toolName: string, args: unknown, t: TFunction): string {
   }
 
   if (toolName === TOOL_NAMES.ASK_USER) return t("tool_part.ask_user_title");
+  if (toolName === TOOL_NAMES.GENERATE_IMAGE) {
+    const prompt = getStringField(args, "prompt")?.trim();
+    return prompt
+      ? t("tool_part.generate_image_with_prompt", { prompt })
+      : t("tool_part.generate_image_title");
+  }
 
   if (toolName === TOOL_NAMES.USE_SKILL) {
     const skillName = getStringField(args, "name");

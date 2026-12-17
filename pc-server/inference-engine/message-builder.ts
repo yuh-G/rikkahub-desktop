@@ -65,8 +65,11 @@ export type MaterializedPart =
  *  视觉模型 <image_file_ocr> 附注、本地文件 data: URL 物化与音视频占位。
  *  恒返回强类型判别数组(绝不在此层折叠为裸 string),对未知/运行时脏块显式忽略,
  *  严禁 JSON.stringify 兜底把多模态载荷泄漏为提示词文本。 */
+export const NON_VISION_ATTACHED_IMAGE_PLACEHOLDER =
+  "<attached_image note=\"The user attached an image to this message (no OCR text available). Your current chat model cannot inspect raw image pixels directly, but image tools such as generate_image (with source_image='latest_user_image') can directly read and edit the attached image.\" />";
+
 export function materializeMessageParts(parts: MessagePart[], targetModel?: Model): MaterializedPart[] {
-  const stripImageForOcr = targetModel ? !supportsInputModality(targetModel, "IMAGE") : false;
+  const stripImageForOcr = Boolean(targetModel && !supportsInputModality(targetModel, "IMAGE"));
   const result: MaterializedPart[] = [];
   for (const part of documentPartsFirst(parts)) {
     if (!isRecord(part)) continue;
@@ -78,12 +81,15 @@ export function materializeMessageParts(parts: MessagePart[], targetModel?: Mode
     } else if (part.type === "image") {
       const metadata = isRecord(part.metadata) ? part.metadata : {};
       const ocrText = String(metadata.ocrText ?? "").trim();
-      // 对齐 Android OcrTransformer:模型无 IMAGE 输入能力时以 OCR 文本替换图片;
-      // 支持视觉时保留图片并紧随追加 OCR 附注。
-      if (stripImageForOcr && ocrText) {
+      // 对齐 Android OcrTransformer 并堵死纯文本模型 400 漏洞:
+      // 目标模型无 IMAGE 输入能力时一律不得下发原始 image_url / base64 图块(包括未配置 OCR、
+      // 纯图像无文字导致 ocrText 为空、或历史轮由视觉模型发图后热切到纯文本模型的跨轮场景)。
+      if (stripImageForOcr) {
         result.push({
           kind: "text",
-          text: `<image_file_ocr>\n${ocrText}\n</image_file_ocr>`,
+          text: ocrText
+            ? `<image_file_ocr>\n${ocrText}\n</image_file_ocr>`
+            : NON_VISION_ATTACHED_IMAGE_PLACEHOLDER,
         });
         continue;
       }
@@ -217,7 +223,10 @@ export function claudeTextBlock(text: string): ClaudeTextBlock {
 }
 
 
-export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]): ClaudeToolResultContentBlock[] {
+export function claudeBlocksFromUiParts(
+  parts: ToolOutputEntry[],
+  targetModel?: Model,
+): ClaudeToolResultContentBlock[] {
   const blocks: ClaudeToolResultContentBlock[] = [];
   for (const part of parts as unknown as Array<Record<string, JsonValue>>) {
     if (!isRecord(part)) continue;
@@ -225,14 +234,23 @@ export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]): ClaudeToolRes
       const text = String(part.text ?? "");
       if (text.trim().length > 0) blocks.push({ type: "text", text });
     } else if (part.type === "image") {
-      const parsed = parseDataUrl(dataUrlForMessageUrl(String(part.url ?? "")));
+      // generate_image 等工具产出的高清 UI 展示图已由首条结构化 JSON text 承载语义，
+      // 跳过向模型重复回传数 MB 的 Base64 图像块（既防多图撑爆 32MB 请求体，也免烧视觉输入 Token）。
+      if (isRecord(part.metadata) && part.metadata.uiOnlyImage === true) {
+        continue;
+      }
+      const url = String(part.url ?? "");
+      if (targetModel && !supportsInputModality(targetModel, "IMAGE")) {
+        if (url) blocks.push({ type: "text", text: `[Image: ${url}]` });
+        continue;
+      }
+      const parsed = parseDataUrl(dataUrlForMessageUrl(url));
       if (parsed) {
         blocks.push({
           type: "image",
           source: { type: "base64", media_type: parsed.mime, data: parsed.data },
         });
       } else {
-        const url = String(part.url ?? "");
         if (url) blocks.push({ type: "text", text: `[Image: ${url}]` });
       }
     } else if (part.type === "document") {
@@ -257,12 +275,15 @@ export function claudeBlocksFromUiParts(parts: ToolOutputEntry[]): ClaudeToolRes
 }
 
 
-export function claudeToolResultBlockFromToolPart(part: Record<string, unknown>): ClaudeToolResultBlock {
+export function claudeToolResultBlockFromToolPart(
+  part: Record<string, unknown>,
+  targetModel?: Model,
+): ClaudeToolResultBlock {
   const output = Array.isArray(part.output) ? (part.output as ToolOutputEntry[]) : [];
   return {
     type: "tool_result",
     tool_use_id: normalizeClaudeToolUseId(String(part.toolCallId ?? "")),
-    content: claudeBlocksFromUiParts(output),
+    content: claudeBlocksFromUiParts(output, targetModel),
   };
 }
 
@@ -412,7 +433,7 @@ export function claudeMessagesFromUiMessages(
         if (validTools.length > 0) {
           wireMessages.push({
             role: "user",
-            content: validTools.map((tool) => claudeToolResultBlockFromToolPart(tool)),
+            content: validTools.map((tool) => claudeToolResultBlockFromToolPart(tool, targetModel)),
           });
         }
       }

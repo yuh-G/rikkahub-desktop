@@ -146,6 +146,7 @@ function verbatimContent(output: ToolOutputEntry[]): (TextContent | ImageContent
       continue;
     }
     if (entry.type === "image") {
+      if (isRecord(entry.metadata) && entry.metadata.uiOnlyImage === true) continue;
       const url = String(entry.url ?? "");
       const parsed = parseDataUrl(url);
       // 逐字通道图片恒为 data:(mapPiToolContent 产物);非 data 视为异常存档,占位降级。
