@@ -45,6 +45,49 @@ function isLikelyCurrencyDollar(text: string, dollarIndex: number): boolean {
   return false;
 }
 
+function isFenceLineAt(text: string, fencePos: number): boolean {
+  let cursor = fencePos - 1;
+  while (cursor >= 0 && text[cursor] === " ") {
+    cursor -= 1;
+  }
+  return cursor < 0 || text[cursor] === "\n" || text[cursor] === "\r";
+}
+
+function skipFencedCodeBlock(
+  text: string,
+  fencePos: number,
+  fenceChar: "`" | "~",
+  fenceLen: number,
+): number {
+  const len = text.length;
+  const openLineEnd = text.indexOf("\n", fencePos + fenceLen);
+  const info =
+    openLineEnd === -1
+      ? text.slice(fencePos + fenceLen)
+      : text.slice(fencePos + fenceLen, openLineEnd);
+  if (fenceChar === "`" && info.includes("`")) {
+    return -1;
+  }
+  if (openLineEnd === -1) {
+    return len;
+  }
+  let lineStart = openLineEnd + 1;
+  while (lineStart <= len) {
+    const nl = text.indexOf("\n", lineStart);
+    const lineEnd = nl === -1 ? len : nl;
+    let p = lineStart;
+    while (p < lineEnd && text[p] === " ") p += 1;
+    let count = 0;
+    while (p + count < lineEnd && text[p + count] === fenceChar) count += 1;
+    if (count >= fenceLen && text.slice(p + count, lineEnd).trim().length === 0) {
+      return nl === -1 ? len : nl + 1;
+    }
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+  return len;
+}
+
 /**
  * 单遍词法扫描尾部未闭合的 LaTeX 公式；若所有公式均已闭合或处于代码块内，返回 null。
  */
@@ -59,27 +102,23 @@ export function findIncompleteFormula(text: string): IncompleteFormulaMatch | nu
   while (index < len) {
     const ch = text[index]!;
 
-    // 跳过反引号围栏或行内代码
-    if (ch === "`") {
+    // 跳过顶层与列表缩进的代码围栏（``` / ~~~）及行内反引号
+    if (ch === "`" || ch === "~") {
       let run = 0;
-      while (index + run < len && text[index + run] === "`") run += 1;
-      const fence = "`".repeat(run);
-      const close = text.indexOf(fence, index + run);
-      if (close === -1) return null;
-      index = close + run;
-      continue;
-    }
-
-    // 跳过行首波浪号围栏 ~~~
-    if (ch === "~" && (index === 0 || text[index - 1] === "\n")) {
-      let run = 0;
-      while (index + run < len && text[index + run] === "~") run += 1;
-      if (run >= 3) {
-        const fence = "~".repeat(run);
-        const close = text.indexOf(`\n${fence}`, index + run);
+      while (index + run < len && text[index + run] === ch) run += 1;
+      if (run >= 3 && isFenceLineAt(text, index)) {
+        const afterFence = skipFencedCodeBlock(text, index, ch, run);
+        if (afterFence !== -1) {
+          if (afterFence >= len) return null;
+          index = afterFence;
+          continue;
+        }
+      }
+      if (ch === "`") {
+        const fence = "`".repeat(run);
+        const close = text.indexOf(fence, index + run);
         if (close === -1) return null;
-        const lineEnd = text.indexOf("\n", close + 1);
-        index = lineEnd === -1 ? len : lineEnd + 1;
+        index = close + run;
         continue;
       }
     }

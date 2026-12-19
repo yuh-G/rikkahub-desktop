@@ -438,4 +438,104 @@ describe("StreamRevealEngine", () => {
     // 严禁在 targetLag*1.5 > 900 时发生每 250ms 进出震荡（gearFlips <= 2）
     expect(gearFlips).toBeLessThanOrEqual(2);
   });
+
+  test("方括号内含反引号（[``] 与 [`code`]）原子推进且不污染后续整行，长非链接方括号超 18 字即平滑直出", () => {
+    const emptyBacktickInBracket = "前缀 [``] 紧随其后的正常正文必须零卡滞丝滑流出。";
+    const engine = new StreamRevealEngine(emptyBacktickInBracket, true, 0);
+    let now = 0;
+    for (let f = 1; f <= 16; f += 1) {
+      now += 16;
+      const snap = engine.step(16, now);
+      // 绝不暴露半截 `[` 或 `[`` 造成空代码胶囊挂载-销毁横跳
+      expect(snap.text.endsWith("[`")).toBe(false);
+      expect(snap.text.endsWith("[``")).toBe(false);
+    }
+    expect(engine.getSnapshot().text.length).toBeGreaterThan("前缀 [``] 紧随".length);
+
+    const codeInBracket = "调用 [`useSmoothStreamText`] 实现丝滑渲染";
+    const engine2 = new StreamRevealEngine("调用 [`useSmooth", true, 0);
+    for (let t = 16; t <= 64; t += 16) engine2.step(16, t);
+    expect(engine2.getSnapshot().text).toBe("调用 ");
+    engine2.sync(codeInBracket, true, 80);
+    for (let t = 96; t <= 360; t += 16) engine2.step(16, t);
+    expect(engine2.getSnapshot().text).toContain("[`useSmoothStreamText`]");
+
+    const longPlainBracket = "说明 [这是一段超过二十八个字符的普通方括号补充注释而不是链接锚点";
+    const engine3 = new StreamRevealEngine(longPlainBracket, true, 0);
+    for (let t = 16; t <= 220; t += 16) engine3.step(16, t);
+    // 无需等 260ms 静默，超 24 字即带 `[` 平滑直出不憋段
+    expect(engine3.getSnapshot().text.startsWith("说明 [这是")).toBe(true);
+  });
+
+  test("起手行内定界符（**bold** / *italic* / `code` / ~~del~~）携带首载荷字原子上屏，杜绝单帧裸定界符折行回跳", () => {
+    const sample =
+      "行尾临界文字 **重点加粗** 与 `inline_code` 以及 ~~删除线~~ 和 *斜体*、snake_case_identifier 连续输出。";
+    const engine = new StreamRevealEngine(sample, true, 0);
+    let now = 0;
+    const snapshots: string[] = [];
+    while (engine.hasWork() && now < 2400) {
+      now += 8;
+      const snap = engine.step(8, now);
+      if (snap.changed) snapshots.push(snap.text);
+    }
+    expect(snapshots[snapshots.length - 1]).toBe(sample);
+    for (const s of snapshots) {
+      expect(s.endsWith(" **")).toBe(false);
+      expect(s.endsWith(" *")).toBe(false);
+      expect(s.endsWith(" `")).toBe(false);
+      expect(s.endsWith(" ~~")).toBe(false);
+    }
+  });
+
+  test("分块末尾恰落于 `$` 与 >60 字长链接 URL：零裸 `$` 泄漏、闭合 `$` 零误重开、长链接带图标一次性原子挂载零横跳", () => {
+    // 1. SSE 分块末尾恰停在单 `$`
+    const engine = new StreamRevealEngine("设变量 $", true, 0);
+    let now = 0;
+    for (let f = 1; f <= 6; f += 1) {
+      now += 16;
+      engine.step(16, now);
+    }
+    // 尚未见到 `$` 后继字符前暂扣 `$`，绝不先上屏裸 `$`
+    expect(engine.getSnapshot().text).toBe("设变量 ");
+
+    // 下一块送达完整短公式 `$x+1$，后文正常流出`
+    now += 33;
+    engine.sync("设变量 $x+1$，后文正常连续流出不憋字。", true, now);
+    for (let f = 1; f <= 16; f += 1) {
+      now += 16;
+      const snap = engine.step(16, now);
+      expect(snap.text.endsWith("$")).toBe(
+        snap.text === "设变量 $x+1$",
+      );
+    }
+    expect(engine.getSnapshot().text.startsWith("设变量 $x+1$，后文")).toBe(true);
+
+    // 2. 长 URL（>56 字）Markdown 链接：不可见 `](https://...)` 全程原子扣留至 `)`，避免先渲染无图标纯文本再横跳 +18px
+    const linkLabel = "[RikkaHub Desktop Release]";
+    const longUrl = "(https://github.com/yuh-G/rikkahub-desktop/releases/tag/v2.0.0-preview-v8-smooth-stream-architecture)";
+    expect(longUrl.length).toBeGreaterThan(80);
+    const fullLinkText = `详见 ${linkLabel}${longUrl} 说明`;
+    const linkEngine = new StreamRevealEngine(
+      `详见 ${linkLabel}${longUrl.slice(0, 72)}`,
+      true,
+      0,
+    );
+    let linkNow = 0;
+    for (let f = 1; f <= 10; f += 1) {
+      linkNow += 16;
+      const snap = linkEngine.step(16, linkNow);
+      // URL 未闭合前不提前泄出半截 `](https://...`
+      expect(snap.text.includes("](")).toBe(false);
+    }
+    linkNow += 33;
+    linkEngine.sync(fullLinkText, true, linkNow);
+    for (let f = 1; f <= 16; f += 1) {
+      linkNow += 16;
+      const snap = linkEngine.step(16, linkNow);
+      if (snap.text.includes("](")) {
+        expect(snap.text.includes(`${linkLabel}${longUrl}`)).toBe(true);
+      }
+    }
+    expect(linkEngine.getSnapshot().text).toContain(`${linkLabel}${longUrl}`);
+  });
 });

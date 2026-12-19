@@ -90,6 +90,39 @@ describe("buildEngineSessionView", () => {
     expect(view.items.map((item) => item.message.id)).toEqual(["syn-1", "ai1"]);
     expect(view.items.some((item) => item.native)).toBe(false);
   });
+
+  test("上下文压缩裁剪后仅按 enriched 窗口内的活跃锚定装载原生条目,跳过窗口外的远古行反序列化", () => {
+    const db = realSchemaDb();
+    const ancient = msg("ancient-1", "ASSISTANT", "第一轮远古大输出");
+    const recentUser = msg("u-recent", "USER", "第一百轮提问");
+    const recentAi = msg("ai-recent", "ASSISTANT", "第一百轮回答");
+    upsertConversationRowInto(db, conv("c1", [ancient, recentUser, recentAi]));
+
+    // 远古行直接写入非法 JSON:若未被锚定过滤跳过,JSON.parse 将触发损坏回退分支
+    db.prepare(
+      "INSERT INTO pc_engine_entry (conversation_id, engine, seq, format, anchor_message_id, entry_id, payload, digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("c1", "pi", 0, "pi-3", "ancient-1", "e-ancient", "{not-valid-json", "d0");
+
+    appendEngineEntries(db, "c1", "pi", "ai-recent", [entry("e-recent")]);
+    sealEngineEntries(db, "c1", "pi", "ai-recent", engineVisibleDigest([recentAi]));
+
+    // enriched 仅保留压缩切点之后的 recentUser + recentAi
+    const { enriched, syntheticIds } = enrich([recentUser, recentAi]);
+    const view = buildEngineSessionView(db, {
+      conversationId: "c1",
+      engine: "pi",
+      neutral: [ancient, recentUser, recentAi],
+      enriched,
+      syntheticIds,
+      userInputs: {},
+      compactions: [],
+    });
+    expect(view.items.map((item) => [item.message.id, item.native?.map((e) => e.entryId) ?? null])).toEqual([
+      ["syn-1", null],
+      ["u-recent", null],
+      ["ai-recent", ["e-recent"]],
+    ]);
+  });
 });
 
 describe("createEngineSessionWriter", () => {

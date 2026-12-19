@@ -185,8 +185,16 @@ function toolCardLabel(tool: ToolPart, t: (k: string, p?: Record<string, unknown
         ? t("tool_part.search_web_with_query", { query })
         : t("tool_part.search_web");
     }
-    case "scrape_web":
-      return t("tool_part.scrape_web");
+    case "scrape_web": {
+      let url = "";
+      try {
+        const input = JSON.parse(tool.input);
+        url = typeof input.url === "string" ? input.url.trim() : "";
+      } catch {
+        // ignore
+      }
+      return url ? t("tool_part.scrape_web_with_url", { url }) : t("tool_part.scrape_web");
+    }
     case "memory_tool": {
       let action = "";
       try {

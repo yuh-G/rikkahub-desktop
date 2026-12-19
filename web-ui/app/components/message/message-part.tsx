@@ -17,6 +17,7 @@ import { ToolPart as ToolStepPart, PendingToolAttentionCard } from "./parts/tool
 import { WorkspaceActionCard, WorkspaceActionStep } from "./parts/workspace-tool-part";
 import { VideoPart } from "./parts/video-part";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
+import { usePaneContainer } from "~/components/workspace/pane-container-context";
 import { applyAssistantRegexes } from "~/lib/assistant-regex";
 // 分组规则(抽屉合并方案,2026-09-05 拍板):连续 reasoning/工具调用合并进一张
 // 思维链大卡;抽出成独立卡的语义唯一=需要用户注意(pending 审批/失败的工作区动作)。
@@ -24,6 +25,7 @@ import { applyAssistantRegexes } from "~/lib/assistant-regex";
 import { groupMessageParts, thinkingBlockKey, type ThinkingStep } from "~/lib/message-grouping";
 import { isWorkspaceActionTool } from "~/lib/workspace-tool-model";
 import { useChainExpandStore } from "~/stores/chain-expand-store";
+import { CHAT_CONTAINER } from "~/stores/container-tabs-store";
 
 // 展开态主权(用户 2026-09-05 拍板):大卡的展开/折叠一旦由用户表态即归用户所有,
 // 系统自动行为(新事件到达/块弹出切链/虚拟化卸载重建)无权重置。状态存会话级
@@ -136,15 +138,16 @@ export const MessageParts = React.memo(
     citationInfoMap,
   }: MessagePartsProps) => {
     const { t } = useTranslation("message");
+    const isWorkspace = usePaneContainer() !== CHAT_CONTAINER;
     const groupedParts = React.useMemo(() => groupMessageParts(parts), [parts]);
     const hasContentPart = React.useMemo(
       () =>
         parts.some((part) => {
-          if (part.type === "text") return part.text.trim().length > 0;
+          if (part.type === "text") return /\S/.test(part.text);
           if (part.type === "image" || part.type === "video" || part.type === "audio")
-            return part.url.trim().length > 0;
+            return /\S/.test(part.url);
           if (part.type === "document")
-            return part.url.trim().length > 0 || part.fileName.trim().length > 0;
+            return /\S/.test(part.url) || /\S/.test(part.fileName);
           if (part.type === "tool" && part.toolName === GENERATE_IMAGE_TOOL_NAME) return true;
           if (part.type === "loading") return false;
           return false;
@@ -239,6 +242,7 @@ export const MessageParts = React.memo(
                         messageLoading={loading}
                         hasSuccessor={hasSuccessor}
                         isTransitional={stepIndex > 0 || blockIndex > 0}
+                        autoPreview={!isWorkspace}
                         isFirst={isFirst}
                         isLast={isLast}
                       />
@@ -265,7 +269,6 @@ export const MessageParts = React.memo(
                         key={stepKey}
                         tool={step.tool}
                         loading={loading}
-                        hasSuccessor={hasSuccessor}
                         messageCreatedAt={messageCreatedAt}
                         messageFinishedAt={messageFinishedAt}
                         isFirst={isFirst}
@@ -278,6 +281,7 @@ export const MessageParts = React.memo(
                       key={stepKey}
                       tool={step.tool}
                       loading={loading && step.tool.output.length === 0}
+                      compact={isWorkspace}
                       messageCreatedAt={messageCreatedAt}
                       messageFinishedAt={messageFinishedAt}
                       awaitingApproval={awaitingApproval}

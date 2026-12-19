@@ -23,11 +23,15 @@ import {
 import { MermaidDiagram } from "./mermaid-diagram";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
+import { useClickActivatedScroll } from "~/hooks/use-click-activated-scroll";
 import { useSmoothContainerFollow } from "~/hooks/use-smooth-container-follow";
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { isDesktopShell } from "~/lib/external-link";
 import { openCodePreviewFile } from "~/services/api";
 import { cn } from "~/lib/utils";
+
+/** 外层整篇 Markdown（思维链步骤或消息正文）是否仍在流式输出中。 */
+export const MarkdownDocumentStreamingContext = React.createContext(false);
 
 // 高亮的绝对上限只作为病态输入的保险丝。常规长代码不再"一刀切放弃高亮":静态块走
 // 空闲分片渐进高亮(每片 ~8KB,主线程无长任务),流式块走行级增量分词(每帧只重算
@@ -42,6 +46,8 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string;
   language: string;
   isAnimating?: boolean;
+  /** 外层容器（如流式中的思维链草稿）显式要求延后自动预览与启用长代码窗口化；正文默认 false，块封口即刻渲染。 */
+  deferAutoPreview?: boolean;
   showLineNumbers?: boolean;
   wrapLines?: boolean;
 };
@@ -132,17 +138,35 @@ const subscribers = new Map<string, Set<(result: TokenizedCode) => void>>();
 /** 每次共享底座动态装载新语言后递增：使持有旧 GrammarState（如 md/mdx embeddedLangsLazy）的增量器无感刷新。 */
 let shikiGrammarEpoch = 0;
 
+const SHIKI_LANGUAGE_ALIASES: Record<string, BundledLanguage> = {
+  htm: "html",
+  svg: "xml",
+  golang: "go",
+};
+
+const SHIKI_COMPANION_LANGUAGES: Partial<Record<BundledLanguage, readonly BundledLanguage[]>> = {
+  html: ["css", "javascript"],
+  vue: ["html", "css", "javascript", "typescript"],
+  svelte: ["html", "css", "javascript", "typescript"],
+  astro: ["html", "css", "javascript", "typescript"],
+};
+
+const SHIKI_WARMUP_SNIPPETS: Partial<Record<BundledLanguage, string>> = {
+  html: '<!doctype html><html><head><style>.a{transform:translate(1px,2px);color:#123}</style></head><body><svg viewBox="0 0 8 8"><path d="M0 0"/></svg><script>const x=document.querySelector(".a");</script></body></html>',
+};
+
 function resolveShikiLanguage(language: string): BundledLanguage | null {
   const normalized = language.trim().toLowerCase();
   if (!normalized) {
     return null;
   }
 
-  if (!Object.prototype.hasOwnProperty.call(bundledLanguages, normalized)) {
+  const mapped = SHIKI_LANGUAGE_ALIASES[normalized] ?? normalized;
+  if (!Object.prototype.hasOwnProperty.call(bundledLanguages, mapped)) {
     return null;
   }
 
-  return normalized as BundledLanguage;
+  return mapped as BundledLanguage;
 }
 
 // NUL 分隔符(语言名/代码文本中都不可能出现)。用 fromCharCode 构造而非 U+0000
@@ -205,7 +229,7 @@ function claimHotStreamingTokens(
   }
   if (!bestSlot || !bestSession) return null;
   hotStreamingSessions.delete(bestSlot);
-  const { result } = bestSession.tokenizer.tokenize(code);
+  const { result } = bestSession.tokenizer.tokenize(code, { deferIncompleteTail: false });
   writeTokensToCache(cacheKey, result);
   return result;
 }
@@ -260,10 +284,10 @@ function drainOneHighlightJob(): void {
 }
 
 function scheduleHighlightDrain(): void {
-  if (typeof window.requestIdleCallback === "function") {
+  if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
     window.requestIdleCallback(drainOneHighlightJob, { timeout: 200 });
   } else {
-    window.setTimeout(drainOneHighlightJob, 16);
+    globalThis.setTimeout(drainOneHighlightJob, 16);
   }
 }
 
@@ -336,7 +360,28 @@ function getHighlighter(
 
   const highlighterPromise = getSharedBaseHighlighter()
     .then(async (highlighter) => {
-      await highlighter.loadLanguage(language);
+      const companions = SHIKI_COMPANION_LANGUAGES[language] ?? [];
+      await highlighter.loadLanguage(language, ...companions);
+      // 仅含内嵌多语法的复合语言（如 HTML 内嵌 CSS/JS）在下一宏任务切片预热一次 Oniguruma 扫描器，
+      // 常规单语法语言（TS/Py/Rust/JSON 等）装载完即刻就绪，杜绝流式 120Hz 期间被 requestIdleCallback 饿死 200~400ms。
+      if (companions.length > 0 || SHIKI_WARMUP_SNIPPETS[language] !== undefined) {
+        await new Promise<void>((resolve) => {
+          globalThis.setTimeout(() => {
+            try {
+              highlighter.codeToTokens(
+                SHIKI_WARMUP_SNIPPETS[language] ?? 'const x = "1";\n',
+                {
+                  lang: language,
+                  themes: { light: SHIKI_THEME_LIGHT, dark: SHIKI_THEME_DARK },
+                },
+              );
+            } catch {
+              // ignore warmup errors
+            }
+            resolve();
+          }, 0);
+        });
+      }
       shikiGrammarEpoch += 1;
       resolvedHighlighters.set(language, highlighter);
       return highlighter;
@@ -527,11 +572,13 @@ const CodeLine = React.memo(function CodeLine({
 const CodeBlockBody = React.memo(
   ({
     className,
+    lineNumberOffset = 0,
     showLineNumbers,
     tokenized,
     wrapLines,
   }: {
     className?: string;
+    lineNumberOffset?: number;
     showLineNumbers: boolean;
     tokenized: TokenizedCode;
     wrapLines: boolean;
@@ -542,6 +589,13 @@ const CodeBlockBody = React.memo(
         color: tokenized.fg,
       }),
       [tokenized.fg],
+    );
+    const codeStyle = React.useMemo(
+      () =>
+        showLineNumbers && lineNumberOffset > 0
+          ? ({ counterReset: `line ${lineNumberOffset}` } as CSSProperties)
+          : undefined,
+      [lineNumberOffset, showLineNumbers],
     );
 
     return (
@@ -558,9 +612,14 @@ const CodeBlockBody = React.memo(
             "font-mono leading-relaxed",
             showLineNumbers && "[counter-increment:line_0] [counter-reset:line]",
           )}
+          style={codeStyle}
         >
           {tokenized.tokens.map((line, lineIndex) => (
-            <CodeLine key={lineIndex} line={line} showLineNumbers={showLineNumbers} />
+            <CodeLine
+              key={lineNumberOffset + lineIndex}
+              line={line}
+              showLineNumbers={showLineNumbers}
+            />
           ))}
         </code>
       </pre>
@@ -568,6 +627,7 @@ const CodeBlockBody = React.memo(
   },
   (prevProps, nextProps) =>
     prevProps.className === nextProps.className &&
+    prevProps.lineNumberOffset === nextProps.lineNumberOffset &&
     prevProps.showLineNumbers === nextProps.showLineNumbers &&
     prevProps.wrapLines === nextProps.wrapLines &&
     prevProps.tokenized === nextProps.tokenized,
@@ -575,27 +635,28 @@ const CodeBlockBody = React.memo(
 
 CodeBlockBody.displayName = "CodeBlockBody";
 
-function CodeBlockContainer({
-  className,
-  language,
-  style,
-  ...props
-}: HTMLAttributes<HTMLDivElement> & { language: string }) {
+const CodeBlockContainer = React.forwardRef<
+  HTMLDivElement,
+  HTMLAttributes<HTMLDivElement> & { language: string }
+>(function CodeBlockContainer({ className, language, style, ...props }, ref) {
   return (
     <div
-      className={cn("code-block group relative w-full overflow-hidden", className)}
+      ref={ref}
+      className={cn("code-block group relative w-full min-w-0 max-w-full overflow-hidden", className)}
       data-language={language}
       style={style}
       {...props}
     />
   );
-}
+});
 
 // 无外壳高亮代码体:只渲染 shiki 高亮(字体/配色与正文代码块同源),不带头部
 // 语言条/动作钮/卡片外观——整卡 CodeBlock 是正文组件,工具卡/抽屉等紧凑场景
 // 复用此体。布局契约双轨:className 给包裹容器(限高/滚动/外距),preClassName
 // 给 <pre> 本体(字号/内边距)——markdown.css 的 .code-block-content pre 是
 // 非分层 CSS,preClassName 覆盖字号/内边距必须带 ! 前缀才压得过。
+type CodeBlockStreamWindowMode = "none" | "tail" | "head";
+
 function CodeBlockContent({
   code,
   language,
@@ -603,6 +664,8 @@ function CodeBlockContent({
   showLineNumbers = false,
   wrapLines = false,
   scrollable = true,
+  windowMode = "none",
+  windowLines = CODE_BLOCK_STREAM_WINDOW_LINES,
   className,
   preClassName,
 }: {
@@ -613,6 +676,9 @@ function CodeBlockContent({
   wrapLines?: boolean;
   /** 外层已包裹专用滚动容器（如 CodeBlock 的 .code-block-body）时传 false，消除嵌套双 overflow-auto 布局开销。 */
   scrollable?: boolean;
+  /** 外层整篇流式进行中且本块已封口未交互时，仅挂载可见视口窗口行以消除数千离屏 token span 的布局/重绘开销。 */
+  windowMode?: CodeBlockStreamWindowMode;
+  windowLines?: number;
   className?: string;
   preClassName?: string;
 }) {
@@ -629,22 +695,36 @@ function CodeBlockContent({
     fromStreaming: boolean;
     lastCode: string;
   } | null>(null);
-  const lastResultRef = React.useRef<{ cacheKey: string; result: TokenizedCode } | null>(null);
+  const lastResultRef = React.useRef<{
+    cacheKey: string;
+    deferred: boolean;
+    result: TokenizedCode;
+  } | null>(null);
   const hotSlotRef = React.useRef<object>({});
 
   // 同步高亮入口:同帧命中 → 全文缓存 → 增量分词器 → null(该语言高亮器尚未装载,走异步订阅)。
   const highlightSync = React.useCallback(
-    (codeText: string, lang: BundledLanguage, fromStreaming = false): TokenizedCode | null => {
+    (
+      codeText: string,
+      lang: BundledLanguage,
+      fromStreaming = false,
+      deferIncompleteTail = false,
+    ): TokenizedCode | null => {
       const key = getTokensCacheKey(codeText, lang);
-      if (lastResultRef.current?.cacheKey === key) {
+      if (
+        lastResultRef.current?.cacheKey === key &&
+        lastResultRef.current.deferred === deferIncompleteTail
+      ) {
         return lastResultRef.current.result;
       }
-      const cached = readTokensFromCache(key);
-      if (cached) {
-        // 命中全文缓存(静态块/Virtuoso 重挂载):无需增量器,也无需卸载时回写。
-        tokenizerRef.current = null;
-        lastResultRef.current = null;
-        return cached;
+      if (!deferIncompleteTail) {
+        const cached = readTokensFromCache(key);
+        if (cached) {
+          // 命中全文缓存(静态块/Virtuoso 重挂载):无需增量器,也无需卸载时回写。
+          tokenizerRef.current = null;
+          lastResultRef.current = null;
+          return cached;
+        }
       }
       const resolved = resolvedHighlighters.get(lang);
       if (!resolved) return null;
@@ -664,9 +744,11 @@ function CodeBlockContent({
       } else if (fromStreaming) {
         entry.fromStreaming = true;
       }
-      const { result, wasFullTokenize } = entry.tokenizer.tokenize(codeText);
+      const { result, wasFullTokenize } = entry.tokenizer.tokenize(codeText, {
+        deferIncompleteTail,
+      });
       entry.lastCode = codeText;
-      if (wasFullTokenize) writeTokensToCache(key, result);
+      if (wasFullTokenize && !deferIncompleteTail) writeTokensToCache(key, result);
       if (fromStreaming) {
         recordHotStreamingSession(hotSlotRef.current, {
           language: lang,
@@ -676,7 +758,7 @@ function CodeBlockContent({
           result,
         });
       }
-      lastResultRef.current = { cacheKey: key, result };
+      lastResultRef.current = { cacheKey: key, deferred: deferIncompleteTail, result };
       return result;
     },
     [],
@@ -684,9 +766,9 @@ function CodeBlockContent({
 
   // 单次提交同步路径：
   // 1. 命中全文缓存或同帧 lastResultRef（StrictMode 双调 O(1)）；
-  // 2. 流式态（isAnimating=true）或流式收尾交接（同语言前缀追加）且语言高亮器已就绪时，
-  //    渲染期直接执行 ~0.02ms 尾行增量分词，彻底消灭每帧双渲染与收官 1 帧退灰闪烁；
-  // 3. 历史静态块未命中缓存（含抽屉切换无关大文件）保持 null，走空闲分片调度，不阻塞主线程。
+  // 2. 流式态（isAnimating=true）仅在换行处增量分词已完成行，尾行 O(1) 直出（零未闭合引号/标签变色闪烁）；
+  // 3. 块封口（isAnimating: true→false）当帧立即补算最后一行并固化进全文缓存，收官 0 退灰闪烁；
+  // 4. 历史静态块未命中缓存（含抽屉切换无关大文件）保持 null，走空闲分片调度，不阻塞主线程。
   const isStreamingContinuation =
     tokenizerRef.current !== null &&
     tokenizerRef.current.fromStreaming &&
@@ -694,23 +776,28 @@ function CodeBlockContent({
     code.startsWith(tokenizerRef.current.lastCode);
   let syncTokenized: TokenizedCode | null = null;
   if (cacheKey && language) {
-    if (lastResultRef.current?.cacheKey === cacheKey) {
+    if (
+      lastResultRef.current?.cacheKey === cacheKey &&
+      lastResultRef.current.deferred === isAnimating
+    ) {
       syncTokenized = lastResultRef.current.result;
     } else {
-      const cached = readTokensFromCache(cacheKey);
+      const cached = !isAnimating ? readTokensFromCache(cacheKey) : null;
       if (cached) {
         tokenizerRef.current = null;
         lastResultRef.current = null;
         syncTokenized = cached;
       } else if ((isAnimating || isStreamingContinuation) && resolvedHighlighters.has(language)) {
-        syncTokenized = highlightSync(code, language, isAnimating || isStreamingContinuation);
+        syncTokenized = highlightSync(
+          code,
+          language,
+          isAnimating || isStreamingContinuation,
+          isAnimating,
+        );
       } else if (!isAnimating && resolvedHighlighters.has(language)) {
         syncTokenized = claimHotStreamingTokens(code, language, cacheKey);
       }
     }
-    // 块封口（isLast: true → false）或流结束当帧立即将最终增量分词结果固化进全文缓存：
-    // 确保后续 frozenPrefix 晋升新挂载 FrozenMarkdownChunk 或完成态合块时渲染期 100% 同步命中，
-    // 根除“新块先挂载 miss 退灰 → 旧块卸载才回写 → 空闲回调二次重建全块 span”的块后卡顿与闪烁。
     if (!isAnimating && syncTokenized !== null && !tokensCache.has(cacheKey)) {
       writeTokensToCache(cacheKey, syncTokenized);
     }
@@ -834,7 +921,7 @@ function CodeBlockContent({
   React.useEffect(
     () => () => {
       const last = lastResultRef.current;
-      if (last && tokenizerRef.current) {
+      if (last && !last.deferred && tokenizerRef.current) {
         writeTokensToCache(last.cacheKey, last.result);
       }
       hotStreamingSessions.delete(hotSlotRef.current);
@@ -848,6 +935,32 @@ function CodeBlockContent({
     rawTokens ??
     createRawTokens(code);
 
+  const totalLines = displayedTokenized.tokens.length;
+  const windowed = React.useMemo((): { tokenized: TokenizedCode; lineOffset: number } => {
+    if (windowMode === "none" || totalLines <= windowLines) {
+      return { tokenized: displayedTokenized, lineOffset: 0 };
+    }
+    if (windowMode === "tail") {
+      const lineOffset = totalLines - windowLines;
+      return {
+        tokenized: {
+          bg: displayedTokenized.bg,
+          fg: displayedTokenized.fg,
+          tokens: displayedTokenized.tokens.slice(lineOffset),
+        },
+        lineOffset,
+      };
+    }
+    return {
+      tokenized: {
+        bg: displayedTokenized.bg,
+        fg: displayedTokenized.fg,
+        tokens: displayedTokenized.tokens.slice(0, windowLines),
+      },
+      lineOffset: 0,
+    };
+  }, [displayedTokenized, totalLines, windowLines, windowMode]);
+
   return (
     <div
       className={cn(
@@ -858,8 +971,9 @@ function CodeBlockContent({
     >
       <CodeBlockBody
         className={cn("rk-shiki-pre", preClassName)}
+        lineNumberOffset={windowed.lineOffset}
         showLineNumbers={showLineNumbers}
-        tokenized={displayedTokenized}
+        tokenized={windowed.tokenized}
         wrapLines={wrapLines}
       />
     </div>
@@ -1133,9 +1247,14 @@ const LazyMarkdown = React.lazy(() => import("./markdown"));
 // 源码/预览共享同一固定块高(产品稿:无论内容多长,块最多这么大,内部滚动)。
 // 两个字面量必须保持一致:body 是上限,iframe 撑满它。
 const CODE_BLOCK_BODY_MAX_HEIGHT_CLASS = "max-h-[420px]";
+const CODE_BLOCK_BODY_STRICT_HEIGHT_CLASS = "h-[420px] [contain:strict]";
 const CODE_BLOCK_PREVIEW_IFRAME_HEIGHT_CLASS = "h-[420px]";
 const CODE_BLOCK_INNER_FOLLOW_MIN_NEWLINES = 15;
 const CODE_BLOCK_INNER_FOLLOW_WRAP_CHARS = 360;
+/** 代码块在 0.75x..1.5x 全缩放档位下恒超 420px 的行数门槛：越过即锁定 h-[420px] [contain:strict] 隔离重排与绘制。 */
+const CODE_BLOCK_STRICT_HEIGHT_LINES = 25;
+/** 流式期间已封口重型代码块的视口保留行数（在 0.75x..1.5x 全缩放档位下均恒大于 420px 视口高度）。 */
+const CODE_BLOCK_STREAM_WINDOW_LINES = 36;
 const CODE_BLOCK_TRAJECTORY_CONFIG = {
   runwayPx: 28,
   runwayGuardPx: 4,
@@ -1144,21 +1263,26 @@ const CODE_BLOCK_TRAJECTORY_CONFIG = {
   seedLineHeightPx: 21,
 } as const;
 
-/** O(1) 有界探测代码块是否接近 420px 内层滚动上限：短中代码块（<=15 行）完全免挂内层滚动跟随器与双 Observer。 */
-function canCodeBlockApproachVerticalOverflow(code: string, wrapLines: boolean): boolean {
-  if (wrapLines && code.length >= CODE_BLOCK_INNER_FOLLOW_WRAP_CHARS) {
-    return true;
-  }
+/** O(1) 有界探测代码块行数是否超过给定阈值（最多扫描 lineLimit 个换行符）。 */
+function hasMoreThanLines(code: string, lineLimit: number): boolean {
   let newlines = 0;
   let idx = code.indexOf("\n");
   while (idx !== -1) {
     newlines += 1;
-    if (newlines >= CODE_BLOCK_INNER_FOLLOW_MIN_NEWLINES) {
+    if (newlines >= lineLimit) {
       return true;
     }
     idx = code.indexOf("\n", idx + 1);
   }
   return false;
+}
+
+/** O(1) 有界探测代码块是否接近 420px 内层滚动上限：短中代码块（<=15 行）完全免挂内层滚动跟随器与双 Observer。 */
+function canCodeBlockApproachVerticalOverflow(code: string, wrapLines: boolean): boolean {
+  if (wrapLines && code.length >= CODE_BLOCK_INNER_FOLLOW_WRAP_CHARS) {
+    return true;
+  }
+  return hasMoreThanLines(code, CODE_BLOCK_INNER_FOLLOW_MIN_NEWLINES);
 }
 
 /** 高亮代码体(无头部/按钮/卡片外壳),供正文之外的紧凑场景(工具卡/抽屉)复用:
@@ -1168,12 +1292,14 @@ export function HighlightedCode({
   code,
   language,
   wrapLines = false,
+  scrollable = true,
   className,
   preClassName,
 }: {
   code: string;
   language: string;
   wrapLines?: boolean;
+  scrollable?: boolean;
   className?: string;
   preClassName?: string;
 }) {
@@ -1183,6 +1309,7 @@ export function HighlightedCode({
       code={code}
       language={shikiLanguage}
       wrapLines={wrapLines}
+      scrollable={scrollable}
       className={className}
       preClassName={preClassName}
     />
@@ -1195,11 +1322,15 @@ export const CodeBlock = React.memo(function CodeBlock({
   code,
   language,
   isAnimating = false,
+  deferAutoPreview = false,
   showLineNumbers = false,
   wrapLines = false,
   ...props
 }: CodeBlockProps) {
   const { t } = useTranslation("markdown");
+  const isContextDeferring = React.useContext(MarkdownDocumentStreamingContext);
+  const effectiveDeferPreview = deferAutoPreview || isContextDeferring;
+  const autoPreviewBlocked = isAnimating || effectiveDeferPreview;
   const displayLanguage = language || "text";
   const previewLanguage = React.useMemo(() => getCodePreviewLanguage(language), [language]);
   const canPreview = Boolean(previewLanguage);
@@ -1212,44 +1343,110 @@ export const CodeBlock = React.memo(function CodeBlock({
     [getCode, displayLanguage],
   );
 
-  // 生成中必须看源码(流式输出逐字增长,iframe/Markdown 预览会疯狂抖动/重载);
-  // 可预览的块在非生成态默认直接呈现效果(产品语义:预览是完成态的常态)。初始值
-  // 派生而非仅靠转换监听:citation/annotations 变化会让上游 components 换引用、
-  // 本组件在生成结束瞬间被重挂载,新实例观察不到 isAnimating 的 true→false。
-  const [mode, setMode] = React.useState<"source" | "preview">(() =>
-    !isAnimating && canPreview ? "preview" : "source",
-  );
-  const prevAnimatingRef = React.useRef(isAnimating);
+  // 纯声明式预览态推导（零 prevRef 边沿漏检、零 StrictMode 双调竞态、零封口后额外一帧延迟）：
+  // - 正文块（effectiveDeferPreview=false）：自身流式生长中看源码，闭合围栏封口当帧（isAnimating→false）即刻自动渲染预览；
+  // - 思维链流式期（effectiveDeferPreview=true）：草稿 HTML/Mermaid 在思考进行中暂保持源码防抢跑闪白，思考/消息收官当帧即刻切预览；
+  // - 用户手动点击右上角胶囊切换后以用户选择为准，重新生成（isAnimating→true）时自动复位。
+  const [userModeOverride, setUserModeOverride] = React.useState<"source" | "preview" | null>(null);
   React.useEffect(() => {
-    if (isAnimating) {
-      setMode("source");
-    } else if (prevAnimatingRef.current && canPreview) {
-      setMode("preview");
+    if (isAnimating && userModeOverride !== null) {
+      setUserModeOverride(null);
     }
-    prevAnimatingRef.current = isAnimating;
-  }, [isAnimating, canPreview]);
+  }, [isAnimating, userModeOverride]);
+
+  const mode: "source" | "preview" =
+    !canPreview || isAnimating
+      ? "source"
+      : (userModeOverride ?? (autoPreviewBlocked ? "source" : "preview"));
+
+  const handleModeChange = React.useCallback((nextMode: "source" | "preview") => {
+    setUserModeOverride(nextMode);
+  }, []);
 
   const [collapsed, setCollapsed] = React.useState(false);
   const showPreview = mode === "preview" && canPreview;
+  const { scrollActive, containerProps, bodyActivateProps } = useClickActivatedScroll({
+    enabled: !collapsed,
+    resetKey: `${collapsed}:${showPreview}`,
+  });
 
-  // 流式代码窗丝滑跟底：仅当流式代码块接近 420px 内层滚动上限（>=16 行）时才按需激活内层跟随器，
-  // 常规短中代码块与历史静态消息保持零额外 commit、零 Observer、零 FrameTask 与零 320ms 块后收尾占用。
+  const sawStreamingRef = React.useRef(false);
+  const hadManualScrollActivationRef = React.useRef(false);
+  if (isAnimating) {
+    sawStreamingRef.current = true;
+    hadManualScrollActivationRef.current = false;
+  } else if (scrollActive) {
+    hadManualScrollActivationRef.current = true;
+  }
+
+  const isTallSourceBlock =
+    !showPreview && hasMoreThanLines(code, CODE_BLOCK_STRICT_HEIGHT_LINES);
+  const isWindowableSourceBlock =
+    isTallSourceBlock && hasMoreThanLines(code, CODE_BLOCK_STREAM_WINDOW_LINES);
+  const streamWindowMode: CodeBlockStreamWindowMode =
+    isWindowableSourceBlock &&
+    !isAnimating &&
+    effectiveDeferPreview &&
+    !scrollActive &&
+    !hadManualScrollActivationRef.current
+      ? sawStreamingRef.current
+        ? "tail"
+        : "head"
+      : "none";
+
+  // 流式代码窗丝滑跟底：仅在代码块自身正在生长且接近 420px 上限时激活内层跟随器；
+  // 一旦该块封口即刻卸下内层 ResizeObserver/MutationObserver，并交由 36 行视口窗口与 strict containment 锁定零布局成本。
   const needsInnerFollowRef = React.useRef(false);
   if (isAnimating && canCodeBlockApproachVerticalOverflow(code, wrapLines)) {
     needsInnerFollowRef.current = true;
   }
-  const enableInnerFollow = needsInnerFollowRef.current && !showPreview;
-  const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
+  const enableInnerFollow = isAnimating && needsInnerFollowRef.current && !showPreview;
+  const bodyRef = React.useRef<HTMLDivElement | null>(null);
+  const [followBodyEl, setFollowBodyEl] = React.useState<HTMLDivElement | null>(null);
+  const attachBodyRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      bodyRef.current = node;
+      if (enableInnerFollow) {
+        setFollowBodyEl(node);
+      }
+    },
+    [enableInnerFollow],
+  );
   useSmoothContainerFollow({
-    scrollerEl: enableInnerFollow ? bodyEl : null,
+    scrollerEl: enableInnerFollow ? followBodyEl : null,
     active: !collapsed,
-    streaming: isAnimating && enableInnerFollow,
+    streaming: enableInnerFollow,
     enabled: enableInnerFollow,
+    userGestureEnabled: scrollActive,
     seedAtBottomOnMount: true,
     repinTolerancePx: 48,
     settleQuietMs: 320,
     trajectoryConfig: CODE_BLOCK_TRAJECTORY_CONFIG,
   });
+
+  const prevWindowModeRef = React.useRef<CodeBlockStreamWindowMode>(streamWindowMode);
+  const savedDistFromBottomRef = React.useRef(0);
+  if (prevWindowModeRef.current !== streamWindowMode && bodyRef.current) {
+    const el = bodyRef.current;
+    savedDistFromBottomRef.current =
+      prevWindowModeRef.current === "tail"
+        ? Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop)
+        : 0;
+  }
+  React.useLayoutEffect(() => {
+    const prevMode = prevWindowModeRef.current;
+    prevWindowModeRef.current = streamWindowMode;
+    const el = bodyRef.current;
+    if (!el || prevMode === streamWindowMode) return;
+    if (streamWindowMode === "tail") {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    } else if (prevMode === "tail" && streamWindowMode === "none") {
+      el.scrollTop = Math.max(
+        0,
+        el.scrollHeight - el.clientHeight - savedDistFromBottomRef.current,
+      );
+    }
+  }, [streamWindowMode]);
 
   const iframeDoc = React.useMemo(() => {
     if (!showPreview || !previewLanguage) return "";
@@ -1261,8 +1458,8 @@ export const CodeBlock = React.memo(function CodeBlock({
 
   return (
     <CodeBlockContext.Provider value={contextValue}>
-      <CodeBlockContainer className={className} language={displayLanguage} {...props}>
-        <div className="code-block-header">
+      <CodeBlockContainer {...containerProps} className={className} language={displayLanguage} {...props}>
+        <div className="code-block-header" data-scroll-gate-ignore="true">
           <button
             type="button"
             aria-expanded={!collapsed}
@@ -1284,56 +1481,63 @@ export const CodeBlock = React.memo(function CodeBlock({
             <CodeBlockOpenButton />
             <CodeBlockDownloadButton />
             {canPreview ? (
-              <CodeBlockModeSwitch mode={mode} disabled={isAnimating} onModeChange={setMode} />
+              <CodeBlockModeSwitch mode={mode} disabled={isAnimating} onModeChange={handleModeChange} />
             ) : null}
           </div>
         </div>
         {/* 折叠走高度过渡;内容常驻(keepMounted),滚动位置与高亮结果不丢。 */}
         <Collapse open={!collapsed} keepMounted>
-        <div
-          ref={enableInnerFollow ? setBodyEl : undefined}
-          className={cn(
-            "code-block-body overflow-auto overscroll-contain",
-            CODE_BLOCK_BODY_MAX_HEIGHT_CLASS,
-          )}
-        >
-          {showPreview ? (
-            previewLanguage === "markdown" ? (
-              <React.Suspense
-                fallback={
-                  <div className="flex h-[180px] items-center justify-center text-sm text-muted-foreground">
-                    {t("code_block.preview_loading")}
+          <div
+            ref={enableInnerFollow || isTallSourceBlock ? attachBodyRef : undefined}
+            {...bodyActivateProps}
+            className={cn(
+              "code-block-body",
+              isTallSourceBlock
+                ? CODE_BLOCK_BODY_STRICT_HEIGHT_CLASS
+                : CODE_BLOCK_BODY_MAX_HEIGHT_CLASS,
+              !showPreview && "[scrollbar-gutter:stable]",
+              scrollActive ? "styled-scrollbar overflow-auto overscroll-contain" : "overflow-hidden",
+            )}
+          >
+            {showPreview ? (
+              previewLanguage === "markdown" ? (
+                <React.Suspense
+                  fallback={
+                    <div className="flex h-[180px] items-center justify-center text-sm text-muted-foreground">
+                      {t("code_block.preview_loading")}
+                    </div>
+                  }
+                >
+                  <div className="p-4">
+                    <LazyMarkdown content={code} />
                   </div>
-                }
-              >
-                <div className="p-4">
-                  <LazyMarkdown content={code} />
-                </div>
-              </React.Suspense>
-            ) : previewLanguage === "mermaid" ? (
-              <MermaidDiagram code={code} />
+                </React.Suspense>
+              ) : previewLanguage === "mermaid" ? (
+                <MermaidDiagram code={code} interactive={scrollActive} />
+              ) : (
+                <iframe
+                  title={`${displayLanguage} preview`}
+                  sandbox="allow-scripts"
+                  srcDoc={iframeDoc}
+                  className={cn(
+                    "block w-full border-0",
+                    CODE_BLOCK_PREVIEW_IFRAME_HEIGHT_CLASS,
+                    !scrollActive && "pointer-events-none",
+                  )}
+                />
+              )
             ) : (
-              <iframe
-                title={`${displayLanguage} preview`}
-                sandbox="allow-scripts"
-                srcDoc={iframeDoc}
-                className={cn(
-                  "block w-full border-0",
-                  CODE_BLOCK_PREVIEW_IFRAME_HEIGHT_CLASS,
-                )}
+              <CodeBlockContent
+                code={code}
+                language={shikiLanguage}
+                isAnimating={isAnimating}
+                showLineNumbers={showLineNumbers}
+                wrapLines={wrapLines}
+                scrollable={false}
+                windowMode={streamWindowMode}
               />
-            )
-          ) : (
-            <CodeBlockContent
-              code={code}
-              language={shikiLanguage}
-              isAnimating={isAnimating}
-              showLineNumbers={showLineNumbers}
-              wrapLines={wrapLines}
-              scrollable={false}
-            />
-          )}
-        </div>
+            )}
+          </div>
         </Collapse>
       </CodeBlockContainer>
     </CodeBlockContext.Provider>

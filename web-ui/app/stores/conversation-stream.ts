@@ -27,6 +27,7 @@ import {
   applyConversationSnapshot,
   applyConversationSnapshotMeta,
   applyConversationTextDelta,
+  applyFallbackPolledConversationSnapshot,
   applyPolledConversationSnapshot,
   releaseConversationEntry,
   retainConversationEntry,
@@ -140,6 +141,8 @@ interface StreamRecord {
   controller: AbortController | null;
   pollTimer: ReturnType<typeof setInterval> | null;
   closeTimer: ReturnType<typeof setTimeout> | null;
+  /** 最近一次收到活跃 SSE 帧的本地时间戳(ms):SSE 健康推送期间免发冗余 10s HTTP 轮询。 */
+  lastSseAt: number;
   /** 注意力节奏:无人贴底观看时攒批的流式增量帧(见 records 下方注释)。 */
   pendingDeltas: ConversationTextDeltaEventDto[];
   deltaFlushTimer: ReturnType<typeof setTimeout> | null;
@@ -249,27 +252,42 @@ const GENERATING_POLL_INTERVAL_MS = 10_000;
 // 避免污染同进程的其它测试文件)。
 const defaultFetchSnapshot = (id: string): Promise<ConversationDto> =>
   api.get<ConversationDto>(`conversations/${id}`);
+const defaultFetchWindowedSnapshot = (id: string): Promise<ConversationDto> =>
+  api.get<ConversationDto>(`conversations/${id}`, { searchParams: { window: 1 } });
 const defaultFetchNodesPage = (id: string, before: number, beforeId: string, limit?: number): Promise<ConversationNodesPageDto> =>
   api.get<ConversationNodesPageDto>(`conversations/${id}/nodes`, {
     searchParams: limit ? { before, beforeId, limit } : { before, beforeId },
   });
 let transport: typeof sse = sse;
 let fetchConversationSnapshot = defaultFetchSnapshot;
+let fetchWindowedConversationSnapshot = defaultFetchWindowedSnapshot;
 let fetchConversationNodesPage = defaultFetchNodesPage;
 
-/** 流式期间起 10s 轮询兜底;isGenerating 结束或流关闭即停(幂等,可反复调用)。 */
+/** 流式期间起 10s 轮询兜底(仅当 SSE 静默超阈值时触发窗口化拉取);isGenerating 结束或流关闭即停(幂等)。 */
 function syncPolling(id: string, record: StreamRecord): void {
   const generating = record.controller !== null && getDetail(id)?.isGenerating === true;
   if (generating && record.pollTimer === null) {
     record.pollTimer = setInterval(() => {
-      void fetchConversationSnapshot(id)
+      if (
+        record.lastSseAt > 0 &&
+        Date.now() - record.lastSseAt < GENERATING_POLL_INTERVAL_MS * 0.85
+      ) {
+        return;
+      }
+      void fetchWindowedConversationSnapshot(id)
         .then((data) => {
           if (records.get(id) !== record) return;
           // 先补齐攒批:本地 updateAt 才是当前值,R7-3 单调守卫的陈旧判定不失真
           flushPendingDeltas(id, record);
+          let staleRange: { from: number; to: number } | null = null;
           withSummaryBridge(id, () => {
-            applyPolledConversationSnapshot(data);
+            const outcome = applyFallbackPolledConversationSnapshot(data);
+            staleRange = outcome.staleRange;
           });
+          if (staleRange) {
+            const range: { from: number; to: number } = staleRange;
+            void repairStaleNodes(id, range.from, range.to);
+          }
           syncPolling(id, record);
         })
         .catch(() => {
@@ -303,6 +321,7 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
     {
       onMessage: ({ event, data }) => {
         if (record.controller !== controller) return;
+        record.lastSseAt = Date.now();
 
         if (event === "error" && data.type === "error") {
           toast.error(data.message);
@@ -489,6 +508,7 @@ export function acquireConversationStream(id: string): () => void {
       controller: null,
       pollTimer: null,
       closeTimer: null,
+      lastSseAt: 0,
       pendingDeltas: [],
       deltaFlushTimer: null,
     };
@@ -660,10 +680,19 @@ export function useConversationSubscription(id: string | null): void {
 export function installConversationStreamTestSeam(seam: {
   transport?: typeof sse;
   fetchConversationSnapshot?: (id: string) => Promise<ConversationDto>;
+  fetchWindowedConversationSnapshot?: (id: string) => Promise<ConversationDto>;
   fetchConversationNodesPage?: (id: string, before: number, beforeId: string, limit?: number) => Promise<ConversationNodesPageDto>;
 }): void {
   if (seam.transport) transport = seam.transport;
-  if (seam.fetchConversationSnapshot) fetchConversationSnapshot = seam.fetchConversationSnapshot;
+  if (seam.fetchConversationSnapshot) {
+    fetchConversationSnapshot = seam.fetchConversationSnapshot;
+    if (!seam.fetchWindowedConversationSnapshot) {
+      fetchWindowedConversationSnapshot = seam.fetchConversationSnapshot;
+    }
+  }
+  if (seam.fetchWindowedConversationSnapshot) {
+    fetchWindowedConversationSnapshot = seam.fetchWindowedConversationSnapshot;
+  }
   if (seam.fetchConversationNodesPage) fetchConversationNodesPage = seam.fetchConversationNodesPage;
 }
 
@@ -680,5 +709,6 @@ export function resetConversationStreamForTest(): void {
   retainedAttentionCounts.clear();
   transport = sse;
   fetchConversationSnapshot = defaultFetchSnapshot;
+  fetchWindowedConversationSnapshot = defaultFetchWindowedSnapshot;
   fetchConversationNodesPage = defaultFetchNodesPage;
 }

@@ -811,7 +811,11 @@
       "suggestion": "Chat Suggestions",
       "ocr": "OCR prompt",
       "compress": "Context compression prompt",
-      "optimize": "Prompt optimization prompt"
+      "optimize": "Prompt optimization prompt",
+      "image": "Image generation prompt"
+    },
+    "prompt_note": {
+      "image": "Injected into chat and workspace models as the generate_image tool description to guide when to call image generation versus code or diagrams."
     },
     "vars": {
       "title": "{locale}, {content}",
@@ -1340,8 +1344,6 @@
     "ability_reasoning_hint": "When enabled, requests include thinking/reasoning fields",
     "tool_search": "Web search",
     "tool_search_hint": "Google: googleSearch; OpenAI Responses: web_search",
-    "tool_image_generation": "Image generation",
-    "tool_image_generation_hint": "OpenAI Responses injects the image_generation tool",
     "tab_basic": "Basic",
     "tab_advanced": "Advanced",
     "tab_tools": "Built-in tools",

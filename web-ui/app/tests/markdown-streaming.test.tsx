@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import Markdown from "~/components/markdown/markdown";
 import { TooltipProvider } from "~/components/ui/tooltip";
+import { shouldActivateEmbeddedScroll } from "~/hooks/use-click-activated-scroll";
 
 // G7 后 Button 的 title 渲染 Radix Tooltip(如代码块复制按钮),脱离应用根的
 // TooltipProvider 静态渲染会抛错,测试自己挂一个。
@@ -59,12 +60,51 @@ describe("流式前缀冻结(渲染级)", () => {
     expect(visibleText(streaming)).toBe(visibleText(done));
   });
 
-  test("流式中的未闭合围栏整体留在尾部实例,代码块只渲染一份", () => {
+  test("流式中的未闭合围栏整体留在尾部活动块,代码块只渲染一份", () => {
     const content = `${paragraphs(6)}\n\n\`\`\`ts\n${"const x = 1;\n".repeat(200)}`;
     const html = render(content, true);
-    expect(countRoots(html)).toBe(2);
+    expect(countRoots(html)).toBe(7);
     expect(html.split('data-language="ts"').length - 1).toBe(1);
     expect(html).toContain("const x = 1;");
+  });
+
+  test("正文与思维链分流预览契约：正文中未闭合块看源码、围栏一闭合即刻渲染预览；思维链流式期延后至完成态再渲染", () => {
+    // 1. 正文中正在逐字生长的未闭合 HTML 块保持源码视图
+    const unclosedHtml = "前言说明：\n\n```html\n<!doctype html><html><body><h1>Emu</h1>";
+    const unclosedRendered = render(unclosedHtml, true);
+    expect(unclosedRendered).not.toContain("<iframe");
+    expect(unclosedRendered).toContain("Emu");
+
+    // 2. 正文中一旦 HTML / Mermaid 块闭合（即使下方仍在继续流式输出后续段落），即刻渲染预览且保持点击激活滚动门控
+    const closedMidAnswer = [
+      "前言说明：",
+      "```html\n<!doctype html><html><body><h1>Emu</h1></body></html>\n```",
+      "```mermaid\ngraph TD\n  A-->B\n```",
+      "继续流式输出下方的详细解释段落……",
+    ].join("\n\n");
+    const midAnswerRendered = render(closedMidAnswer, true);
+    expect(midAnswerRendered).toContain("<iframe");
+    expect(midAnswerRendered).toContain("pointer-events-none");
+    expect(midAnswerRendered).toContain("overflow-hidden");
+
+    // 3. 思维链（显式传 documentStreaming=true）流式中途草稿块不抢跑孵化 iframe，收官后即刻渲染预览
+    const midThinkingRendered = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, {
+          content: closedMidAnswer,
+          isAnimating: true,
+          documentStreaming: true,
+        }),
+      ),
+    );
+    expect(midThinkingRendered).not.toContain("<iframe");
+
+    const finishedHtml = render(closedMidAnswer, false);
+    expect(finishedHtml).toContain("<iframe");
+    expect(finishedHtml).toContain("pointer-events-none");
+    expect(finishedHtml).toContain("overflow-hidden");
   });
 
   test("完成态(isAnimating=false)始终单实例,不受内容长度影响", () => {
@@ -112,8 +152,113 @@ describe("表格覆盖(issue #58 治本)", () => {
     expect(html).not.toContain('data-streamdown="table-wrapper"');
   });
 
-  test("表格复制按钮在流式与完成态都存在", () => {
-    expect(render(TABLE, true)).toContain("code-block-icon-button");
-    expect(render(TABLE, false)).toContain("code-block-icon-button");
+  test("表格复制按钮在流式与完成态都存在，且默认关闭内层滚动截胡", () => {
+    const streamingTable = render(TABLE, true);
+    const staticTable = render(TABLE, false);
+    expect(streamingTable).toContain("code-block-icon-button");
+    expect(staticTable).toContain("code-block-icon-button");
+    expect(staticTable).toContain("overflow-hidden");
+  });
+
+  test("点击激活滚动判定：主指针点击内容区激活，右键及头部/悬浮按钮点击不误激活", () => {
+    expect(shouldActivateEmbeddedScroll(null, null, 0)).toBe(true);
+    expect(shouldActivateEmbeddedScroll(null, null, 2)).toBe(false);
+
+    const fakeToolbarBtn = {
+      closest: (sel: string) => (sel.includes("button") ? fakeToolbarBtn : null),
+    } as unknown as Element;
+    const fakeContainer = {
+      contains: (node: unknown) => node === fakeToolbarBtn,
+    } as unknown as Element;
+    const fakeBodyPre = {
+      closest: () => null,
+    } as unknown as Element;
+
+    expect(shouldActivateEmbeddedScroll(fakeToolbarBtn, fakeContainer, 0)).toBe(false);
+    expect(shouldActivateEmbeddedScroll(fakeBodyPre, fakeContainer, 0)).toBe(true);
+  });
+});
+
+describe("思维链重型块视口窗口化与跨步流式预览门控", () => {
+  test("外层流式进行中（documentStreaming=true）已封口超长代码块自动收敛至 36 行视口窗口并启用 contain:strict，流结束后全量恢复", () => {
+    const eightyLines = Array.from({ length: 80 }, (_, i) => `const line_${i + 1} = ${i + 1};`).join(
+      "\n",
+    );
+    const doc = `\`\`\`ts\n${eightyLines}\n\`\`\`\n\n继续输出后续正常推理内容……`;
+
+    const midStreamHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, {
+          content: doc,
+          isAnimating: true,
+          documentStreaming: true,
+        }),
+      ),
+    );
+    expect(midStreamHtml).toContain("[contain:strict]");
+    expect(midStreamHtml).toContain("h-[420px]");
+    expect((midStreamHtml.match(/class="rk-code-line\b/g) ?? []).length).toBe(36);
+    expect(midStreamHtml).toContain("line_1");
+
+    const finishedHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, {
+          content: doc,
+          isAnimating: false,
+          documentStreaming: false,
+        }),
+      ),
+    );
+    expect((finishedHtml.match(/class="rk-code-line\b/g) ?? []).length).toBe(80);
+    expect(finishedHtml).toContain("line_80");
+  });
+
+  test("多步思维链中单步已结束（isAnimating=false）但整条消息仍在生成（documentStreaming=true）时，草稿 HTML 块不抢跑孵化 iframe", () => {
+    const finishedStepContent = "```html\n<!doctype html><html><body><svg></svg></body></html>\n```";
+    const whileMessageGenerating = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, {
+          content: finishedStepContent,
+          isAnimating: false,
+          documentStreaming: true,
+        }),
+      ),
+    );
+    expect(whileMessageGenerating).not.toContain("<iframe");
+
+    const afterMessageFinished = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, {
+          content: finishedStepContent,
+          isAnimating: false,
+          documentStreaming: false,
+        }),
+      ),
+    );
+    expect(afterMessageFinished).toContain("<iframe");
+  });
+
+  test("列表项内嵌缩进代码块在流式期间与完成态可见文本一致且直通 CodeBlock", () => {
+    const listWithCode = [
+      "1. 第一步结构草稿：",
+      "   ```ts",
+      "   const alpha = 42;",
+      "   const beta = alpha + 1;",
+      "   ```",
+      "   紧跟在代码块后的列表项内推导说明。",
+    ].join("\n");
+
+    const streamingHtml = render(listWithCode, true);
+    const staticHtml = render(listWithCode, false);
+    expect(streamingHtml).toContain('data-language="ts"');
+    expect(visibleText(streamingHtml)).toBe(visibleText(staticHtml));
   });
 });

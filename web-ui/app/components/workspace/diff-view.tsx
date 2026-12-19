@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
+import { useClickActivatedScroll } from "~/hooks/use-click-activated-scroll";
 import { cn } from "~/lib/utils";
 
 // Diff 视图(工作区 M2-3,方案 §4.3):渲染 edit 工具 details.diff 的展示型 diff。
@@ -53,6 +54,7 @@ const COLLAPSE_EDGE = 8;
 export function DiffView({ diff, className }: { diff: string; className?: string }) {
   const { t } = useTranslation("message");
   const [expanded, setExpanded] = React.useState(false);
+  const { scrollActive, containerProps, bodyActivateProps } = useClickActivatedScroll();
   const lines = React.useMemo(() => parseDiffLines(diff), [diff]);
 
   const collapsible = lines.length > COLLAPSE_THRESHOLD;
@@ -70,7 +72,15 @@ export function DiffView({ diff, className }: { diff: string; className?: string
   }
 
   return (
-    <div className={cn("overflow-x-auto font-mono text-xs leading-5", className)}>
+    <div
+      {...containerProps}
+      {...bodyActivateProps}
+      className={cn(
+        "min-w-0 max-w-full font-mono text-xs leading-5",
+        scrollActive ? "styled-scrollbar overflow-x-auto overflow-y-hidden" : "overflow-hidden",
+        className,
+      )}
+    >
       {visible.map((line, index) => {
         if ("fold" in line) {
           return (

@@ -12,6 +12,9 @@ export interface ModelConfig {
   titleGenerationEnabled: boolean;
   translateModeId: string;
   imageGenerationModelId: string;
+  /** 对话/工作区统一生图工具 (`generate_image`) 总开关（默认 true）。与 `enableWebSearch` 同构，
+   *  关闭后双引擎均不再向模型挂载 `generate_image` 且执行层拒绝残留调用。PC 先行字段，导出时 APP 安全忽略。 */
+  enableImageGeneration: boolean;
   ocrModelId: string;
   compressModelId: string;
   // 模型 ID,用于对话界面"优化提示词"按钮。空串 = 未配置(按钮会提示去设置页配置)。

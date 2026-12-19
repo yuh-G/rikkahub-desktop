@@ -16,7 +16,7 @@ import { useNavigate } from "react-router";
 import { isDesktopViewport } from "~/hooks/use-mobile";
 import { areHotkeysPaused, emitHotkeyAction, type HotkeyBusAction } from "~/lib/hotkey-events";
 import { DEFAULT_KEYBINDINGS, eventToTokens, hasModifier, isTextInputFocused, tokensEqual } from "~/lib/hotkeys";
-import api from "~/services/api";
+import { persistDisplayPatchSilent } from "~/lib/settings-patch";
 import { useSettingsStore } from "~/stores";
 import { useImageStudioStore } from "~/stores/image-studio-store";
 import {
@@ -68,9 +68,7 @@ export function useHotkeys(): void {
     next = Math.min(FONT_MAX, Math.max(FONT_MIN, next));
     next = Math.round(next * 100) / 100;
     const normalized = Math.abs(next - 1) < 0.001 ? null : next;
-    void api.post("settings/display", { uiFontSize: normalized }).catch(() => {
-      // 静默:SSE 会把失败的状态纠正回来。
-    });
+    void persistDisplayPatchSilent({ uiFontSize: normalized });
   }, []);
 
   React.useEffect(() => {

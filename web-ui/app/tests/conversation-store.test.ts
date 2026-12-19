@@ -8,6 +8,7 @@ import {
   applyConversationNodesPage,
   applyConversationNodeUpdate,
   applyConversationSnapshot,
+  applyFallbackPolledConversationSnapshot,
   applyPolledConversationSnapshot,
   evictConversations,
   releaseConversationEntry,
@@ -138,6 +139,52 @@ describe("轮询快照单调守卫(R7-3)", () => {
   test("无 entry 时也接受(轮询先于快照到达的冷路径)", () => {
     expect(applyPolledConversationSnapshot(conversation("a"))).toBe(true);
     expect(entries()["a"]!.detail).not.toBeNull();
+  });
+
+  test("applyFallbackPolledConversationSnapshot: 相同 updateAt+isGenerating 零覆盖，更新快照按窗口合并保持历史前缀引用身份", () => {
+    const n0 = node("n0", "零");
+    const n1 = node("n1", "一");
+    const n2 = node("n2", "二");
+    applyConversationSnapshot(
+      conversation("a", {
+        messages: [n0, n1, n2],
+        nodesOffset: 0,
+        nodeStamps: ["s0", "s1", "s2"],
+        updateAt: 500,
+        isGenerating: true,
+      }),
+    );
+    const beforeEntry = entries()["a"];
+
+    // 时间戳与生成态未变：静默跳过，绝不整树重挂
+    const skipped = applyFallbackPolledConversationSnapshot(
+      conversation("a", {
+        messages: [node("n2", "二")],
+        nodesOffset: 2,
+        nodeStamps: ["s0", "s1", "s2"],
+        updateAt: 500,
+        isGenerating: true,
+      }),
+    );
+    expect(skipped.accepted).toBe(false);
+    expect(entries()["a"]).toBe(beforeEntry!);
+
+    // SSE 丢帧后兜底追上更新的窗口化快照：n0/n1 历史前缀对象引用严格保持不变
+    const applied = applyFallbackPolledConversationSnapshot(
+      conversation("a", {
+        messages: [node("n2", "二(已完结)")],
+        nodesOffset: 2,
+        nodeStamps: ["s0", "s1", "s2-done"],
+        updateAt: 620,
+        isGenerating: false,
+      }),
+    );
+    expect(applied.accepted).toBe(true);
+    const detail = entries()["a"]!.detail!;
+    expect(detail.nodesOffset).toBe(0);
+    expect(detail.messages[0]).toBe(n0);
+    expect(detail.messages[1]).toBe(n1);
+    expect(detail.isGenerating).toBe(false);
   });
 });
 

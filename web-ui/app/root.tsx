@@ -42,6 +42,7 @@ import { useAppErrorsStore } from "./stores/app-errors-store";
 import { startUsageActivityBeacon } from "./services/usage-activity";
 import { useApprovalNotifications } from "./lib/approval-notification";
 import { followPluginReinstalls } from "./lib/plugins-api";
+import { persistDisplayPatchSilent } from "./lib/settings-patch";
 import api from "~/services/api";
 import {
   LEGACY_RELAY_KEYS,
@@ -190,10 +191,7 @@ function persistLanguage(lng: string): void {
   const store = useSettingsStore.getState();
   const current = store.settings;
   if (!current || current.displaySetting?.language === lng) return;
-  store.setSettings({ ...current, displaySetting: { ...current.displaySetting, language: lng } });
-  void api.post<{ status: string }>("settings/display", { language: lng }).catch(() => {
-    /* 离线/后端重启窗口:放弃本次落盘,下次切换或迁移重试 */
-  });
+  void persistDisplayPatchSilent({ language: lng });
 }
 
 function AppContent() {

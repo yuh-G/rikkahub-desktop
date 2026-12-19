@@ -2,44 +2,62 @@
 
 /* Markdown Styles - Editorial Conversational Typography */
 .markdown {
-  @apply text-foreground leading-[1.72];
+  @apply min-w-0 max-w-full text-foreground leading-[1.72];
 }
 
 .markdown > * + * {
   @apply mt-3;
 }
 
-/* 仅隔离样式/计数器作用域，保留原生垂直外边距折叠以维持分块接缝零跳变 */
-.rk-markdown-chunk,
+.rk-markdown-live-tail {
+  @apply min-w-0 max-w-full;
+}
+
+/* 仅隔离样式/计数器作用域并锁定横向最小宽度，保留原生垂直外边距折叠以维持分块接缝零跳变 */
 .rk-markdown-tail-inner {
+  @apply min-w-0 max-w-full;
   contain: style;
 }
 
-/* 流式前缀冻结分块接缝零跳变：允许相邻分块容器之间原生垂直外边距折叠，与完成态单实例布局逐像素一致 */
-.markdown > .rk-markdown-chunk + .rk-markdown-chunk,
-.markdown > .rk-markdown-chunk + .rk-markdown-live-tail {
-  margin-top: 0;
+/* 补偿分块末尾元素被 Streamdown *:last:mb-0 清掉的默认段尾间距（对齐 .markdown mt-3/my-3 的 0.75rem 节律，消除分块接缝与单树静态态的 4px 落差） */
+:where(.rk-markdown-tail-inner:not(:last-child) > :last-child) {
+  margin-block-end: 0.75rem;
 }
 
-/* 补偿冻结分块及活动尾部分块末尾元素被 Streamdown *:last:mb-0 清掉的默认段尾间距（0 特异度，自动让位于具体块规则） */
-:where(.rk-markdown-chunk > :last-child),
-:where(.rk-markdown-tail-inner:not(:last-child) > :last-child) {
-  margin-block-end: 1rem;
+/* 超长单换行段落无损子切分接缝：上下两段 <p> 零间距紧贴，与单段内 <br> 软换行像素级一致 */
+.markdown .rk-markdown-tail-inner.rk-seam-next-soft > :last-child {
+  margin-bottom: 0 !important;
+  margin-block-end: 0 !important;
+}
+.markdown .rk-markdown-tail-inner.rk-seam-prev-soft > :first-child {
+  margin-top: 0 !important;
+  margin-block-start: 0 !important;
+}
+
+/* 超长顶层列表无损子切分接缝：消除上下两个 <ul>/<ol> 的块间断层，精确还原相邻 <li> 项间距 */
+.markdown .rk-markdown-tail-inner.rk-seam-next-list > :last-child {
+  margin-bottom: 0 !important;
+  margin-block-end: 0 !important;
+}
+.markdown .rk-markdown-tail-inner.rk-seam-prev-list > :first-child {
+  margin-top: 0.375rem !important;
+  margin-block-start: 0.375rem !important;
+}
+.markdown.reasoning-markdown .rk-markdown-tail-inner.rk-seam-prev-list > :first-child {
+  margin-top: 0.25rem !important;
+  margin-block-start: 0.25rem !important;
 }
 
 /* Headings — 对话流出版级字阶(22 / 18 / 16 / 14px),去掉文档页大字与 h2 整行粗底线 */
 .markdown h1 {
   @apply scroll-m-20 text-[1.375rem] leading-[1.35] font-semibold tracking-[-0.02em] mt-6 mb-3;
-  text-wrap: pretty;
 }
 
 .markdown h2 {
   @apply scroll-m-20 text-[1.125rem] leading-[1.4] font-semibold tracking-[-0.015em] mt-5 mb-2.5;
-  text-wrap: pretty;
 }
 
-/* 仅整篇 Markdown 真正首块的首个一级/二级标题消去顶距，避免流式分块晋升或收尾合块时发生 ±20px 跳变 */
-.markdown > .rk-markdown-chunk:first-child > :is(h1, h2):first-child,
+/* 仅整篇 Markdown 真正首块的首个一级/二级标题消去顶距，避免流式分块或收尾时发生 ±20px 跳变 */
 .markdown > .rk-markdown-live-tail:first-child > .rk-markdown-tail-inner:first-child > :is(h1, h2):first-child,
 .markdown > :is(h1, h2):first-child {
   margin-top: 0;
@@ -47,7 +65,6 @@
 
 .markdown h3 {
   @apply scroll-m-20 text-base leading-[1.45] font-semibold tracking-[-0.01em] mt-4 mb-2;
-  text-wrap: pretty;
 }
 
 .markdown h4 {
@@ -62,18 +79,29 @@
   @apply scroll-m-20 text-xs leading-[1.5] font-medium mt-3 mb-1 text-muted-foreground;
 }
 
-/* Paragraphs */
+/* Paragraphs — 保持原生贪心单调折行(禁用 text-wrap: pretty 的 4 行回溯动态规划,杜绝流式打字与行内代码进场时前序已印出文字整行左右抽动) */
 .markdown p {
   @apply leading-[1.72];
-  text-wrap: pretty;
   line-break: strict;
 }
 
-.markdown p + p,
-.markdown > .rk-markdown-chunk:has(> p:last-child) + .rk-markdown-chunk > p:first-child,
-.markdown > .rk-markdown-chunk:has(> p:last-child) + .rk-markdown-live-tail > .rk-markdown-tail-inner:first-child > p:first-child,
-.markdown > .rk-markdown-live-tail > .rk-markdown-tail-inner:has(> p:last-child) + .rk-markdown-tail-inner > p:first-child {
+.markdown p + p {
   @apply mt-3;
+}
+
+/* 思维链紧凑排版仅作用于散文块：保持自然左对齐与标准折行，彻底消除流式显影折行瞬间两端对齐拉伸字距导致的整行膨胀右移 */
+.reasoning-markdown :is(p, li, blockquote) {
+  line-height: 1.03125rem;
+  text-align: start;
+  line-break: normal;
+}
+
+/* 思维链内多级标题与 Setext 下划线标题（小结\n---）收束至紧凑思考字阶，杜绝从 12px 突变为 18~22px 粗体 */
+.reasoning-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: var(--text-compact);
+  line-height: 1.25rem;
+  margin-top: 0.5rem;
+  margin-bottom: 0.25rem;
 }
 
 /* Links */
@@ -120,7 +148,6 @@
 
 .markdown li {
   @apply leading-[1.72];
-  text-wrap: pretty;
   line-break: strict;
 }
 
@@ -148,7 +175,6 @@
   border-left-color: color-mix(in srgb, var(--ds-brand-primary) 36%, transparent);
   background-color: color-mix(in srgb, var(--ds-on-surface) 55%, transparent);
   color: var(--ds-text-secondary);
-  text-wrap: pretty;
   line-break: strict;
 }
 
@@ -170,6 +196,8 @@
 .markdown .inline-code,
 .inline-code {
   @apply relative rounded-[6px] border-0 px-[0.35rem] py-[0.12rem] font-mono text-[0.92em];
+  line-height: 1;
+  vertical-align: baseline;
   background-color: var(--ds-on-surface);
   color: var(--ds-text-primary);
   font-feature-settings: "calt" 0, "liga" 0, "clig" 0;
@@ -193,12 +221,19 @@
 /* Code Block with Header:无 1px 线框，采用统一主题代码面(--ds-code-bg) + 0.5px 光学内微环，
    彻底消除 Catppuccin 冷蓝紫底色与暖纸/深墨主题的色温打架。 */
 .code-block {
-  @apply my-3 overflow-hidden border-0;
+  @apply my-3 min-w-0 max-w-full overflow-hidden border-0 text-left;
   border-radius: var(--ds-radius-lg);
   background-color: var(--ds-code-bg);
   /* 布局与样式围栏：隔离多张代码卡之间的重排/行号计数器传播（不设 paint 以免裁切卡片外阴影） */
   contain: layout style;
   box-shadow: var(--ds-tool-card-shadow);
+  transition: box-shadow var(--ds-motion-micro);
+}
+
+.code-block[data-scroll-active="true"] {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--ds-brand-primary) 34%, transparent),
+    var(--ds-tool-card-shadow);
 }
 
 .code-block-header {
@@ -217,6 +252,7 @@
 
 /* Code Block body */
 .code-block-body {
+  @apply min-w-0 max-w-full;
   /* 代码滚动体启用 layout + style + paint 完整围栏：流式逐字增删 span 的重排与重绘 100% 封闭在框内，不波及外层卡片 16px 阴影、头部按钮及下方散文 */
   contain: content;
 }
@@ -253,12 +289,22 @@
 
 /* Tables (GFM) — 去掉四面网格线框与斑马纹,采用清爽出版级 1px 水平发丝线 + 12px 表头 */
 .rk-markdown-table-wrap {
+  @apply min-w-0 w-full max-w-full rounded-[var(--ds-radius-md)] text-start;
   /* 表格自动列宽布局与样式隔离在卡片内部，避免流式末段或邻近表格触发整条长消息重排 */
   contain: layout style;
+  transition: box-shadow var(--ds-motion-micro);
+}
+
+.rk-markdown-table-wrap[data-scroll-active="true"] {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ds-brand-primary) 30%, transparent);
 }
 
 .markdown table {
   @apply my-4 w-full border-collapse border-0 text-compact;
+}
+
+.markdown .rk-markdown-table-wrap table {
+  margin-block: 0;
 }
 
 .markdown thead {
@@ -374,74 +420,78 @@
 }
 
 /* Layer 3A: W3C CSS Custom Highlight API 32 档反向对数墨水阶梯 (3.5% → 97.0%)
-   零新增 DOM <span>、零 filter: blur()，保持 Windows WebView2 ClearType 亚像素清晰度与原生划选 */
-/* 非主文本色元素覆盖 --rk-stream-ink，防止链接/引用/删除线在 420ms 落墨瞬间发生色相跳变 */
+   零新增 DOM <span>、零 filter: blur()，保持 Windows WebView2 ClearType 亚像素清晰度与原生划选。
+   性能铁律：严禁写 `.rk-stream-fade-scope :not(...)::highlight(...)` 通用后代伪类选择器——
+   无标签/类名锚点的 `:not()` 会进入 Blink `universal_rules_`，阻断 `StyleHighlightData` 引用计数继承，
+   迫使思维链内已封口代码块的数千个 token span 每个元素各自执行 32 遍伪元素级联（单次切换高达 200~345ms）。
+   此处直接依赖 W3C Highlight Pseudo-Elements Level 4 原生树继承（O(1) 共享同一份 StyleHighlightData），
+   仅对 4 个需独立色相的语义标签（a / blockquote / del / h6，落入 tag_rules_ 哈希桶）单独覆盖墨色。 */
 .rk-stream-fade-scope a { --rk-stream-ink: var(--primary); }
 .rk-stream-fade-scope blockquote { --rk-stream-ink: var(--ds-text-secondary); }
 .rk-stream-fade-scope del,
 .rk-stream-fade-scope h6 { --rk-stream-ink: var(--muted-foreground); }
 
 .rk-stream-fade-scope::highlight(rk-stream-fade-0),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-0) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 3.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-0) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 3.5%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-1),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-1) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 6.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-1) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 6.5%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-2),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-2) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 9.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-2) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 9.5%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-3),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-3) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 12.5%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-3) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 12.5%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-4),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-4) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 15.6%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-4) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 15.6%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-5),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-5) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 18.6%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-5) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 18.6%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-6),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-6) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 21.6%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-6) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 21.6%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-7),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-7) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 24.6%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-7) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 24.6%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-8),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-8) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 27.6%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-8) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 27.6%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-9),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-9) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 30.6%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-9) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 30.6%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-10),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-10) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 33.7%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-10) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 33.7%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-11),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-11) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 36.7%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-11) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 36.7%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-12),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-12) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 39.7%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-12) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 39.7%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-13),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-13) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 42.7%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-13) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 42.7%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-14),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-14) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 45.7%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-14) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 45.7%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-15),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-15) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 48.7%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-15) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 48.7%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-16),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-16) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 51.8%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-16) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 51.8%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-17),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-17) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 54.8%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-17) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 54.8%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-18),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-18) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 57.8%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-18) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 57.8%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-19),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-19) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 60.8%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-19) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 60.8%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-20),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-20) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 63.8%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-20) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 63.8%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-21),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-21) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 66.8%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-21) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 66.8%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-22),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-22) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 69.9%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-22) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 69.9%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-23),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-23) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 72.9%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-23) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 72.9%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-24),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-24) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 75.9%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-24) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 75.9%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-25),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-25) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 78.9%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-25) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 78.9%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-26),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-26) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 81.9%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-26) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 81.9%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-27),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-27) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 84.9%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-27) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 84.9%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-28),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-28) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 88%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-28) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 88%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-29),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-29) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 91%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-29) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 91%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-30),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-30) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 94%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-30) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 94%, transparent); background-color: transparent; }
 .rk-stream-fade-scope::highlight(rk-stream-fade-31),
-.rk-stream-fade-scope :not(.rk-shiki-token):not(.rk-code-line):not(pre):not(code):not(td):not(th):not(tr):not(table):not(button):not(svg):not(path)::highlight(rk-stream-fade-31) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 97%, transparent); background-color: transparent; }
+.rk-stream-fade-scope :is(a, blockquote, del, h6)::highlight(rk-stream-fade-31) { color: color-mix(in srgb, var(--rk-stream-ink, currentColor) 97%, transparent); background-color: transparent; }

@@ -126,7 +126,7 @@ export function Collapse({
   return (
     <div
       className={cn(
-        "grid transition-[grid-template-rows] ease-(--ds-ease-expand)",
+        "grid grid-cols-[minmax(0,1fr)] transition-[grid-template-rows] ease-(--ds-ease-expand)",
         expanded ? "duration-(--ds-duration-expand)" : "duration-(--ds-duration-collapse)",
         className,
       )}
@@ -145,7 +145,7 @@ export function Collapse({
     >
       <div
         className={cn(
-          "min-h-0 transition-opacity ease-(--ds-ease-soft)",
+          "min-h-0 min-w-0 transition-opacity ease-(--ds-ease-soft)",
           expanded ? "opacity-100 duration-(--ds-duration-base)" : "opacity-0 duration-(--ds-duration-micro)",
           open && settled ? "overflow-visible" : "overflow-hidden",
           innerClassName,

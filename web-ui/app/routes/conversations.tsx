@@ -228,17 +228,47 @@ function truncatePreviewText(value: string, maxLength = 48): string {
   return `${value.slice(0, maxLength)}...`;
 }
 
+/**
+ * O(maxLength) 提取首部非空白预览摘要：仅扫描前几十个字符即提前终止，
+ * 避免流式期间每次 SSE 增量对上万字 reasoning / text 执行全文 `.trim().replace(/\s+/g, " ")`。
+ */
+function extractLeadingPreview(value: string, maxLength = 48): string | null {
+  const len = value.length;
+  let i = 0;
+  while (i < len && /\s/.test(value[i]!)) {
+    i += 1;
+  }
+  if (i >= len) return null;
+
+  let out = "";
+  let inWs = false;
+  while (i < len) {
+    const ch = value[i]!;
+    if (/\s/.test(ch)) {
+      inWs = true;
+    } else {
+      if (inWs) {
+        if (out.length >= maxLength) return `${out}...`;
+        out += " ";
+        inWs = false;
+      }
+      if (out.length >= maxLength) return `${out}...`;
+      out += ch;
+    }
+    i += 1;
+  }
+  return out;
+}
+
 function getQuickJumpPreview(
   message: MessageDto,
   t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
-  const textPreview = message.parts
-    .filter((part): part is Extract<UIMessagePart, { type: "text" }> => part.type === "text")
-    .map((part) => part.text.trim())
-    .find((text) => text.length > 0);
-
-  if (textPreview) {
-    return truncatePreviewText(textPreview.replace(/\s+/g, " "));
+  for (const part of message.parts) {
+    if (part.type === "text") {
+      const preview = extractLeadingPreview(part.text);
+      if (preview) return preview;
+    }
   }
 
   const fallbackPart = message.parts.find(Boolean);
@@ -257,10 +287,10 @@ function getQuickJumpPreview(
             name: truncatePreviewText(fallbackPart.fileName.trim(), 32),
           })
         : t("conversations.preview.document");
-    case "reasoning":
-      return fallbackPart.reasoning.trim().length > 0
-        ? truncatePreviewText(fallbackPart.reasoning.trim().replace(/\s+/g, " "))
-        : t("conversations.preview.thinking");
+    case "reasoning": {
+      const reasoningPreview = extractLeadingPreview(fallbackPart.reasoning);
+      return reasoningPreview ?? t("conversations.preview.thinking");
+    }
     case "tool":
       return fallbackPart.toolName.trim().length > 0
         ? t("conversations.preview.tool_with_name", {
@@ -270,7 +300,7 @@ function getQuickJumpPreview(
     case "loading":
       return t("conversations.preview.thinking");
     case "notice":
-      return truncatePreviewText(fallbackPart.title.trim().replace(/\s+/g, " "));
+      return extractLeadingPreview(fallbackPart.title) ?? "";
     case "text":
       return t("conversations.preview.empty_message");
   }
@@ -833,12 +863,22 @@ const ConversationTimeline = React.memo(
     const awaitingApproval = useConversationEngineStatus(activeId)?.phase === "awaiting_approval";
     const conversationTitle = conversationTitleOrEmpty(detail?.title);
     const conversationAssistantId = detail?.assistantId ?? null;
+    const selectedNodeItemCacheRef = React.useRef<
+      WeakMap<MessageNodeDto, SelectedNodeMessage>
+    >(new WeakMap());
     const selectedNodeMessages = React.useMemo<SelectedNodeMessage[]>(() => {
       if (!detail) return [];
-      return detail.messages.map((node) => ({
-        node,
-        message: node.messages[node.selectIndex] ?? node.messages[0],
-      }));
+      const cache = selectedNodeItemCacheRef.current;
+      return detail.messages.map((node) => {
+        const message = node.messages[node.selectIndex] ?? node.messages[0];
+        const cached = cache.get(node);
+        if (cached && cached.message === message) {
+          return cached;
+        }
+        const fresh: SelectedNodeMessage = { node, message };
+        cache.set(node, fresh);
+        return fresh;
+      });
     }, [detail]);
     const canQuickJump =
       Boolean(activeId) && !detailLoading && !detailError && selectedNodeMessages.length > 1;
@@ -933,15 +973,54 @@ const ConversationTimeline = React.memo(
     // 仍贴底时补一次显式贴底,强制 Virtuoso 重算并钳位;rAF 等布局提交后执行。
     // 高度增长(流式输出/向上翻页 prepend)不触发,不干扰正常滚动。
     const isAtBottomRef = React.useRef(true);
+    const isLastItemInViewRef = React.useRef(true);
+    const streamAttentionLeaseRef = React.useRef<{ id: string; release: () => void } | null>(null);
+    const activeStateRef = React.useRef({ active, activeId });
+    activeStateRef.current = { active, activeId };
+
+    // 命令式流式注意力同步（零 setState，遵守 #185 rangeChanged 无重渲染铁律）：
+    // 只要用户正在观看当前激活会话，且贴底或末条生成中消息（如展开的长思维链卡片）仍在视口内，
+    // 始终保持逐帧增量实时喂水，杜绝展开阅读长思维链时误掉入 250ms 后台攒批造成平滑水库断流。
+    const syncStreamAttention = React.useCallback(() => {
+      const { active: isPaneActive, activeId: currentId } = activeStateRef.current;
+      const shouldRetain =
+        isPaneActive &&
+        Boolean(currentId) &&
+        (isAtBottomRef.current || isLastItemInViewRef.current);
+      const existing = streamAttentionLeaseRef.current;
+      if (!shouldRetain) {
+        if (existing) {
+          streamAttentionLeaseRef.current = null;
+          existing.release();
+        }
+        return;
+      }
+      if (existing && existing.id === currentId) return;
+      if (existing) {
+        streamAttentionLeaseRef.current = null;
+        existing.release();
+      }
+      streamAttentionLeaseRef.current = {
+        id: currentId!,
+        release: retainConversationStreamAttention(currentId!),
+      };
+    }, []);
+
     const totalListHeightRef = React.useRef(0);
     React.useEffect(() => {
       // 切换会话时 Virtuoso 按 key 重挂,旧会话的总高度不应参与比较
       totalListHeightRef.current = 0;
+      isLastItemInViewRef.current = true;
     }, [activeId]);
-    const handleAtBottomStateChange = React.useCallback((atBottom: boolean) => {
-      isAtBottomRef.current = atBottom;
-      setIsAtBottom(atBottom);
-    }, []);
+    const handleAtBottomStateChange = React.useCallback(
+      (atBottom: boolean) => {
+        isAtBottomRef.current = atBottom;
+        if (atBottom) isLastItemInViewRef.current = true;
+        syncStreamAttention();
+        setIsAtBottom(atBottom);
+      },
+      [syncStreamAttention],
+    );
     // 用户往上翻着看时到达的新消息,等他滚回来时已经是旧消息了,不该在视口边缘浮上来:
     // 不在底部时出现的新 id 直接记为已知。保活的隐藏实例同理:离开期间产生、回来时随快照
     // 补进来的消息(subscribing = 快照还没落地)也不是「刚刚出现」的。只在条数变化时扫一遍已加载窗口。
@@ -955,11 +1034,19 @@ const ConversationTimeline = React.memo(
         }
       }
     }
-    // 流式注意力上报（多栏引用计数安全）:贴底观看当前会话 -> 增量逐帧落地;滚离底部/切会话/卸载 -> 释放自身计数
     React.useEffect(() => {
-      if (!active || !activeId || !isAtBottom) return;
-      return retainConversationStreamAttention(activeId);
-    }, [active, activeId, isAtBottom]);
+      syncStreamAttention();
+    }, [active, activeId, isAtBottom, syncStreamAttention]);
+    React.useEffect(
+      () => () => {
+        const existing = streamAttentionLeaseRef.current;
+        if (existing) {
+          streamAttentionLeaseRef.current = null;
+          existing.release();
+        }
+      },
+      [],
+    );
     const isSmoothFollowingRef = React.useRef(false);
     const handleTotalListHeightChanged = React.useCallback((height: number) => {
       const previous = totalListHeightRef.current;
@@ -1240,29 +1327,67 @@ const ConversationTimeline = React.memo(
     // applyNodeUpdate 保持未变节点的引用稳定,流式期间只有正在打字那条未命中、
     // 重算 preview 并重建条目;其余条目引用原样复用,行级 memo 得以生效,
     // 也免掉了每 chunk 对全量消息重跑 preview 提取。语言切换(t 变)整表作废重建。
+    // 轮次条条目与数组双重身份保持(D 族支柱③):
+    // 1. WeakMap<MessageDto, Item> 让全部历史未变消息 O(1) 原样命中;
+    // 2. Map<messageId, Item> 让正在流式增长的末条消息在首 48 字预览定型后复用同一 Item 引用;
+    // 3. 若映射后整条数组逐项引用未变,直接复用上一轮数组引用 —— 配合稳定 handleQuickJumpItemClick,
+    //    QuickJumpOverlay 与数百个刻度行在流式输出期间实现 0Hz 重渲染。
     const quickJumpCacheRef = React.useRef<{
       t: unknown;
       map: WeakMap<MessageDto, ConversationQuickJumpItem>;
+      byId: Map<string, ConversationQuickJumpItem>;
+      prevItems: ConversationQuickJumpItem[];
     } | null>(null);
     if (quickJumpCacheRef.current === null || quickJumpCacheRef.current.t !== t) {
-      quickJumpCacheRef.current = { t, map: new WeakMap() };
+      quickJumpCacheRef.current = {
+        t,
+        map: new WeakMap(),
+        byId: new Map(),
+        prevItems: [],
+      };
     }
-    const quickJumpCache = quickJumpCacheRef.current.map;
-    const quickJumpItems = React.useMemo(
-      () =>
-        selectedNodeMessages.map(({ message }) => {
-          const hit = quickJumpCache.get(message);
-          if (hit) return hit;
-          const item: ConversationQuickJumpItem = {
-            id: message.id,
-            role: message.role,
-            preview: getQuickJumpPreview(message, t),
-          };
-          quickJumpCache.set(message, item);
-          return item;
-        }),
-      [quickJumpCache, selectedNodeMessages, t],
-    );
+    const quickJumpCacheState = quickJumpCacheRef.current;
+    const quickJumpItems = React.useMemo(() => {
+      const { map, byId, prevItems } = quickJumpCacheState;
+      const nextItems = selectedNodeMessages.map(({ message }) => {
+        const hit = map.get(message);
+        if (hit) return hit;
+        const preview = getQuickJumpPreview(message, t);
+        const prevById = byId.get(message.id);
+        if (prevById && prevById.role === message.role && prevById.preview === preview) {
+          map.set(message, prevById);
+          return prevById;
+        }
+        const item: ConversationQuickJumpItem = {
+          id: message.id,
+          role: message.role,
+          preview,
+        };
+        map.set(message, item);
+        byId.set(message.id, item);
+        return item;
+      });
+      if (byId.size > nextItems.length * 2 + 64) {
+        byId.clear();
+        for (const item of nextItems) byId.set(item.id, item);
+      }
+      if (
+        nextItems.length === prevItems.length &&
+        nextItems.every((item, idx) => item === prevItems[idx])
+      ) {
+        return prevItems;
+      }
+      quickJumpCacheState.prevItems = nextItems;
+      return nextItems;
+    }, [quickJumpCacheState, selectedNodeMessages, t]);
+
+    const handleQuickJumpItemClick = React.useCallback((index: number) => {
+      virtuosoRef.current?.scrollToIndex({
+        index,
+        behavior: scrollBehavior(),
+        align: "start",
+      });
+    }, []);
 
     return (
       // @container/timeline:消息区自身作为容器基准。分栏时窗格窄,右侧轮次跳转轨需要
@@ -1343,9 +1468,17 @@ const ConversationTimeline = React.memo(
               totalListHeightChanged={handleTotalListHeightChanged}
               rangeChanged={({ startIndex, endIndex }) => {
                 // I-2:firstItemIndex 使回调下标携带全局偏移;轮次条用已加载数组的本地坐标。
-                // 只走命令式通道更新快速跳转条,绝不 setState 重渲染本组件(根治 #185
+                // 只走命令式通道更新快速跳转条与流式视口注意力,绝不 setState 重渲染本组件(根治 #185
                 // 白屏正反馈,见 QuickJumpOverlay 注释)。
-                quickJumpRangeRef.current?.setRange(startIndex - nodesOffset, endIndex - nodesOffset);
+                const localStart = startIndex - nodesOffset;
+                const localEnd = endIndex - nodesOffset;
+                quickJumpRangeRef.current?.setRange(localStart, localEnd);
+                const lastLoadedIdx = selectedNodeMessages.length - 1;
+                const nextLastInView = lastLoadedIdx < 0 || localEnd >= lastLoadedIdx;
+                if (nextLastInView !== isLastItemInViewRef.current) {
+                  isLastItemInViewRef.current = nextLastInView;
+                  syncStreamAttention();
+                }
               }}
               increaseViewportBy={overscanExpanded ? 800 : 0}
               components={VIRTUOSO_COMPONENTS}
@@ -1474,9 +1607,7 @@ const ConversationTimeline = React.memo(
                 isAtBottom={isAtBottom}
                 isAtTop={isAtTop}
                 items={quickJumpItems}
-                onItemClick={(index) =>
-                  virtuosoRef.current?.scrollToIndex({ index, behavior: scrollBehavior(), align: "start" })
-                }
+                onItemClick={handleQuickJumpItemClick}
               />
             ) : null}
           </>

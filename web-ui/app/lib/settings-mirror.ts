@@ -17,8 +17,36 @@
 import type { Settings } from "~/types";
 
 const SETTINGS_MIRROR_KEY = "rikkahub.settings.mirror.v1";
+const MIRROR_FLUSH_DELAY_MS = 120;
+
+let pendingMirrorSnapshot: Settings | null = null;
+let mirrorFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let unloadHookInstalled = false;
+
+export function flushSettingsMirror(): void {
+  if (mirrorFlushTimer !== null) {
+    clearTimeout(mirrorFlushTimer);
+    mirrorFlushTimer = null;
+  }
+  const snapshot = pendingMirrorSnapshot;
+  pendingMirrorSnapshot = null;
+  if (!snapshot || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SETTINGS_MIRROR_KEY, JSON.stringify(snapshot));
+  } catch {
+    // 配额超限/隐私模式:镜像是尽力而为的缓存,失败静默(仅退化为旧行为)。
+  }
+}
+
+function ensureUnloadFlushInstalled(): void {
+  if (unloadHookInstalled || typeof window === "undefined") return;
+  unloadHookInstalled = true;
+  window.addEventListener("pagehide", flushSettingsMirror);
+  window.addEventListener("beforeunload", flushSettingsMirror);
+}
 
 export function readSettingsMirror(): Settings | null {
+  if (pendingMirrorSnapshot) return pendingMirrorSnapshot;
   // SPA 模式下构建期也会求值模块(生成壳 HTML),Node 环境无 localStorage。
   if (typeof localStorage === "undefined") return null;
   try {
@@ -42,9 +70,11 @@ export function readSettingsMirror(): Settings | null {
 
 export function writeSettingsMirror(settings: Settings): void {
   if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(SETTINGS_MIRROR_KEY, JSON.stringify(settings));
-  } catch {
-    // 配额超限/隐私模式:镜像是尽力而为的缓存,失败静默(仅退化为旧行为)。
-  }
+  ensureUnloadFlushInstalled();
+  pendingMirrorSnapshot = settings;
+  // 退出交互同步帧后再批量序列化写盘:避免全量 Settings(数百 KB)在连续切主题色/滑杆交互帧内
+  // 同步执行 JSON.stringify + WebKitGTK/WebView2 localStorage IPC 阻塞主线程重绘;
+  // 同进程内存态由 pendingMirrorSnapshot 同步兜底,窗口关闭前由 pagehide/beforeunload 立即刷盘。
+  if (mirrorFlushTimer !== null) return;
+  mirrorFlushTimer = setTimeout(flushSettingsMirror, MIRROR_FLUSH_DELAY_MS);
 }

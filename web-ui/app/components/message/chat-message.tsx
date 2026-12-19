@@ -59,18 +59,20 @@ interface ChatMessageProps {
   onToggleSelect?: (messageId: string) => void;
 }
 
+const NON_WHITESPACE_RE = /\S/;
+
 function hasRenderablePart(part: UIMessagePart): boolean {
   switch (part.type) {
     case "text":
-      return part.text.trim().length > 0;
+      return NON_WHITESPACE_RE.test(part.text);
     case "image":
     case "video":
     case "audio":
-      return part.url.trim().length > 0;
+      return NON_WHITESPACE_RE.test(part.url);
     case "document":
-      return part.url.trim().length > 0 || part.fileName.trim().length > 0;
+      return NON_WHITESPACE_RE.test(part.url) || NON_WHITESPACE_RE.test(part.fileName);
     case "reasoning":
-      return part.reasoning.trim().length > 0;
+      return NON_WHITESPACE_RE.test(part.reasoning);
     case "tool":
       return true;
     case "notice":
@@ -317,21 +319,18 @@ function addCitationUrlAlias(map: Map<string, string>, id: string, url: string) 
   });
 }
 
-function buildCitationUrlMap(
-  parts: UIMessagePart[],
-  annotations?: UIMessageAnnotation[],
-): Map<string, string> {
-  const map = new Map<string, string>();
+interface ParsedCitationSource {
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly hostname: string;
+}
 
-  annotations
-    ?.filter((annotation) => annotation.type === "url_citation")
-    .forEach((annotation, index) => {
-      addCitationUrlAlias(map, `${index + 1}`, annotation.url);
-      if (annotation.title) addCitationUrlAlias(map, annotation.title, annotation.url);
-    });
-
-  parts.forEach((part) => {
-    if (part.type !== "tool" || part.toolName !== "search_web") return;
+function extractSearchWebSources(parts: UIMessagePart[]): ParsedCitationSource[] {
+  const sources: ParsedCitationSource[] = [];
+  for (let p = 0; p < parts.length; p += 1) {
+    const part = parts[p]!;
+    if (part.type !== "tool" || part.toolName !== "search_web") continue;
     const outputText = part.output
       .filter(
         (outputPart): outputPart is { type: "text"; text: string } => outputPart.type === "text",
@@ -339,23 +338,106 @@ function buildCitationUrlMap(
       .map((outputPart) => outputPart.text)
       .join("\n");
     const parsed = parseToolOutputJson(outputText);
-    if (!parsed || typeof parsed !== "object") return;
+    if (!parsed || typeof parsed !== "object") continue;
     const items = (parsed as { items?: unknown }).items;
-    if (!Array.isArray(items)) return;
+    if (!Array.isArray(items)) continue;
 
-    items.forEach((item, index) => {
-      if (!item || typeof item !== "object") return;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item || typeof item !== "object") continue;
       const id = String((item as { id?: unknown }).id ?? "").trim();
       const url = String((item as { url?: unknown }).url ?? "").trim();
-      if (!url) return;
-      if (id) addCitationUrlAlias(map, id, url);
-      addCitationUrlAlias(map, `${index + 1}`, url);
-      const title = String((item as { title?: unknown }).title ?? "").trim();
-      if (title) addCitationUrlAlias(map, title, url);
-    });
-  });
+      const title = String((item as { title?: unknown }).title ?? "").replace(/\s+/g, " ").trim();
+      const hostname = url ? extractHostname(url) : "";
+      sources.push({ id, url, title, hostname });
+    }
+  }
+  return sources;
+}
 
-  return map;
+function buildAllCitationMaps(
+  parts: UIMessagePart[],
+  annotations?: UIMessageAnnotation[],
+): {
+  urlMap: Map<string, string>;
+  ordinalMap: Map<string, number>;
+  infoMap: Map<string, string>;
+} {
+  const urlMap = new Map<string, string>();
+  const ordinalMap = new Map<string, number>();
+  const infoMap = new Map<string, string>();
+  let nextOrdinal = 1;
+  const assignOrdinal = (key: string) => {
+    const trimmed = key.trim();
+    if (!trimmed || ordinalMap.has(trimmed)) return;
+    ordinalMap.set(trimmed, nextOrdinal++);
+  };
+
+  annotations
+    ?.filter((annotation) => annotation.type === "url_citation")
+    .forEach((annotation, index) => {
+      addCitationUrlAlias(urlMap, `${index + 1}`, annotation.url);
+      if (annotation.title) addCitationUrlAlias(urlMap, annotation.title, annotation.url);
+
+      const hostname = extractHostname(annotation.url);
+      const title = (annotation.title ?? "").replace(/\s+/g, " ").trim();
+      if (hostname || title) {
+        const encoded = `${hostname}\t${title}`;
+        addCitationUrlAlias(infoMap, `${index + 1}`, encoded);
+        if (title) addCitationUrlAlias(infoMap, title, encoded);
+      }
+
+      const idx = nextOrdinal;
+      assignOrdinal(`${idx}`);
+      if (annotation.title) assignOrdinal(annotation.title);
+    });
+
+  // 单次解析 search_web 工具 JSON 输出，避免每帧重复 3 次 JSON.parse
+  let toolItemIndex = 0;
+  for (let p = 0; p < parts.length; p += 1) {
+    const part = parts[p]!;
+    if (part.type !== "tool" || part.toolName !== "search_web") continue;
+    const sources = extractSearchWebSources([part]);
+    for (let index = 0; index < sources.length; index += 1) {
+      const src = sources[index]!;
+      if (src.url) {
+        if (src.id) addCitationUrlAlias(urlMap, src.id, src.url);
+        addCitationUrlAlias(urlMap, `${index + 1}`, src.url);
+        if (src.title) addCitationUrlAlias(urlMap, src.title, src.url);
+      }
+      if (src.hostname || src.title) {
+        const encoded = `${src.hostname}\t${src.title}`;
+        if (src.id) addCitationUrlAlias(infoMap, src.id, encoded);
+        addCitationUrlAlias(infoMap, `${index + 1}`, encoded);
+        if (src.title) addCitationUrlAlias(infoMap, src.title, encoded);
+      }
+      const ordinalForThisItem = nextOrdinal;
+      if (src.id) assignOrdinal(src.id);
+      assignOrdinal(`${ordinalForThisItem}`);
+      if (src.title) assignOrdinal(src.title);
+      toolItemIndex += 1;
+    }
+  }
+  void toolItemIndex;
+
+  return { urlMap, ordinalMap, infoMap };
+}
+
+function useStableSearchWebParts(parts: UIMessagePart[]): UIMessagePart[] {
+  const prevRef = React.useRef<UIMessagePart[]>([]);
+  const filtered: UIMessagePart[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part.type === "tool" && part.toolName === "search_web") {
+      filtered.push(part);
+    }
+  }
+  const prev = prevRef.current;
+  if (filtered.length === prev.length && filtered.every((item, idx) => item === prev[idx])) {
+    return prev;
+  }
+  prevRef.current = filtered;
+  return filtered;
 }
 
 function extractHostname(url: string): string {
@@ -377,112 +459,7 @@ export function buildCitationInfoMap(
   parts: UIMessagePart[],
   annotations?: UIMessageAnnotation[],
 ): Map<string, string> {
-  const map = new Map<string, string>();
-
-  annotations
-    ?.filter((annotation) => annotation.type === "url_citation")
-    .forEach((annotation, index) => {
-      const hostname = extractHostname(annotation.url);
-      const title = (annotation.title ?? "").replace(/\s+/g, " ").trim();
-      const encoded = `${hostname}\t${title}`;
-      if (!hostname && !title) return;
-      addCitationUrlAlias(map, `${index + 1}`, encoded);
-      if (title) addCitationUrlAlias(map, title, encoded);
-    });
-
-  parts.forEach((part) => {
-    if (part.type !== "tool" || part.toolName !== "search_web") return;
-    const outputText = part.output
-      .filter(
-        (outputPart): outputPart is { type: "text"; text: string } => outputPart.type === "text",
-      )
-      .map((outputPart) => outputPart.text)
-      .join("\n");
-    const parsed = parseToolOutputJson(outputText);
-    if (!parsed || typeof parsed !== "object") return;
-    const items = (parsed as { items?: unknown }).items;
-    if (!Array.isArray(items)) return;
-
-    items.forEach((item, index) => {
-      if (!item || typeof item !== "object") return;
-      const id = String((item as { id?: unknown }).id ?? "").trim();
-      const url = String((item as { url?: unknown }).url ?? "").trim();
-      const title = String((item as { title?: unknown }).title ?? "").replace(/\s+/g, " ").trim();
-      const hostname = url ? extractHostname(url) : "";
-      if (!hostname && !title) return;
-      const encoded = `${hostname}\t${title}`;
-      if (id) addCitationUrlAlias(map, id, encoded);
-      addCitationUrlAlias(map, `${index + 1}`, encoded);
-      if (title) addCitationUrlAlias(map, title, encoded);
-    });
-  });
-
-  return map;
-}
-
-/**
- * Maps citation identifiers (the value inside `[citation,domain](id)` Markdown links) to a
- * 1-based display ordinal. Both Android's search tool and PC's `search_web` tool tag each
- * source with an opaque id (Android uses a 6-char hex prefix; PC uses index-or-id). The
- * raw id is meaningless to users — they expect "[1] [2] [3]" — so the Markdown renderer
- * uses this map to substitute the badge label.
- *
- * Built in two passes (annotations first, then tool outputs) so an explicit
- * `url_citation` annotation takes precedence over the same source appearing inside a tool
- * result. A single ordinal is reused if the same id shows up multiple times.
- */
-function buildCitationOrdinalMap(
-  parts: UIMessagePart[],
-  annotations?: UIMessageAnnotation[],
-): Map<string, number> {
-  const map = new Map<string, number>();
-  let nextOrdinal = 1;
-  const assign = (key: string) => {
-    const trimmed = key.trim();
-    if (!trimmed || map.has(trimmed)) return;
-    map.set(trimmed, nextOrdinal++);
-  };
-
-  annotations
-    ?.filter((annotation) => annotation.type === "url_citation")
-    .forEach((annotation) => {
-      // Annotations themselves don't carry an id on either platform — they're addressed by
-      // position. We still register the numeric ordinal so `[citation,domain](1)` markers
-      // (the format PC's preProcess emits) resolve to themselves.
-      const idx = nextOrdinal;
-      assign(`${idx}`);
-      if (annotation.title) assign(annotation.title);
-    });
-
-  parts.forEach((part) => {
-    if (part.type !== "tool" || part.toolName !== "search_web") return;
-    const outputText = part.output
-      .filter(
-        (outputPart): outputPart is { type: "text"; text: string } => outputPart.type === "text",
-      )
-      .map((outputPart) => outputPart.text)
-      .join("\n");
-    const parsed = parseToolOutputJson(outputText);
-    if (!parsed || typeof parsed !== "object") return;
-    const items = (parsed as { items?: unknown }).items;
-    if (!Array.isArray(items)) return;
-
-    items.forEach((item) => {
-      if (!item || typeof item !== "object") return;
-      const id = String((item as { id?: unknown }).id ?? "").trim();
-      const title = String((item as { title?: unknown }).title ?? "").trim();
-      // The ordinal is assigned by registration order: each new item bumps the counter
-      // once via the first `assign` call; subsequent assigns for the same item's aliases
-      // (numeric position, title) hit the same ordinal because map.has gates the bump.
-      const ordinalForThisItem = nextOrdinal;
-      if (id) assign(id);
-      // Numeric alias so `[citation,domain](2)` (PC's preProcess format) still resolves.
-      assign(`${ordinalForThisItem}`);
-      if (title) assign(title);
-    });
-  });
-
-  return map;
+  return buildAllCitationMaps(parts, annotations).infoMap;
 }
 
 const ChatMessageActionsRow = React.memo(
@@ -987,24 +964,14 @@ export const ChatMessage = React.memo(
     // 变成新函数身份 → React 每帧整棵重挂载代码块(实测 45ms/次:高亮闪烁、滚动清零、
     // 完成后观察不到 isAnimating 转换)。Map 内容只随 annotations/工具输出变,按内容
     // 比较复用旧引用,引用链在纯文本流式期间保持稳定。
-    const citationUrlMap = useStableMap(
-      React.useMemo(
-        () => buildCitationUrlMap(message.parts, message.annotations),
-        [message.annotations, message.parts],
-      ),
+    const searchWebParts = useStableSearchWebParts(message.parts);
+    const citationMaps = React.useMemo(
+      () => buildAllCitationMaps(searchWebParts, message.annotations),
+      [message.annotations, searchWebParts],
     );
-    const citationOrdinalMap = useStableMap(
-      React.useMemo(
-        () => buildCitationOrdinalMap(message.parts, message.annotations),
-        [message.annotations, message.parts],
-      ),
-    );
-    const citationInfoMap = useStableMap(
-      React.useMemo(
-        () => buildCitationInfoMap(message.parts, message.annotations),
-        [message.annotations, message.parts],
-      ),
-    );
+    const citationUrlMap = useStableMap(citationMaps.urlMap);
+    const citationOrdinalMap = useStableMap(citationMaps.ordinalMap);
+    const citationInfoMap = useStableMap(citationMaps.infoMap);
     const handleClickCitation = React.useCallback(
       (citationId: string) => {
         const normalized = citationId.trim();
@@ -1031,7 +998,7 @@ export const ChatMessage = React.memo(
     return (
       <div
         className={cn(
-          "group/message relative flex flex-col gap-4",
+          "group/message relative flex min-w-0 w-full flex-col gap-4",
           isUser ? "items-end" : "items-start",
           selecting && "cursor-pointer rounded-2xl transition-colors",
           selecting && selected && "ring-2 ring-primary/50",
@@ -1055,7 +1022,7 @@ export const ChatMessage = React.memo(
             {selected ? <Check className="rikkahub-icon-in size-4" /> : null}
           </div>
         ) : null}
-        <div className="flex w-full flex-col gap-2">
+        <div className="flex min-w-0 w-full flex-col gap-2">
           <div className="[text-shadow:var(--ds-wallpaper-bare-text-shadow)]">
             <ChatMessageAvatarRow
               message={message}
@@ -1066,11 +1033,11 @@ export const ChatMessage = React.memo(
             />
           </div>
 
-          <div className={cn("flex w-full", isUser ? "justify-end" : "justify-start")}>
+          <div className={cn("flex min-w-0 w-full", isUser ? "justify-end" : "justify-start")}>
             <div
               data-message-bubble
               className={cn(
-                "flex flex-col gap-2 text-sm leading-[1.72]",
+                "flex min-w-0 flex-col gap-2 text-sm leading-[1.72]",
                 isUser
                   ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble-surface)] px-4 py-2.5 text-[var(--ds-text-primary)] shadow-[var(--ds-user-bubble-shadow)]"
                   : showAssistantBubble
@@ -1171,7 +1138,9 @@ const TranslationBlock = React.memo(
   }) => {
     const { t } = useTranslation("message");
     const [collapsed, setCollapsed] = React.useState(false);
-    const isLoading = content.trim() === "" || content.trim() === TRANSLATING_SENTINEL;
+    const isLoading =
+      !NON_WHITESPACE_RE.test(content) ||
+      (content.length <= 32 && content.trim() === TRANSLATING_SENTINEL);
     const realContent = isLoading ? "" : content;
 
     // 只有经历过“正在翻译...”哨兵态的新翻译流才启用缓释；历史已有翻译首帧 0ms 静态直出。
@@ -1246,7 +1215,7 @@ const TranslationBlock = React.memo(
                 {t("chat_message.translating")}
               </div>
             ) : null}
-            {smooth.text.trim() ? (
+            {NON_WHITESPACE_RE.test(smooth.text) ? (
               <Markdown
                 content={smooth.text}
                 className="message-markdown"

@@ -24,7 +24,7 @@ interface StreamRevealSnapshot {
 const MIN_LIVE_SPEED_CPS = 18;
 const DEFAULT_SEED_CPS = 68;
 export const MAX_LIVE_SPEED_CPS = 3200;
-const MAX_SEED_CPS = 360;
+const MAX_SEED_CPS = 720;
 const TARGET_HORIZON_SECONDS = 0.25;
 const CORRECTION_TAU_SECONDS = 0.45;
 const ADAPT_UP_TAU_MS = 260;
@@ -54,6 +54,8 @@ const MAX_SETTLE_UNITS_PER_FRAME = 360;
 
 const HOLD_SILENCE_MS = 260;
 const HOLD_MAX_UNITS = 56;
+const URL_HOLD_MAX_UNITS = 240;
+const PLAIN_BRACKET_MAX_UNITS = 24;
 const SHORT_MATH_MAX_UNITS = 18;
 const FENCE_HEADER_MAX_UNITS = 28;
 const SYNTAX_SCAN_BOOST = 3.0;
@@ -268,6 +270,7 @@ type MarkerKind = "hash" | "bullet" | "quote" | "ordered" | null;
 interface StreamBoundaryScanner {
   cleanUpTo(source: string, desired: number): number;
   firstCleanAfter(afterIndex: number, maxDesired: number): number | null;
+  currentHoldLimit(): number;
   reset(): void;
 }
 
@@ -298,7 +301,13 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
   let fenceHeaderChar = "";
   let escape = false;
   let backtick = 0;
+  let starOpen = 0;
+  let underscoreOpen = 0;
+  let tildeOpen = 0;
+  let inlineOpenPending = false;
   let bracket = 0;
+  let bracketStart = -1;
+  let isCitationBracket = false;
   let awaitingParen = false;
   let inUrl = false;
   let urlDepth = 0;
@@ -306,6 +315,10 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
   let runLen = 0;
   let runAtLineStart = false;
   let runLeadingSpaces = 0;
+  let runPrevChar = "";
+  let dollarPending = false;
+  let dollarCount = 0;
+  let dollarRunStart = -1;
   let inlineDollarStart = -1;
   let inlineParenMathStart = -1;
   let inlineBracketMathStart = -1;
@@ -319,7 +332,13 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     fenceHeaderChar = "";
     escape = false;
     backtick = 0;
+    starOpen = 0;
+    underscoreOpen = 0;
+    tildeOpen = 0;
+    inlineOpenPending = false;
     bracket = 0;
+    bracketStart = -1;
+    isCitationBracket = false;
     awaitingParen = false;
     inUrl = false;
     urlDepth = 0;
@@ -327,10 +346,38 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     runLen = 0;
     runAtLineStart = false;
     runLeadingSpaces = 0;
+    runPrevChar = "";
+    dollarPending = false;
+    dollarCount = 0;
+    dollarRunStart = -1;
     inlineDollarStart = -1;
     inlineParenMathStart = -1;
     inlineBracketMathStart = -1;
     lineStart = nextLineStart;
+  }
+
+  function finalizeDollar(nextCh: string): void {
+    if (!dollarPending) return;
+    const count = dollarCount;
+    const start = dollarRunStart;
+    dollarPending = false;
+    dollarCount = 0;
+    dollarRunStart = -1;
+    if (count !== 1) {
+      // `$$` 或更长块级公式定界符：不进入单 `$` 行内数学状态
+      inlineDollarStart = -1;
+      return;
+    }
+    if (inlineDollarStart >= 0) {
+      inlineDollarStart = -1;
+    } else if (
+      nextCh !== "" &&
+      nextCh !== "\n" &&
+      !/\s/.test(nextCh) &&
+      !(nextCh >= "0" && nextCh <= "9")
+    ) {
+      inlineDollarStart = start;
+    }
   }
 
   function finalizeRun(next: string): void {
@@ -339,10 +386,12 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     const len = runLen;
     const wasAtLineStart = runAtLineStart;
     const wasLeadingSpaces = runLeadingSpaces;
+    const prevCh = runPrevChar;
     runChar = "";
     runLen = 0;
     runAtLineStart = false;
     runLeadingSpaces = 0;
+    runPrevChar = "";
 
     if (inFence) return;
 
@@ -356,8 +405,91 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     }
 
     if (ch === "`") {
-      if (backtick === 0) backtick = len;
-      else if (backtick === len) backtick = 0;
+      if (backtick === 0) {
+        backtick = len;
+        // 起手反引号（`code` / ``code``）必须携带至少 1 个载荷字符一道上屏：
+        // remend("这是`") 会原样吐出裸反引号，下一帧 remend("这是`c") 又缩成 <code>c</code>，
+        // 在行尾折行临界点会触发“先折行(+24px) → 下一帧回缩退行(-24px) → 再折行(+24px)”的滚动急刹。
+        inlineOpenPending = next !== "" && next !== "\n";
+      } else if (backtick === len) {
+        backtick = 0;
+        inlineOpenPending = false;
+      } else {
+        inlineOpenPending = false;
+      }
+      return;
+    }
+
+    if (backtick > 0) {
+      inlineOpenPending = false;
+      return;
+    }
+
+    const prevIsSpace = prevCh === "" || /\s/.test(prevCh);
+    const nextIsSpace = next === "" || /\s/.test(next);
+
+    if (ch === "*") {
+      if (wasAtLineStart && len === 1 && nextIsSpace) {
+        return;
+      }
+      if (len <= 3) {
+        if (starOpen === 0) {
+          if (!nextIsSpace) {
+            starOpen = len;
+            inlineOpenPending = true;
+            return;
+          }
+        } else if (prevIsSpace && !nextIsSpace) {
+          starOpen += len;
+          inlineOpenPending = true;
+          return;
+        } else {
+          starOpen = Math.max(0, starOpen - len);
+        }
+      }
+      inlineOpenPending = false;
+      return;
+    }
+
+    if (ch === "_") {
+      const prevIsAsciiWord = /[A-Za-z0-9]/.test(prevCh);
+      const nextIsAsciiWord = /[A-Za-z0-9]/.test(next);
+      if (len <= 3 && !(prevIsAsciiWord && nextIsAsciiWord)) {
+        if (underscoreOpen === 0) {
+          if (!nextIsSpace && !prevIsAsciiWord) {
+            underscoreOpen = len;
+            inlineOpenPending = true;
+            return;
+          }
+        } else if (prevIsSpace && !nextIsSpace) {
+          underscoreOpen += len;
+          inlineOpenPending = true;
+          return;
+        } else if (!nextIsAsciiWord) {
+          underscoreOpen = Math.max(0, underscoreOpen - len);
+        }
+      }
+      inlineOpenPending = false;
+      return;
+    }
+
+    if (ch === "~") {
+      if (len === 2) {
+        if (tildeOpen === 0) {
+          if (!nextIsSpace) {
+            tildeOpen = 2;
+            inlineOpenPending = true;
+            return;
+          }
+        } else if (prevIsSpace && !nextIsSpace) {
+          tildeOpen = 2;
+          inlineOpenPending = true;
+          return;
+        } else {
+          tildeOpen = 0;
+        }
+      }
+      inlineOpenPending = false;
     }
   }
 
@@ -397,6 +529,10 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
   function step(source: string, p: number): void {
     const ch = source[p]!;
 
+    if (dollarPending && ch !== "$") {
+      finalizeDollar(ch);
+    }
+
     if (ch === "\n") {
       finalizeRun(ch);
       toggleFence(source, p);
@@ -416,6 +552,10 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     if (awaitingParen) {
       awaitingParen = false;
       bracket = Math.max(0, bracket - 1);
+      if (bracket === 0) {
+        bracketStart = -1;
+        isCitationBracket = false;
+      }
       if (ch === "(") {
         inUrl = true;
         urlDepth = 0;
@@ -425,6 +565,7 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
 
     if (escape) {
       escape = false;
+      inlineOpenPending = false;
       if (!inFence && backtick === 0) {
         if (ch === "(" && inlineParenMathStart < 0) inlineParenMathStart = p - 1;
         else if (ch === ")" && inlineParenMathStart >= 0) inlineParenMathStart = -1;
@@ -445,14 +586,14 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
       return;
     }
 
-    if (!inFence && ch === "\\") {
+    if (!inFence && backtick === 0 && ch === "\\") {
       finalizeRun(ch);
       escape = true;
       atLineStart = false;
       return;
     }
 
-    if (RUN_CHARS.has(ch)) {
+    if (RUN_CHARS.has(ch) && (inFence || backtick === 0 || ch === "`")) {
       if (runLen > 0 && runChar === ch) {
         runLen += 1;
       } else {
@@ -461,6 +602,7 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
         runLen = 1;
         runAtLineStart = atLineStart;
         runLeadingSpaces = leadingSpaces;
+        runPrevChar = p > lineStart ? source[p - 1]! : "";
       }
       if (atLineStart && !inFence && ch === "*") {
         marker = "bullet";
@@ -473,6 +615,7 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     }
 
     finalizeRun(ch);
+    inlineOpenPending = false;
 
     if (atLineStart) {
       if (ch === " ") {
@@ -504,26 +647,49 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     }
 
     stepMarker(ch);
-    if (inFence || backtick > 0) return;
-
-    // 短行内数学定界符保护（排除 `$$` 块公式起闭与 `$100` 货币数字起手，超 18 字交由 Layer 3B latex-guard 接管）
-    if (ch === "$") {
-      const prevCh = p > 0 ? source[p - 1]! : "";
-      const nextCh = p + 1 < source.length ? source[p + 1]! : "";
-      // 跳过 $$ 块级定界符的两个字符，避免 $$x$$ 闭合后的第二个 $ 被误判为新行内数学起点
-      if (prevCh === "$" || nextCh === "$") {
-        inlineDollarStart = -1;
-        return;
+    if (bracket === 1 && bracketStart >= 0 && isCitationBracket && p > bracketStart && p <= bracketStart + 10) {
+      const inner = source.slice(bracketStart + 1, p + 1).trimStart().toLowerCase();
+      if (
+        inner.length > 0 &&
+        !inner.startsWith("^") &&
+        !inner.startsWith("citation") &&
+        !"citation".startsWith(inner)
+      ) {
+        isCitationBracket = false;
       }
-      if (inlineDollarStart >= 0) {
-        inlineDollarStart = -1;
-      } else if (nextCh !== "" && !/\s/.test(nextCh) && !(nextCh >= "0" && nextCh <= "9")) {
-        inlineDollarStart = p;
+    }
+    if (inFence) return;
+    if (backtick > 0) {
+      // 处理 `[``]` 等方括号内出现未配对双反引号后紧接 `]` 的情形：允许 `]` 正常闭合外层方括号并释放孤立反引号，
+      // 杜绝 `backtick` 吞掉 `]` 导致整行后续文本一直挂着悬空 `bracket=1 / backtick=2` 状态。
+      if (ch === "]" && bracket > 0) {
+        backtick = 0;
+        awaitingParen = true;
+      }
+      return;
+    }
+
+    // 因果式短行内数学定界符保护：分块末尾落于 `$` 时暂扣等待下一字符定性（避免裸露 `$` 闪烁或将闭合 `$` 误判为新起点）
+    if (ch === "$") {
+      if (dollarPending) {
+        dollarCount += 1;
+      } else {
+        dollarPending = true;
+        dollarCount = 1;
+        dollarRunStart = p;
       }
       return;
     }
 
     if (ch === "[") {
+      if (bracket === 0) {
+        bracketStart = p;
+        const lookahead = source.slice(p + 1, p + 10).trimStart().toLowerCase();
+        isCitationBracket =
+          lookahead === "" ||
+          "citation".startsWith(lookahead.slice(0, Math.min(8, lookahead.length))) ||
+          lookahead.startsWith("^");
+      }
       bracket += 1;
       return;
     }
@@ -533,10 +699,25 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
   }
 
   function isClean(k: number): boolean {
-    if (escape || runLen > 0 || markerPending || awaitingParen) return false;
+    if (
+      escape ||
+      runLen > 0 ||
+      dollarPending ||
+      markerPending ||
+      awaitingParen ||
+      inlineOpenPending
+    ) {
+      return false;
+    }
     if (fenceHeaderPending && k - lineStart <= FENCE_HEADER_MAX_UNITS) return false;
     if (inFence) return true;
-    if (backtick === 0 && (bracket !== 0 || inUrl)) return false;
+    if (inUrl) return false;
+    if (bracket !== 0) {
+      // `[citation,...]` 保持 56 字完整原子扣留；普通 `[说明]` 或 `[`code`]` 仅做 <=18 字短锚点原子保护，
+      // 且不再被内部 `backtick > 0` 提前击穿，彻底消除 `[``]` 先挂空代码胶囊再回缩及长方括号憋段爆冲。
+      const maxBracketHold = isCitationBracket ? HOLD_MAX_UNITS : PLAIN_BRACKET_MAX_UNITS;
+      if (bracketStart < 0 || k - bracketStart <= maxBracketHold) return false;
+    }
     if (backtick === 0) {
       if (inlineDollarStart >= 0 && k - inlineDollarStart <= SHORT_MATH_MAX_UNITS) return false;
       if (inlineParenMathStart >= 0 && k - inlineParenMathStart <= SHORT_MATH_MAX_UNITS) return false;
@@ -581,6 +762,9 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
       if (runLen > 0 && k < source.length && source[k] !== runChar) {
         finalizeRun(source[k]!);
       }
+      if (dollarPending && k < source.length && source[k] !== "$") {
+        finalizeDollar(source[k]!);
+      }
       if (isClean(k)) {
         lastClean = k;
         recent.push(k);
@@ -616,7 +800,11 @@ function createStreamBoundaryScanner(): StreamBoundaryScanner {
     return found;
   }
 
-  return { cleanUpTo, firstCleanAfter, reset };
+  function currentHoldLimit(): number {
+    return inUrl ? URL_HOLD_MAX_UNITS : HOLD_MAX_UNITS;
+  }
+
+  return { cleanUpTo, firstCleanAfter, currentHoldLimit, reset };
 }
 
 /**
@@ -646,6 +834,7 @@ export class StreamRevealEngine {
   private currentCps = DEFAULT_SEED_CPS;
   private lastEffectiveCps = DEFAULT_SEED_CPS;
   private primed = false;
+  private hasMeasuredArrival = false;
   private firstStepRevealed = false;
   private holdingSyntax = false;
   private revealScale = 1;
@@ -726,6 +915,7 @@ export class StreamRevealEngine {
       this.catchUpExitReadyMs = 0;
       this.catchUpReenterHoldMs = 0;
       this.primed = nextStreaming && nextSource.length > 0;
+      this.hasMeasuredArrival = false;
       this.settledAt = null;
       this.phase = nextStreaming ? (nextSource.length > 0 ? "streaming" : "idle") : "done";
       return true;
@@ -750,12 +940,17 @@ export class StreamRevealEngine {
               MAX_LIVE_SPEED_CPS * 1.2,
               Math.max(MIN_LIVE_SPEED_CPS, (this.arrivalWindowChars * 1000) / winDt),
             );
-            // 持续大流量涌入（>200 tokens/s）时采用更快上探系数锁定真实吞吐，普通小块抖动仍保持 0.2 强滤波
-            const emaAlpha =
+            // 首个真实分块窗口与 >200 tokens/s 持续大流量涌入时快速锁定真实吞吐，普通稳态抖动保持 0.2 强滤波
+            let emaAlpha = ARRIVAL_EMA_ALPHA;
+            if (!this.hasMeasuredArrival) {
+              this.hasMeasuredArrival = true;
+              emaAlpha = instantCps > this.arrivalCpsEma * 1.5 ? 0.72 : ARRIVAL_FAST_UPSHIFT_ALPHA;
+            } else if (
               this.arrivalWindowChars >= ARRIVAL_FAST_UPSHIFT_MIN_CHARS &&
               instantCps > this.arrivalCpsEma * 1.8
-                ? ARRIVAL_FAST_UPSHIFT_ALPHA
-                : ARRIVAL_EMA_ALPHA;
+            ) {
+              emaAlpha = ARRIVAL_FAST_UPSHIFT_ALPHA;
+            }
             this.arrivalCpsEma =
               this.arrivalCpsEma * (1 - emaAlpha) + instantCps * emaAlpha;
           }
@@ -864,8 +1059,9 @@ export class StreamRevealEngine {
       } else {
         const graphemeSafe = clampToGraphemeBoundary(this.source, desired, true);
         let clean = this.scanner.cleanUpTo(this.source, graphemeSafe);
-        // 收尾排空期同样保护未闭合引用/围栏语言头/短公式，超 56 字扣留上限则安全放行防卡滞
-        if (clean < graphemeSafe && graphemeSafe - clean > HOLD_MAX_UNITS) {
+        // 收尾排空期同样保护未闭合链接 URL / 引用 / 围栏语言头 / 短公式，超扣留上限则安全放行防卡滞
+        const holdLimit = this.scanner.currentHoldLimit();
+        if (clean < graphemeSafe && graphemeSafe - clean > holdLimit) {
           clean = graphemeSafe;
         }
         if (clean > this.cursor) this.cursor = clean;
@@ -954,7 +1150,9 @@ export class StreamRevealEngine {
           targetLag > 8 && effectiveBacklog > targetLag * 2.2
             ? Math.max(0.32, 1 - (effectiveBacklog - targetLag * 2.2) / (targetLag * 3))
             : 1;
-        adaptTau = (desiredCps >= this.currentCps ? ADAPT_UP_TAU_MS : ADAPT_DOWN_TAU_MS) * overdrive;
+        const baseUpTau =
+          desiredCps >= 400 && desiredCps > this.currentCps * 1.8 ? 115 : ADAPT_UP_TAU_MS;
+        adaptTau = (desiredCps >= this.currentCps ? baseUpTau : ADAPT_DOWN_TAU_MS) * overdrive;
       }
       const alpha = 1 - Math.exp(-dtMs / adaptTau);
       this.currentCps = this.currentCps + (desiredCps - this.currentCps) * alpha;
@@ -1005,15 +1203,17 @@ export class StreamRevealEngine {
     }
 
     const desired = Math.min(this.source.length, Math.floor(this.exact));
+    let activeHoldLimit = HOLD_MAX_UNITS;
 
     if (desired > this.cursor) {
       const graphemeSafe = clampToGraphemeBoundary(this.source, desired, false);
       let next = this.scanner.cleanUpTo(this.source, graphemeSafe);
+      activeHoldLimit = this.scanner.currentHoldLimit();
 
       if (next < graphemeSafe) {
-        // 双保险安全阀：超时按距上次来新字的静默时间计算，或单次扣留超 56 字符即安全放行。
+        // 双保险安全阀：超时按距上次来新字的静默时间计算，或单次扣留超语法专属上限（普通语法 56 字、不可见链接 URL 240 字）即安全放行。
         const silenceExceeded = silenceMs > HOLD_SILENCE_MS;
-        const heldTooMuch = graphemeSafe - next > HOLD_MAX_UNITS;
+        const heldTooMuch = graphemeSafe - next > activeHoldLimit;
         if (silenceExceeded || heldTooMuch) {
           next = graphemeSafe;
           this.holdingSyntax = false;
@@ -1041,7 +1241,7 @@ export class StreamRevealEngine {
 
     // 扣留期浮点游标解耦上限：允许 exact 继续前进探测闭合定界符，同时限制单次释放幅度。
     const exactCeiling = Math.max(
-      this.cursor + HOLD_MAX_UNITS + 1,
+      this.cursor + activeHoldLimit + 1,
       clusterEndAt(this.source, this.cursor),
     );
     if (this.exact > exactCeiling) {

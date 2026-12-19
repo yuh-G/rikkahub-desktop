@@ -87,13 +87,30 @@ install -Dm755 "${AUR_ASSETS_DIR}/rikkahub-server.sh" "${ROOTFS}/usr/bin/rikkahu
 ln -s rikkahub "${ROOTFS}/usr/bin/rikkahub-desktop"
 
 install -Dm644 "${AUR_ASSETS_DIR}/rikkahub.desktop" "${ROOTFS}/usr/share/applications/rikkahub.desktop"
-install -Dm644 "${APP_DIR}/icons/rikkahub.png" "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/rikkahub.png"
 
-if [[ -s "${TAURI_ICONS_DIR}/128x128.png" ]]; then
-  install -Dm644 "${TAURI_ICONS_DIR}/128x128.png" "${ROOTFS}/usr/share/icons/hicolor/128x128/apps/rikkahub.png"
+if [[ -s "${APP_DIR}/icons/desktop/rikkahub.svg" ]]; then
+  install -Dm644 "${APP_DIR}/icons/desktop/rikkahub.svg" "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/rikkahub.svg"
+elif [[ -s "${TAURI_ICONS_DIR}/app-icon.svg" ]]; then
+  install -Dm644 "${TAURI_ICONS_DIR}/app-icon.svg" "${ROOTFS}/usr/share/icons/hicolor/scalable/apps/rikkahub.svg"
 fi
-if [[ -s "${TAURI_ICONS_DIR}/32x32.png" ]]; then
-  install -Dm644 "${TAURI_ICONS_DIR}/32x32.png" "${ROOTFS}/usr/share/icons/hicolor/32x32/apps/rikkahub.png"
+
+for pair in \
+  "512x512:icon.png" \
+  "256x256:128x128@2x.png" \
+  "128x128:128x128.png" \
+  "64x64:64x64.png" \
+  "48x48:48x48.png" \
+  "32x32:32x32.png"; do
+  sz="${pair%%:*}"
+  tauri_file="${pair##*:}"
+  if [[ -s "${APP_DIR}/icons/desktop/${sz}.png" ]]; then
+    install -Dm644 "${APP_DIR}/icons/desktop/${sz}.png" "${ROOTFS}/usr/share/icons/hicolor/${sz}/apps/rikkahub.png"
+  elif [[ -s "${TAURI_ICONS_DIR}/${tauri_file}" ]]; then
+    install -Dm644 "${TAURI_ICONS_DIR}/${tauri_file}" "${ROOTFS}/usr/share/icons/hicolor/${sz}/apps/rikkahub.png"
+  fi
+done
+if [[ ! -s "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/rikkahub.png" ]]; then
+  install -Dm644 "${APP_DIR}/icons/rikkahub.png" "${ROOTFS}/usr/share/icons/hicolor/256x256/apps/rikkahub.png"
 fi
 if [[ -s "${APP_DIR}/LICENSE" ]]; then
   install -Dm644 "${APP_DIR}/LICENSE" "${ROOTFS}/usr/share/doc/rikkahub-desktop/copyright"
@@ -124,6 +141,8 @@ for expected in \
   "./usr/bin/rikkahub" \
   "./usr/bin/rikkahub-server" \
   "./usr/share/applications/rikkahub.desktop" \
+  "./usr/share/icons/hicolor/scalable/apps/rikkahub.svg" \
+  "./usr/share/icons/hicolor/512x512/apps/rikkahub.png" \
   "./usr/share/icons/hicolor/256x256/apps/rikkahub.png"; do
   if ! grep -Fq "${expected}" "${CONTENTS_FILE}"; then
     echo "错误：.deb 包缺少关键文件 ${expected}" >&2

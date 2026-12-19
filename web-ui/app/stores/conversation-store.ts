@@ -268,6 +268,41 @@ export function applyPolledConversationSnapshot(conversation: ConversationDto): 
   return accepted;
 }
 
+/**
+ * 流式 10s 兜底轮询专用快照落地:
+ * - 当时间戳与生成态均未推进时静默跳过(0 状态写入、0 历史节点引用抖动);
+ * - 真正接管补帧时走 mergeConversationSnapshot 合并窗口化快照,保留已加载前缀节点的对象身份与 nodesOffset。
+ */
+export function applyFallbackPolledConversationSnapshot(
+  conversation: ConversationDto,
+): { accepted: boolean; staleRange: { from: number; to: number } | null } {
+  let accepted = false;
+  let staleRange: { from: number; to: number } | null = null;
+  useConversationStore.setState((state) => {
+    const entry = state.entries[conversation.id];
+    const current = entry?.detail ?? null;
+    if (current) {
+      if (conversation.updateAt < current.updateAt) return state;
+      if (
+        conversation.updateAt === current.updateAt &&
+        conversation.isGenerating === current.isGenerating
+      ) {
+        return state;
+      }
+    }
+    accepted = true;
+    const merged = mergeConversationSnapshot(current, conversation);
+    staleRange = merged.staleRange;
+    return {
+      entries: writeEntry(state.entries, conversation.id, {
+        ...(entry ?? EMPTY_ENTRY),
+        detail: merged.detail,
+      }),
+    };
+  });
+  return { accepted, staleRange };
+}
+
 export function setConversationSubscribing(id: string, subscribing: boolean): void {
   useConversationStore.setState((state) => {
     const entry = state.entries[id] ?? EMPTY_ENTRY;

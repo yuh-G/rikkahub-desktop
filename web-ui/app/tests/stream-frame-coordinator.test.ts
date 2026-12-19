@@ -190,4 +190,36 @@ describe("StreamFrameCoordinator", () => {
     expect(coord.isLowFps).toBe(false);
     coord.shutdown();
   });
+
+  test("按 order 升序执行同相任务：晚订阅的文本流（order=-10）仍先于早订阅的滚动跟随（order=0）步进", () => {
+    const fake = createFakeEnv();
+    const coord = createStreamFrameCoordinator(fake.env);
+    const trace: string[] = [];
+
+    coord.subscribe({
+      order: 0,
+      simulate: () => {
+        trace.push("follower:simulate");
+        return false;
+      },
+      write: () => trace.push("follower:write"),
+    });
+    coord.subscribe({
+      order: -10,
+      simulate: () => {
+        trace.push("reveal:simulate");
+        return false;
+      },
+      write: () => trace.push("reveal:write"),
+    });
+
+    fake.flushFrame(16);
+    expect(trace).toEqual([
+      "reveal:simulate",
+      "follower:simulate",
+      "reveal:write",
+      "follower:write",
+    ]);
+    coord.shutdown();
+  });
 });

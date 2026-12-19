@@ -49,7 +49,7 @@ import { captureDeletedPosition, insertListItem, upsertOrderedById } from "../..
 import { normalizePreferredPort, normalizeProxyConfig } from "../../foundation/net";
 import { DEFAULT_LEARNING_MODE_ID, defaultSettings } from "../../app-config/defaults";
 import { DEFAULT_ASSISTANT_ID } from "../../conversations";
-import { DEFAULT_COMPRESS_PROMPT, DEFAULT_OCR_PROMPT, DEFAULT_PROMPT_OPTIMIZE_PROMPT, DEFAULT_SUGGESTION_PROMPT, DEFAULT_TITLE_PROMPT, DEFAULT_TRANSLATION_PROMPT } from "../../app-config/prompts";
+import { DEFAULT_COMPRESS_PROMPT, DEFAULT_IMAGE_GENERATION_PROMPT, DEFAULT_OCR_PROMPT, DEFAULT_PROMPT_OPTIMIZE_PROMPT, DEFAULT_SUGGESTION_PROMPT, DEFAULT_TITLE_PROMPT, DEFAULT_TRANSLATION_PROMPT } from "../../app-config/prompts";
 import { PI_COMPACTION_PROMPT } from "../../pi-engine/compaction-prompt-text";
 import { updateSettings } from "../../app-config";
 import { markProviderTestResult, providerAuthChanged } from "../../model-providers/checks";
@@ -717,6 +717,13 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     updateSettings({ ...state.settings, enableWebSearch: body.enabled });
     return json({ status: "ok" });
   }
+  if (path === "settings/image-generation/enabled" && request.method === "POST") {
+    const body = await readJson<{ enabled: boolean }>(request);
+    if (typeof body.enabled === "boolean") {
+      updateSettings({ ...state.settings, enableImageGeneration: body.enabled });
+    }
+    return json({ status: "ok" });
+  }
   if (path === "settings/search/service" && request.method === "POST") {
     const body = await readJson<{ index: number }>(request);
     updateSettings({ ...state.settings, searchServiceSelected: body.index });
@@ -836,10 +843,15 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       titleGenerationEnabled: typeof body.titleGenerationEnabled === "boolean" ? body.titleGenerationEnabled : state.settings.titleGenerationEnabled,
       translateModeId: String(body.translateModeId ?? state.settings.translateModeId),
       imageGenerationModelId: String(body.imageGenerationModelId ?? state.settings.imageGenerationModelId),
+      enableImageGeneration:
+        typeof body.enableImageGeneration === "boolean"
+          ? body.enableImageGeneration
+          : state.settings.enableImageGeneration,
       ocrModelId: String(body.ocrModelId ?? state.settings.ocrModelId),
       compressModelId: String(body.compressModelId ?? state.settings.compressModelId),
       promptOptimizeModelId: String(body.promptOptimizeModelId ?? state.settings.promptOptimizeModelId ?? ""),
       promptOptimizePrompt: String(body.promptOptimizePrompt ?? state.settings.promptOptimizePrompt ?? DEFAULT_PROMPT_OPTIMIZE_PROMPT),
+      imageGenerationPrompt: String(body.imageGenerationPrompt ?? state.settings.imageGenerationPrompt ?? DEFAULT_IMAGE_GENERATION_PROMPT),
       titlePrompt: String(body.titlePrompt ?? state.settings.titlePrompt ?? DEFAULT_TITLE_PROMPT),
       translatePrompt: String(body.translatePrompt ?? state.settings.translatePrompt ?? DEFAULT_TRANSLATION_PROMPT),
       suggestionPrompt: String(body.suggestionPrompt ?? state.settings.suggestionPrompt ?? DEFAULT_SUGGESTION_PROMPT),

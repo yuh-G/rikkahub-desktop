@@ -905,7 +905,6 @@ export function shouldUseExternalWebSearch(enableWebSearch: boolean, modelItem: 
 export function responseApiBuiltInTools(modelItem: Model) {
   const tools: Record<string, JsonValue>[] = [];
   if (hasBuiltInTool(modelItem, "search")) tools.push({ type: "web_search" });
-  if (hasBuiltInTool(modelItem, "image_generation")) tools.push({ type: "image_generation", model: "gpt-image-2" });
   return tools;
 }
 
@@ -1015,7 +1014,7 @@ export function responseApiImagePart(part: Record<string, JsonValue>, role: stri
   const rawUrl = String(part.url ?? "");
   if (!rawUrl) return null;
   if (role === "assistant") {
-    return responseApiTextPart(`[image] ${rawUrl}`, "assistant");
+    return responseApiTextPart(rawUrl.startsWith("data:") ? "[image]" : `[image] ${rawUrl}`, "assistant");
   }
   const url = dataUrlForMessageUrl(rawUrl);
   if (!url) return null;
@@ -1037,14 +1036,6 @@ export function responseApiDocumentPart(part: Record<string, JsonValue>) {
     extractedText ? documentPromptText(fileName, extractedText) : fallbackDocumentText({ fileName, url, entry: entry ?? null }),
     "user",
   );
-}
-
-
-export function responseApiImageGenerationItem(part: Record<string, JsonValue>) {
-  const metadata = isRecord(part.metadata) ? part.metadata : {};
-  const callId = String(metadata.openai_image_call_id ?? "").trim();
-  if (!callId) return null;
-  return { type: "image_generation_call", id: callId };
 }
 
 
@@ -1077,12 +1068,6 @@ export function responseApiMessagesFromUiMessages(messages: Message[], targetMod
           continue;
         }
         if (part.type === "image") {
-          const imageCall = responseApiImageGenerationItem(part);
-          if (imageCall) {
-            flushContent();
-            items.push(imageCall);
-            continue;
-          }
           contentBuffer.push(part);
           continue;
         }

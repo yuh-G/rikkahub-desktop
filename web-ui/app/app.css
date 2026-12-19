@@ -852,6 +852,7 @@
   [data-slot="avatar"] *,
   [data-slot="slider"],
   [data-slot="slider"] *,
+  .markdown :is(code, .inline-code, mark, kbd),
   input[type="radio"],
   input[type="color"] {
     corner-shape: round;
@@ -924,16 +925,15 @@
   margin-block: 0.45rem;
 }
 
-.message-markdown > .rk-markdown-chunk:first-child > p:first-child,
-.message-markdown > .rk-markdown-live-tail:first-child > .rk-markdown-tail-inner > p:first-child,
+.message-markdown > .rk-markdown-live-tail:first-child > .rk-markdown-tail-inner:first-child > p:first-child,
 .message-markdown > p:first-child,
-.message-markdown :not(.rk-markdown-chunk):not(.rk-markdown-tail-inner) > p:first-child {
+.message-markdown :not(.rk-markdown-tail-inner):not(.rk-markdown-live-tail) > p:first-child {
   margin-top: 0;
 }
 
-.message-markdown > .rk-markdown-live-tail > .rk-markdown-tail-inner > p:last-child,
+.message-markdown > .rk-markdown-live-tail > .rk-markdown-tail-inner:last-child > p:last-child,
 .message-markdown > p:last-child,
-.message-markdown :not(.rk-markdown-chunk):not(.rk-markdown-tail-inner) > p:last-child {
+.message-markdown :not(.rk-markdown-tail-inner):not(.rk-markdown-live-tail) > p:last-child {
   margin-bottom: 0;
 }
 
@@ -946,6 +946,8 @@
   padding: 0.1rem 0.35rem !important;
   font-family: var(--rikkahub-code-font) !important;
   font-size: 0.92em !important;
+  line-height: 1 !important;
+  vertical-align: baseline;
 }
 
 /* 代码块内容使用默认代码字体;块 UI 文字(标题/按钮/标签)继承对话字体,不在这里强制等宽。 */

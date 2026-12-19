@@ -78,6 +78,13 @@ describe("image-capabilities — 跨供应商生图能力识别与协议方言�
     ).toBe(true);
     // 含 image 字样的嵌入/重排模型不得被误判为生图模型
     expect(isImageCapableModel({ modelId: "bge-reranker-image-v2" }, { type: "openai" })).toBe(false);
+    // 历史备份残留的模型内置 tools:[{type:"image_generation"}] 不得把纯聊天模型误判为生图模型
+    expect(
+      isImageCapableModel(
+        { modelId: "gpt-4.1", tools: [{ type: "image_generation" }] } as never,
+        { type: "openai" },
+      ),
+    ).toBe(false);
     expect(inferOutputModalities("gpt-4o", { modalities: ["text", "image"] })).toEqual(["TEXT"]);
   });
 

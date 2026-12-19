@@ -1,5 +1,15 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import i18n from "~/i18n";
+import { persistDisplayPatchSilent } from "~/lib/settings-patch";
 import {
   applyWallpaperVariablesToRoot,
   clearWallpaperVariablesFromRoot,
@@ -9,6 +19,8 @@ import {
 import api from "~/services/api";
 import { useSettingsStore } from "~/stores/app-store";
 import type { DisplaySetting, WallpaperMode, WallpaperSetting } from "~/types";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export type ThemeMode = "dark" | "light" | "system";
 export type Theme = ThemeMode;
@@ -185,16 +197,32 @@ const LEGACY_CUSTOM_LIGHT_SUFFIX = "-custom-light";
 const LEGACY_CUSTOM_DARK_SUFFIX = "-custom-dark";
 const CUSTOM_THEME_STYLE_ID = "rikkahub-custom-theme";
 
+let themeSwitchOuterRaf: number | null = null;
+let themeSwitchInnerRaf: number | null = null;
+
 /** 换配色的那一帧关掉全部过渡(next-themes 的 disableTransitionOnChange 同法):否则带
  *  transition-colors 的元素(按钮、侧栏行、气泡)各自渐变,其余元素瞬切,新旧配色混在一起。
- *  强制读一次样式让关过渡的状态先生效,下一帧再撤掉;只在真的换配色时调用。 */
+ *  连续快速切主题时必须先取消上一次未到期的双 rAF,防止前一次恢复定时器在新主题首帧绘制前提前撤掉禁过渡类导致全屏混色闪动。 */
 function withTransitionsSuppressed(root: HTMLElement, apply: () => void): void {
+  if (themeSwitchOuterRaf !== null) {
+    window.cancelAnimationFrame(themeSwitchOuterRaf);
+    themeSwitchOuterRaf = null;
+  }
+  if (themeSwitchInnerRaf !== null) {
+    window.cancelAnimationFrame(themeSwitchInnerRaf);
+    themeSwitchInnerRaf = null;
+  }
   root.classList.add("rk-theme-switching");
   apply();
-  void window.getComputedStyle(root).opacity;
-  // 双 rAF 确保新配色已提交并绘制一帧后再恢复过渡,避免 useEffect 时序下首帧未落盘导致元素混色渐变。
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => root.classList.remove("rk-theme-switching"));
+  const flushTarget = window.document.body ?? root;
+  void window.getComputedStyle(flushTarget).backgroundColor;
+  // 双 rAF 确保新配色已提交并绘制一帧后再恢复过渡。
+  themeSwitchOuterRaf = window.requestAnimationFrame(() => {
+    themeSwitchOuterRaf = null;
+    themeSwitchInnerRaf = window.requestAnimationFrame(() => {
+      themeSwitchInnerRaf = null;
+      root.classList.remove("rk-theme-switching");
+    });
   });
 }
 
@@ -364,22 +392,11 @@ function clearLegacyPrefs(storageKey: string): void {
   }
 }
 
-/** 乐观更新 store(settings 镜像随之落盘)并 POST 后端;失败静默——本地已生效,
- *  下次改动或权威快照到达后自然校正。返回 POST 是否成功:常规交互路径不关心,
+/** 乐观更新 store(共享 displaySetting 串行合并队列与字段代际守卫)并 POST 后端;失败静默——
+ *  本地已生效,下次改动或权威快照到达后自然校正。返回 POST 是否成功:常规交互路径不关心,
  *  一次性迁移路径(A3)必须确认后端落盘才能清 localStorage 旧键。 */
 async function persistDisplayPatch(patch: Partial<DisplaySetting>): Promise<boolean> {
-  const store = useSettingsStore.getState();
-  const current = store.settings;
-  if (current) {
-    store.setSettings({ ...current, displaySetting: { ...current.displaySetting, ...patch } });
-  }
-  try {
-    await api.post<{ status: string }>("settings/display", patch);
-    return true;
-  } catch {
-    /* 离线/后端重启窗口:本地状态已生效,放弃本次落盘 */
-    return false;
-  }
+  return persistDisplayPatchSilent(patch);
 }
 
 export function ThemeProvider({
@@ -463,7 +480,37 @@ export function ThemeProvider({
     };
   }, [storageKey, defaultTheme, defaultColorTheme]);
 
-  useEffect(() => {
+  // 把所有用户主题的 CSS 同时注入到同一个 <style>:每条按自己的 data-theme 作用域隔离,
+  // 只有当前 colorTheme 匹配的那条才真正生效,切换主题零延迟、无需重新注入。
+  // 置于 data-theme / 明暗类同步之前且统一走 useLayoutEffect(浏览器绘制前同步生效),
+  // 消除 React 选中勾已切到新主题、但 <html data-theme> 滞后一帧才变色造成的桌面 WebView 双帧闪烁。
+  useIsomorphicLayoutEffect(() => {
+    const blocks = userThemes
+      .map((ut) => {
+        const light = scopeCssForTheme(ut.css.light, ut.id, "light");
+        const dark = scopeCssForTheme(ut.css.dark, ut.id, "dark");
+        return [light, dark].filter(Boolean).join("\n\n");
+      })
+      .filter(Boolean)
+      .join("\n\n");
+
+    const existing = document.getElementById(CUSTOM_THEME_STYLE_ID);
+
+    if (!blocks) {
+      existing?.remove();
+      return;
+    }
+
+    const styleElement = existing ?? document.createElement("style");
+    styleElement.id = CUSTOM_THEME_STYLE_ID;
+    styleElement.textContent = blocks;
+
+    if (!existing) {
+      document.head.appendChild(styleElement);
+    }
+  }, [userThemes]);
+
+  useIsomorphicLayoutEffect(() => {
     const root = window.document.documentElement;
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -486,6 +533,9 @@ export function ThemeProvider({
         if (classChanged) {
           root.classList.remove("light", "dark");
           root.classList.add(resolved);
+        }
+        if (root.style.colorScheme !== resolved) {
+          root.style.colorScheme = resolved;
         }
       };
 
@@ -521,41 +571,13 @@ export function ThemeProvider({
     };
   }, [theme, wallpaper]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const root = window.document.documentElement;
     if (root.dataset.theme === colorTheme) return;
     withTransitionsSuppressed(root, () => {
       root.dataset.theme = colorTheme;
     });
   }, [colorTheme]);
-
-  // 把所有用户主题的 CSS 同时注入到同一个 <style>:每条按自己的 data-theme 作用域隔离,
-  // 只有当前 colorTheme 匹配的那条才真正生效,切换主题零延迟、无需重新注入。
-  useEffect(() => {
-    const blocks = userThemes
-      .map((ut) => {
-        const light = scopeCssForTheme(ut.css.light, ut.id, "light");
-        const dark = scopeCssForTheme(ut.css.dark, ut.id, "dark");
-        return [light, dark].filter(Boolean).join("\n\n");
-      })
-      .filter(Boolean)
-      .join("\n\n");
-
-    const existing = document.getElementById(CUSTOM_THEME_STYLE_ID);
-
-    if (!blocks) {
-      existing?.remove();
-      return;
-    }
-
-    const styleElement = existing ?? document.createElement("style");
-    styleElement.id = CUSTOM_THEME_STYLE_ID;
-    styleElement.textContent = blocks;
-
-    if (!existing) {
-      document.head.appendChild(styleElement);
-    }
-  }, [userThemes]);
 
   const setTheme = useCallback((next: ThemeMode) => {
     const currentWallpaper = wallpaperRef.current;

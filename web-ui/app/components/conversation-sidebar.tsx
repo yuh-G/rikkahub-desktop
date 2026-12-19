@@ -94,6 +94,7 @@ import { CustomThemeDialog } from "~/components/custom-theme-dialog";
 import { getAssistantDisplayName } from "~/lib/display";
 import { cn, scrollBehavior } from "~/lib/utils";
 import { conversationTitleOrEmpty } from "~/lib/display";
+import { saveDisplayPatch } from "~/lib/settings-patch";
 import { refreshSettingsStore } from "~/lib/settings-sync";
 import { clearWebAuthToken } from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
@@ -749,7 +750,7 @@ export function ThemePaletteMenu({
         onOpenChange={setWallpaperDialogOpen}
       />
 
-      <DropdownMenu open={themeMenuOpen} onOpenChange={setThemeMenuOpen}>
+      <DropdownMenu modal={false} open={themeMenuOpen} onOpenChange={setThemeMenuOpen}>
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
@@ -777,7 +778,7 @@ export function ThemePaletteMenu({
             return (
               <DropdownMenuItem
                 key={option.id}
-                onClick={() => {
+                onSelect={() => {
                   setColorTheme(option.id);
                 }}
               >
@@ -805,6 +806,7 @@ export function ThemePaletteMenu({
                     className="ds-menu-item group relative outline-none"
                     onClick={() => {
                       setColorTheme(ut.id);
+                      setThemeMenuOpen(false);
                     }}
                   >
                     <span className="flex-1 truncate">{ut.name}</span>
@@ -842,11 +844,11 @@ export function ThemePaletteMenu({
           ) : null}
 
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={openCreateTheme}>
+          <DropdownMenuItem onSelect={openCreateTheme}>
             <HairlinePlusIcon className="size-4" />
             <span>{t("conversation_sidebar.new_custom_theme")}</span>
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => setWallpaperDialogOpen(true)}>
+          <DropdownMenuItem onSelect={() => setWallpaperDialogOpen(true)}>
             <ImageCanvasIcon className="size-4" />
             <span className="flex-1 truncate">{t("conversation_sidebar.custom_wallpaper")}</span>
             {activeWallpaperMode ? (
@@ -1027,7 +1029,7 @@ export const ConversationSidebar = React.memo(
     const saveProfile = React.useCallback(
       async (nextName: string, nextAvatar: AssistantAvatar) => {
         const normalizedName = nextName.trim() || userName;
-        await api.post<{ status: string }>("settings/display", {
+        await saveDisplayPatch({
           userNickname: normalizedName,
           userAvatar: nextAvatar,
         });

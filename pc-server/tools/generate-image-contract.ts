@@ -2,9 +2,11 @@
 //
 // 纯浏览器安全(零 node: / bun: 依赖):pc-server(定义 / 执行 / 重试路由)与 web-ui(内联卡片)同源共享。
 //
-// 契约纪律(为备份恢复、跨机器、「对话 ↔ 工作区」互转铺路):
-// 1. Schema 在两种会话模式下恒定——工具列表不随模式或设置变化,多轮 KV 缓存与历史回放永远一致;
-//    工作区专属参数(workspace_image_path / save_to)在执行时按会话当前运行时判定,不可用即软失败。
+// 契约纪律(兼顾多轮 KV 缓存、备份恢复、跨机器与「对话 ↔ 工作区」互转):
+// 1. 同名同源单工具(`generate_image`)+ 统一宽容执行内核;仅参数声明面按会话形态静态投影:
+//    - 对话模式(`workspace: false`):只暴露 4 个核心参数,彻底剔除工作区路径噪音与免责废话;
+//    - 工作区模式(`workspace: true`):追加 `workspace_image_path` 与 `save_to`,运行时按受信工作区边界校验。
+//    各模式内部工具定义 100% 静态恒定(不随场景模型或提示词动态拼接),多轮 KV 缓存稳态命中;模式互转后历史回放与原地重试无缝兼容。
 // 2. 写进历史的载荷只含「与模式无关、与机器无关」的事实:作品句柄 `images[].id`(会话内冻结)、尺寸、
 //    以及已发生的动作结果 `saved_to`(工作区相对路径)。绝不写全局自增 file_id 或本机绝对路径。
 
@@ -100,56 +102,66 @@ export type GenerateImageToolPayload =
   | GenerateImageFailedPayload;
 
 export const GENERATE_IMAGE_TOOL_DESCRIPTION = [
-  "Generate a new image or edit an existing one. The result is rendered inline in the conversation UI.",
+  "Generate a new static raster image (photo, illustration, poster, avatar, wallpaper, visual asset) or edit an existing image. Rendered inline automatically.",
   "",
-  "When to use: the user asks to draw, illustrate, design, render, or visually modify an image.",
+  "Do NOT use for:",
+  "- Animations, motion effects, dynamic changes, interactive demos/physics simulations/mini-games, or HTML/SVG/Canvas requests: output a self-contained ```html```/`<svg>` block instead, as this tool only produces static images.",
+  "- Thinking frameworks, flowcharts, mind maps, architecture/sequence/state/ER diagrams, or plots: output a ```mermaid``` block or self-contained ```html```/`<svg>` block instead, unless the user explicitly asks for an artistic raster image.",
+  "- Data charts, comparisons, tables, or UI wireframes: use Markdown tables or ```html```/`<svg>` blocks unless a raster image is explicitly requested.",
+  "- Unrequested illustrations on text/code tasks, prompt-writing requests, or image reading/Q&A.",
   "",
-  "Parameters:",
-  "- `prompt`: a concrete visual description (subject, composition, lighting, style), or precise edit instructions when reference images are used.",
-  "- `source_image` (optional): `latest_user_image` uses the image(s) from the most recent user message that contains images (this works even if you only see `<attached_image>` or `<image_file_ocr>` text instead of pixels); `latest_generated_image` uses the most recent image generated in this conversation.",
-  "- `reference_image_ids` (optional): `images[].id` values from earlier `generate_image` results, to edit a specific older image.",
-  "- `workspace_image_path` (optional, Workspace sessions only): an existing image file inside the workspace to use as a reference.",
-  "- `save_to` (optional, Workspace sessions only): a workspace-relative file path where the generated image is also written, e.g. `assets/hero.png`.",
-  "",
-  "Do not repeat the generated image as Markdown; the UI already displays it.",
+  "Call directly without asking confirmation when intent is clear. Do not repeat the result as Markdown or invent file paths.",
 ].join("\n");
 
-export function generateImageToolParametersSchema(): Record<string, unknown> {
+export interface GenerateImageToolSchemaOptions {
+  /** 是否暴露工作区专属参数 (`workspace_image_path` / `save_to`)。对话模式为 false，工作区模式为 true。 */
+  workspace?: boolean;
+}
+
+export function generateImageToolParametersSchema(
+  options?: GenerateImageToolSchemaOptions,
+): Record<string, unknown> {
+  const includeWorkspace = options?.workspace === true;
   return {
     type: "object",
     properties: {
       prompt: {
         type: "string",
         description:
-          "Visual description for a new image, or specific modification instructions when editing reference images.",
+          "Visual description in the user's language (subject, composition, lighting, style; quote any in-image text verbatim). For edits, state what to change and what to keep unchanged.",
       },
       aspect_ratio: {
         type: "string",
         enum: [...GENERATE_IMAGE_ASPECT_RATIOS],
-        description: "Target aspect ratio. Defaults to '1:1'.",
+        description:
+          "Match the medium: '16:9'/'3:2'/'4:3' landscape, slides, banners; '9:16'/'2:3'/'3:4' posters, covers, mobile wallpapers, portraits; '21:9' ultrawide; '1:1' (default) avatars, icons, square.",
       },
       source_image: {
         type: "string",
         enum: [...GENERATE_IMAGE_SOURCE_MODES],
         description:
-          "Reference image source: 'none' (default) for text-to-image, 'latest_user_image' for the user's most recently attached image(s), 'latest_generated_image' for the most recently generated image in this conversation.",
+          "'none' (default) for new images; 'latest_user_image' for the latest user-attached image(s) (works even when you only see <attached_image> or <image_file_ocr>); 'latest_generated_image' for the latest generated image.",
       },
       reference_image_ids: {
         type: "array",
         items: { type: "string" },
         description:
-          "Optional `images[].id` values from earlier `generate_image` results in this conversation, used as reference images.",
+          "Earlier generate_image result images[].id handles to edit specific older images.",
       },
-      workspace_image_path: {
-        type: "string",
-        description:
-          "Optional, Workspace sessions only: path of an existing image file inside the workspace to use as a reference image.",
-      },
-      save_to: {
-        type: "string",
-        description:
-          "Optional, Workspace sessions only: workspace-relative destination path where the generated image is also written.",
-      },
+      ...(includeWorkspace
+        ? {
+            workspace_image_path: {
+              type: "string",
+              description:
+                "Existing raster image path inside the workspace root to use as a reference.",
+            },
+            save_to: {
+              type: "string",
+              description:
+                "Workspace-relative path inside the workspace root to also save the generated image (e.g. 'assets/hero.png').",
+            },
+          }
+        : {}),
     },
     required: ["prompt"],
   };
@@ -244,7 +256,7 @@ export function buildGenerateImageSucceededPayload(input: {
     images: input.images,
     ...(input.warnings && input.warnings.length > 0 ? { warnings: input.warnings } : {}),
     instruction:
-      "The generated image is already displayed inline in the conversation UI. Do not output it again as Markdown. Use `images[].id` with `reference_image_ids` to edit this image later.",
+      "Displayed inline to the user. Do not output Markdown image links or claim to have inspected the generated pixels. Reference `images[].id` to edit later.",
   };
 }
 

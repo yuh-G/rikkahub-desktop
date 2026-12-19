@@ -8,16 +8,13 @@ import {
 import {
   computeAdaptiveFollowRunwayPx,
   computeFollowRevealScale,
-  computeFollowStep,
-  computeFollowTrajectoryAcceleration,
-  computeFollowTrajectoryStep,
+  computeFollowServoStep,
   FOLLOW_BACKPRESSURE_FULL_RATIO,
   FOLLOW_BACKPRESSURE_MIN_SCALE,
   FOLLOW_MAX_ADAPTIVE_RUNWAY_PX,
   FOLLOW_MAX_LAG_PX,
   FOLLOW_RUNWAY_PX,
   FOLLOW_SETTLE_EPSILON_PX,
-  FOLLOW_TRAJECTORY_ACCELERATION,
   FollowRevealPhaseTracker,
   FollowTrajectoryController,
 } from "../lib/stream-follow-trajectory";
@@ -112,27 +109,28 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
     expect(stddev).toBeLessThan(0.3);
   });
 
-  test("computeFollowTrajectoryStep 每帧速度变化严格受加速度上限约束", () => {
+  test("computeFollowServoStep 过阻尼单调推进且无过冲回退", () => {
     let positionPx = 960;
-    let velocityPxPerMs = 0.01;
+    let velocityPxPerSec = 10;
     const dtSamples = [8, 16.67, 24, 32, 80];
 
     for (let i = 0; i < 40; i += 1) {
       const dtMs = dtSamples[i % dtSamples.length]!;
-      const targetPx = 1000 + i * 2.5;
-      const prevVel = velocityPxPerMs;
-      const step = computeFollowTrajectoryStep(dtMs, {
+      const floorPx = 1000 + i * 2.5;
+      const targetPx = floorPx - 36;
+      const step = computeFollowServoStep(dtMs, {
         positionPx,
-        velocityPxPerMs,
+        velocityPxPerSec,
         targetPx,
-        targetVelocityPxPerMs: 0.08,
-        minLagPx: 30,
-        maxLagPx: 60,
+        floorPx,
+        feedForwardVelocityPxPerSec: 80,
+        maxLagPx: 68,
+        settleMode: false,
       });
-      const maxDeltaV = FOLLOW_TRAJECTORY_ACCELERATION * Math.min(dtMs, 32) + 1e-9;
-      expect(Math.abs(step.velocityPxPerMs - prevVel)).toBeLessThanOrEqual(maxDeltaV);
+      expect(step.positionPx).toBeGreaterThanOrEqual(positionPx);
+      expect(step.positionPx).toBeLessThanOrEqual(floorPx);
       positionPx = step.positionPx;
-      velocityPxPerMs = step.velocityPxPerMs;
+      velocityPxPerSec = step.velocityPxPerSec;
     }
   });
 
@@ -195,28 +193,46 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
     expect(floor - scrollTop).toBeLessThanOrEqual(FOLLOW_SETTLE_EPSILON_PX);
   });
 
-  test("主线程卡顿钳位：单帧 dt=250ms 的推进不超过 dt=32ms", () => {
-    const step250 = computeFollowStep(250, { lagPx: 120, velocityPxPerSec: 40 });
-    const step32 = computeFollowStep(32, { lagPx: 120, velocityPxPerSec: 40 });
-    expect(step250.advancePx).toBeCloseTo(step32.advancePx, 6);
+  test("主线程卡顿钳位：单帧 dt=250ms 的推进严格等于 dt=32ms 钳位上限", () => {
+    const settle250 = computeFollowServoStep(250, {
+      positionPx: 880,
+      velocityPxPerSec: 40,
+      targetPx: 1000,
+      floorPx: 1000,
+      feedForwardVelocityPxPerSec: 0,
+      maxLagPx: 68,
+      settleMode: true,
+    });
+    const settle32 = computeFollowServoStep(32, {
+      positionPx: 880,
+      velocityPxPerSec: 40,
+      targetPx: 1000,
+      floorPx: 1000,
+      feedForwardVelocityPxPerSec: 0,
+      maxLagPx: 68,
+      settleMode: true,
+    });
+    expect(settle250.positionPx).toBeCloseTo(settle32.positionPx, 6);
 
-    const traj250 = computeFollowTrajectoryStep(250, {
+    const cruise250 = computeFollowServoStep(250, {
       positionPx: 950,
-      velocityPxPerMs: 0.04,
-      targetPx: 1000,
-      targetVelocityPxPerMs: 0.05,
-      minLagPx: 30,
-      maxLagPx: 60,
+      velocityPxPerSec: 40,
+      targetPx: 980,
+      floorPx: 1016,
+      feedForwardVelocityPxPerSec: 50,
+      maxLagPx: 68,
+      settleMode: false,
     });
-    const traj32 = computeFollowTrajectoryStep(32, {
+    const cruise32 = computeFollowServoStep(32, {
       positionPx: 950,
-      velocityPxPerMs: 0.04,
-      targetPx: 1000,
-      targetVelocityPxPerMs: 0.05,
-      minLagPx: 30,
-      maxLagPx: 60,
+      velocityPxPerSec: 40,
+      targetPx: 980,
+      floorPx: 1016,
+      feedForwardVelocityPxPerSec: 50,
+      maxLagPx: 68,
+      settleMode: false,
     });
-    expect(traj250.positionPx).toBeCloseTo(traj32.positionPx, 6);
+    expect(cruise250.positionPx).toBeCloseTo(cruise32.positionPx, 6);
   });
 
   test("computeFollowRevealScale 滞后背压曲线：0 压为 1、满压为 0.55 且单调非增", () => {
@@ -682,10 +698,6 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
   test(">200~450 tokens/s 超高速连续折行（1400 chars/s + 自适应 96px 跑道）：~200ms 快速建立恒速滑行，无 52px 边界锯齿与停顿", () => {
     expect(computeAdaptiveFollowRunwayPx(80)).toBe(FOLLOW_RUNWAY_PX);
     expect(computeAdaptiveFollowRunwayPx(1400)).toBe(FOLLOW_MAX_ADAPTIVE_RUNWAY_PX);
-    expect(computeFollowTrajectoryAcceleration(0.08)).toBe(FOLLOW_TRAJECTORY_ACCELERATION);
-    expect(computeFollowTrajectoryAcceleration(0.45)).toBeGreaterThan(
-      FOLLOW_TRAJECTORY_ACCELERATION * 5,
-    );
 
     const speedCps = 1400; // ~350 tokens/s 英文极速流
     const adaptiveRunway = computeAdaptiveFollowRunwayPx(speedCps);
@@ -744,8 +756,10 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
     const compactRunway = computeAdaptiveFollowRunwayPx(1400, 26, 96);
     expect(compactRunway).toBeGreaterThanOrEqual(26);
     expect(compactRunway).toBeLessThanOrEqual(33);
-    // 主时间线大视口（baseRunway=56, viewport=800）：正常扩容至 96px
-    expect(computeAdaptiveFollowRunwayPx(1400, 56, 800)).toBe(FOLLOW_MAX_ADAPTIVE_RUNWAY_PX);
+    // 主时间线大视口（baseRunway=FOLLOW_RUNWAY_PX, viewport=800）：正常扩容至 FOLLOW_MAX_ADAPTIVE_RUNWAY_PX
+    expect(computeAdaptiveFollowRunwayPx(1400, FOLLOW_RUNWAY_PX, 800)).toBe(
+      FOLLOW_MAX_ADAPTIVE_RUNWAY_PX,
+    );
 
     // 模拟控制器高速巡航后突然停顿撞上 minLagPx 上界静止 2 帧，随后立即转入 terminal：首帧弹簧推进不得因虚高残速猛冲
     const ctrl = new FollowTrajectoryController({ runwayPx: 96 });
@@ -846,7 +860,7 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
       });
       top = out.scrollTopPx;
     }
-    expect(flr - top).toBeLessThanOrEqual(52 + 1e-6);
+    expect(flr - top).toBeLessThanOrEqual(FOLLOW_MAX_LAG_PX + 1e-6);
   });
 
   test("代码块（短硬换行与 420px 内滚封顶）衔接 h2 标题与散文：不污染列宽模型，不误触发 0.55x 吐字降速", () => {
@@ -927,5 +941,154 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
     const post = runChars(260, 48, 24, 64, false);
     expect(Math.min(...post.scales)).toBeGreaterThanOrEqual(0.99);
     expect(post.deltas.filter((d) => d < 0.1).length).toBe(0);
+  });
+
+  test("富 Markdown 混合流（h3 标题 + 短软换行 + 连续短列表项 + 76 字 ASCII 代码长行 + 分包空隙）：列宽模型零毒化、全程连续推进零死停", () => {
+    const ctrl = new FollowTrajectoryController();
+    const dtMs = 16.67;
+    const speedCps = 125;
+    let floor = 600 + 56;
+    let top = 600;
+    ctrl.reset(top, floor);
+
+    const blocks = [
+      { chars: 14, jumpPx: 42 }, // ### 小标题
+      { chars: 20, jumpPx: 36 }, // 短段落
+      { chars: 16, jumpPx: 30 }, // - 列表项 1
+      { chars: 18, jumpPx: 24 }, // - 列表项 2
+      { chars: 15, jumpPx: 24 }, // - 列表项 3
+      { chars: 17, jumpPx: 24 }, // - 列表项 4
+      { chars: 76, jumpPx: 24 }, // 中英混排+行内代码超长单行
+      { chars: 16, jumpPx: 44 }, // ### 第二节标题
+      { chars: 48, jumpPx: 36 }, // 标准散文段首行
+      { chars: 48, jumpPx: 24 }, // 标准散文第 2 行
+      { chars: 48, jumpPx: 24 }, // 标准散文第 3 行
+    ];
+
+    let unitsFloat = 0;
+    let lineChars = 0;
+    let blockIdx = 0;
+    const deltas: number[] = [];
+    const scales: number[] = [];
+
+    for (let f = 1; f <= 165 && blockIdx < blocks.length; f += 1) {
+      const cur = blocks[blockIdx]!;
+      const packetGap = f % 12 === 0;
+      const stepChars = packetGap ? 0 : (speedCps * dtMs) / 1000;
+      unitsFloat += stepChars;
+      lineChars += stepChars;
+      if (lineChars >= cur.chars) {
+        floor += cur.jumpPx;
+        lineChars -= cur.chars;
+        blockIdx += 1;
+      }
+      const prev = top;
+      const out = ctrl.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: top,
+        revealedUnits: Math.floor(unitsFloat),
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      });
+      top = out.scrollTopPx;
+      if (f >= 6) {
+        deltas.push(top - prev);
+        scales.push(out.revealScale);
+      }
+    }
+
+    expect(deltas.filter((d) => d < 0.12).length).toBe(0);
+    for (let i = 1; i < deltas.length; i += 1) {
+      expect(Math.abs(deltas[i]! - deltas[i - 1]!)).toBeLessThan(1.15);
+    }
+    expect(Math.min(...scales)).toBeGreaterThanOrEqual(0.95);
+  });
+
+  test("C⁰ 阶跃残差吸收与大块图表展开（Mermaid +200px / 首次溢出跑道张开 +56px）：零首帧加速度猛踹、零 0.55x 假背压断流", () => {
+    const ctrl = new FollowTrajectoryController();
+    const dtMs = 16.67;
+    const speedCps = 220; // >100 tok/s 高速流
+    let floor = 0;
+    let top = 0;
+    let units = 0;
+    ctrl.reset(0, 0);
+
+    // 1. 首屏 floor=0 持续 10 帧，第 11 帧发生 10px 真实溢出并同步张开 +56px 跑道
+    for (let f = 0; f < 10; f += 1) {
+      units += 4;
+      top = ctrl.step({
+        dtMs,
+        floorPx: 0,
+        scrollTopPx: top,
+        revealedUnits: units,
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      }).scrollTopPx;
+    }
+    expect(top).toBe(0);
+
+    ctrl.rebaseFloor(56);
+    floor = 56 + 10;
+    units += 4;
+    const firstOverflowOut = ctrl.step({
+      dtMs,
+      floorPx: floor,
+      scrollTopPx: top,
+      revealedUnits: units,
+      speedCps,
+      terminal: false,
+      reducedMotion: false,
+    });
+    // 跑道张开首帧绝不猛跳 >3px
+    expect(firstOverflowOut.scrollTopPx).toBeLessThan(3);
+    top = firstOverflowOut.scrollTopPx;
+
+    // 2. 稳定巡航 30 帧后，正文内 Mermaid/HTML 块突然挂载展开 +200px（> 4.8 * lineHeight）
+    for (let f = 1; f <= 30; f += 1) {
+      units += 4;
+      if (f % 10 === 0) floor += 24;
+      top = ctrl.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: top,
+        revealedUnits: units,
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      }).scrollTopPx;
+    }
+
+    const beforeJumpDelta =
+      top -
+      (top -
+        (speedCps * 24 * dtMs) / (48 * 1000));
+    expect(beforeJumpDelta).toBeGreaterThan(0);
+
+    floor += 200;
+    const postBlockDeltas: number[] = [];
+    for (let f = 1; f <= 20; f += 1) {
+      units += 4;
+      const prev = top;
+      const out = ctrl.step({
+        dtMs,
+        floorPx: floor,
+        scrollTopPx: top,
+        revealedUnits: units,
+        speedCps,
+        terminal: false,
+        reducedMotion: false,
+      });
+      top = out.scrollTopPx;
+      postBlockDeltas.push(top - prev);
+      // 大块展开缓冲期内绝不误触发 0.55x 吐字降速扼流
+      expect(out.revealScale).toBeGreaterThanOrEqual(0.98);
+    }
+
+    // 首帧由 C⁰ 残差平滑吸收，绝不单帧猛蹿 >8px，而是呈平滑渐升曲线
+    expect(postBlockDeltas[0]!).toBeLessThan(6);
+    expect(postBlockDeltas[4]!).toBeGreaterThan(postBlockDeltas[0]!);
   });
 });

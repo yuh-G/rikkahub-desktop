@@ -13,7 +13,7 @@ import { ChainOfThoughtStep } from "../chain-of-thought";
 // 展开时照原样等宽显示。
 
 /** 助手消息里的一步(与工具调用同在思维链里)。 */
-export function NoticeStepPart({
+export const NoticeStepPart = React.memo(function NoticeStepPart({
   notice,
   isFirst,
   isLast,
@@ -23,7 +23,7 @@ export function NoticeStepPart({
   isLast?: boolean;
 }) {
   return (
-    <div data-part="notice">
+    <div data-part="notice" className="min-w-0 max-w-full">
       <ChainOfThoughtStep
         isFirst={isFirst}
         isLast={isLast}
@@ -34,7 +34,7 @@ export function NoticeStepPart({
       </ChainOfThoughtStep>
     </div>
   );
-}
+});
 
 /** 只有 notice 的用户消息:不画成气泡,不能编辑。一张可展开的卡,每条一行;展开看原文,可重试(最后一条且不在生成时)或删除。 */
 export function NoticeCard({

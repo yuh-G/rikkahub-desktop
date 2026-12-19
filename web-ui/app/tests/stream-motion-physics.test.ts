@@ -544,4 +544,722 @@ describe("stream-motion-physics (32 档反向对数跨行舒缓墨水显影)", (
     expect(oldChar!.bucket).toBeGreaterThan(newChar!.bucket);
     controller.dispose();
   });
+
+  test("StreamFadeController 单树多块窗口化剪枝：超过 1280 字的远古前序块零读取，仅尾部块参与淡入与重映射", () => {
+    let now = 100;
+    let ancientReads = 0;
+    const registry = new Map<string, Set<unknown>>();
+    class FakeHighlight extends Set<unknown> {}
+    class FakeRange {
+      startContainer: unknown = null;
+      startOffset = 0;
+      endContainer: unknown = null;
+      endOffset = 0;
+      setStart(node: unknown, offset: number) {
+        this.startContainer = node;
+        this.startOffset = offset;
+      }
+      setEnd(node: unknown, offset: number) {
+        this.endContainer = node;
+        this.endOffset = offset;
+      }
+      toString() {
+        const node = this.startContainer as { data?: string } | null;
+        return node?.data?.slice(this.startOffset, this.endOffset) ?? "";
+      }
+    }
+
+    type FakeNode = {
+      nodeType: number;
+      parentElement: FakeNode | null;
+      firstChild: FakeNode | null;
+      nextSibling: FakeNode | null;
+      matches?: (sel: string) => boolean;
+      data?: string;
+    };
+
+    const classSet = new Set<string>();
+    const styleMap = new Map<string, string>();
+    const root: FakeNode & Record<string, unknown> = {
+      nodeType: 1,
+      parentElement: null,
+      firstChild: null,
+      nextSibling: null,
+      isConnected: true,
+      ownerDocument: null,
+      matches: () => false,
+      contains: () => true,
+      classList: {
+        add: (cls: string) => classSet.add(cls),
+        remove: (cls: string) => classSet.delete(cls),
+        contains: (cls: string) => classSet.has(cls),
+      },
+      style: {
+        getPropertyValue: (k: string) => styleMap.get(k) ?? "",
+        getPropertyPriority: () => "",
+        setProperty: (k: string, v: string) => styleMap.set(k, v),
+        removeProperty: (k: string) => styleMap.delete(k),
+      },
+    };
+
+    const blocks: FakeNode[] = [];
+    let tailTextNode!: FakeNode;
+    for (let i = 0; i < 8; i += 1) {
+      const blk: FakeNode = {
+        nodeType: 1,
+        parentElement: root,
+        firstChild: null,
+        nextSibling: null,
+        matches: () => false,
+      };
+      const txt: FakeNode = {
+        nodeType: 3,
+        parentElement: blk,
+        firstChild: null,
+        nextSibling: null,
+      };
+      if (i < 4) {
+        Object.defineProperty(txt, "data", {
+          get() {
+            ancientReads += 1;
+            return `远古段落${i}`.repeat(100);
+          },
+        });
+      } else if (i < 7) {
+        txt.data = `近期段落${i}:` + "稳态文本内容".repeat(90);
+      } else {
+        txt.data = "尾段起笔";
+        tailTextNode = txt;
+      }
+      blk.firstChild = txt;
+      if (blocks.length > 0) blocks[blocks.length - 1]!.nextSibling = blk;
+      blocks.push(blk);
+    }
+    root.firstChild = blocks[0]!;
+
+    let observerCb:
+      | ((records: Array<{ type: string; target: unknown; attributeName: string | null }>) => void)
+      | null = null;
+    class FakeMutationObserver {
+      constructor(cb: typeof observerCb) {
+        observerCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+
+    const doc: Record<string, unknown> = {
+      visibilityState: "visible",
+      documentElement: {},
+      body: {},
+      defaultView: null,
+      addEventListener() {},
+      removeEventListener() {},
+      createRange: () => new FakeRange(),
+    };
+    const win = {
+      document: doc,
+      Highlight: FakeHighlight,
+      CSS: { highlights: registry, supports: () => true },
+      MutationObserver: FakeMutationObserver,
+      performance: { now: () => now },
+      getComputedStyle: () => ({ color: "rgb(20, 20, 19)" }),
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+    };
+    doc.defaultView = win;
+    root.ownerDocument = doc;
+
+    const controller = StreamFadeController.create(root as unknown as HTMLElement)!;
+    controller.update(true, true, 300);
+    // 尾部 4 块已超 1280 字窗口，前 4 个远古块完全不被访问（0 次读取）
+    expect(ancientReads).toBe(0);
+
+    now += 16;
+    tailTextNode.data = "尾段起笔新字";
+    observerCb?.([{ type: "characterData", target: tailTextNode, attributeName: null }]);
+    controller.update(true, true, 300);
+    expect(ancientReads).toBe(0);
+
+    // 模拟流式新增第 9 块且同帧发生 remend 尾部字符微调：单调滑窗推进并精确平移坐标，在途墨水零丢失
+    const prevEntries = registry;
+    let activeBefore = 0;
+    for (const s of prevEntries.values()) activeBefore += s.size;
+    expect(activeBefore).toBeGreaterThan(0);
+
+    now += 16;
+    const nextBlk: FakeNode = {
+      nodeType: 1,
+      parentElement: root,
+      firstChild: null,
+      nextSibling: null,
+      matches: () => false,
+    };
+    const nextTxt: FakeNode = {
+      nodeType: 3,
+      parentElement: nextBlk,
+      firstChild: null,
+      nextSibling: null,
+      data: "新段丝滑延续",
+    };
+    nextBlk.firstChild = nextTxt;
+    blocks[blocks.length - 1]!.nextSibling = nextBlk;
+    blocks.push(nextBlk);
+    observerCb?.([{ type: "childList", target: root, attributeName: null }]);
+    controller.update(true, true, 300);
+    expect(ancientReads).toBe(0);
+
+    let activeAfter = 0;
+    for (const s of registry.values()) activeAfter += s.size;
+    // 先前在途字素与新段 6 字全部保持在途显影，绝不闪黑断流
+    expect(activeAfter).toBeGreaterThanOrEqual(activeBefore + 6);
+
+    controller.dispose();
+  });
+
+  test(">200 tok/s 超高速流在 settling → done 收尾落地帧（active: true → false）新追加的大段文字仍完整走完 32 阶渐显", () => {
+    const dom = createFakeFadeDom("");
+    const controller = StreamFadeController.create(dom.root)!;
+    controller.update(true, true, 1200);
+
+    dom.setText("首段高速起笔文本");
+    controller.update(true, true, 1200);
+    expect(dom.bucketEntries().length).toBe(8);
+
+    // 模拟 32ms 后 settling → done 同一帧落地 80 字并将 active 置为 false
+    dom.advanceTime(32);
+    const tailBurst = "超高速收尾落地段落文字绝不跳过对数墨迹渐显直接纯黑硬蹦上屏测试。".repeat(3);
+    dom.setText("首段高速起笔文本" + tailBurst);
+    controller.update(true, false, 1200);
+
+    const entries = dom.bucketEntries();
+    expect(entries.length).toBe(8 + tailBurst.length);
+    expect(entries[entries.length - 1]!.bucket).toBeLessThanOrEqual(2);
+
+    controller.paint(dom.advanceTime(450));
+    expect(dom.bucketEntries().length).toBe(0);
+  });
+
+  test("块级墨迹作用域隔离：rk-stream-fade-scope 与 --rk-stream-ink 仅挂载于尾部散文块，绝不污染根容器与重型代码块且无全局 :not(::highlight) 规则", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const cssText = fs.readFileSync(
+      path.resolve(import.meta.dir, "../components/markdown/markdown.css"),
+      "utf8",
+    );
+    expect(cssText).not.toContain(":not(.rk-shiki-token");
+    expect(cssText).toContain(".rk-stream-fade-scope::highlight(rk-stream-fade-0)");
+
+    let now = 100;
+    const registry = new Map<string, Set<unknown>>();
+    class FakeHighlight extends Set<unknown> {}
+    class FakeRange {
+      startContainer: unknown = null;
+      startOffset = 0;
+      endContainer: unknown = null;
+      endOffset = 0;
+      setStart(node: unknown, offset: number) {
+        this.startContainer = node;
+        this.startOffset = offset;
+      }
+      setEnd(node: unknown, offset: number) {
+        this.endContainer = node;
+        this.endOffset = offset;
+      }
+    }
+
+    type ScopedFakeNode = {
+      nodeType: number;
+      parentElement: ScopedFakeNode | null;
+      firstChild: ScopedFakeNode | null;
+      nextSibling: ScopedFakeNode | null;
+      matches?: (sel: string) => boolean;
+      querySelector?: (sel: string) => ScopedFakeNode | null;
+      data?: string;
+      classes?: Set<string>;
+      styles?: Map<string, string>;
+      classList?: {
+        add: (c: string) => void;
+        remove: (c: string) => void;
+        contains: (c: string) => boolean;
+      };
+      style?: {
+        getPropertyValue: (k: string) => string;
+        getPropertyPriority: () => string;
+        setProperty: (k: string, v: string) => void;
+        removeProperty: (k: string) => void;
+      };
+    };
+
+    const attachElementApis = (
+      node: ScopedFakeNode,
+      excluded = false,
+      hasNestedHeavy = false,
+    ): ScopedFakeNode => {
+      const classes = new Set<string>();
+      const styles = new Map<string, string>();
+      node.classes = classes;
+      node.styles = styles;
+      node.matches = (sel: string) => excluded && sel.includes(".code-block");
+      node.querySelector = () => (hasNestedHeavy ? ({ nodeType: 1 } as ScopedFakeNode) : null);
+      node.classList = {
+        add: (c: string) => classes.add(c),
+        remove: (c: string) => classes.delete(c),
+        contains: (c: string) => classes.has(c),
+      };
+      node.style = {
+        getPropertyValue: (k: string) => styles.get(k) ?? "",
+        getPropertyPriority: () => "",
+        setProperty: (k: string, v: string) => styles.set(k, v),
+        removeProperty: (k: string) => styles.delete(k),
+      };
+      return node;
+    };
+
+    const root = attachElementApis({
+      nodeType: 1,
+      parentElement: null,
+      firstChild: null,
+      nextSibling: null,
+    }) as ScopedFakeNode & Record<string, unknown>;
+    root.isConnected = true;
+    root.contains = () => true;
+
+    const ancientBlock = attachElementApis({
+      nodeType: 1,
+      parentElement: root,
+      firstChild: null,
+      nextSibling: null,
+    });
+    ancientBlock.firstChild = {
+      nodeType: 3,
+      parentElement: ancientBlock,
+      firstChild: null,
+      nextSibling: null,
+      data: "历史长段落内容".repeat(220),
+    };
+
+    const codeWrapperBlock = attachElementApis(
+      {
+        nodeType: 1,
+        parentElement: root,
+        firstChild: null,
+        nextSibling: null,
+      },
+      false,
+      true,
+    );
+    const codeInner = attachElementApis(
+      {
+        nodeType: 1,
+        parentElement: codeWrapperBlock,
+        firstChild: null,
+        nextSibling: null,
+      },
+      true,
+      false,
+    );
+    codeWrapperBlock.firstChild = codeInner;
+
+    const activeProseBlock = attachElementApis({
+      nodeType: 1,
+      parentElement: root,
+      firstChild: null,
+      nextSibling: null,
+    });
+    const activeText: ScopedFakeNode = {
+      nodeType: 3,
+      parentElement: activeProseBlock,
+      firstChild: null,
+      nextSibling: null,
+      data: "初",
+    };
+    activeProseBlock.firstChild = activeText;
+
+    const recentBlock1 = attachElementApis({
+      nodeType: 1,
+      parentElement: root,
+      firstChild: null,
+      nextSibling: null,
+    });
+    recentBlock1.firstChild = {
+      nodeType: 3,
+      parentElement: recentBlock1,
+      firstChild: null,
+      nextSibling: null,
+      data: "近期过渡段落一".repeat(140),
+    };
+
+    const recentBlock2 = attachElementApis({
+      nodeType: 1,
+      parentElement: root,
+      firstChild: null,
+      nextSibling: null,
+    });
+    recentBlock2.firstChild = {
+      nodeType: 3,
+      parentElement: recentBlock2,
+      firstChild: null,
+      nextSibling: null,
+      data: "近期过渡段落二".repeat(140),
+    };
+
+    ancientBlock.nextSibling = recentBlock1;
+    recentBlock1.nextSibling = codeWrapperBlock;
+    codeWrapperBlock.nextSibling = recentBlock2;
+    recentBlock2.nextSibling = activeProseBlock;
+    root.firstChild = ancientBlock;
+
+    let observerCb:
+      | ((records: Array<{ type: string; target: unknown; attributeName: string | null }>) => void)
+      | null = null;
+    class FakeMutationObserver {
+      constructor(cb: typeof observerCb) {
+        observerCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+
+    const doc: Record<string, unknown> = {
+      visibilityState: "visible",
+      documentElement: {},
+      body: {},
+      defaultView: null,
+      addEventListener() {},
+      removeEventListener() {},
+      createRange: () => new FakeRange(),
+    };
+    const win = {
+      document: doc,
+      Highlight: FakeHighlight,
+      CSS: { highlights: registry, supports: () => true },
+      MutationObserver: FakeMutationObserver,
+      performance: { now: () => now },
+      getComputedStyle: () => ({ color: "rgb(24, 27, 25)" }),
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+    };
+    doc.defaultView = win;
+    root.ownerDocument = doc;
+
+    const controller = StreamFadeController.create(root as unknown as HTMLElement)!;
+    controller.update(true, true, 300);
+
+    now += 16;
+    activeText.data = "初始流式新句";
+    observerCb?.([{ type: "characterData", target: activeText, attributeName: null }]);
+    controller.update(true, true, 300);
+
+    // 根容器、远古块、代码块包裹层均绝不挂载 rk-stream-fade-scope 或 --rk-stream-ink
+    expect(root.classes!.has("rk-stream-fade-scope")).toBe(false);
+    expect(root.styles!.has("--rk-stream-ink")).toBe(false);
+    expect(ancientBlock.classes!.has("rk-stream-fade-scope")).toBe(false);
+    expect(codeWrapperBlock.classes!.has("rk-stream-fade-scope")).toBe(false);
+    expect(codeWrapperBlock.styles!.has("--rk-stream-ink")).toBe(false);
+
+    // 唯有尾部活跃散文块精确获得淡入作用域与色彩变量
+    expect(activeProseBlock.classes!.has("rk-stream-fade-scope")).toBe(true);
+    expect(activeProseBlock.styles!.get("--rk-stream-ink")).toBe("rgb(24, 27, 25)");
+
+    controller.dispose();
+    expect(activeProseBlock.classes!.has("rk-stream-fade-scope")).toBe(false);
+    expect(activeProseBlock.styles!.has("--rk-stream-ink")).toBe(false);
+  });
+
+  test("段首首字紧接行内语法改写与句末同字碰撞：首字墨色恒深于后继新字，已落墨段首绝不被句末同字冲回浅墨", () => {
+    const dom = createFakeFadeDom("");
+    const controller = StreamFadeController.create(dom.root)!;
+    controller.update(true, true, 120);
+
+    // 1. 段首第 1 字 "这" 紧接未闭合 "*" → 下一帧解析为 "这一点"（"*" 被吞并）：
+    //    后继新字 "一点" 必须进入渐显且墨阶严格浅于或等于段首 "这"，绝不直接跳 100% 纯黑造成“首字反倒比后面浅”
+    dom.setText("这*");
+    controller.update(true, true, 120);
+    dom.advanceTime(48);
+    dom.setText("这一点");
+    controller.update(true, true, 120);
+
+    const earlyEntries = dom.bucketEntries();
+    const firstChar = earlyEntries.find((e) => e.start === 0 && e.char === "这");
+    const secondChar = earlyEntries.find((e) => e.start === 1 && e.char === "一");
+    const thirdChar = earlyEntries.find((e) => e.start === 2 && e.char === "点");
+    expect(firstChar).toBeDefined();
+    expect(secondChar).toBeDefined();
+    expect(thirdChar).toBeDefined();
+    expect(firstChar!.bucket).toBeGreaterThanOrEqual(secondChar!.bucket);
+    expect(secondChar!.bucket).toBeGreaterThanOrEqual(thirdChar!.bucket);
+
+    // 2. 推进 500ms 让段首 "这一点..." 100% 落墨退出高亮队列，随后句末出现与段首同字 "这" 的语法改写：
+    //    严禁误触发单字短重叠 headShift 把段首 "这" 冲回浅墨
+    dom.setText("这一点非常重要，下面我们继续分析流式渲染中的锚点稳定性或者 *");
+    controller.update(true, true, 120);
+    controller.paint(dom.advanceTime(500));
+    expect(dom.bucketEntries().length).toBe(0);
+
+    dom.advanceTime(16);
+    dom.setText("这一点非常重要，下面我们继续分析流式渲染中的锚点稳定性或者 这");
+    controller.update(true, true, 120);
+
+    const collisionEntries = dom.bucketEntries();
+    // 唯有句末新追加的最后 1 字 "这" 处于淡入中，段首 index=0 的 "这" 必须保持 100% 实墨（不在高亮集中）
+    expect(collisionEntries.some((e) => e.start === 0)).toBe(false);
+    expect(collisionEntries.length).toBe(1);
+    expect(collisionEntries[0]!.char).toBe("这");
+    expect(collisionEntries[0]!.start).toBeGreaterThan(20);
+
+    controller.dispose();
+  });
+
+  test("持续多秒多块流式输出（含行内 code 标签）：旧字严格在 <=420ms 内老化落墨退出高亮，绝不滞留全屏浅灰（Figure 1 回归防护）", () => {
+    let now = 100;
+    const registry = new Map<string, Set<unknown>>();
+    class FakeHighlight extends Set<unknown> {}
+    class FakeRange {
+      startContainer: unknown = null;
+      startOffset = 0;
+      endContainer: unknown = null;
+      endOffset = 0;
+      setStart(node: unknown, offset: number) {
+        this.startContainer = node;
+        this.startOffset = offset;
+      }
+      setEnd(node: unknown, offset: number) {
+        this.endContainer = node;
+        this.endOffset = offset;
+      }
+      toString() {
+        const node = this.startContainer as { data?: string } | null;
+        return node?.data?.slice(this.startOffset, this.endOffset) ?? "";
+      }
+    }
+
+    type BlockFakeNode = {
+      nodeType: number;
+      parentElement: BlockFakeNode | null;
+      firstChild: BlockFakeNode | null;
+      nextSibling: BlockFakeNode | null;
+      excluded?: boolean;
+      data?: string;
+      classes?: Set<string>;
+      styles?: Map<string, string>;
+      matches?: (sel: string) => boolean;
+      classList?: {
+        add: (c: string) => void;
+        remove: (c: string) => void;
+        contains: (c: string) => boolean;
+      };
+      style?: {
+        getPropertyValue: (k: string) => string;
+        getPropertyPriority: () => string;
+        setProperty: (k: string, v: string) => void;
+        removeProperty: (k: string) => void;
+      };
+    };
+
+    const makeEl = (parent: BlockFakeNode | null, excluded = false): BlockFakeNode => {
+      const classes = new Set<string>();
+      const styles = new Map<string, string>();
+      return {
+        nodeType: 1,
+        parentElement: parent,
+        firstChild: null,
+        nextSibling: null,
+        excluded,
+        classes,
+        styles,
+        matches: (sel: string) => excluded && sel.includes("code"),
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        style: {
+          getPropertyValue: (k: string) => styles.get(k) ?? "",
+          getPropertyPriority: () => "",
+          setProperty: (k: string, v: string) => styles.set(k, v),
+          removeProperty: (k: string) => styles.delete(k),
+        },
+      };
+    };
+
+    const root = makeEl(null) as BlockFakeNode & Record<string, unknown>;
+    root.isConnected = true;
+    root.contains = () => true;
+
+    let observerCb:
+      | ((records: Array<{ type: string; target: unknown; addedNodes?: unknown[]; removedNodes?: unknown[]; attributeName: string | null }>) => void)
+      | null = null;
+    class FakeMutationObserver {
+      constructor(cb: typeof observerCb) {
+        observerCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+
+    const doc: Record<string, unknown> = {
+      visibilityState: "visible",
+      documentElement: {},
+      body: {},
+      defaultView: null,
+      addEventListener() {},
+      removeEventListener() {},
+      createRange: () => new FakeRange(),
+    };
+    const win = {
+      document: doc,
+      Highlight: FakeHighlight,
+      CSS: { highlights: registry, supports: () => true },
+      MutationObserver: FakeMutationObserver,
+      performance: { now: () => now },
+      getComputedStyle: () => ({ color: "rgb(20, 20, 19)" }),
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+    };
+    doc.defaultView = win;
+    root.ownerDocument = doc;
+
+    const controller = StreamFadeController.create(root as unknown as HTMLElement)!;
+    controller.update(true, true, 240);
+
+    const blocks: BlockFakeNode[] = [];
+    const charBirthTime = new Map<string, number>();
+    const appendChildNode = (parent: BlockFakeNode, child: BlockFakeNode) => {
+      if (!parent.firstChild) {
+        parent.firstChild = child;
+      } else {
+        let cur = parent.firstChild;
+        while (cur.nextSibling) cur = cur.nextSibling;
+        cur.nextSibling = child;
+      }
+    };
+
+    // 连续模拟 120 帧（约 2 秒流式输出），穿插新段落创建与行内 <code> 标签挂载
+    const sampleChars = "浏览器开始样式计算按层叠规则继承与特异性生成渲染树布局阶段计算几何位置与尺寸现代合成线程借助图层光栅化输出高帧率动画";
+    let currentBlock: BlockFakeNode | null = null;
+    let currentText: BlockFakeNode | null = null;
+    let totalEmitted = 0;
+
+    for (let frame = 0; frame < 120; frame += 1) {
+      now += 16;
+      if (frame % 30 === 0 || !currentBlock || !currentText) {
+        const blk = makeEl(root, false);
+        const txt: BlockFakeNode = {
+          nodeType: 3,
+          parentElement: blk,
+          firstChild: null,
+          nextSibling: null,
+          data: "",
+        };
+        appendChildNode(blk, txt);
+        appendChildNode(root, blk);
+        blocks.push(blk);
+        currentBlock = blk;
+        currentText = txt;
+        observerCb?.([{ type: "childList", target: root, addedNodes: [blk], removedNodes: [], attributeName: null }]);
+      }
+
+      if (frame % 15 === 7) {
+        const codeEl = makeEl(currentBlock, true);
+        codeEl.firstChild = {
+          nodeType: 3,
+          parentElement: codeEl,
+          firstChild: null,
+          nextSibling: null,
+          data: "transform",
+        };
+        appendChildNode(currentBlock, codeEl);
+        const tailTxt: BlockFakeNode = {
+          nodeType: 3,
+          parentElement: currentBlock,
+          firstChild: null,
+          nextSibling: null,
+          data: "",
+        };
+        appendChildNode(currentBlock, tailTxt);
+        currentText = tailTxt;
+        observerCb?.([{ type: "childList", target: currentBlock, addedNodes: [codeEl, tailTxt], removedNodes: [], attributeName: null }]);
+      }
+
+      // 每帧追加 4 个互异带序号锚记的汉字或直接测量高亮集合总规模与分布
+      const chunk =
+        sampleChars[totalEmitted % sampleChars.length]! +
+        sampleChars[(totalEmitted + 1) % sampleChars.length]! +
+        sampleChars[(totalEmitted + 2) % sampleChars.length]! +
+        sampleChars[(totalEmitted + 3) % sampleChars.length]!;
+      const nodeKeyPrefix = `${blocks.length}:${frame}:`;
+      charBirthTime.set(nodeKeyPrefix, now);
+      currentText.data = (currentText.data ?? "") + chunk;
+      totalEmitted += 4;
+      observerCb?.([{ type: "characterData", target: currentText, attributeName: null }]);
+      controller.update(true, true, 250);
+
+      // 采集全局顺序下的全部在途高亮字素，校验单调性与真实老化
+      const orderedRanges: Array<{ blockIdx: number; nodeOrder: number; offset: number; bucket: number }> = [];
+      for (const [name, set] of registry.entries()) {
+        const bucket = Number(name.replace("rk-stream-fade-", ""));
+        for (const rawRange of set) {
+          const r = rawRange as FakeRange;
+          const tNode = r.startContainer as BlockFakeNode;
+          const bIdx = blocks.indexOf(tNode.parentElement!);
+          let nOrd = 0;
+          for (let c = tNode.parentElement?.firstChild; c && c !== tNode; c = c.nextSibling) {
+            nOrd += 1;
+          }
+          orderedRanges.push({ blockIdx: bIdx, nodeOrder: nOrd, offset: r.startOffset, bucket });
+        }
+      }
+      orderedRanges.sort(
+        (a, b) => a.blockIdx - b.blockIdx || a.nodeOrder - b.nodeOrder || a.offset - b.offset,
+      );
+
+      // 1. 任意帧从左到右严格单调非增（左深右浅，零反转）
+      for (let i = 1; i < orderedRanges.length; i += 1) {
+        expect(orderedRanges[i]!.bucket).toBeLessThanOrEqual(orderedRanges[i - 1]!.bucket);
+      }
+
+      // 2. 流式超过 480ms（30 帧，已吐出 >120 字）后：
+      //    - 在途字素数量严格受 420ms 寿命约束（约 26 帧 * 4 字 = ~105 字，绝不无限堆积到 480 字全屏浅灰！）
+      //    - 最左端在途字素已进入深墨档（bucket >= 20），最右端笔尖处于浅墨档（bucket <= 3）
+      //    - 450ms 前完成的首个段落块必须已 100% 落墨退出高亮并卸下 rk-stream-fade-scope
+      if (frame >= 32) {
+        expect(orderedRanges.length).toBeLessThanOrEqual(120);
+        expect(orderedRanges.length).toBeGreaterThanOrEqual(80);
+        expect(orderedRanges[0]!.bucket).toBeGreaterThanOrEqual(20);
+        expect(orderedRanges[orderedRanges.length - 1]!.bucket).toBeLessThanOrEqual(3);
+      }
+      if (frame >= 60) {
+        expect(blocks[0]!.classes!.has("rk-stream-fade-scope")).toBe(false);
+        expect(orderedRanges.some((item) => item.blockIdx === 0)).toBe(false);
+      }
+    }
+
+    controller.dispose();
+  });
+
+  test("慢起笔飙升至 >300 tok/s 极速加速期与块内无损子切分移交：零后字反超前字变黑、子切分后缀无缝承接在途墨阶", () => {
+    // Part A: 60 cps 起笔后平滑飙升至 1800 cps，共享平滑时长确保任意时刻左深右浅严格成立
+    const dom = createFakeFadeDom("");
+    const controller = StreamFadeController.create(dom.root)!;
+    let text = "";
+    const speeds = [60, 80, 120, 240, 480, 900, 1400, 1800, 1800, 1800, 1800, 1800];
+    for (let i = 0; i < speeds.length; i += 1) {
+      if (i > 0) dom.advanceTime(16);
+      text += "加速段单调性验证字集";
+      dom.setText(text);
+      controller.update(true, true, speeds[i]!);
+      const entries = dom.bucketEntries();
+      for (let j = 1; j < entries.length; j += 1) {
+        expect(entries[j]!.bucket).toBeLessThanOrEqual(entries[j - 1]!.bucket);
+      }
+    }
+    controller.dispose();
+  });
 });

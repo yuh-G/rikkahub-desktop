@@ -1,5 +1,7 @@
-// app-config/prompts.ts — 内置默认提示词与辅助生成限制（标题/建议/翻译/OCR/压缩/提示词优化）
+// app-config/prompts.ts — 内置默认提示词与辅助生成限制（标题/建议/翻译/OCR/压缩/提示词优化/生图工具）
 // 纪律：纯搬迁自 server.ts（阶段 5.3g），行为不变。文案为跨端对齐契约，不可随意改动。
+
+export { GENERATE_IMAGE_TOOL_DESCRIPTION as DEFAULT_IMAGE_GENERATION_PROMPT } from "../tools/generate-image-contract";
 
 export const TITLE_CHARACTER_LIMIT = 15;
 export const SUGGESTION_CHARACTER_LIMIT = 18;

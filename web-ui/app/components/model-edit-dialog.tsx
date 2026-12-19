@@ -194,11 +194,12 @@ export function buildReasoningOverrideForSave(
   };
 }
 
-// `url_context` is declared in Android but the PC server has no code path that maps it
-// to a provider-specific tool — surfacing it would be a UI shell. Skipping for now.
+// Android's `BuiltInTools` declares `search | url_context | image_generation`, and `normalizeBuiltInToolList`
+// keeps raw entries intact for Android backup round-trips. In the PC UI only `search` is surfaced:
+// `url_context` has no provider mapping, and in-chat image generation is uniformly served by the cross-provider
+// `generate_image` application tool rather than OpenAI Responses' legacy hosted `image_generation` entry.
 const BUILTIN_TOOL_OPTIONS: { value: BuiltInToolType; labelKey: string; hintKey: string }[] = [
   { value: "search", labelKey: "model_edit.tool_search", hintKey: "model_edit.tool_search_hint" },
-  { value: "image_generation", labelKey: "model_edit.tool_image_generation", hintKey: "model_edit.tool_image_generation_hint" },
 ];
 
 const TAB_BASIC = "basic";

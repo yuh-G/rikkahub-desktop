@@ -181,9 +181,12 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     checkoutConversation(conversation.id);
     try { // 块内 300+ 行保持原缩进(纯搬迁最小 diff),与结尾 } finally 配对
 
-    // I-2:REST 详情保持全量(导出/分享/轮询兜底依赖完整数据),但同样附带 stamp 清单,
-    // 客户端 detail 因此永远有清单可参与后续窗口化快照的前缀合并。
-    if (!sub && request.method === "GET") return json(toSnapshotConversationDto(conversation, generating.has(conversation.id), Infinity));
+    // I-2:REST 详情默认保持全量(导出/分享/ensureFullConversationDetail 依赖完整数据);
+    // 流式兜底轮询可显式传 ?window=1 仅取最近窗口 + 全量 nodeStamps 清单,避免百轮长会话每 10s 全量拉取与整树重挂。
+    if (!sub && request.method === "GET") {
+      const windowNodes = url.searchParams.get("window") === "1" ? SNAPSHOT_NODE_WINDOW : Infinity;
+      return json(toSnapshotConversationDto(conversation, generating.has(conversation.id), windowNodes));
+    }
     // I-2(专题2):窗口化快照的向上翻页分片。before/beforeId 双参防结构漂移:
     // beforeId 必须仍是 before 位置的节点(快照后发生删除/截断则 409,客户端重开流
     // 拿新快照与清单,自愈)。返回绝对下标 [max(0, before-limit), before) 的连续节点。

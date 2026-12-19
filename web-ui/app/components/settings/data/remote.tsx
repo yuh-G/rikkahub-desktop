@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import i18n from "~/i18n";
 import api, { appendWebAuthQuery } from "~/services/api";
+import { clearPendingDisplayPatches } from "~/lib/settings-patch";
 import { useSettingsStore } from "~/stores/app-store";
 import { patchRemoteTask, useBackupTaskStore, type RemoteBackupItem, type RemoteKind } from "~/stores/backup-task-store";
 import { confirmDialog } from "~/stores/confirm-store";
@@ -217,7 +218,10 @@ export function RemoteBackupPanel({
           onProgress,
           JSON.stringify({ fileName: item.displayName }),
         );
-        if (data.settings) useSettingsStore.getState().setSettings(data.settings as Settings);
+        if (data.settings) {
+          clearPendingDisplayPatches();
+          useSettingsStore.getState().setSettings(data.settings as Settings);
+        }
         toast.success(t(keys.restored));
       },
       true,

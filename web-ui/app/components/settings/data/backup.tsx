@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import { Notice } from "~/components/ui/notice";
 import api, { appendWebAuthQuery } from "~/services/api";
+import { clearPendingDisplayPatches } from "~/lib/settings-patch";
 import { isTauriEnvironment } from "~/lib/system-info";
 import { patchSettingsLocal } from "~/lib/settings-patch";
 import { useSettingsStore } from "~/stores/app-store";
@@ -261,6 +262,7 @@ export function BackupSection({
         xhr.timeout = 0;
         xhr.send(file);
       });
+      clearPendingDisplayPatches();
       useSettingsStore.getState().setSettings(result.settings);
       if (result.source === "android-zip") {
         const lines = (result.summary ?? []).filter(Boolean);

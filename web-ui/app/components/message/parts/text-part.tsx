@@ -23,7 +23,7 @@ export const TextPart = React.memo(function TextPart({
   const smooth = useSmoothStreamText(text, { streaming: Boolean(isAnimating) });
   if (!text && !smooth.text) return null;
   return (
-    <div data-part="text">
+    <div data-part="text" className="min-w-0 max-w-full">
       <Markdown
         content={smooth.text}
         className="message-markdown"

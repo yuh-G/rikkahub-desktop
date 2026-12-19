@@ -7,6 +7,7 @@ const tempDir = mkdtempSync(join(tmpdir(), "rkh-image-tool-test-"));
 process.env.RIKKAHUB_PC_DATA_DIR = tempDir;
 
 const { handleConversationRoutes } = await import("../api/handlers/conversations");
+const { handleSettingsRoutes } = await import("../api/handlers/settings");
 const { defaultState } = await import("../app-config/defaults");
 const { defaultAssistant } = await import("../assistants");
 const conversations = await import("../conversations");
@@ -21,7 +22,11 @@ const { generating } = await import("../conversations/generation-state");
 const { appendEngineEntries } = await import("../conversations/engine-entries");
 const { parseLocalStoredFileId } = await import("../media/image-service");
 const { decideAppToolPermission } = await import("./approval");
-const { claudeBlocksFromUiParts } = await import("../inference-engine/message-builder");
+const {
+  claudeBlocksFromUiParts,
+  responseApiBuiltInTools,
+  responseApiMessagesFromUiMessages,
+} = await import("../inference-engine/message-builder");
 const { promptInputFromParts } = await import("../inference-engine/prompt-input");
 const { message } = await import("../foundation/utils");
 const { inferModelAbilities, provider: buildProvider } = await import("../model-providers");
@@ -32,6 +37,7 @@ const { conversationFunctionTools } = await import("./bound");
 const { executeToolCall } = await import("./execution");
 const { openAiToolOutput, toolExecutionErrorPayload } = await import("./format");
 const {
+  GENERATE_IMAGE_TOOL_DESCRIPTION,
   GENERATE_IMAGE_TOOL_NAME,
   parseGenerateImageToolOutput,
 } = await import("./generate-image-contract");
@@ -192,6 +198,139 @@ describe("generate_image 双引擎工具契约与缓存稳态", () => {
     // 3. 热切换到自身具备生图能力的多模态对话模型 → 同样挂载同一 generate_image 工具
     const omniTools = conversationFunctionTools(assistant, omniImageModel).map((t) => t.function.name);
     expect(omniTools).toEqual(chatToolsBefore);
+
+    // 4. 按模式裁剪参数视图：对话模式仅暴露 4 个核心参数（零工作区路径噪音），工作区模式暴露完整 6 参数；同模式内 Schema 逐字恒定
+    const chatImageTool = conversationFunctionTools(assistant, textModel).find(
+      (t) => t.function.name === GENERATE_IMAGE_TOOL_NAME,
+    )!;
+    const piImageTool = generalToolSpecs(assistant, textModel).find(
+      (t) => t.name === GENERATE_IMAGE_TOOL_NAME,
+    )!;
+    const chatProps = Object.keys(
+      (chatImageTool.function.parameters as { properties: Record<string, unknown> }).properties,
+    );
+    const piProps = Object.keys(
+      (piImageTool.parameters as { properties: Record<string, unknown> }).properties,
+    );
+    expect(chatProps).toEqual(["prompt", "aspect_ratio", "source_image", "reference_image_ids"]);
+    expect(piProps).toEqual([
+      "prompt",
+      "aspect_ratio",
+      "source_image",
+      "reference_image_ids",
+      "workspace_image_path",
+      "save_to",
+    ]);
+    expect(chatImageTool.function.description).toContain("static raster image");
+    expect(chatImageTool.function.description).toContain("Animations, motion effects, dynamic changes");
+    expect(chatImageTool.function.description).toContain("```mermaid```");
+    expect(chatImageTool.function.description).toContain("```html```");
+    expect(chatImageTool.function.description).not.toContain("workspace_image_path");
+    expect(piImageTool.description).toBe(chatImageTool.function.description);
+  });
+
+  test("后端总开关 enableImageGeneration 同源门控双引擎声明面与执行层，且旧版内置 image_generation 不再注入或撞毁 store:false 回放", async () => {
+    const assistant: Assistant = { ...defaultAssistant(), id: "a-gate" };
+    const textModel: Model = {
+      ...store.state.settings.providers[0]!.models[0]!,
+      tools: [{ type: "search" }, { type: "image_generation" }],
+    };
+
+    // 1. 旧版模型内置 tools 中的 image_generation 已被退役，仅保留 search -> web_search
+    expect(responseApiBuiltInTools(textModel)).toEqual([{ type: "web_search" }]);
+
+    // 2. 历史/导入备份中携带 openai_image_call_id 的助手图片在 store:false 下安全回放，不再发出 image_generation_call 触发 400
+    const replayed = responseApiMessagesFromUiMessages([
+      message("ASSISTANT", [
+        {
+          type: "image",
+          url: "/api/files/42/content",
+          metadata: { openai_image_call_id: "ig_legacy_123" },
+        },
+      ]),
+    ]);
+    expect(JSON.stringify(replayed)).not.toContain("image_generation_call");
+
+    // 3. 通过设置接口关闭 enableImageGeneration 后，Chat 与 Pi 双引擎均卸载 generate_image，且执行层拒绝历史诱导调用
+    const endpointUrl = new URL("http://127.0.0.1/api/settings/image-generation/enabled");
+    const disableRes = await handleSettingsRoutes(
+      new Request(endpointUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: false }),
+      }),
+      endpointUrl,
+      "settings/image-generation/enabled",
+    );
+    expect(disableRes?.status).toBe(200);
+    expect(store.state.settings.enableImageGeneration).toBe(false);
+    expect(
+      conversationFunctionTools(assistant, textModel).some((t) => t.function.name === GENERATE_IMAGE_TOOL_NAME),
+    ).toBe(false);
+    expect(
+      generalToolSpecs(assistant, textModel).some((t) => t.name === GENERATE_IMAGE_TOOL_NAME),
+    ).toBe(false);
+    await expect(
+      executeToolCall(
+        { id: "call-disabled", function: { name: GENERATE_IMAGE_TOOL_NAME, arguments: JSON.stringify({ prompt: "cat" }) } },
+        assistant,
+      ),
+    ).rejects.toThrow(/disabled/i);
+
+    // 重新打开后恢复挂载
+    await handleSettingsRoutes(
+      new Request(endpointUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: true }),
+      }),
+      endpointUrl,
+      "settings/image-generation/enabled",
+    );
+    expect(store.state.settings.enableImageGeneration).toBe(true);
+    expect(
+      conversationFunctionTools(assistant, textModel).some((t) => t.function.name === GENERATE_IMAGE_TOOL_NAME),
+    ).toBe(true);
+
+    // 4. 场景模型页自定义 imageGenerationPrompt 同源驱动 Chat 与 Pi 双引擎工具描述，留空时回落内置默认
+    const defaultModelsUrl = new URL("http://127.0.0.1/api/settings/default-models");
+    const customPrompt = "Custom image generation policy: only draw watercolor illustrations when explicitly asked.";
+    const savePromptRes = await handleSettingsRoutes(
+      new Request(defaultModelsUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageGenerationPrompt: customPrompt }),
+      }),
+      defaultModelsUrl,
+      "settings/default-models",
+    );
+    expect(savePromptRes?.status).toBe(200);
+    expect(store.state.settings.imageGenerationPrompt).toBe(customPrompt);
+    expect(
+      conversationFunctionTools(assistant, textModel).find((t) => t.function.name === GENERATE_IMAGE_TOOL_NAME)
+        ?.function.description,
+    ).toBe(customPrompt);
+    expect(
+      generalToolSpecs(assistant, textModel).find((t) => t.name === GENERATE_IMAGE_TOOL_NAME)?.description,
+    ).toBe(customPrompt);
+
+    // 空白字符串安全兜底回内置默认，绝不向上游下发空 description
+    await handleSettingsRoutes(
+      new Request(defaultModelsUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageGenerationPrompt: "   " }),
+      }),
+      defaultModelsUrl,
+      "settings/default-models",
+    );
+    expect(
+      conversationFunctionTools(assistant, textModel).find((t) => t.function.name === GENERATE_IMAGE_TOOL_NAME)
+        ?.function.description,
+    ).toBe(GENERATE_IMAGE_TOOL_DESCRIPTION);
+    expect(
+      generalToolSpecs(assistant, textModel).find((t) => t.name === GENERATE_IMAGE_TOOL_NAME)?.description,
+    ).toBe(GENERATE_IMAGE_TOOL_DESCRIPTION);
   });
 
   test("离线能力推断不为专用生图端点模型（gemini-2.5-flash-image / gemini-3-pro-image / gpt-image-1.5 / grok-2-image）误打 TOOL 标签", () => {

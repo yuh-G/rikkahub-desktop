@@ -189,4 +189,19 @@ describe("对话生图工具 (generate_image) 前端分组与四态内联画框�
     );
     expect(src).not.toContain("font-mono");
   });
+
+  test("场景模型设置页：图像生成行与其他 5 个带 Prompt 场景一致开放右侧编辑 Prompt 按钮", async () => {
+    const { DefaultModelsSection } = await import("~/components/settings/default-models");
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <DefaultModelsSection
+          settings={{ providers: [] } as unknown as Settings}
+          onSettings={() => {}}
+        />
+      </TooltipProvider>,
+    );
+    const editButtons = html.match(/aria-label="(?:编辑 Prompt|Edit prompt)"/g) ?? [];
+    // 7 个场景模型中除「主模型」外，提示词优化 / 快速模型 / 翻译 / 上下文压缩 / OCR / 图像生成共 6 行均具备编辑入口
+    expect(editButtons.length).toBe(6);
+  });
 });

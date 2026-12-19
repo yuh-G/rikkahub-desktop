@@ -102,6 +102,12 @@ export interface UseSmoothContainerFollowOptions {
   restRunwayPx?: number;
   /** 解钉/回吸状态变化回调。 */
   onPinChange?: (pinned: boolean) => void;
+  /**
+   * 是否响应此容器上的用户手势解钉（默认 true）。
+   * 内嵌代码块/终端块在未点击激活内层滚动（overflow-hidden）期间传 false，
+   * 避免冒泡至外层卡片的滚轮事件误将内层代码块自身的流式跟底解钉。
+   */
+  userGestureEnabled?: boolean;
 }
 
 export interface SmoothContainerFollowResult {
@@ -128,6 +134,7 @@ export function useSmoothContainerFollow({
   onPinChange,
   runwayEl = null,
   restRunwayPx = 0,
+  userGestureEnabled = true,
 }: UseSmoothContainerFollowOptions): SmoothContainerFollowResult {
   const [pinned, setPinned] = React.useState(initialPinned);
   const [inSettleQuiet, setInSettleQuiet] = React.useState(false);
@@ -271,7 +278,7 @@ export function useSmoothContainerFollow({
 
   // 原生用户输入监听：0 帧嵌套感知解钉 + 150ms 冷却 + 回底自动回吸
   React.useEffect(() => {
-    if (!scrollerEl) return;
+    if (!scrollerEl || !userGestureEnabled) return;
     ensureGlobalMouseTracker();
 
     let touchStartY: number | null = null;
@@ -372,7 +379,7 @@ export function useSmoothContainerFollow({
       scrollerEl.removeEventListener("keydown", handleKeyDown);
       scrollerEl.removeEventListener("scroll", handleScroll);
     };
-  }, [repinTolerancePx, scrollerEl, setPinnedState]);
+  }, [repinTolerancePx, scrollerEl, setPinnedState, userGestureEnabled]);
 
   // 活跃追随期注册 FrameCoordinator 三相提词器任务 + 浅层 ResizeObserver 唤醒
   React.useEffect(() => {
@@ -435,7 +442,7 @@ export function useSmoothContainerFollow({
         }
         lastSourceRef.current = picked;
       },
-      simulate: (_dtMs, growthDtMs) => {
+      simulate: (_dtMs, growthDtMs, now) => {
         if (!shouldFollowRef.current || !pinnedRef.current) {
           desiredScrollTopRef.current = null;
           releaseBackpressure();
@@ -458,11 +465,26 @@ export function useSmoothContainerFollow({
         // 仅当上游结束且文字缓释队列已彻底排空后才切入弹簧落底，防止末句排空被提前打断
         const terminal = !streamingRef.current && !sourceRevealing;
         const reducedMotion = prefersReducedMotion();
-        const desiredLiveRunwayPx = computeAdaptiveFollowRunwayPx(
-          source ? source.speedCps : 60,
+        const silenceMs =
+          source !== null && source.lastAdvanceAt > 0
+            ? Math.max(0, now - source.lastAdvanceAt)
+            : 0;
+        const effectiveSpeedCps =
+          source === null
+            ? 60
+            : silenceMs <= 96
+              ? source.speedCps
+              : source.speedCps * Math.exp(-(silenceMs - 96) / 140);
+        const rawDesiredRunwayPx = computeAdaptiveFollowRunwayPx(
+          effectiveSpeedCps,
           baseLiveRunwayPx,
           clientHeight,
         );
+        // 10px 台阶量化跑道扩容：避免 >100 tok/s 加速期连续数十帧逐 1px 改写 VirtuosoListFooter 高度引发同步 ResizeObserver 重排
+        const desiredLiveRunwayPx =
+          rawDesiredRunwayPx <= baseLiveRunwayPx
+            ? baseLiveRunwayPx
+            : baseLiveRunwayPx + Math.ceil((rawDesiredRunwayPx - baseLiveRunwayPx) / 10) * 10;
         if (
           runway &&
           !terminal &&
@@ -471,7 +493,12 @@ export function useSmoothContainerFollow({
           runwayPx < desiredLiveRunwayPx
         ) {
           // 流式期间跑道按峰值流速单调按需张开（并受紧凑视口比例封顶），收尾时统一丝滑收回
-          applyRunway(desiredLiveRunwayPx);
+          applyRunway(
+            Math.min(
+              desiredLiveRunwayPx,
+              computeAdaptiveFollowRunwayPx(10_000, baseLiveRunwayPx, clientHeight),
+            ),
+          );
         } else if (runway && reducedMotion && runwayPx > baseRestPx) {
           applyRunway(baseRestPx);
         }
@@ -495,7 +522,7 @@ export function useSmoothContainerFollow({
           floorPx: floorRef.current,
           scrollTopPx: readScrollTopRef.current,
           revealedUnits: source ? source.units : null,
-          speedCps: source ? source.speedCps : 60,
+          speedCps: effectiveSpeedCps,
           terminal,
           reducedMotion,
           columnWidthPx: clientWidth,

@@ -109,6 +109,11 @@ export async function executeToolCall(
   if (name === "clipboard_tool") return runClipboardTool(args);
   if (name === "text_to_speech") return runTextToSpeechTool(args);
   if (name === GENERATE_IMAGE_TOOL_NAME) {
+    if (state.settings.enableImageGeneration === false) {
+      throw new Error(
+        "Image generation is currently disabled. Stop calling generate_image and respond directly in text or code.",
+      );
+    }
     return runGenerateImageTool(args, assistant, {
       ...context,
       toolCallId: typeof toolCall.id === "string" ? toolCall.id : undefined,

@@ -21,6 +21,7 @@ let mermaidUidCounter = 0;
 const MERMAID_SVG_CACHE_LIMIT = 64;
 const mermaidSvgCache = new Map<string, string>();
 const lastPaletteSignatureByTheme = new Map<string, string>();
+const cachedPaletteByTheme = new Map<string, MermaidPalette>();
 
 function readMermaidSvgCache(key: string): string | null {
   const cached = mermaidSvgCache.get(key);
@@ -253,10 +254,17 @@ export interface MermaidDiagramProps {
   code: string;
   /** fullHeight: 右侧工作台全高检视模式(默认直接支持滚轮缩放与自由拖拽平移)。 */
   fullHeight?: boolean;
+  /** 内联卡片是否已被点击激活交互(未激活时不挂非被动 wheel 监听器，保持外层卡片合成线程顺滑滚动)。 */
+  interactive?: boolean;
   className?: string;
 }
 
-export function MermaidDiagram({ code, fullHeight = false, className }: MermaidDiagramProps) {
+export function MermaidDiagram({
+  code,
+  fullHeight = false,
+  interactive = false,
+  className,
+}: MermaidDiagramProps) {
   const { t } = useTranslation("markdown");
   const { colorTheme } = useTheme();
   const resolvedMode = useResolvedThemeMode();
@@ -294,6 +302,7 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
       const nextSig = `${root.classList.contains("dark")}:${root.dataset.theme ?? ""}`;
       if (nextSig !== prevSig) {
         prevSig = nextSig;
+        cachedPaletteByTheme.clear();
         setDomThemeEpoch((n) => n + 1);
       }
     });
@@ -321,6 +330,7 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
     }
 
     let cancelled = false;
+    let timerId = 0;
     const rafId = requestAnimationFrame(() => {
       if (cancelled) return;
       const isDarkNow =
@@ -328,7 +338,11 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
           ? document.documentElement.classList.contains("dark")
           : resolvedMode === "dark";
       const domSig = readDomThemeSignature(isDarkNow, colorTheme);
-      const palette = readActiveMermaidPalette(isDarkNow);
+      let palette = cachedPaletteByTheme.get(domSig);
+      if (!palette) {
+        palette = readActiveMermaidPalette(isDarkNow);
+        cachedPaletteByTheme.set(domSig, palette);
+      }
       const palSig = paletteSignatureOf(palette);
       lastPaletteSignatureByTheme.set(domSig, palSig);
       const cacheKey = `${palSig}\0${trimmedCode}`;
@@ -339,22 +353,28 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
         return;
       }
 
-      void renderMermaidSvgQueued(trimmedCode, palette)
-        .then((renderedSvg) => {
-          writeMermaidSvgCache(cacheKey, renderedSvg);
-          if (cancelled) return;
-          setSvg(renderedSvg);
-          setError(null);
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          setError(err instanceof Error ? err.message : String(err));
-        });
+      // 将 Mermaid 语法解析与 Dagre 排版让出当前 rAF 绘制帧，保证正文中块封口即时渲染时不挤占下方文字的 120Hz 吐字预算
+      const activePalette = palette;
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        void renderMermaidSvgQueued(trimmedCode, activePalette)
+          .then((renderedSvg) => {
+            writeMermaidSvgCache(cacheKey, renderedSvg);
+            if (cancelled) return;
+            setSvg(renderedSvg);
+            setError(null);
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            setError(err instanceof Error ? err.message : String(err));
+          });
+      }, 0);
     });
 
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
     };
     // domThemeEpoch 由 MutationObserver 在根 DOM 主题类真正落盘后驱动,避免子组件先于 ThemeProvider 采样旧色板
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -366,9 +386,10 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
   );
 
   // React 合成 onWheel 默认是 passive 监听器,调用 preventDefault() 既报错又无法阻止外层会话滚动。
+  // 内联未点击激活时绝不挂载 passive:false 监听器，确保鼠标掠过图表滚轮滑动外层思维链/会话 100% 走合成线程。
   React.useEffect(() => {
     const el = viewportRef.current;
-    if (!el || !svg || error) return;
+    if (!el || !svg || error || (!fullHeight && !interactive)) return;
     const onWheel = (event: WheelEvent) => {
       if (!fullHeight && !event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
@@ -377,7 +398,7 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [clampScale, error, fullHeight, svg]);
+  }, [clampScale, error, fullHeight, interactive, svg]);
 
   const resetView = () => {
     setScale(1);
@@ -443,7 +464,7 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
       <div
         className={cn(
           "flex items-center justify-center p-8 text-xs text-[var(--ds-text-tertiary)]",
-          fullHeight ? "h-full" : "min-h-[180px]",
+          fullHeight ? "h-full" : "min-h-[200px]",
           className,
         )}
       >
@@ -460,7 +481,7 @@ export function MermaidDiagram({ code, fullHeight = false, className }: MermaidD
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       className={cn(
-        "group/mermaid relative overflow-hidden select-none",
+        "group/mermaid relative overflow-hidden select-none [contain:content]",
         fullHeight ? "h-full w-full" : "min-h-[200px] max-h-[420px] w-full",
         dragging ? "cursor-grabbing" : "cursor-grab",
         className,

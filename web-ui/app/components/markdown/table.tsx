@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import { COPY_FEEDBACK_MS } from "~/components/ui/copy-button";
 import { IconSwap } from "~/components/ui/motion";
+import { useClickActivatedScroll } from "~/hooks/use-click-activated-scroll";
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { cn } from "~/lib/utils";
 
@@ -142,14 +143,25 @@ export const MarkdownTable = React.memo(function MarkdownTable({
   ...props
 }: MarkdownTableProps) {
   const tableRef = React.useRef<HTMLTableElement | null>(null);
+  const { scrollActive, containerProps, bodyActivateProps } = useClickActivatedScroll();
 
   return (
-    <div className="rk-markdown-table-wrap group/table relative my-4">
-      <div className="pointer-events-none absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded-full bg-[var(--ds-surface-elevated)]/95 p-0.5 opacity-0 shadow-[var(--ds-elevation-100)] backdrop-blur-xs transition-opacity duration-(--ds-duration-fast) group-focus-within/table:pointer-events-auto group-focus-within/table:opacity-100 group-hover/table:pointer-events-auto group-hover/table:opacity-100">
+    <div {...containerProps} className="rk-markdown-table-wrap group/table relative my-4">
+      <div
+        data-scroll-gate-ignore="true"
+        data-export-ignore="true"
+        className="pointer-events-none absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded-full bg-[var(--ds-surface-elevated)]/95 p-0.5 opacity-0 shadow-[var(--ds-elevation-100)] backdrop-blur-xs transition-opacity duration-(--ds-duration-fast) group-focus-within/table:pointer-events-auto group-focus-within/table:opacity-100 group-hover/table:pointer-events-auto group-hover/table:opacity-100"
+      >
         <MarkdownTableCopyButton tableRef={tableRef} />
         <MarkdownTableDownloadCsvButton tableRef={tableRef} />
       </div>
-      <div className="overflow-x-auto">
+      <div
+        {...bodyActivateProps}
+        className={cn(
+          "max-h-[420px] w-full max-w-full [contain:content]",
+          scrollActive ? "styled-scrollbar overflow-auto overscroll-contain" : "overflow-hidden",
+        )}
+      >
         <table ref={tableRef} className={cn("!my-0", className)} {...props}>
           {children}
         </table>

@@ -2,6 +2,7 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 
 import { CopyButton } from "~/components/ui/copy-button";
+import { useClickActivatedScroll } from "~/hooks/use-click-activated-scroll";
 import { useSmoothContainerFollow } from "~/hooks/use-smooth-container-follow";
 import { cn } from "~/lib/utils";
 
@@ -31,6 +32,7 @@ export function TerminalOutput({
 }) {
   const { t } = useTranslation("message");
   const [scrollerEl, setScrollerEl] = React.useState<HTMLElement | null>(null);
+  const { scrollActive, containerProps, bodyActivateProps } = useClickActivatedScroll();
 
   const { visible, hiddenLines } = React.useMemo(() => {
     const lines = text.split("\n");
@@ -45,6 +47,7 @@ export function TerminalOutput({
     scrollerEl,
     streaming: Boolean(running),
     enabled: true,
+    userGestureEnabled: scrollActive,
     seedAtBottomOnMount: true,
     repinTolerancePx: 24,
     settleQuietMs: 450,
@@ -52,7 +55,7 @@ export function TerminalOutput({
   });
 
   return (
-    <div className={cn("group/terminal relative min-w-0", className)}>
+    <div {...containerProps} className={cn("group/terminal relative min-w-0 max-w-full", className)}>
       {hiddenLines > 0 ? (
         <div className="border-b border-border/40 bg-muted/30 px-3 py-1 text-mini text-muted-foreground">
           {t("workspace_tool.terminal_hidden_lines", { count: hiddenLines })}
@@ -60,7 +63,11 @@ export function TerminalOutput({
       ) : null}
       <div
         ref={setScrollerEl}
-        className="styled-scrollbar max-h-64 overflow-auto overscroll-contain px-3 pt-2 pb-5"
+        {...bodyActivateProps}
+        className={cn(
+          "styled-scrollbar max-h-64 px-3 pt-2 pb-5 [scrollbar-gutter:stable]",
+          scrollActive ? "overflow-auto overscroll-contain" : "overflow-hidden",
+        )}
       >
         <pre className="whitespace-pre-wrap break-all font-mono text-xs leading-5 text-foreground/90">
           {visible}

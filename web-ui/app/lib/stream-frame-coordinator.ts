@@ -14,6 +14,8 @@ const FPS_RECOVER_THRESHOLD = 48;
 const FPS_HYSTERESIS_FRAMES = 12;
 
 export interface FrameTask {
+  /** 同相执行优先级（升序，默认 0）：文本流推进（<0）先于滚动跟随（0），确保同帧读取最新字符前馈。 */
+  readonly order?: number;
   /** Phase 1: 仅当本帧有任务标记 layoutDirty 时执行，集中只读 DOM 几何。 */
   read?: (now: number) => void;
   /** Phase 2: 纯数值积分（字符步进、阻尼追底、高亮分桶）。返回 true 表示下一帧仍需继续调度。 */
@@ -48,6 +50,7 @@ export interface FrameCoordinatorEnv {
 
 class DocumentFrameCoordinator implements StreamFrameCoordinator {
   private readonly tasks = new Set<FrameTask>();
+  private sortedTasksCache: FrameTask[] | null = null;
   private readonly env: FrameCoordinatorEnv;
   private rafId: number | null = null;
   private lastFrameTime: number | null = null;
@@ -90,9 +93,12 @@ class DocumentFrameCoordinator implements StreamFrameCoordinator {
 
   subscribe(task: FrameTask): () => void {
     this.tasks.add(task);
+    this.sortedTasksCache = null;
     this.ensureLoop();
     return () => {
-      this.tasks.delete(task);
+      if (this.tasks.delete(task)) {
+        this.sortedTasksCache = null;
+      }
       if (this.tasks.size === 0 && !this.layoutDirty) {
         this.stopLoop();
       }
@@ -113,16 +119,26 @@ class DocumentFrameCoordinator implements StreamFrameCoordinator {
 
   shutdown(): void {
     this.tasks.clear();
+    this.sortedTasksCache = null;
     this.layoutDirty = false;
     this.stopLoop();
     this.detachVisibility?.();
     this.detachVisibility = null;
   }
 
+  private getOrderedTasks(): FrameTask[] {
+    if (!this.sortedTasksCache) {
+      this.sortedTasksCache = [...this.tasks].sort(
+        (a, b) => (a.order ?? 0) - (b.order ?? 0),
+      );
+    }
+    return this.sortedTasksCache;
+  }
+
   private handleHidden(): void {
     this.stopLoop();
-    for (const task of [...this.tasks]) {
-      task.onVisibilityHidden?.();
+    for (const task of this.getOrderedTasks()) {
+      if (this.tasks.has(task)) task.onVisibilityHidden?.();
     }
   }
 
@@ -183,7 +199,7 @@ class DocumentFrameCoordinator implements StreamFrameCoordinator {
       this.updateFpsGuard(rawDt);
     }
 
-    const snapshot = [...this.tasks];
+    const snapshot = this.getOrderedTasks();
 
     // Phase 1: Read (按需执行)
     if (this.layoutDirty) {

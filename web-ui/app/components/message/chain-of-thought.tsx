@@ -97,7 +97,7 @@ function ChainOfThought<T>({
   return (
     <Card
       className={cn(
-        "gap-0 rounded-2xl border-border/70 bg-card/85 px-2 py-2 shadow-sm",
+        "min-w-0 w-full max-w-full gap-0 rounded-2xl border-border/70 bg-card/85 px-3 py-2.5 shadow-sm",
         className,
       )}
       {...props}
@@ -126,7 +126,7 @@ function ChainOfThought<T>({
         </button>
       </Collapse>
 
-      <div>
+      <div className="min-w-0">
         {/* 单一扁平步骤树：步骤从尾窗滑入折叠区时不跨父容器重挂载（实例与用户展开态完整存活），
             且由各自 Collapse 从 1fr→0fr 平滑收拢后卸载，彻底根除 slice 切分造成的 1 帧塌陷跳动。 */}
         {renderedEntries.map(({ node, key, isNewAfterMount, visible }) => (
@@ -218,7 +218,7 @@ function ChainOfThoughtStepContent({
   );
 
   const stepClassName = cn(
-    "flex w-full gap-2 rounded-xl",
+    "flex min-w-0 w-full gap-2 rounded-xl",
     clickable && "hover:bg-muted/60 focus-within:ring-ring/50 focus-within:ring-[3px]",
   );
 
@@ -280,7 +280,7 @@ function ChainOfThoughtStepContent({
             animateOnMount={animateContentOnMount}
             className="w-full"
           >
-            <div className="px-1 pb-2 pt-1">{children}</div>
+            <div className="min-w-0 max-w-full pb-2.5 pl-2 pr-7 pt-1">{children}</div>
           </Collapse>
         )}
       </div>

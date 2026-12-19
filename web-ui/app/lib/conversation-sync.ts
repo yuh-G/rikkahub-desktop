@@ -15,6 +15,16 @@ import type {
   MessagePart,
 } from "~/types";
 
+function findLastNodeIndexById(
+  nodes: ConversationDto["messages"],
+  nodeId: string,
+): number {
+  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+    if (nodes[i]!.id === nodeId) return i;
+  }
+  return -1;
+}
+
 export function applyNodeUpdate(
   conversation: ConversationDto,
   event: ConversationNodeUpdateEventDto,
@@ -26,7 +36,7 @@ export function applyNodeUpdate(
   const offset = conversation.nodesOffset ?? 0;
   const nextNodes = [...conversation.messages];
   const nextStamps = conversation.nodeStamps ? [...conversation.nodeStamps] : undefined;
-  const indexById = nextNodes.findIndex((node) => node.id === event.nodeId);
+  const indexById = findLastNodeIndexById(nextNodes, event.nodeId);
   let absIndex: number;
 
   if (indexById >= 0) {
@@ -209,7 +219,7 @@ export function applyTextDelta(
     return conversation;
   }
 
-  const nodeIndex = conversation.messages.findIndex((node) => node.id === event.nodeId);
+  const nodeIndex = findLastNodeIndexById(conversation.messages, event.nodeId);
   if (nodeIndex < 0) return "resync";
   const node = conversation.messages[nodeIndex]!;
   const messageIndex = node.messages.findIndex((msg) => msg.id === event.messageId);

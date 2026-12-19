@@ -24,6 +24,7 @@ import { HighlightedCode } from "~/components/markdown/code-block";
 import { languageForPath } from "~/components/markdown/code-language";
 import { DiffView, parseDiffStats } from "~/components/workspace/diff-view";
 import { TerminalOutput } from "~/components/workspace/terminal-output";
+import { useClickActivatedScroll } from "~/hooks/use-click-activated-scroll";
 import { useToolElapsedSeconds } from "~/hooks/use-elapsed-since";
 import { Collapse } from "~/components/ui/collapse";
 import { cn } from "~/lib/utils";
@@ -113,7 +114,6 @@ interface WorkspaceActionView {
   /** 插件的工具调用钩子否决了这次调用(D14):正文写「被插件 X 拒绝」,不显示引擎的原始报错。 */
   veto: ToolCardAttribution["blockedBy"] | null;
   running: boolean;
-  bashDwellElapsed: boolean;
   userExpanded: boolean | null;
   elapsedSeconds: number | null;
   expanded: boolean;
@@ -130,15 +130,11 @@ interface WorkspaceActionView {
   TitleIcon: LucideIcon;
 }
 
-/** bash 持续运行超过该驻留阈值后才自动平滑展开实时终端，避免 ls/git status 等一两百毫秒短命令闪框跳高。 */
-export const BASH_AUTO_EXPAND_DELAY_MS = 450;
-
 function useWorkspaceActionView(
   tool: UIToolPart,
   loading: boolean | undefined,
   messageCreatedAt?: string,
   messageFinishedAt?: string | null,
-  hasSuccessor = true,
 ): WorkspaceActionView {
   const { t } = useTranslation("message");
   const [drawerOpen, setDrawerOpen] = React.useState(false);
@@ -146,29 +142,17 @@ function useWorkspaceActionView(
   const model = React.useMemo(() => buildWorkspaceActionModel(tool), [tool]);
   const veto = React.useMemo(() => readToolAttribution(tool)?.blockedBy ?? null, [tool]);
   const running = Boolean(loading) && !model.finished;
-  const isBash = model.kind === "bash";
   // 域3-1:运行耗时。起点=工具卡自己的建卡戳(终局戳=结果落地,issue #59:不再随
   // 整条消息的流式墙钟涨),无戳的历史数据回退消息级 createdAt→finishedAt 旧口径。
   // live=running(消息级 loading,不带 output 门——bash 流式中已有输出仍在跑)。
   const elapsedSeconds = useToolElapsedSeconds(tool, messageCreatedAt, messageFinishedAt, running);
 
-  // 工作区卡片沉稳门控：
-  // - 例行成功的 edit / write 全程保持单行安静摘要（标题已含路径与 +N -M / 字节数），彻底杜绝「完工闪展 0.3s 又猛收」；
-  // - bash 仅在持续运行满 BASH_AUTO_EXPAND_DELAY_MS 仍未结束时才平滑展开实时终端，短促侦察命令保持零跳动单行；
+  // 工作区动作卡片沉稳契约：
+  // - 例行 bash / edit / write 全程默认保持单行安静摘要（标题已含命令/路径、+N -M / 字节数与实时秒表），
+  //   彻底杜绝高频多步循环中「自动弹框又猛收」的视觉打扰；
   // - 插件否决（veto）维持默认展开；用户手动点按后（userExpanded !== null）展开态主权永久归用户所有。
-  const [bashDwellElapsed, setBashDwellElapsed] = React.useState(false);
-  React.useEffect(() => {
-    if (!isBash || !running || bashDwellElapsed) return undefined;
-    const timer = window.setTimeout(() => {
-      setBashDwellElapsed(true);
-    }, BASH_AUTO_EXPAND_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [isBash, running, bashDwellElapsed]);
-
   const [userExpanded, setUserExpanded] = React.useState<boolean | null>(null);
-  const holdBashForSuccessor = isBash && bashDwellElapsed && Boolean(loading) && !hasSuccessor;
-  const autoExpanded =
-    veto !== null || (isBash && ((running && bashDwellElapsed) || holdBashForSuccessor));
+  const autoExpanded = veto !== null;
   const expanded = userExpanded ?? autoExpanded;
 
   const path = str(model.args, "path") ?? "";
@@ -206,7 +190,6 @@ function useWorkspaceActionView(
     model,
     veto,
     running,
-    bashDwellElapsed,
     userExpanded,
     elapsedSeconds,
     expanded,
@@ -469,12 +452,11 @@ export function WorkspaceActionCard({
 // ===== 思维链折叠组内的动作步骤(运行中/成功;失败由分组层抽出成顶层卡) =====
 
 /** 与动作卡同一视图模型:行=类型图标+标题+diff/bytes 徽标+详情入口;行点击开合
- *  内容区(edit=DiffView/bash=实时终端/write=正文预览)。自动开合与动作卡一致:
- *  运行中展开(链尾实时可见),终局自动收起,用户点过以用户选择为准。 */
-export function WorkspaceActionStep({
+ *  内容区(edit=DiffView/bash=实时终端/write=正文预览)。例行动作默认保持单行安静摘要,
+ *  用户点击后以用户选择为准。 */
+export const WorkspaceActionStep = React.memo(function WorkspaceActionStep({
   tool,
   loading,
-  hasSuccessor = true,
   messageCreatedAt,
   messageFinishedAt,
   isFirst,
@@ -482,7 +464,6 @@ export function WorkspaceActionStep({
 }: {
   tool: UIToolPart;
   loading?: boolean;
-  hasSuccessor?: boolean;
   messageCreatedAt?: string;
   messageFinishedAt?: string | null;
   isFirst?: boolean;
@@ -493,14 +474,13 @@ export function WorkspaceActionStep({
     loading,
     messageCreatedAt,
     messageFinishedAt,
-    hasSuccessor,
   );
   const { t, model, running, expanded, setUserExpanded, title, TitleIcon } = view;
 
   const hasBody =
     view.veto !== null ||
     (model.kind === "bash"
-      ? Boolean(model.text) || running || view.bashDwellElapsed || view.userExpanded !== null
+      ? Boolean(model.text) || running || view.userExpanded !== null
       : model.kind === "edit"
         ? Boolean(view.diff)
         : Boolean(str(model.args, "content")));
@@ -548,9 +528,10 @@ export function WorkspaceActionStep({
       <WorkspaceActionDrawer view={view} toolName={tool.toolName} />
     </>
   );
-}
+});
 
 function WriteBodyPreview({ content, path, t }: { content: string; path: string; t: TFunction }) {
+  const { scrollActive, containerProps, bodyActivateProps } = useClickActivatedScroll();
   const { preview, hidden } = React.useMemo(() => {
     const lines = content.split("\n");
     if (lines.length <= WRITE_PREVIEW_LINES) return { preview: content, hidden: 0 };
@@ -558,17 +539,25 @@ function WriteBodyPreview({ content, path, t }: { content: string; path: string;
   }, [content]);
   if (!content) return <div className="px-3 py-2 text-xs text-muted-foreground">{t("workspace_tool.no_output")}</div>;
   return (
-    <div>
+    <div {...containerProps} className="min-w-0 max-w-full">
       {/* 写入正文按路径推断语言走 shiki 高亮(字体/配色与正文代码块同源),但工具卡
           不套正文代码块的卡片外壳/头部/按钮——布局保持工具卡自己的紧凑形态
           (px-3 py-2 / 12px,字号内边距经 preClassName 落在 pre 本体)。 */}
-      <HighlightedCode
-        code={preview}
-        language={languageForPath(path)}
-        wrapLines
-        className="max-h-64"
-        preClassName="!px-3 !py-2 !text-xs !leading-5"
-      />
+      <div
+        {...bodyActivateProps}
+        className={cn(
+          "max-h-64 [scrollbar-gutter:stable]",
+          scrollActive ? "styled-scrollbar overflow-y-auto overscroll-contain" : "overflow-hidden",
+        )}
+      >
+        <HighlightedCode
+          code={preview}
+          language={languageForPath(path)}
+          wrapLines
+          scrollable={false}
+          preClassName="!px-3 !py-2 !text-xs !leading-5"
+        />
+      </div>
       {hidden > 0 ? (
         <div className="border-t border-border/40 bg-muted/30 px-3 py-1 text-mini text-muted-foreground">
           {t("workspace_tool.write_preview_more", { count: hidden })}

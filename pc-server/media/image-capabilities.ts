@@ -55,7 +55,6 @@ export interface ImageModelLike {
   type?: string;
   inputModalities?: readonly string[];
   outputModalities?: readonly string[];
-  tools?: readonly unknown[];
   providerOverwrite?: {
     type?: string;
     baseUrl?: string;
@@ -208,15 +207,6 @@ export function isImageCapableModel(
   if (
     Array.isArray(model.outputModalities) &&
     model.outputModalities.some((m) => String(m).toUpperCase() === "IMAGE")
-  ) {
-    return true;
-  }
-  if (
-    Array.isArray(model.tools) &&
-    model.tools.some((tool) => {
-      if (!tool || typeof tool !== "object") return false;
-      return String((tool as { type?: unknown }).type ?? "").toLowerCase() === "image_generation";
-    })
   ) {
     return true;
   }

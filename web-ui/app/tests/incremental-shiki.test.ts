@@ -155,4 +155,34 @@ describe("createStreamingTokenizer", () => {
     const expected = shared.codeToTokens(next, { lang: "md", themes: THEMES });
     expect(renderShape(result.tokens)).toBe(renderShape(expected.tokens));
   });
+
+  test("deferIncompleteTail=true 期间仅对已完成换行分词、未换行尾行 O(1) 原文直出，封口切回 false 当帧即与全量分词完全一致", () => {
+    const tokenizer = createStreamingTokenizer(highlighter, "tsx", THEMES);
+    // 第 1 帧：首行未换行，延迟模式下尾行保持原文单 token 且不标记 wasFullTokenize
+    const step1 = tokenizer.tokenize('const greeting = "hel', { deferIncompleteTail: true });
+    expect(step1.wasFullTokenize).toBe(false);
+    expect(step1.result.tokens).toHaveLength(1);
+    expect(step1.result.tokens[0]).toEqual([{ color: "inherit", content: 'const greeting = "hel' }]);
+
+    // 第 2 帧：跨过换行进入第 2 行，第 1 行已完成 Shiki 上色且引用固定，第 2 行未完成尾行保持原文
+    const step2Code = 'const greeting = "hello";\nexport const count = 4';
+    const step2 = tokenizer.tokenize(step2Code, { deferIncompleteTail: true });
+    expect(step2.result.tokens).toHaveLength(2);
+    expect(step2.result.tokens[0]!.length).toBeGreaterThan(1);
+    expect(step2.result.tokens[1]).toEqual([
+      { color: "inherit", content: "export const count = 4" },
+    ]);
+
+    // 第 3 帧：第 2 行继续打字，第 1 行 token 数组引用严格不变（保证 React.memo(CodeLine) O(1) 跳过）
+    const step3Code = 'const greeting = "hello";\nexport const count = 42;';
+    const step3 = tokenizer.tokenize(step3Code, { deferIncompleteTail: true });
+    expect(step3.result.tokens[0]).toBe(step2.result.tokens[0]);
+
+    // 块封口当帧（即使代码字符串未再增长，仅切 deferIncompleteTail: false）：尾行立即补齐完整高亮并与全量分词逐字段一致
+    const finalized = tokenizer.tokenize(step3Code, { deferIncompleteTail: false });
+    expect(finalized.result.tokens[0]).toBe(step2.result.tokens[0]);
+    expect(renderShape(finalized.result.tokens)).toBe(
+      renderShape(fullTokenize(step3Code, "tsx").tokens),
+    );
+  });
 });

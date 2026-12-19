@@ -11,6 +11,7 @@ import { defaultAssistant } from "../assistants";
 import { defaultRequestStats } from "../api/logs";
 import {
   DEFAULT_COMPRESS_PROMPT,
+  DEFAULT_IMAGE_GENERATION_PROMPT,
   DEFAULT_OCR_PROMPT,
   DEFAULT_PROMPT_OPTIMIZE_PROMPT,
   DEFAULT_SUGGESTION_PROMPT,
@@ -109,10 +110,12 @@ export function defaultSettings(): Settings {
     translateModeId: DEFAULT_AUTO_MODEL_ID,
     translateThinkingBudget: 0,
     imageGenerationModelId: "",
+    enableImageGeneration: true,
     ocrModelId: "",
     compressModelId: DEFAULT_AUTO_MODEL_ID,
     promptOptimizeModelId: "",
     promptOptimizePrompt: DEFAULT_PROMPT_OPTIMIZE_PROMPT,
+    imageGenerationPrompt: DEFAULT_IMAGE_GENERATION_PROMPT,
     titlePrompt: DEFAULT_TITLE_PROMPT,
     translatePrompt: DEFAULT_TRANSLATION_PROMPT,
     suggestionPrompt: DEFAULT_SUGGESTION_PROMPT,

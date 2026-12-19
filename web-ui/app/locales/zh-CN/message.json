@@ -103,6 +103,7 @@
     "memory_delete": "删除记忆",
     "search_web_with_query": "联网搜索：{{query}}",
     "search_web": "联网搜索",
+    "scrape_web_with_url": "网页抓取：{{url}}",
     "scrape_web": "网页抓取",
     "get_time_info": "获取时间信息",
     "clipboard_read": "读取剪贴板",

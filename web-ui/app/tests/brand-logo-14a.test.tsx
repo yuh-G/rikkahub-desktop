@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { inflateSync } from "node:zlib";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "bun:test";
 
@@ -159,5 +160,91 @@ describe("RikkaHub N2 Brand Logo & Asset Archive", () => {
       expect(readFileSync(glyph, "utf8").trimStart().startsWith("<svg")).toBe(true);
     }
     expect(existsSync(resolve(repoRoot, "brand-assets/legacy-v1/rikkahub-v1.svg"))).toBe(true);
+  });
+
+  test("外轮廓抗锯齿零白边守卫与 Linux 矢量+多尺寸 hicolor 打包链路完整", () => {
+    const vectorMaster = readFileSync(
+      resolve(repoRoot, "brand-assets/N2-duo-blade-swoop/app-icon.svg"),
+      "utf8",
+    );
+    const tauriVector = readFileSync(
+      resolve(repoRoot, "web-ui/src-tauri/icons/app-icon.svg"),
+      "utf8",
+    );
+    expect(tauriVector).toBe(vectorMaster);
+    // 严禁对同路径外轮廓做自裁剪 clipPath 或紧贴外沿叠白色内描边(会导致亚像素锯齿与灰白亮圈)
+    expect(vectorMaster).not.toContain("<clipPath");
+    expect(vectorMaster).not.toContain('stroke="#FFFFFF"');
+
+    // 解码全部尺寸 PNG IDAT 像素:断言所有半透明边缘像素直通 RGB 均保持暗底色(<=42,杜绝白底混色残晕),
+    // 且全透明像素填入暗色 color-bleed 底色(避免 Linux GTK3 非预乘双线性插值出白边或死黑边)。
+    const decodeRgbaPng = (relPath: string, expectedSize: number): Uint8Array => {
+      const buf = readFileSync(resolve(repoRoot, relPath));
+      expect(readPngDimensions(buf)).toEqual({ width: expectedSize, height: expectedSize });
+      expect(buf[24]).toBe(8);
+      expect(buf[25]).toBe(6); // 8-bit RGBA
+      const idatChunks: Buffer[] = [];
+      let off = 8;
+      while (off < buf.length) {
+        const len = buf.readUInt32BE(off);
+        const type = buf.toString("ascii", off + 4, off + 8);
+        if (type === "IDAT") {
+          idatChunks.push(buf.subarray(off + 8, off + 8 + len));
+        }
+        off += 12 + len;
+      }
+      const raw = inflateSync(Buffer.concat(idatChunks));
+      const stride = expectedSize * 4;
+      const rgba = new Uint8Array(expectedSize * expectedSize * 4);
+      for (let y = 0; y < expectedSize; y++) {
+        const filter = raw[y * (1 + stride)];
+        expect(filter).toBe(0);
+        const rowStart = y * (1 + stride) + 1;
+        rgba.set(raw.subarray(rowStart, rowStart + stride), y * stride);
+      }
+      return rgba;
+    };
+
+    const iconMatrix: Array<[string, number]> = [
+      ["web-ui/public/app-icon.png", 512],
+      ["web-ui/src-tauri/icons/icon.png", 512],
+      ["web-ui/src-tauri/icons/128x128@2x.png", 256],
+      ["web-ui/src-tauri/icons/128x128.png", 128],
+      ["web-ui/src-tauri/icons/64x64.png", 64],
+      ["web-ui/src-tauri/icons/48x48.png", 48],
+      ["web-ui/src-tauri/icons/32x32.png", 32],
+    ];
+
+    for (const [relPath, size] of iconMatrix) {
+      const rgba = decodeRgbaPng(relPath, size);
+      let semiTransparentCount = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        const r = rgba[i]!;
+        const g = rgba[i + 1]!;
+        const b = rgba[i + 2]!;
+        const a = rgba[i + 3]!;
+        if (a > 0 && a < 255) {
+          semiTransparentCount += 1;
+          expect(Math.max(r, g, b)).toBeLessThanOrEqual(42);
+        } else if (a === 0) {
+          expect(Math.max(r, g, b)).toBeLessThanOrEqual(42);
+          expect(Math.min(r, g, b)).toBeGreaterThanOrEqual(14);
+        }
+      }
+      expect(semiTransparentCount).toBeGreaterThan(size);
+    }
+
+    for (const linuxScript of [
+      "web-ui/src-tauri/build-linux.sh",
+      "web-ui/src-tauri/linux/install-desktop.sh",
+      "packaging/deb/build-deb.sh",
+      "packaging/aur/render-aur.ts",
+    ]) {
+      const src = readFileSync(resolve(repoRoot, linuxScript), "utf8");
+      expect(src).toContain("rikkahub.svg");
+      expect(src).toContain("512x512");
+      expect(src).toContain("64x64");
+      expect(src).toContain("48x48");
+    }
   });
 });

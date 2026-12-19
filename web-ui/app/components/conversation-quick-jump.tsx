@@ -48,24 +48,27 @@ function getRoleDotClass(role: string): string {
   return "bg-foreground/80";
 }
 
-function getRoleLabel(
-  role: string,
-  t: (key: string, options?: Record<string, unknown>) => string,
-): string {
-  const normalizedRole = role.toUpperCase();
-  if (normalizedRole === "USER") return t("quick_jump.role_user");
-  if (normalizedRole === "ASSISTANT") return t("quick_jump.role_assistant");
-  return t("quick_jump.role_message");
+interface QuickJumpRoleLabels {
+  readonly user: string;
+  readonly assistant: string;
+  readonly message: string;
+  readonly jumpTemplate: (index: number, roleLabel: string) => string;
 }
 
-// C 族闪动/大会话性能修复:行组件 memo 化。此前每轮包一个 Radix Tooltip(带
-// context/state 的真组件),数千轮会话 = 数千个实例,挂载即卡数百 ms,且父组件
-// 每次重渲染(如流式期间)全量重画。现在行是纯展示按钮,预览浮层收敛为组件级
-// 单例(见下方 hover 面板):实例数 O(n)→O(1),active 变化只重画新旧两行。
+function getRoleLabelFromMap(role: string, labels: QuickJumpRoleLabels): string {
+  const normalizedRole = role.toUpperCase();
+  if (normalizedRole === "USER") return labels.user;
+  if (normalizedRole === "ASSISTANT") return labels.assistant;
+  return labels.message;
+}
+
+// C 族闪动/大会话性能修复:行组件 memo 化且零内部 useTranslation() 订阅。
+// 百轮长会话（200~400 行刻度）挂载与重渲染不在逐行挂 i18n context,active 变化只重画新旧两行。
 const QuickJumpRow = React.memo(function QuickJumpRow({
   item,
   index,
   isActive,
+  roleLabels,
   onItemClick,
   onHover,
   onLeave,
@@ -73,22 +76,19 @@ const QuickJumpRow = React.memo(function QuickJumpRow({
   item: ConversationQuickJumpItem;
   index: number;
   isActive: boolean;
+  roleLabels: QuickJumpRoleLabels;
   onItemClick: (index: number) => void;
   onHover: (index: number, el: HTMLElement) => void;
   onLeave: () => void;
 }) {
-  const { t } = useTranslation();
-  const roleLabel = getRoleLabel(item.role, t);
+  const roleLabel = getRoleLabelFromMap(item.role, roleLabels);
 
   return (
     <button
       type="button"
       data-jump-index={index}
       className="group/tick flex w-8 items-center justify-start gap-1 transition-colors active:opacity-70 active:duration-0"
-      aria-label={t("quick_jump.jump_to_message", {
-        index: index + 1,
-        role: roleLabel,
-      })}
+      aria-label={roleLabels.jumpTemplate(index + 1, roleLabel)}
       onClick={() => {
         onItemClick(index);
       }}
@@ -122,6 +122,16 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
   onItemClick,
 }: ConversationQuickJumpProps) {
   const { t } = useTranslation();
+  const roleLabels = React.useMemo<QuickJumpRoleLabels>(
+    () => ({
+      user: t("quick_jump.role_user"),
+      assistant: t("quick_jump.role_assistant"),
+      message: t("quick_jump.role_message"),
+      jumpTemplate: (index: number, role: string) =>
+        t("quick_jump.jump_to_message", { index, role }),
+    }),
+    [t],
+  );
   const canQuickJump = items.length > 1;
   const safeActiveIndex = Math.max(0, Math.min(activeIndex, items.length - 1));
   const listRef = React.useRef<HTMLDivElement>(null);
@@ -192,6 +202,7 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
               item={item}
               index={index}
               isActive={index === safeActiveIndex}
+              roleLabels={roleLabels}
               onItemClick={onItemClick}
               onHover={handleHover}
               onLeave={clearHover}
@@ -214,7 +225,7 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
         >
           <div className="rikkahub-animate-fade-in space-y-0.5">
             <div className="text-mini tabular-nums text-[var(--ds-text-tertiary)]">
-              {hovered.index + 1}/{items.length} · {getRoleLabel(hoveredItem.role, t)}
+              {hovered.index + 1}/{items.length} · {getRoleLabelFromMap(hoveredItem.role, roleLabels)}
             </div>
             <div>{hoveredItem.preview?.trim() || t("quick_jump.no_preview")}</div>
           </div>

@@ -630,10 +630,10 @@ fn tray_icon_target_size(scale: f64) -> u32 {
     ((16.0 * scale).round() as u32).clamp(16, 64)
 }
 
-static APP_ICON_256_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");
+static APP_ICON_512_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
 fn main_window_icon() -> Option<tauri::image::Image<'static>> {
-    let rgba = image::load_from_memory_with_format(APP_ICON_256_PNG, image::ImageFormat::Png)
+    let rgba = image::load_from_memory_with_format(APP_ICON_512_PNG, image::ImageFormat::Png)
         .ok()?
         .into_rgba8();
     let (w, h) = rgba.dimensions();
@@ -642,7 +642,7 @@ fn main_window_icon() -> Option<tauri::image::Image<'static>> {
 
 fn tray_icon_for_scale(scale: f64) -> Option<tauri::image::Image<'static>> {
     let target = tray_icon_target_size(scale);
-    let master = image::load_from_memory_with_format(APP_ICON_256_PNG, image::ImageFormat::Png).ok()?;
+    let master = image::load_from_memory_with_format(APP_ICON_512_PNG, image::ImageFormat::Png).ok()?;
     let resized = master
         .resize_exact(target, target, image::imageops::FilterType::Lanczos3)
         .into_rgba8();

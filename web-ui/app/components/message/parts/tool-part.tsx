@@ -54,6 +54,7 @@ import {
   workspaceReadTitle,
   workspaceReconTitle,
 } from "./workspace-tool-part";
+import { useClickActivatedScroll } from "~/hooks/use-click-activated-scroll";
 import { useToolElapsedSeconds } from "~/hooks/use-elapsed-since";
 import { AudioPart as AudioPartRenderer } from "./audio-part";
 import { PluginSourceLink, PluginSourceTag, PluginVetoNotice, readToolAttribution } from "./plugin-attribution";
@@ -64,6 +65,8 @@ import { DenyReasonDialog } from "../deny-reason-dialog";
 interface ToolPartProps {
   tool: UIToolPart;
   loading?: boolean;
+  /** 工作区高频多步紧凑模式：除联网搜索与失败/否决诊断外，其余常规工具与已归档问答默认保持单行。 */
+  compact?: boolean;
   /** 域3-1 耗时计时基准(消息级,由 message-part.tsx 统一透传)。 */
   messageCreatedAt?: string;
   messageFinishedAt?: string | null;
@@ -274,7 +277,10 @@ function getToolTitle(toolName: string, args: unknown, t: TFunction): string {
     return query ? t("tool_part.search_web_with_query", { query }) : t("tool_part.search_web");
   }
 
-  if (toolName === TOOL_NAMES.SCRAPE_WEB) return t("tool_part.scrape_web");
+  if (toolName === TOOL_NAMES.SCRAPE_WEB) {
+    const url = getStringField(args, "url")?.trim() ?? "";
+    return url ? t("tool_part.scrape_web_with_url", { url }) : t("tool_part.scrape_web");
+  }
   if (toolName === TOOL_NAMES.GET_TIME_INFO) return t("tool_part.get_time_info");
 
   if (toolName === TOOL_NAMES.CLIPBOARD) {
@@ -312,17 +318,45 @@ function getToolTitle(toolName: string, args: unknown, t: TFunction): string {
 // 正文代码块的卡片/头部/按钮;字符串是自然语言/命令输出,素色等宽即可。
 // 紧凑字号经 preClassName 落在 pre 本体(12px,同改造前 text-xs)。
 function JsonBlock({ value, maxHeightClass = "max-h-64" }: { value: unknown; maxHeightClass?: string }) {
+  const gated = maxHeightClass !== "max-h-none";
+  const { scrollActive, containerProps, bodyActivateProps } = useClickActivatedScroll({
+    enabled: gated,
+  });
+  const scrollClass = !gated
+    ? "overflow-y-auto"
+    : scrollActive
+      ? "styled-scrollbar overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+      : "overflow-hidden [scrollbar-gutter:stable]";
   if (typeof value !== "string") {
     return (
-      <div className={cn("overflow-y-auto rounded-md border bg-muted/30", maxHeightClass)}>
-        <HighlightedCode code={toJsonString(value)} language="json" wrapLines preClassName="!text-xs" />
+      <div
+        {...(gated ? containerProps : undefined)}
+        {...(gated ? bodyActivateProps : undefined)}
+        className={cn("min-w-0 max-w-full rounded-md border bg-muted/30", scrollClass, maxHeightClass)}
+      >
+        <HighlightedCode
+          code={toJsonString(value)}
+          language="json"
+          wrapLines
+          scrollable={false}
+          preClassName="!text-xs"
+        />
       </div>
     );
   }
   return (
-    <pre className={cn("overflow-y-auto whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 font-mono text-xs", maxHeightClass)}>
-      {value}
-    </pre>
+    <div {...(gated ? containerProps : undefined)} className="min-w-0 max-w-full">
+      <pre
+        {...(gated ? bodyActivateProps : undefined)}
+        className={cn(
+          "whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 font-mono text-xs",
+          scrollClass,
+          maxHeightClass,
+        )}
+      >
+        {value}
+      </pre>
+    </div>
   );
 }
 
@@ -501,6 +535,7 @@ interface AskUserToolStep {
 function AskUserToolStep({
   tool,
   loading,
+  compact = false,
   messageCreatedAt,
   messageFinishedAt,
   awaitingApproval,
@@ -509,7 +544,8 @@ function AskUserToolStep({
   isLast,
 }: ToolPartProps) {
   const { t } = useTranslation("message");
-  const [expanded, setExpanded] = React.useState(true);
+  const [userExpanded, setUserExpanded] = React.useState<boolean | null>(null);
+  const expanded = userExpanded ?? !compact;
 
   const args = React.useMemo(() => safeJsonParse(tool.input), [tool.input]);
   const questions = React.useMemo<AskUserQuestion[]>(() => {
@@ -690,7 +726,7 @@ function AskUserToolStep({
   return (
     <ControlledChainOfThoughtStep
       expanded={expanded}
-      onExpandedChange={setExpanded}
+      onExpandedChange={setUserExpanded}
       isFirst={isFirst}
       isLast={isLast}
       active={loading}
@@ -718,9 +754,10 @@ function AskUserToolStep({
   );
 }
 
-export function ToolPart({
+export const ToolPart = React.memo(function ToolPart({
   tool,
   loading = false,
+  compact = false,
   messageCreatedAt,
   messageFinishedAt,
   awaitingApproval,
@@ -733,6 +770,7 @@ export function ToolPart({
       <AskUserToolStep
         tool={tool}
         loading={loading}
+        compact={compact}
         messageCreatedAt={messageCreatedAt}
         messageFinishedAt={messageFinishedAt}
         awaitingApproval={awaitingApproval}
@@ -744,7 +782,6 @@ export function ToolPart({
   }
 
   const { t } = useTranslation("message");
-  const [expanded, setExpanded] = React.useState(true);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
 
   const args = React.useMemo(() => safeJsonParse(tool.input), [tool.input]);
@@ -791,18 +828,22 @@ export function ToolPart({
     return null;
   }, [tool.output]);
 
+  const showMemoryPreview =
+    !compact &&
+    tool.toolName === TOOL_NAMES.MEMORY &&
+    (memoryAction === MEMORY_ACTIONS.CREATE || memoryAction === MEMORY_ACTIONS.EDIT) &&
+    Boolean(getStringField(outputContent, "content"));
+  const showMediaPreview = !compact && hasMediaOutput;
+
   const hasExtraContent =
-    (tool.toolName === TOOL_NAMES.MEMORY &&
-      (memoryAction === MEMORY_ACTIONS.CREATE || memoryAction === MEMORY_ACTIONS.EDIT) &&
-      Boolean(getStringField(outputContent, "content"))) ||
+    showMemoryPreview ||
     (tool.toolName === TOOL_NAMES.SEARCH_WEB &&
       (Boolean(getStringField(outputContent, "answer")) ||
         getArrayField(outputContent, "items").length > 0)) ||
-    (tool.toolName === TOOL_NAMES.SCRAPE_WEB && Boolean(getStringField(args, "url"))) ||
     isDenied ||
     veto !== null ||
     mcpFailure !== null ||
-    hasMediaOutput;
+    showMediaPreview;
 
   const canOpenDrawer = isPending || isExecuted;
   const Icon = getToolIcon(tool.toolName, memoryAction);
@@ -828,8 +869,9 @@ export function ToolPart({
   return (
     <>
       <ControlledChainOfThoughtStep
-        expanded={expanded}
-        onExpandedChange={setExpanded}
+        expanded={drawerOpen}
+        onExpandedChange={setDrawerOpen}
+        contentVisible={hasExtraContent}
         isFirst={isFirst}
         isLast={isLast}
         active={loading}
@@ -861,8 +903,7 @@ export function ToolPart({
       >
         {hasExtraContent && (
           <div className="space-y-1">
-            {tool.toolName === TOOL_NAMES.MEMORY &&
-              (memoryAction === MEMORY_ACTIONS.CREATE || memoryAction === MEMORY_ACTIONS.EDIT) && (
+            {showMemoryPreview && (
                 <div className="line-clamp-3 text-muted-foreground text-xs">
                   {getStringField(outputContent, "content")}
                 </div>
@@ -889,12 +930,6 @@ export function ToolPart({
                 </>
               )}
 
-            {tool.toolName === TOOL_NAMES.SCRAPE_WEB && getStringField(args, "url") && (
-              <div className="line-clamp-2 text-muted-foreground text-xs">
-                {getStringField(args, "url")}
-              </div>
-            )}
-
             {isDenied && (
               <div className="text-destructive text-xs">
                 {deniedReason
@@ -917,7 +952,7 @@ export function ToolPart({
               </div>
             )}
 
-            {hasMediaOutput && (
+            {showMediaPreview && (
               <div className="flex flex-wrap gap-1">
                 {tool.output.map((part, i) => {
                   if (part.type === "image") {
@@ -1036,7 +1071,7 @@ export function ToolPart({
       ) : null}
     </>
   );
-}
+});
 
 /**
  * 顶层"等待用户授权"卡片。任何处于 pending 状态的工具（ask_user 或

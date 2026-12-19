@@ -9,13 +9,13 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_BIN="${APP_DIR}/rikkahub"
 APP_ICON="${APP_DIR}/icons/rikkahub.png"
+DESKTOP_ICONS_DIR="${APP_DIR}/icons/desktop"
 
 DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
 APPS_DIR="${DATA_HOME}/applications"
 ICON_ROOT="${DATA_HOME}/icons/hicolor"
-ICON_DIR="${ICON_ROOT}/256x256/apps"
 DESKTOP_FILE="${APPS_DIR}/rikkahub.desktop"
-INSTALLED_ICON="${ICON_DIR}/rikkahub.png"
+ICON_SIZES=(512x512 256x256 128x128 64x64 48x48 32x32)
 
 refresh_desktop_caches() {
   if command -v update-desktop-database >/dev/null 2>&1; then
@@ -27,7 +27,10 @@ refresh_desktop_caches() {
 }
 
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "-u" ]]; then
-  rm -f "${DESKTOP_FILE}" "${INSTALLED_ICON}"
+  rm -f "${DESKTOP_FILE}" "${ICON_ROOT}/scalable/apps/rikkahub.svg"
+  for sz in "${ICON_SIZES[@]}"; do
+    rm -f "${ICON_ROOT}/${sz}/apps/rikkahub.png"
+  done
   refresh_desktop_caches
   echo "[rikkahub] 已移除桌面应用启动器 (${DESKTOP_FILE})"
   exit 0
@@ -38,13 +41,27 @@ if [[ ! -x "${APP_BIN}" ]]; then
   exit 1
 fi
 
-mkdir -p "${APPS_DIR}" "${ICON_DIR}"
+mkdir -p "${APPS_DIR}"
+ICON_ENTRY="${APP_ICON}"
 
-if [[ -f "${APP_ICON}" ]]; then
-  cp -f "${APP_ICON}" "${INSTALLED_ICON}"
+if [[ -f "${DESKTOP_ICONS_DIR}/rikkahub.svg" ]]; then
+  mkdir -p "${ICON_ROOT}/scalable/apps"
+  cp -f "${DESKTOP_ICONS_DIR}/rikkahub.svg" "${ICON_ROOT}/scalable/apps/rikkahub.svg"
   ICON_ENTRY="rikkahub"
-else
-  ICON_ENTRY="${APP_ICON}"
+fi
+
+for sz in "${ICON_SIZES[@]}"; do
+  if [[ -f "${DESKTOP_ICONS_DIR}/${sz}.png" ]]; then
+    mkdir -p "${ICON_ROOT}/${sz}/apps"
+    cp -f "${DESKTOP_ICONS_DIR}/${sz}.png" "${ICON_ROOT}/${sz}/apps/rikkahub.png"
+    ICON_ENTRY="rikkahub"
+  fi
+done
+
+if [[ ! -f "${ICON_ROOT}/256x256/apps/rikkahub.png" && -f "${APP_ICON}" ]]; then
+  mkdir -p "${ICON_ROOT}/256x256/apps"
+  cp -f "${APP_ICON}" "${ICON_ROOT}/256x256/apps/rikkahub.png"
+  ICON_ENTRY="rikkahub"
 fi
 
 # Desktop Entry Exec 字段转义路径中的反斜杠与双引号

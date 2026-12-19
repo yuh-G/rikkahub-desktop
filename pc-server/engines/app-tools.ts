@@ -70,7 +70,7 @@ function specFromDeclaration(fn: Record<string, unknown>): AppToolSpec {
 export function generalToolSpecs(assistant: Assistant, model?: Model | null): AppToolSpec[] {
   const declarations = [
     ...openAiSearchTools(model),
-    ...openAiImageTools(),
+    ...openAiImageTools({ workspace: true }),
     ...openAiLocalTools(assistant).filter(
       (tool) => tool.function.name === "save_memory" || tool.function.name === ASK_USER_TOOL_NAME,
     ),

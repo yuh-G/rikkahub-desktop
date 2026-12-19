@@ -32,6 +32,7 @@ import { useAutosaveDraft } from "~/hooks/use-autosave-draft";
 import { patchSettingsLocal } from "~/lib/settings-patch";
 import { AutosaveStatusRow } from "~/components/settings/autosave-status";
 import { isImageCapableModel } from "@server/media/image-capabilities";
+import { GENERATE_IMAGE_TOOL_DESCRIPTION } from "@server/tools/generate-image-contract";
 import api from "~/services/api";
 import type { ProviderModel, ProviderProfile, Settings } from "~/types";
 import {
@@ -142,6 +143,7 @@ Requirements:
 ## 输出要求
 
 只输出优化后的那段话本身。不要写任何前言、解释、"以下是优化版本"之类的引导语,不要用引号包裹结果,不要在末尾追加说明。用户会把你的输出直接读进输入框——任何提示词以外的文字都是干扰。`,
+  imageGenerationPrompt: GENERATE_IMAGE_TOOL_DESCRIPTION,
 };
 
 interface ModelSelectOption {
@@ -258,6 +260,7 @@ export function DefaultModelsSection({
     compressModelId: string;
     promptOptimizeModelId: string;
     promptOptimizePrompt: string;
+    imageGenerationPrompt: string;
     titlePrompt: string;
     translatePrompt: string;
     suggestionPrompt: string;
@@ -270,7 +273,8 @@ export function DefaultModelsSection({
     | "suggestionPrompt"
     | "ocrPrompt"
     | "compressPrompt"
-    | "promptOptimizePrompt";
+    | "promptOptimizePrompt"
+    | "imageGenerationPrompt";
   const [draft, setDraft] = React.useState({
     chatModelId: textValue(settings.chatModelId),
     fastModelId: textValue(settings.fastModelId),
@@ -282,6 +286,7 @@ export function DefaultModelsSection({
     compressModelId: textValue(settings.compressModelId),
     promptOptimizeModelId: textValue(settings.promptOptimizeModelId),
     promptOptimizePrompt: textValue(settings.promptOptimizePrompt),
+    imageGenerationPrompt: textValue(settings.imageGenerationPrompt) || DEFAULT_PROMPTS.imageGenerationPrompt,
     titlePrompt: textValue(settings.titlePrompt),
     translatePrompt: textValue(settings.translatePrompt),
     suggestionPrompt: textValue(settings.suggestionPrompt),
@@ -363,7 +368,10 @@ export function DefaultModelsSection({
       />
     );
   };
-  const promptMeta: Record<PromptKey, { title: string; variables: string; defaultValue: string }> =
+  const promptMeta: Record<
+    PromptKey,
+    { title: string; variables?: string; description?: string; defaultValue: string }
+  > =
     {
       titlePrompt: {
         title: t("settings:models.prompt.title"),
@@ -394,6 +402,11 @@ export function DefaultModelsSection({
         title: t("settings:models.prompt.optimize"),
         variables: t("settings:models.vars.optimize"),
         defaultValue: DEFAULT_PROMPTS.promptOptimizePrompt,
+      },
+      imageGenerationPrompt: {
+        title: t("settings:models.prompt.image"),
+        description: t("settings:models.prompt_note.image"),
+        defaultValue: DEFAULT_PROMPTS.imageGenerationPrompt,
       },
     };
   const features: Array<{
@@ -446,6 +459,7 @@ export function DefaultModelsSection({
     },
     {
       modelKey: "imageGenerationModelId",
+      promptKey: "imageGenerationPrompt",
       icon: WandSparkles,
       title: t("settings:models.feature.image.title"),
       description: t("settings:models.feature.image.desc"),
@@ -522,7 +536,8 @@ export function DefaultModelsSection({
             <DialogDescription>
               {activePromptKey === "compressPrompt" && compressEngineTab === "pi"
                 ? t("settings:models.compress_engine.pi_note")
-                : `${t("settings:models.variables_label")}${activePrompt?.variables ?? ""}`}
+                : (activePrompt?.description ??
+                  `${t("settings:models.variables_label")}${activePrompt?.variables ?? ""}`)}
             </DialogDescription>
           </DialogHeader>
           {activePromptKey === "compressPrompt" ? (

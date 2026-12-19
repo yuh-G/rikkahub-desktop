@@ -811,7 +811,11 @@
       "suggestion": "聊天建议",
       "ocr": "OCR Prompt",
       "compress": "上下文压缩 Prompt",
-      "optimize": "提示词优化 Prompt"
+      "optimize": "提示词优化 Prompt",
+      "image": "图像生成 Prompt"
+    },
+    "prompt_note": {
+      "image": "作为对话与工作区生图工具（generate_image）的调用说明注入主模型，指导何时调用生图、何时改用代码或图表。"
     },
     "vars": {
       "title": "{locale}, {content}",
@@ -1340,8 +1344,6 @@
     "ability_reasoning_hint": "启用后请求才会带 thinking/reasoning 字段",
     "tool_search": "联网搜索",
     "tool_search_hint": "Google: googleSearch；OpenAI Responses: web_search",
-    "tool_image_generation": "图像生成",
-    "tool_image_generation_hint": "OpenAI Responses 注入 image_generation 工具",
     "tab_basic": "基础",
     "tab_advanced": "高级",
     "tab_tools": "内置工具",

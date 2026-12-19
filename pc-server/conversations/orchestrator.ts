@@ -171,8 +171,25 @@ export async function resumeApprovedToolParts(
   return toolMessages;
 }
 
-function cloneConversation(conversation: Conversation): Conversation {
-  return JSON.parse(JSON.stringify(conversation)) as Conversation;
+const POST_GENERATION_TAIL_NODES = 10;
+
+/**
+ * 构造后生成任务(自动标题 + 建议回复)所需的轻量只读快照:
+ * shouldAutoGenerateTitle / generateTitleForConversation / generateSuggestionsForConversation
+ * 仅读取会话元数据、首节点 messages[0] 与末尾 <=8 个节点;裁剪掉百轮长会话中间历史节点,
+ * 避免每轮结束在单线程事件循环上对整棵数十 MB 会话树做同步 JSON.stringify 深拷贝。
+ */
+function buildPostGenerationSnapshot(conversation: Conversation): Conversation {
+  const total = conversation.messages.length;
+  const subsetNodes =
+    total <= POST_GENERATION_TAIL_NODES + 1
+      ? conversation.messages
+      : [conversation.messages[0]!, ...conversation.messages.slice(-POST_GENERATION_TAIL_NODES)];
+  return {
+    ...conversation,
+    messages: JSON.parse(JSON.stringify(subsetNodes)) as MessageNode[],
+    chatSuggestions: [...(conversation.chatSuggestions ?? [])],
+  };
 }
 
 // 批6复审 G2:当前生成流正在写的消息(按会话)。R2-3 的入口接管 abort 后,旧流异步退出,
@@ -1177,6 +1194,7 @@ export async function generateAnswer(
   // finishedAt 处理,由 applyParts 注入。completeConversationGeneration 幂等,finally 兜底。
   // 落点读 session 当前值:无 steer 时=ai_1,有 steer 时=ai_2——四条路径同正确。
   // 返回 false = 被接管守卫拦下(消息已易主,本流不收尾)。
+  let finalizedBroadcastSent = false;
   const finalizeOutcome = (applyParts: () => void): boolean => {
     // 批6复审 G2:接管守卫——被新流接管且新流复用同一消息对象时,旧流的收尾若继续执行,
     // 会对新流正在写的回答做 transforms/盖 finishedAt/写估算 usage,失败分支甚至把
@@ -1200,6 +1218,7 @@ export async function generateAnswer(
     completeConversationGeneration(conversation.id, controller);
     broadcastNodeUpdate(conversation, session.node);
     broadcastConversation(conversation);
+    finalizedBroadcastSent = true;
     return true;
   };
   // T1:续跑语义读驱动声明——仅 pause-resume 引擎(聊天)有"整批暂停→逐卡批准→
@@ -1348,7 +1367,7 @@ export async function generateAnswer(
     });
     // 只有正常结束的轮次封存,且按收尾后的内容(输出变换会改正文)。
     if (finalized) sessionWriter.seal(conversation);
-    const snapshot = cloneConversation(conversation);
+    const snapshot = buildPostGenerationSnapshot(conversation);
     void runPostGenerationTasks(conversation.id, snapshot, session.message.id);
     // 语音模式回复通道:本条若源自「等回复的排队生成」,把该轮 assistant 文本交付等待方。
     // 空正文交付 null(语音模式据此跳过播报)。已交付集合防「同消息被接管重跑」重复交付。
@@ -1450,7 +1469,7 @@ export async function generateAnswer(
     // 流无工具轮、pi 会话收束竞态等)直接作废——FIFO 队列仍持有同一条消息,上方
     // dispatchMessageQueue 派发兜底,零丢失。不清扫会让残留漂到下一轮生成被误注入。
     clearSteeringChannel(conversation.id);
-    if (conversationStillExists(conversation.id)) {
+    if (!finalizedBroadcastSent && conversationStillExists(conversation.id)) {
       broadcastNodeUpdate(conversation, session.node);
       broadcastConversation(conversation);
     }

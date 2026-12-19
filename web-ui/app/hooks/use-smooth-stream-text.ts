@@ -66,6 +66,7 @@ export function useSmoothStreamText(
 
   if (!taskRef.current) {
     taskRef.current = {
+      order: -10,
       simulate: (_dtMs, growthDtMs, now) => {
         const engine = engineRef.current;
         if (!engine) return false;
@@ -94,14 +95,13 @@ export function useSmoothStreamText(
         const engine = engineRef.current;
         if (engine && !engine.hasWork()) {
           const snap = engine.getSnapshot();
-          // 流中上游短暂静默（cursor 追平但仍处 streaming）时保持信源登记不掉线，仅将速率置 0
-          // 让提词器柔和减速驻留滞后带；只有真正结束（!isAnimating）才注销信源触发收尾落底。
+          // 流中上游短暂分包空隙（cursor 追平但仍处 streaming）时保持信源登记与实时巡航速率不突变归零，
+          // 由滚动跟随层按距 lastAdvanceAt 的真实静默时长做连续惯性衰减；同时严禁把 speedCpsRef 置 0，
+          // 防止本帧刚揭示的新字符在 useLayoutEffect 中丢失对数墨迹渐显窗口。
           followSignalRef.current.active = snap.isAnimating;
           if (!snap.isAnimating) {
             followSignalRef.current.revealScale = 1;
-          } else {
             followSignalRef.current.speedCps = 0;
-            speedCpsRef.current = 0;
           }
           stopLoop();
         }

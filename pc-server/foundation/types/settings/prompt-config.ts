@@ -1,5 +1,6 @@
 export interface PromptConfig {
   promptOptimizePrompt: string;
+  imageGenerationPrompt: string;
   translateThinkingBudget?: number;
   titlePrompt: string;
   translatePrompt: string;

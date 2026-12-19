@@ -32,6 +32,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { IconSwap, PresenceSurface } from "~/components/ui/motion";
 import { Textarea } from "~/components/ui/textarea";
 import { useStableDialogData } from "~/lib/motion";
+import { persistDisplayPatchSilent } from "~/lib/settings-patch";
 import { DOCUMENT_UPLOAD_ACCEPT, uploadFilesToDraft } from "~/lib/upload";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
@@ -256,9 +257,7 @@ function ChatInputInner({
     }
     setCommittedHeight(finalHeight);
     if (finalHeight !== chatInputHeight) {
-      void api
-        .post("settings/display", { chatInputHeight: finalHeight })
-        .catch((err) => console.warn("[chat-input] save height failed", err));
+      void persistDisplayPatchSilent({ chatInputHeight: finalHeight });
     }
   };
   const onResizeDoubleClick = () => {
@@ -267,9 +266,7 @@ function ChatInputInner({
       textareaRef.current.style.minHeight = "60px";
     }
     if (chatInputHeight != null && chatInputHeight !== 60) {
-      void api
-        .post("settings/display", { chatInputHeight: null })
-        .catch((err) => console.warn("[chat-input] reset height failed", err));
+      void persistDisplayPatchSilent({ chatInputHeight: null });
     }
   };
 

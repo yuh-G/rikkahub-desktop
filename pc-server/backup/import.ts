@@ -898,6 +898,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         titleGenerationEnabled: pick("titleGenerationEnabled"),
         translateModeId: pick("translateModeId"),
         imageGenerationModelId: pickSceneModelId("imageGenerationModelId"),
+        enableImageGeneration: pick("enableImageGeneration"),
         ocrModelId: pickSceneModelId("ocrModelId"),
         compressModelId: pick("compressModelId"),
         translateThinkingBudget: pick("translateThinkingBudget"),
@@ -945,6 +946,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         workspaceLastPermissionPreset: pc.workspaceLastPermissionPreset,
         promptOptimizeModelId: pc.promptOptimizeModelId,
         promptOptimizePrompt: pc.promptOptimizePrompt,
+        imageGenerationPrompt: pick("imageGenerationPrompt"),
         // keybindings 是 PC-only 字段(APP 无对应),导入时必须保 PC 自定义,否则被 normalizeState 重置为默认。
         keybindings: pc.keybindings,
         // memorySettings 同为 PC-only(APP Settings 无此字段),保 PC 设置,否则 normalizeState

@@ -50,7 +50,8 @@ TARGET_ROOT="${CARGO_TARGET_DIR:-${SCRIPT_DIR}/target}"
 SHELL_BIN="${TARGET_ROOT}/release/rikkahub"
 SIDECAR_BIN="${SCRIPT_DIR}/binaries/rikkahub-server-x86_64-unknown-linux-gnu"
 DESKTOP_INSTALLER="${SCRIPT_DIR}/linux/install-desktop.sh"
-APP_ICON_SRC="${SCRIPT_DIR}/icons/128x128@2x.png"
+APP_ICON_512="${SCRIPT_DIR}/icons/icon.png"
+APP_ICON_SVG="${SCRIPT_DIR}/icons/app-icon.svg"
 
 for required in "${SHELL_BIN}" "${SIDECAR_BIN}" "${DESKTOP_INSTALLER}" "${WEB_UI_DIR}/build/client/index.html"; do
   if [[ ! -s "${required}" ]]; then
@@ -76,9 +77,26 @@ fi
 if [[ -d "${PROJECT_ROOT}/icons" ]]; then
   cp -r "${PROJECT_ROOT}/icons/." "${APP_DIR}/icons/"
 fi
-if [[ -s "${APP_ICON_SRC}" ]]; then
-  cp "${APP_ICON_SRC}" "${APP_DIR}/icons/rikkahub.png"
+mkdir -p "${APP_DIR}/icons/desktop"
+if [[ -s "${APP_ICON_512}" ]]; then
+  cp "${APP_ICON_512}" "${APP_DIR}/icons/rikkahub.png"
+  cp "${APP_ICON_512}" "${APP_DIR}/icons/desktop/512x512.png"
 fi
+if [[ -s "${APP_ICON_SVG}" ]]; then
+  cp "${APP_ICON_SVG}" "${APP_DIR}/icons/desktop/rikkahub.svg"
+fi
+for pair in \
+  "128x128@2x.png:256x256.png" \
+  "128x128.png:128x128.png" \
+  "64x64.png:64x64.png" \
+  "48x48.png:48x48.png" \
+  "32x32.png:32x32.png"; do
+  src_name="${pair%%:*}"
+  dst_name="${pair##*:}"
+  if [[ -s "${SCRIPT_DIR}/icons/${src_name}" ]]; then
+    cp "${SCRIPT_DIR}/icons/${src_name}" "${APP_DIR}/icons/desktop/${dst_name}"
+  fi
+done
 if [[ -s "${PROJECT_ROOT}/LICENSE" ]]; then
   cp "${PROJECT_ROOT}/LICENSE" "${APP_DIR}/LICENSE"
 fi
@@ -89,6 +107,9 @@ for packaged in \
   "${APP_DIR}/rikkahub-server" \
   "${APP_DIR}/install-desktop.sh" \
   "${APP_DIR}/icons/rikkahub.png" \
+  "${APP_DIR}/icons/desktop/rikkahub.svg" \
+  "${APP_DIR}/icons/desktop/512x512.png" \
+  "${APP_DIR}/icons/desktop/256x256.png" \
   "${APP_DIR}/web-ui/build/client/index.html"; do
   test -s "${packaged}"
 done

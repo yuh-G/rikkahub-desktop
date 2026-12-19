@@ -38,10 +38,16 @@ export interface EngineSessionSource {
   compactions: EngineCompactionRecord[];
 }
 
-/** db 为 null(活库未打开)时视图不带原生条目。 */
+/** db 为 null(活库未打开)时视图不带原生条目;仅按当前 enriched 窗口内的非合成消息锚定按需装载原生条目。 */
 export function buildEngineSessionView(db: Db | null, source: EngineSessionSource): EngineSessionView {
+  const activeAnchorIds = new Set<string>();
+  for (const message of source.enriched) {
+    if (!source.syntheticIds.has(message.id)) {
+      activeAnchorIds.add(message.id);
+    }
+  }
   const groups = new Map(
-    (db ? loadEngineEntries(db, source.conversationId, source.engine) : []).map((group) => [group.anchorMessageId, group]),
+    (db ? loadEngineEntries(db, source.conversationId, source.engine, activeAnchorIds) : []).map((group) => [group.anchorMessageId, group]),
   );
   const neutralById = new Map(source.neutral.map((message) => [message.id, message]));
   const items = source.enriched.map((message): EngineSessionItem => {

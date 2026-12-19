@@ -103,6 +103,7 @@
     "memory_delete": "Delete memory",
     "search_web_with_query": "Web search: {{query}}",
     "search_web": "Web search",
+    "scrape_web_with_url": "Web scrape: {{url}}",
     "scrape_web": "Web scrape",
     "get_time_info": "Get time info",
     "clipboard_read": "Read clipboard",

@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import i18n from "~/i18n";
 import { isDesktopShell, openExternal } from "~/lib/external-link";
+import { saveDisplayPatch } from "~/lib/settings-patch";
 import api from "~/services/api";
 import { onAppEvent } from "~/services/app-events";
 import { useSettingsStore } from "~/stores/app-store";
@@ -482,20 +483,7 @@ const defaultController = createGitHubStarPromptController({
     });
   },
   persistServerDismissed: async () => {
-    const store = useSettingsStore.getState();
-    const current = store.settings;
-    if (current && current.displaySetting?.githubStarPromptDismissed !== true) {
-      store.setSettings({
-        ...current,
-        displaySetting: {
-          ...current.displaySetting,
-          githubStarPromptDismissed: true,
-        },
-      });
-    }
-    await api.post<{ status: string }>("settings/display", {
-      githubStarPromptDismissed: true,
-    });
+    await saveDisplayPatch({ githubStarPromptDismissed: true });
   },
   subscribeChanges: (listener) => {
     if (typeof window === "undefined") return () => {};

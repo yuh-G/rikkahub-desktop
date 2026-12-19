@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import Markdown from "~/components/markdown/markdown";
 import type { ReasoningPart as UIReasoningPart } from "~/types";
 import Think from "~/assets/think.svg?react";
-import { extractThinkingTitle } from "~/lib/utils";
+import { cn, extractThinkingTitle } from "~/lib/utils";
 import { useElapsedSeconds } from "~/hooks/use-elapsed-since";
 import { useSmoothContainerFollow } from "~/hooks/use-smooth-container-follow";
 import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
@@ -105,6 +105,8 @@ interface ReasoningStepPartProps {
   hasSuccessor?: boolean;
   /** 是否处于多步工具调用循环中途的过渡思考（前序已有步骤/工具）：短促过渡思考先保持单行安静，满驻留阈值再展开预览。 */
   isTransitional?: boolean;
+  /** 是否允许在流式思考期间自动展开 96px 预览窗（对话模式为 true；工作区模式高频多步推理为 false，默认全程单行静默）。 */
+  autoPreview?: boolean;
   isFirst?: boolean;
   isLast?: boolean;
 }
@@ -115,27 +117,128 @@ enum ReasoningCardState {
   Expanded = "expanded",
 }
 
-export function ReasoningStepPart({
+interface ThinkingTitleScanCache {
+  source: string;
+  safeOffset: number;
+  title: string | null;
+}
+
+/**
+ * O(Δ) 增量提取思考小标题：已完成换行的前序文本不再重复倒扫，单帧仅检查当前尾行（~30 字），
+ * 消除无 `**标题**` 的数万字推理流在每次 SSE 增量时逐行回扫全文的字符串切片开销。
+ */
+function advanceThinkingTitleScan(
+  prev: ThinkingTitleScanCache,
+  nextText: string,
+): ThinkingTitleScanCache {
+  if (nextText === prev.source) return prev;
+  if (!nextText) return { source: "", safeOffset: 0, title: null };
+  if (prev.source.length > 0 && nextText.startsWith(prev.source)) {
+    const tail = nextText.slice(prev.safeOffset);
+    const tailTitle = extractThinkingTitle(tail);
+    const lastNl = nextText.lastIndexOf("\n");
+    const nextSafeOffset = lastNl >= 0 ? Math.max(prev.safeOffset, lastNl + 1) : prev.safeOffset;
+    return {
+      source: nextText,
+      safeOffset: nextSafeOffset,
+      title: tailTitle ?? prev.title,
+    };
+  }
+  const fullTitle = extractThinkingTitle(nextText);
+  const lastNl = nextText.lastIndexOf("\n");
+  return {
+    source: nextText,
+    safeOffset: lastNl >= 0 ? lastNl + 1 : 0,
+    title: fullTitle,
+  };
+}
+
+/**
+ * 120Hz 流式叶节点隔离层（与正文 TextPart 同构）：
+ * 将 useSmoothStreamText 的高频 rAF 状态推进封闭在本叶组件内部，避免每 8ms 连带重渲染外层
+ * StatusPhraseSwap、流光标题栏、时间轴与两层嵌套 Collapse 壳层。
+ */
+const ReasoningStreamBody = React.memo(function ReasoningStreamBody({
+  rawText,
+  loading,
+  documentStreaming,
+  preview,
+}: {
+  rawText: string;
+  loading: boolean;
+  documentStreaming: boolean;
+  preview: boolean;
+}) {
+  const smooth = useSmoothStreamText(rawText, { streaming: loading });
+  const [previewScrollerEl, setPreviewScrollerEl] = React.useState<HTMLElement | null>(null);
+  const [previewRunwayEl, setPreviewRunwayEl] = React.useState<HTMLElement | null>(null);
+
+  useSmoothContainerFollow({
+    scrollerEl: preview ? previewScrollerEl : null,
+    runwayEl: preview ? previewRunwayEl : null,
+    streaming: loading || smooth.isAnimating,
+    enabled: preview,
+    seedAtBottomOnMount: true,
+    repinTolerancePx: 24,
+    settleQuietMs: 620,
+    trajectoryConfig: REASONING_PREVIEW_TRAJECTORY_CONFIG,
+  });
+
+  return (
+    <div
+      ref={setPreviewScrollerEl}
+      className={
+        preview
+          ? "styled-scrollbar relative max-h-24 min-w-0 max-w-full overflow-y-auto overscroll-contain pr-1.5 [scrollbar-gutter:stable] [contain:content]"
+          : "min-w-0 max-w-full pr-3"
+      }
+    >
+      <Markdown
+        content={smooth.text}
+        className={cn(
+          "reasoning-markdown text-xs leading-[1.03125rem] [&_li]:mt-1 [&_ol]:my-2 [&_p+p]:mt-2 [&_p]:my-1 [&_ul]:my-2",
+          preview && "reasoning-markdown-preview",
+        )}
+        isAnimating={smooth.isAnimating}
+        documentStreaming={documentStreaming || smooth.isAnimating}
+        streamSpeedCpsRef={smooth.speedCpsRef}
+        followSignal={smooth.followSignal}
+      />
+      {/* 预览窗提词器跑道：静息高度 0，仅在流式期间由跟随引擎临时加高 */}
+      {preview ? <div ref={setPreviewRunwayEl} aria-hidden /> : null}
+    </div>
+  );
+});
+
+export const ReasoningStepPart = React.memo(function ReasoningStepPart({
   reasoning,
   messageLoading,
   hasSuccessor = false,
   isTransitional = false,
+  autoPreview = true,
   isFirst,
   isLast,
 }: ReasoningStepPartProps) {
   const loading = Boolean(messageLoading) && reasoning.finishedAt == null;
-  const smooth = useSmoothStreamText(reasoning.reasoning, { streaming: loading });
   const { t } = useTranslation("message");
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
   const userToggledRef = React.useRef(false);
   const [expandState, setExpandState] = React.useState<ReasoningCardState>(() =>
-    loading && !isTransitional ? ReasoningCardState.Preview : ReasoningCardState.Collapsed,
+    autoPreview && loading && !isTransitional
+      ? ReasoningCardState.Preview
+      : ReasoningCardState.Collapsed,
   );
-  // 标题只在流式中展示:完成态(历史消息批量挂载)跳过全文逐行扫描。
-  const rawThinkingTitle = React.useMemo(
-    () => (loading ? extractThinkingTitle(reasoning.reasoning) : null),
-    [loading, reasoning.reasoning],
-  );
+  // 标题只在流式中展示:完成态(历史消息批量挂载)跳过扫描;流式中走 O(Δ) 尾行增量扫描。
+  const titleScanRef = React.useRef<ThinkingTitleScanCache>({
+    source: "",
+    safeOffset: 0,
+    title: null,
+  });
+  let rawThinkingTitle: string | null = null;
+  if (loading) {
+    titleScanRef.current = advanceThinkingTitleScan(titleScanRef.current, reasoning.reasoning);
+    rawThinkingTitle = titleScanRef.current.title;
+  }
 
   // 420ms 标题最小驻留节流：防止高频加粗小标题闪换；终局（loading→false）立即切换不等待
   const [throttledTitle, setThrottledTitle] = React.useState<string | null>(rawThinkingTitle);
@@ -165,13 +268,19 @@ export function ReasoningStepPart({
   React.useEffect(() => {
     if (loading) {
       if (userToggledRef.current) return undefined;
+      if (!autoPreview) {
+        setExpandState((state) =>
+          state === ReasoningCardState.Preview ? ReasoningCardState.Collapsed : state,
+        );
+        return undefined;
+      }
       if (!isTransitional) {
         setExpandState((state) =>
           state === ReasoningCardState.Collapsed ? ReasoningCardState.Preview : state,
         );
         return undefined;
       }
-      // 多步工具循环中间的过渡思考：满 900ms 仍在持续深入推理时才平滑展开预览框，过滤掉几百毫秒的桥接思考伸缩
+      // 对话模式多步工具循环中间的过渡思考：满 900ms 仍在持续深入推理时才平滑展开预览框，过滤掉几百毫秒的桥接思考伸缩
       const timer = window.setTimeout(() => {
         if (userToggledRef.current) return;
         setExpandState((state) =>
@@ -187,13 +296,20 @@ export function ReasoningStepPart({
     if (userToggledRef.current) return undefined;
 
     setExpandState((state) => {
-      if (displaySetting?.autoCloseThinking === false) {
+      if (autoPreview && displaySetting?.autoCloseThinking === false) {
         return ReasoningCardState.Expanded;
       }
       return state === ReasoningCardState.Preview ? ReasoningCardState.Collapsed : state;
     });
     return undefined;
-  }, [loading, isTransitional, messageLoading, hasSuccessor, displaySetting?.autoCloseThinking]);
+  }, [
+    autoPreview,
+    loading,
+    isTransitional,
+    messageLoading,
+    hasSuccessor,
+    displaySetting?.autoCloseThinking,
+  ]);
 
   const onExpandedChange = (nextExpanded: boolean) => {
     userToggledRef.current = true;
@@ -212,19 +328,6 @@ export function ReasoningStepPart({
     expandState === ReasoningCardState.Preview ||
     (expandState === ReasoningCardState.Collapsed && lastOpenStateRef.current === ReasoningCardState.Preview);
 
-  const [previewScrollerEl, setPreviewScrollerEl] = React.useState<HTMLElement | null>(null);
-  const [previewRunwayEl, setPreviewRunwayEl] = React.useState<HTMLElement | null>(null);
-  useSmoothContainerFollow({
-    scrollerEl: preview ? previewScrollerEl : null,
-    runwayEl: preview ? previewRunwayEl : null,
-    streaming: loading || smooth.isAnimating,
-    enabled: preview,
-    seedAtBottomOnMount: true,
-    repinTolerancePx: 24,
-    settleQuietMs: 620,
-    trajectoryConfig: REASONING_PREVIEW_TRAJECTORY_CONFIG,
-  });
-
   const labelKey = showThinkingTitle
     ? `title:${throttledTitle}`
     : loading
@@ -237,7 +340,11 @@ export function ReasoningStepPart({
       : t("message_parts.deep_thinking");
 
   return (
-    <div data-part="reasoning" data-reasoning-loading={loading || undefined}>
+    <div
+      data-part="reasoning"
+      data-reasoning-loading={loading || undefined}
+      className="min-w-0 max-w-full"
+    >
       <ControlledChainOfThoughtStep
         expanded={expandState === ReasoningCardState.Expanded}
         onExpandedChange={onExpandedChange}
@@ -261,24 +368,14 @@ export function ReasoningStepPart({
         contentVisible={expandState !== ReasoningCardState.Collapsed}
       >
         {/* 预览窗由统一的 FrameCoordinator 提词器引擎驱动恒速上滑，彻底替代 flex-col-reverse
-            的逐行 1 帧硬跳；读写严格分离在 Phase 1/3 零强制 reflow，且内层滚轮回看不误解外层主对话。 */}
-        <div
-          ref={setPreviewScrollerEl}
-          className={
-            preview ? "styled-scrollbar relative max-h-24 overflow-y-auto overscroll-contain" : undefined
-          }
-        >
-          <Markdown
-            content={smooth.text}
-            className="reasoning-markdown text-xs !leading-[1.03125rem] [&_*]:!leading-[1.03125rem] [&_li]:mt-1 [&_ol]:my-2 [&_p+p]:mt-2 [&_p]:my-1 [&_ul]:my-2"
-            isAnimating={smooth.isAnimating}
-            streamSpeedCpsRef={smooth.speedCpsRef}
-            followSignal={smooth.followSignal}
-          />
-          {/* 预览窗提词器跑道：静息高度 0，仅在流式期间由跟随引擎临时加高 */}
-          {preview ? <div ref={setPreviewRunwayEl} aria-hidden /> : null}
-        </div>
+            的逐行 1 帧硬跳；120Hz 流式吐字封闭在 ReasoningStreamBody 叶节点内部。 */}
+        <ReasoningStreamBody
+          rawText={reasoning.reasoning}
+          loading={loading}
+          documentStreaming={Boolean(messageLoading) || loading}
+          preview={preview}
+        />
       </ControlledChainOfThoughtStep>
     </div>
   );
-}
+});
