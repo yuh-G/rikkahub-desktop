@@ -374,8 +374,7 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
         }
 
         if (event === "text_delta" && data.type === "text_delta") {
-          useAppStore.getState().setClockOffset(data.serverTime);
-          // 注意力节奏:无人贴底观看本会话 -> 只攒批,定时器到点统一按序落地
+          // 注意力节奏:无人贴底观看本会话 -> 只攒批,定时器到点统一按序落地(跳过 30Hz 墙钟校准)
           if (!hasConversationStreamAttention(id)) {
             record.pendingDeltas.push(data);
             if (record.deltaFlushTimer === null) {

@@ -33,7 +33,11 @@ type Preset = WorkspaceDto["permissionPreset"];
 
 const PRESETS: Preset[] = ["confirm_each", "balanced", "full_access"];
 
-export function WorkspacePermissionPicker({ className }: { className?: string }) {
+export const WorkspacePermissionPicker = React.memo(function WorkspacePermissionPicker({
+  className,
+}: {
+  className?: string;
+}) {
   const { t } = useTranslation("input");
   const container = usePaneContainer();
   const workspace = useWorkspaceStore((state) =>
@@ -139,4 +143,4 @@ export function WorkspacePermissionPicker({ className }: { className?: string })
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});

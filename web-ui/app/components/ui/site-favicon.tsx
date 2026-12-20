@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Globe, Mail } from "lucide-react";
+import { AppBrandIcon } from "~/components/logo";
 import { cn } from "~/lib/utils";
 import { appendWebAuthQuery } from "~/services/api";
 
@@ -26,8 +27,55 @@ const RESERVED_HOST_SUFFIXES = [
 
 const STREAMING_FAVICON_DEBOUNCE_MS = 220;
 const MAX_DOMAIN_MEMO_SIZE = 600;
+/**
+ * 限制同源 `/api/site-favicon` 并发在途请求数：WebView2 对同一 HTTP/1.1 origin（`127.0.0.1:PORT`）
+ * 最多 6 条并发连接，给 SSE 流与其他 API 请求留出余量，避免慢速海外站点图标排满连接池。
+ * 槽位在 img load/error 或组件卸载/域名切换时释放，安全超时兜底。
+ */
+export const MAX_CONCURRENT_FAVICON_LOADS = 2;
+const FAVICON_SLOT_SAFETY_TIMEOUT_MS = 3_500;
 const loadedFaviconDomains = new Set<string>();
 const failedFaviconDomains = new Set<string>();
+let activeFaviconLoads = 0;
+const pendingFaviconWaiters: Array<() => void> = [];
+
+export function acquireFaviconLoadSlot(onGrant: () => void): () => void {
+  let granted = false;
+  let released = false;
+  let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (safetyTimer !== null) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+    if (!granted) {
+      const idx = pendingFaviconWaiters.indexOf(grant);
+      if (idx >= 0) pendingFaviconWaiters.splice(idx, 1);
+      return;
+    }
+    activeFaviconLoads = Math.max(0, activeFaviconLoads - 1);
+    const next = pendingFaviconWaiters.shift();
+    if (next) next();
+  };
+
+  const grant = () => {
+    if (released) return;
+    granted = true;
+    activeFaviconLoads += 1;
+    safetyTimer = setTimeout(release, FAVICON_SLOT_SAFETY_TIMEOUT_MS);
+    onGrant();
+  };
+
+  if (activeFaviconLoads < MAX_CONCURRENT_FAVICON_LOADS) {
+    grant();
+  } else {
+    pendingFaviconWaiters.push(grant);
+  }
+  return release;
+}
 
 function rememberDomain(set: Set<string>, domain: string): void {
   if (set.has(domain)) return;
@@ -41,6 +89,8 @@ function rememberDomain(set: Set<string>, domain: string): void {
 export function resetSiteFaviconMemoForTests(): void {
   loadedFaviconDomains.clear();
   failedFaviconDomains.clear();
+  activeFaviconLoads = 0;
+  pendingFaviconWaiters.length = 0;
 }
 
 /**
@@ -182,6 +232,8 @@ export const SiteFavicon = React.memo(function SiteFavicon({
   const [failedSrcDomain, setFailedSrcDomain] = React.useState<string | null>(() =>
     isAlreadyFailed ? domain : null,
   );
+  const [slotGrantedDomain, setSlotGrantedDomain] = React.useState<string | null>(null);
+  const slotReleaseRef = React.useRef<(() => void) | null>(null);
 
   React.useEffect(() => {
     if (!domain || resolvedKind !== "generic") {
@@ -205,6 +257,30 @@ export const SiteFavicon = React.memo(function SiteFavicon({
     }, STREAMING_FAVICON_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [domain, isAnimating, resolvedKind]);
+
+  // 流式防抖期间 settledDomain 仍是旧域名，只有与当前域名一致时才申请槽位/挂载请求。
+  const activeDomain = settledDomain === domain ? domain : null;
+
+  React.useEffect(() => {
+    if (
+      !activeDomain ||
+      resolvedKind !== "generic" ||
+      failedFaviconDomains.has(activeDomain) ||
+      loadedFaviconDomains.has(activeDomain)
+    ) {
+      return;
+    }
+    const release = acquireFaviconLoadSlot(() => {
+      setSlotGrantedDomain(activeDomain);
+    });
+    slotReleaseRef.current = release;
+    return () => {
+      release();
+      if (slotReleaseRef.current === release) {
+        slotReleaseRef.current = null;
+      }
+    };
+  }, [activeDomain, resolvedKind]);
 
   const boxClass = cn("relative inline-flex size-3.5 shrink-0 items-center justify-center select-none", className);
 
@@ -253,24 +329,17 @@ export const SiteFavicon = React.memo(function SiteFavicon({
   if (resolvedKind === "rikkahub") {
     return (
       <span className={boxClass} aria-hidden="true">
-        <img
-          src="/app-icon.png"
-          alt=""
-          draggable={false}
-          decoding="async"
-          className="rk-site-favicon size-full rounded-[3px] object-contain"
-        />
+        <AppBrandIcon className="size-full shrink-0" />
       </span>
     );
   }
 
-  const activeDomain = settledDomain === domain ? domain : null;
   const hasFailed = Boolean(domain && (failedSrcDomain === domain || failedFaviconDomains.has(domain)));
   const hasLoaded = Boolean(
     activeDomain && !hasFailed && (loadedSrcDomain === activeDomain || loadedFaviconDomains.has(activeDomain)),
   );
   const faviconSrc =
-    activeDomain && !hasFailed
+    activeDomain && !hasFailed && (hasLoaded || slotGrantedDomain === activeDomain)
       ? appendWebAuthQuery(`/api/site-favicon?domain=${encodeURIComponent(activeDomain)}`)
       : null;
 
@@ -286,13 +355,14 @@ export const SiteFavicon = React.memo(function SiteFavicon({
           alt=""
           draggable={false}
           decoding="async"
-          loading="lazy"
           style={{ colorScheme: "inherit" }}
           className={cn(
             "rk-site-favicon size-full rounded-[3px] object-contain",
             hasLoaded ? "opacity-100" : "pointer-events-none absolute inset-0 opacity-0",
           )}
           onLoad={(event) => {
+            slotReleaseRef.current?.();
+            slotReleaseRef.current = null;
             const img = event.currentTarget;
             if (
               (img.naturalWidth > 0 && img.naturalWidth < 8) ||
@@ -306,6 +376,8 @@ export const SiteFavicon = React.memo(function SiteFavicon({
             setLoadedSrcDomain(activeDomain);
           }}
           onError={() => {
+            slotReleaseRef.current?.();
+            slotReleaseRef.current = null;
             if (activeDomain) rememberDomain(failedFaviconDomains, activeDomain);
             setFailedSrcDomain(activeDomain);
           }}

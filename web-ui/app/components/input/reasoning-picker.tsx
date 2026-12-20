@@ -253,7 +253,6 @@ export function ReasoningSubmenu({ disabled = false, open }: ReasoningSubmenuPro
                   className="group/tick flex size-3 items-center justify-center rounded-full focus:outline-none"
                 >
                   <span
-                    data-ds-round-control="true"
                     className={cn(
                       "size-1 rounded-full transition-colors",
                       passed

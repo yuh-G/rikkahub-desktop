@@ -49,12 +49,8 @@ let cachedStats: StatsPayload | null = null;
 let cachedLogs: RequestLog[] | null = null;
 
 export function prefetchSettingsAsyncData(): void {
-  void api
-    .get<StatsPayload>("stats")
-    .then((next) => {
-      cachedStats = next;
-    })
-    .catch(() => {});
+  // 不在打开任意设置页时预取 /api/stats:数千会话的全库统计只在进入「统计日志」页时按需拉取,
+  // 避免打开设置的瞬间挤占后端事件循环与 WebView 的 HTTP 连接。
   void api
     .get<RequestLog[]>("logs")
     .then((next) => {

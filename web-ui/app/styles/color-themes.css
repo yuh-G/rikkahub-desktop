@@ -864,3 +864,14 @@
   --ds-switch-thumb-off: #ddd5c7;
   --ds-switch-thumb-on: #171311;
 }
+
+/* ── 跨主题派生令牌 ─────────────────────────────────────────────────────
+   不随单个主题精调,9 套内置主题与自定义主题共用。 */
+/* 动态画布(生图水波等待层)上方的状态卡片:近不透明,免去顶层 backdrop-blur 的逐帧模糊开销。 */
+:root {
+  --ds-canvas-status-surface: color-mix(in srgb, var(--ds-surface-elevated) 92%, transparent);
+}
+
+:root.dark {
+  --ds-canvas-status-surface: rgba(0, 0, 0, 0.62);
+}

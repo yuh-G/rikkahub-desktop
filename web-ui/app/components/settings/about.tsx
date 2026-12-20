@@ -19,6 +19,7 @@ import {
   previewGitHubStarPrompt,
   triggerDirectGitHubStar,
 } from "~/components/github-star-prompt";
+import { AppBrandIcon } from "~/components/logo";
 import { Button } from "~/components/ui/button";
 import { UpdateDialog, type UpdateInfo } from "~/components/update-dialog";
 import api from "~/services/api";
@@ -202,11 +203,11 @@ export function AboutSection() {
     <>
       <SettingsStack>
         <div className="flex flex-col items-center gap-3 py-4 text-center">
-          <img
-            src="/app-icon.png"
-            alt="RikkaHub"
+          <AppBrandIcon
+            role="img"
+            aria-label="RikkaHub"
             onClick={handleLogoPreviewClick}
-            className="size-24 select-none object-contain drop-shadow-sm"
+            className="size-24 shrink-0 select-none"
           />
           <div className="text-xl font-medium tracking-[-0.03em]">RikkaHub</div>
         </div>

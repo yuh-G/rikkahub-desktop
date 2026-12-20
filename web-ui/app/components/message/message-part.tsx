@@ -238,6 +238,7 @@ export const MessageParts = React.memo(
                     return (
                       <ReasoningStepPart
                         key={stepKey}
+                        expandKey={`${messageId ?? "msg"}:${blockKey}:${stepKey}`}
                         reasoning={step.reasoning}
                         messageLoading={loading}
                         hasSuccessor={hasSuccessor}

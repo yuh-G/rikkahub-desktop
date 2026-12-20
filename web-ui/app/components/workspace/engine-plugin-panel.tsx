@@ -196,6 +196,7 @@ function PluginDialogCard({ conversationId, dialog, queued }: { conversationId: 
         ) : null}
         {request.kind === "editor" ? (
           <Textarea
+            autoSize
             value={text}
             autoFocus
             disabled={busy}

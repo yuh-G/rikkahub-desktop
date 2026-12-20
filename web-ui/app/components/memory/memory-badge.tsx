@@ -30,7 +30,7 @@ import { toast } from "sonner";
  *  - 单条待确认时隐藏批量栏与复选框(不为 1 条记忆堆 6 个按钮),直接编辑与确认
  *  - 多条待确认时展示批量操作区 + 每条复选框;批量与单条均提交用户修改过的草稿 content(不静默丢编辑)
  *  - 处理完最后一条时平滑关闭 Dialog(保留快照直到退场动画播完),不直接卸载截断动效 */
-export function MemoryBadge() {
+export const MemoryBadge = React.memo(function MemoryBadge() {
   const { t } = useTranslation("message");
   const snapshot = useMemoryStore((s) => s.snapshot);
   const assistants = useSettingsStore((s) => s.settings?.assistants) ?? [];
@@ -262,12 +262,13 @@ export function MemoryBadge() {
                     </div>
                   </div>
                   <Textarea
+                    autoSize
                     value={draftValue}
                     onChange={(event) =>
                       setDrafts((prev) => ({ ...prev, [entry.pendingId]: event.target.value }))
                     }
                     rows={3}
-                    className="w-full text-sm resize-none"
+                    className="max-h-48 w-full text-sm resize-none"
                   />
                   <div className="flex gap-2">
                     <Button
@@ -322,4 +323,4 @@ export function MemoryBadge() {
       </Dialog>
     </>
   );
-}
+});

@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 
+import { AppBrandIcon } from "~/components/logo";
 import Markdown from "~/components/markdown/markdown";
 import { workspaceToolExportLabel } from "~/components/message/parts/workspace-tool-part";
 import { workspaceToolKind } from "~/lib/workspace-tool-model";
@@ -97,9 +98,6 @@ function readThemeVars(): Record<string, string> {
   }
   return vars;
 }
-
-// app logo(Vite public 目录, 构建后是 /app-icon.png)。导出图头部右侧的品牌标识。
-const APP_ICON_SRC = "/app-icon.png";
 
 function findModel(
   modelId: string | null | undefined,
@@ -283,11 +281,10 @@ export const ExportedImage = React.forwardRef<HTMLDivElement, ExportedImageProps
               {new Date().toLocaleString()} · Rikkahub Desktop
             </div>
           </div>
-          <img
-            src={APP_ICON_SRC}
-            alt="Rikkahub Desktop"
-            crossOrigin="anonymous"
-            style={{ width: 48, height: 48, objectFit: "contain" }}
+          <AppBrandIcon
+            role="img"
+            aria-label="Rikkahub Desktop"
+            style={{ width: 48, height: 48, flexShrink: 0 }}
           />
         </header>
 

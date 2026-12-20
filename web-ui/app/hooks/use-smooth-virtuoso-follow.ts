@@ -38,6 +38,8 @@ export interface SmoothVirtuosoFollowResult {
   handleVirtuosoAtBottomStateChange: (atBottom: boolean) => void;
   /** 显式重钉底部（点击「回到底部」或发出新消息时调用，立即清除冷却锁）。 */
   repinBottom: () => void;
+  /** 按真实滚动几何校准图钉（内容高度变化不会触发 scroll 事件，由列表总高变化回调调用）。 */
+  syncPinFromGeometry: () => boolean;
 }
 
 export function useSmoothVirtuosoFollow({
@@ -69,6 +71,7 @@ export function useSmoothVirtuosoFollow({
     lastProgrammaticWriteAtRef,
     setPinnedState,
     repinBottom,
+    syncPinFromGeometry,
   } = useSmoothContainerFollow({
     scrollerEl,
     runwayEl,
@@ -124,5 +127,6 @@ export function useSmoothVirtuosoFollow({
     suppressVirtuosoFollow,
     handleVirtuosoAtBottomStateChange,
     repinBottom,
+    syncPinFromGeometry,
   };
 }

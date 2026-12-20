@@ -201,21 +201,36 @@ function AppContent() {
     startUsageActivityBeacon();
   }, []);
   // 指针/键盘焦点模态跟踪:鼠标点按时给 <html> 挂 data-pointer-focus 隐去残留焦点环，
-  // 用户按下 Tab 或方向键进入键盘导航时立即恢复标准 :focus-visible 焦点轮廓。
+  // 用户按下 Tab（或在非文本输入控件上按方向键）进入键盘导航时恢复标准 :focus-visible 焦点轮廓。
+  // 严格跳过重复写属性、IME 组合选词以及 <input>/<textarea>/[contenteditable] 内的光标移动方向键，
+  // 避免打字移光标时反复修改 <html> 根属性引发整树样式失效。
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const root = document.documentElement;
     const onPointerDown = () => {
-      root.dataset.pointerFocus = "true";
+      if (root.dataset.pointerFocus !== "true") {
+        root.dataset.pointerFocus = "true";
+      }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || root.dataset.pointerFocus === undefined) return;
+      if (event.key === "Tab") {
+        delete root.dataset.pointerFocus;
+        return;
+      }
       if (
-        event.key === "Tab" ||
         event.key === "ArrowUp" ||
         event.key === "ArrowDown" ||
         event.key === "ArrowLeft" ||
         event.key === "ArrowRight"
       ) {
+        const target = event.target;
+        if (
+          target instanceof Element &&
+          target.matches('input, textarea, [contenteditable="true"]')
+        ) {
+          return;
+        }
         delete root.dataset.pointerFocus;
       }
     };

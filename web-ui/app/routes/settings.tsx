@@ -15,8 +15,8 @@ import {
   type SettingsTabId,
 } from "~/components/settings/settings-nav";
 import {
-  SETTINGS_PAGE_PANEL_ID,
   SettingsPageHeader,
+  SettingsPageViewport,
   useSettingsSnapshot,
 } from "~/components/settings/settings-panel";
 import { SettingsSidebarNav, useSettingsSearchFocus } from "~/components/settings/settings-search";
@@ -27,7 +27,6 @@ import {
 } from "~/components/settings/settings-registry";
 
 import { Button } from "~/components/ui/button";
-import { ScrollArea } from "~/components/ui/scroll-area";
 import { useIsDesktop } from "~/hooks/use-mobile";
 import { cn } from "~/lib/utils";
 import {
@@ -204,23 +203,16 @@ function SettingsPage({
           }
         />
         <main className="flex min-h-0 flex-1 flex-col">
-          <ScrollArea
+          <SettingsPageViewport
             key={pageKey}
-            data-settings-scroll=""
-            data-docked={docked ? "" : undefined}
-            className={cn("@container h-full", (animatePageSwitch || contentOpen) && "rk-content-enter")}
+            docked={docked}
+            animate={animatePageSwitch || contentOpen}
+            hasSub={renderedHasSub}
+            className="h-full"
+            panelClassName="mx-auto w-full max-w-5xl"
           >
-            <div
-              id={SETTINGS_PAGE_PANEL_ID}
-              role={renderedHasSub ? "tabpanel" : undefined}
-              className={cn(
-                "mx-auto min-h-full w-full max-w-5xl px-6 pt-1 pb-8",
-                docked && "@[45rem]:flex @[45rem]:h-full @[45rem]:min-h-0 @[45rem]:flex-col",
-              )}
-            >
-              <Page settings={settings} onSettings={setSettings} />
-            </div>
-          </ScrollArea>
+            <Page settings={settings} onSettings={setSettings} />
+          </SettingsPageViewport>
         </main>
       </div>
     </div>

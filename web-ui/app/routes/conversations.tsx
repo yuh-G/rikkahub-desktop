@@ -163,11 +163,15 @@ interface TimelineVirtuosoContext {
   /** 底部留白即提词器跑道：静息 16px；流式期间由跟随引擎临时加高、收尾时无感收回。 */
   runwayRef: (el: HTMLDivElement | null) => void;
 }
+// 跑道高度由跟随引擎开合,不能充当浏览器滚动锚点(与 Virtuoso 给列表项设的 overflow-anchor:none 同理)。
 const VirtuosoListFooter = ({ context }: { context?: TimelineVirtuosoContext }) => (
-  <div ref={context?.runwayRef} className="h-4" />
+  <div ref={context?.runwayRef} className="h-4" style={{ overflowAnchor: "none" }} />
 );
 const VIRTUOSO_COMPONENTS = { Header: VirtuosoListHeader, Footer: VirtuosoListFooter };
 const followOutputWhenAtBottom = (atBottom: boolean) => (atBottom ? ("auto" as const) : false);
+const computeTimelineItemKey = (_: number, item: SelectedNodeMessage) => item.message.id;
+// 列表总高缩小不超过该值视为分数 DPI 下的亚像素舍入抖动,不触发底部幽灵空白自愈。
+const TOTAL_HEIGHT_JITTER_PX = 2;
 const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
 // 工作台面板两段式渐进宽度(占横向组宽的百分比):
 //   compact(25%):仅浏览文件树时保持紧凑窄栏,把宽敞空间留给主对话;
@@ -966,27 +970,31 @@ const ConversationTimeline = React.memo(
       if (activeId) void loadOlderConversationNodes(activeId);
     }, [activeId]);
     const [isAtBottom, setIsAtBottom] = React.useState(true);
-    // 1.5.0 内测 bug1:底部幽灵空白自愈。Virtuoso 的 followOutput 只在新数据到达时
-    // 贴底,不追踪已有行的缩高(官方 issue #241 明确为设计取舍);贴底状态下最后一项
-    // 大幅缩高(推理块生成结束自动折叠、用户手动折叠长卡片等)时,过期总高度偶发
-    // 残留在滚动容器里,表现为"到底了还能继续下拉出大片空白"。对策:总高度变小且
-    // 仍贴底时补一次显式贴底,强制 Virtuoso 重算并钳位;rAF 等布局提交后执行。
-    // 高度增长(流式输出/向上翻页 prepend)不触发,不干扰正常滚动。
+    // 贴底态的唯一权威是跟随引擎的图钉(useSmoothVirtuosoFollow),这里的 ref/state 只是它经 onPinChange 推送的镜像。
     const isAtBottomRef = React.useRef(true);
-    const isLastItemInViewRef = React.useRef(true);
+    const isNearStreamingTailRef = React.useRef(true);
     const streamAttentionLeaseRef = React.useRef<{ id: string; release: () => void } | null>(null);
     const activeStateRef = React.useRef({ active, activeId });
     activeStateRef.current = { active, activeId };
 
     // 命令式流式注意力同步（零 setState，遵守 #185 rangeChanged 无重渲染铁律）：
-    // 只要用户正在观看当前激活会话，且贴底或末条生成中消息（如展开的长思维链卡片）仍在视口内，
-    // 始终保持逐帧增量实时喂水，杜绝展开阅读长思维链时误掉入 250ms 后台攒批造成平滑水库断流。
+    // 仅当用户正在观看当前激活会话，且贴底或位于距底 1.15 屏之内（如就近展开阅读流式思维链卡片）时，
+    // 才保持 30Hz 实时喂水；一旦上翻离开流式尾部超过 1.15 屏，立即释放租约切入 250ms + requestIdleCallback
+    // 空闲片攒批（恢复 v6 边流式边翻页零顿挫体验，不再因 800px 预渲染缓冲区与巨型末条消息使整屏上翻全程高频重排）。
+    const computeNearStreamingTail = React.useCallback((): boolean => {
+      if (isAtBottomRef.current) return true;
+      const el = scrollerElRef.current;
+      if (!(el instanceof HTMLElement) || el.clientHeight <= 0) return false;
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      return distance <= Math.max(480, el.clientHeight * 1.15);
+    }, []);
+
     const syncStreamAttention = React.useCallback(() => {
       const { active: isPaneActive, activeId: currentId } = activeStateRef.current;
       const shouldRetain =
         isPaneActive &&
         Boolean(currentId) &&
-        (isAtBottomRef.current || isLastItemInViewRef.current);
+        (isAtBottomRef.current || isNearStreamingTailRef.current);
       const existing = streamAttentionLeaseRef.current;
       if (!shouldRetain) {
         if (existing) {
@@ -1010,17 +1018,32 @@ const ConversationTimeline = React.memo(
     React.useEffect(() => {
       // 切换会话时 Virtuoso 按 key 重挂,旧会话的总高度不应参与比较
       totalListHeightRef.current = 0;
-      isLastItemInViewRef.current = true;
+      isNearStreamingTailRef.current = true;
     }, [activeId]);
     const handleAtBottomStateChange = React.useCallback(
       (atBottom: boolean) => {
         isAtBottomRef.current = atBottom;
-        if (atBottom) isLastItemInViewRef.current = true;
+        isNearStreamingTailRef.current = atBottom ? true : computeNearStreamingTail();
         syncStreamAttention();
         setIsAtBottom(atBottom);
       },
-      [syncStreamAttention],
+      [computeNearStreamingTail, syncStreamAttention],
     );
+
+    // 边流式边翻页时在滚动中低开销检测距底是否越过 1.15 屏阈值，越界即刻切入 requestIdleCallback 攒批
+    React.useEffect(() => {
+      if (!active || !isGenerating || !scrollerEl) return;
+      const onScroll = () => {
+        const nextNear = computeNearStreamingTail();
+        if (nextNear !== isNearStreamingTailRef.current) {
+          isNearStreamingTailRef.current = nextNear;
+          syncStreamAttention();
+        }
+      };
+      onScroll();
+      scrollerEl.addEventListener("scroll", onScroll, { passive: true });
+      return () => scrollerEl.removeEventListener("scroll", onScroll);
+    }, [active, computeNearStreamingTail, isGenerating, scrollerEl, syncStreamAttention]);
     // 用户往上翻着看时到达的新消息,等他滚回来时已经是旧消息了,不该在视口边缘浮上来:
     // 不在底部时出现的新 id 直接记为已知。保活的隐藏实例同理:离开期间产生、回来时随快照
     // 补进来的消息(subscribing = 快照还没落地)也不是「刚刚出现」的。只在条数变化时扫一遍已加载窗口。
@@ -1048,15 +1071,6 @@ const ConversationTimeline = React.memo(
       [],
     );
     const isSmoothFollowingRef = React.useRef(false);
-    const handleTotalListHeightChanged = React.useCallback((height: number) => {
-      const previous = totalListHeightRef.current;
-      totalListHeightRef.current = height;
-      if (previous === 0 || height >= previous || !isAtBottomRef.current || isSmoothFollowingRef.current) return;
-      requestAnimationFrame(() => {
-        if (!isAtBottomRef.current || isSmoothFollowingRef.current) return;
-        virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
-      });
-    }, []);
     // 打开会话的首帧渲染批量控制(专题2 加餐):increaseViewportBy=800 会让 Virtuoso
     // 挂载时连滚动缓冲区一并渲染,每条长消息的 markdown 管线(remark+KaTeX)要
     // 4-20ms,叠加 DOM 提交与布局就是用户看到的“空白/加载中”。改成两阶段:首帧只
@@ -1183,6 +1197,7 @@ const ConversationTimeline = React.memo(
       suppressVirtuosoFollow,
       handleVirtuosoAtBottomStateChange,
       repinBottom,
+      syncPinFromGeometry,
     } = useSmoothVirtuosoFollow({
       scrollerEl,
       runwayEl,
@@ -1193,6 +1208,36 @@ const ConversationTimeline = React.memo(
       onPinChange: handleAtBottomStateChange,
     });
     isSmoothFollowingRef.current = isSmoothFollowing;
+
+    // 列表总高变化后的唯一静息校准点(同帧多次变化合并为一次;rAF 等 Virtuoso 自身 followOutput 贴底先落地):
+    // 1. 内容异步撑高/收缩不会触发 scroll 事件,按真实几何重算图钉,避免残留过期的贴底态;
+    // 2. 1.5.0 内测 bug1 底部幽灵空白自愈:Virtuoso 的 followOutput 不追踪已有行缩高(官方 issue #241),
+    //    贴底态下最后一项大幅缩高(推理块收起、手动折叠长卡片)时补一次显式贴底。
+    //    增长(流式输出/向上翻页 prepend)与亚像素舍入抖动不触发。
+    const heightSyncFrameRef = React.useRef<number | null>(null);
+    const handleTotalListHeightChanged = React.useCallback(
+      (height: number) => {
+        const baseline = totalListHeightRef.current;
+        totalListHeightRef.current = height;
+        if (!activeStateRef.current.active || heightSyncFrameRef.current !== null) return;
+        heightSyncFrameRef.current = requestAnimationFrame(() => {
+          heightSyncFrameRef.current = null;
+          if (!activeStateRef.current.active || isSmoothFollowingRef.current) return;
+          syncPinFromGeometry();
+          const shrunk = baseline > 0 && baseline - totalListHeightRef.current > TOTAL_HEIGHT_JITTER_PX;
+          if (shrunk && isAtBottomRef.current) {
+            virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
+          }
+        });
+      },
+      [syncPinFromGeometry],
+    );
+    React.useEffect(
+      () => () => {
+        if (heightSyncFrameRef.current !== null) cancelAnimationFrame(heightSyncFrameRef.current);
+      },
+      [],
+    );
 
     // 用户发出新消息时（即使与助手占位消息同批抵达）自动清冷却并重钉底部；距底超 2 屏时直达末轮
     const lastUserMessageIdRef = React.useRef<string | null>(null);
@@ -1241,7 +1286,7 @@ const ConversationTimeline = React.memo(
     }, [detailLoading]);
 
     React.useEffect(() => {
-      if (!activeId || detailLoading || detailError || selectedNodeMessages.length === 0) {
+      if (!active || !activeId || detailLoading || detailError || selectedNodeMessages.length === 0) {
         return;
       }
       if (!focusMessageId) {
@@ -1293,16 +1338,46 @@ const ConversationTimeline = React.memo(
     // 列表中部、布局稳定后又跳一次(用户看到"中间→闪→末尾")。initialTopMostItemIndex
     // 让首帧就渲染在目标处,不产生滚动动作;上面的 scrollToIndex effect 保留,作为
     // 图片/代码块异步撑高后的兜底修正(同位置重滚不可见)。
-    const initialLocation = React.useMemo(() => {
+    // 首帧定位:按 (activeId, focusMessageId, 是否已有非空消息) 播种一次稳定对象引用，
+    // 避免流式期间每次 selectedNodeMessages 数组换新都在 Virtuoso props 上制造无意义的新对象。
+    const initialLocationSeedRef = React.useRef<{
+      key: string;
+      wasEmpty: boolean;
+      value: { index: number; align: "start" | "end" };
+    } | null>(null);
+    const locationSeedKey = `${activeId ?? "home"}:${focusMessageId ?? ""}:${listRemountEpoch}`;
+    if (
+      initialLocationSeedRef.current === null ||
+      initialLocationSeedRef.current.key !== locationSeedKey ||
+      (initialLocationSeedRef.current.wasEmpty && selectedNodeMessages.length > 0)
+    ) {
+      let nextLocation: { index: number; align: "start" | "end" } = {
+        index: Math.max(0, selectedNodeMessages.length - 1),
+        align: "end",
+      };
       if (focusMessageId) {
         const idx = selectedNodeMessages.findIndex((item) =>
           item.node.messages.some((m) => m.id === focusMessageId),
         );
-        if (idx >= 0) return { index: idx, align: "start" as const };
+        if (idx >= 0) nextLocation = { index: idx, align: "start" };
       }
-      return { index: Math.max(0, selectedNodeMessages.length - 1), align: "end" as const };
-      // 仅挂载时被 Virtuoso 读取(key=activeId 保证每次切会话重挂载),依赖变化无副作用
-    }, [focusMessageId, selectedNodeMessages]);
+      initialLocationSeedRef.current = {
+        key: locationSeedKey,
+        wasEmpty: selectedNodeMessages.length === 0,
+        value: nextLocation,
+      };
+    }
+    const initialLocation = initialLocationSeedRef.current.value;
+
+    // I-2:firstItemIndex 使回调下标携带全局偏移,轮次条用已加载数组的本地坐标。只走命令式通道更新快速跳转条,
+    // 绝不 setState 重渲染本组件(根治 #185 白屏正反馈,见 QuickJumpOverlay 注释);引用稳定,不在每次渲染给 Virtuoso 换新回调。
+    const handleRangeChanged = React.useCallback(
+      ({ startIndex, endIndex }: { startIndex: number; endIndex: number }) => {
+        const offset = timelineSnapshotRef.current.nodesOffset;
+        quickJumpRangeRef.current?.setRange(startIndex - offset, endIndex - offset);
+      },
+      [],
+    );
 
     // C 族闪动修复:滚动指示状态随会话切换在 render 阶段播种(与上方 knownIdsRef 同模式)。
     // Virtuoso 以 key=activeId 重挂载并按 initialTopMostItemIndex 定位首帧,但这几个状态
@@ -1426,10 +1501,12 @@ const ConversationTimeline = React.memo(
           )
         ) : (
           <div
-            className="rk-scroll-fade-mask h-full w-full"
+            className="rk-scroll-fade-host relative h-full w-full"
             data-fade-top={!isAtTop ? "true" : "false"}
             data-fade-bottom={!isAtBottom && !isSmoothFollowing ? "true" : "false"}
           >
+            <div aria-hidden="true" className="rk-scroll-edge-fade-top" />
+            <div aria-hidden="true" className="rk-scroll-edge-fade-bottom" />
             <Virtuoso
               key={`${activeId ?? "home"}:${listRemountEpoch}`}
               ref={virtuosoRef}
@@ -1441,46 +1518,33 @@ const ConversationTimeline = React.memo(
               firstItemIndex={nodesOffset}
               startReached={handleStartReached}
               initialTopMostItemIndex={initialLocation}
-              // 未测量条目的高度估算基准。首帧挂载条数 ≈ 视口高 ÷ 估算值,它直接决定
-              // 打开会话的首帧渲染量:旧值 120 在 900px 视口下首帧挂 ~8 条,而长消息
-              // 会话单条实测 1500px+,等于首帧多画 4-8 倍——"打开卡 0.5-1s"的主因之一。
-              // 取偏大的 600:长消息会话首帧只挂 1-2 条;短消息会话低估的部分由实测后
-              // 同帧渐进补挂(见下方 skipAnimationFrameInResizeObserver),两类会话都
-              // 不吃亏。真实高度测得后照常精确修正。
+              // 未测量条目的高度估算基准。首帧挂载条数 ≈ 视口高 ÷ 估算值:旧值 120 在 900px 视口下首帧挂 ~8 条,
+              // 而长消息会话单条实测 1500px+,等于首帧多画 4-8 倍——"打开卡 0.5-1s"的主因之一。取偏大的 600:
+              // 长消息会话首帧只挂 1-2 条;短消息会话低估的部分由实测后同帧渐进补挂,真实高度测得后照常精确修正。
               defaultItemHeight={600}
-              // 尺寸测量不等下一帧(官方对新浏览器的推荐配置):Virtuoso 缺省把
-              // ResizeObserver 回调推迟到 rAF,挂载稳定期的"渲染→测量"要迭代多轮,
-              // 每轮至少一帧,纯帧等待就 100-200ms(性能探针实测)。关掉后同帧完成。
-              // 前提:rangeChanged 绝不重渲染本组件(见 QuickJumpOverlay),否则
-              // "测量→回调→重渲染→再测量"同步嵌套会击穿 React 更新深度上限(#185)。
+              // 尺寸测量不等下一帧(官方对新浏览器的推荐配置):Virtuoso 缺省把 ResizeObserver 回调推迟到 rAF,
+              // 挂载稳定期"渲染→测量"要迭代多轮,纯帧等待就 100-200ms。关掉后同帧完成。
+              // 前提:rangeChanged 绝不重渲染本组件(见 QuickJumpOverlay),否则"测量→回调→重渲染→再测量"
+              // 同步嵌套会击穿 React 更新深度上限(#185)。它在 Chromium 下会报一次
+              // "ResizeObserver loop completed with undelivered notifications",v6 起即如此,被推迟的通知下一帧补投。
               skipAnimationFrameInResizeObserver
-              computeItemKey={(_, item) => item.message.id}
+              computeItemKey={computeTimelineItemKey}
               // Virtuoso 只看 followOutput 的值是否为 false 来决定「末项长高时立刻贴底」：哪怕传入的函数
               // 返回 false，只要它是函数，每次折行都会被拉到底、把提词器的平滑滞后打回原形。
-              // 因此由本引擎接管时（流式/收尾/用户离底）必须传字面量 false。
+              // 因此由本引擎接管时（流式/收尾/用户离底/隐藏保活槽）必须传字面量 false。
               followOutput={
-                suppressVirtuosoFollow || focusMessageId || settings?.displaySetting.enableAutoScroll === false
+                !active ||
+                suppressVirtuosoFollow ||
+                focusMessageId ||
+                settings?.displaySetting.enableAutoScroll === false
                   ? false
                   : followOutputWhenAtBottom
               }
               atBottomStateChange={handleVirtuosoAtBottomStateChange}
               atTopStateChange={setIsAtTop}
               totalListHeightChanged={handleTotalListHeightChanged}
-              rangeChanged={({ startIndex, endIndex }) => {
-                // I-2:firstItemIndex 使回调下标携带全局偏移;轮次条用已加载数组的本地坐标。
-                // 只走命令式通道更新快速跳转条与流式视口注意力,绝不 setState 重渲染本组件(根治 #185
-                // 白屏正反馈,见 QuickJumpOverlay 注释)。
-                const localStart = startIndex - nodesOffset;
-                const localEnd = endIndex - nodesOffset;
-                quickJumpRangeRef.current?.setRange(localStart, localEnd);
-                const lastLoadedIdx = selectedNodeMessages.length - 1;
-                const nextLastInView = lastLoadedIdx < 0 || localEnd >= lastLoadedIdx;
-                if (nextLastInView !== isLastItemInViewRef.current) {
-                  isLastItemInViewRef.current = nextLastInView;
-                  syncStreamAttention();
-                }
-              }}
-              increaseViewportBy={overscanExpanded ? 800 : 0}
+              rangeChanged={handleRangeChanged}
+              increaseViewportBy={active && overscanExpanded ? 800 : 0}
               components={VIRTUOSO_COMPONENTS}
               context={virtuosoContext}
               itemContent={(index, { node, message }) => {
@@ -1765,7 +1829,7 @@ function RetainedTimelines({
                         ? "opacity-0 duration-(--ds-duration-fast)"
                         : "opacity-35 duration-(--ds-duration-micro)",
                     )
-                  : "invisible opacity-0 [content-visibility:hidden]",
+                  : "pointer-events-none invisible opacity-0",
             )}
             data-timeline-shown={shown ? "" : undefined}
             aria-hidden={shown ? undefined : true}
@@ -2646,13 +2710,13 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
                 disabled={!hasDetail}
                 aria-label={t("conversations.custom_prompt.edit_aria")}
                 title={
-                  Boolean(conversationSystemPrompt?.trim())
+                  conversationSystemPrompt?.trim()
                     ? t("conversations.custom_prompt.button_active")
                     : t("conversations.custom_prompt.edit_aria")
                 }
               >
                 <Pencil className="size-3.5" />
-                {Boolean(conversationSystemPrompt?.trim()) ? (
+                {conversationSystemPrompt?.trim() ? (
                   <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary" />
                 ) : null}
               </Button>
@@ -2672,7 +2736,9 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         {/* 新对话首页没有消息区,但保活的会话视图不卸载:藏在后面,回到会话时还在。 */}
         <div
           className={cn(
-            isNewChat ? "invisible absolute inset-0 [content-visibility:hidden]" : "relative flex min-h-0 flex-1",
+            isNewChat
+              ? "pointer-events-none invisible absolute inset-0 opacity-0"
+              : "relative flex min-h-0 flex-1",
           )}
         >
               <RetainedTimelines
@@ -2975,7 +3041,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             placeholder={t("conversations.custom_prompt.dialog_placeholder")}
           />
           <DialogFooter>
-            {Boolean(conversationSystemPrompt?.trim()) ? (
+            {conversationSystemPrompt?.trim() ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -3485,9 +3551,11 @@ function ConversationsPageInner() {
                   "relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[var(--ds-radius-lg)] shadow-[var(--ds-elevation-100)]",
                   isMobile
                     ? "bg-[var(--ds-primary-pane-surface)]"
-                    : hasWorkbenchPanel && !activeWallpaperMode
-                      ? "bg-[var(--ds-workbench-right-surface)]"
-                      : "bg-transparent",
+                    : activeWallpaperMode
+                      ? "bg-transparent"
+                      : hasWorkbenchPanel
+                        ? "bg-[var(--ds-workbench-right-surface)]"
+                        : "bg-[var(--ds-primary-pane-surface)]",
                 )}
               >
                 {!isMobile ? (

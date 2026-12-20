@@ -89,10 +89,52 @@ export async function prefetchSkills(): Promise<void> {
   }
 }
 
+interface SkillContentSeed {
+  seq: number;
+  value: string;
+}
+
+const SkillMarkdownField = React.memo(function SkillMarkdownField({
+  seed,
+  contentRef,
+  onMarkDirty,
+  description,
+}: {
+  seed: SkillContentSeed;
+  contentRef: React.MutableRefObject<string>;
+  onMarkDirty: () => void;
+  description: string;
+}) {
+  const [draftText, setDraftText] = React.useState(seed.value);
+  // 外部回填(切换技能/导入/服务端内容)按 seq 重置草稿:渲染期比对上一次 seq 派生 state。
+  const [seedSeq, setSeedSeq] = React.useState(seed.seq);
+  if (seedSeq !== seed.seq) {
+    setSeedSeq(seed.seq);
+    setDraftText(seed.value);
+  }
+  return (
+    <SettingsGroup fields>
+      <SettingsField label="SKILL.md" description={description}>
+        <Textarea
+          value={draftText}
+          onChange={(event) => {
+            const next = event.target.value;
+            contentRef.current = next;
+            onMarkDirty();
+            setDraftText(next);
+          }}
+          className="h-96 max-h-[32rem] font-mono text-xs leading-relaxed"
+        />
+      </SettingsField>
+    </SettingsGroup>
+  );
+});
+
 /** 拓展 › 技能。 */
 export function SkillsSection({ onSettings }: SectionProps) {
   const { t } = useTranslation();
   const initialSelected = resolveInitialSelectedSkill(cachedSkillsList);
+  const initialContent = initialSelected ? (cachedSkillContent.get(initialSelected) ?? "") : "";
   const [skillsLoaded, setSkillsLoaded] = React.useState(cachedSkillsList !== null);
   const [skills, setSkills] = React.useState<SkillProfile[]>(() => cachedSkillsList ?? []);
   const [selected, setSelectedState] = React.useState(initialSelected);
@@ -101,9 +143,18 @@ export function SkillsSection({ onSettings }: SectionProps) {
     setSelectedState(next);
   }, []);
   const { flashId, reveal, clearFlash } = useListReveal();
-  const [content, setContent] = React.useState(() =>
-    initialSelected ? (cachedSkillContent.get(initialSelected) ?? "") : "",
-  );
+  // 将逐字变化的 SKILL.md 草稿状态隔离在叶组件 SkillMarkdownField 内部，避免每次敲键重渲染整棵
+  // EditorShell 双栏与左栏全部技能行的 Radix DropdownMenu。
+  const contentRef = React.useRef(initialContent);
+  const [contentSeed, setContentSeed] = React.useState<SkillContentSeed>(() => ({
+    seq: 0,
+    value: initialContent,
+  }));
+  const applyExternalContent = React.useCallback((nextText: string) => {
+    if (nextText === contentRef.current) return;
+    contentRef.current = nextText;
+    setContentSeed((prev) => ({ seq: prev.seq + 1, value: nextText }));
+  }, []);
   const [files, setFiles] = React.useState<SkillFileInfo[]>(() =>
     initialSelected ? (cachedSkillFiles.get(initialSelected) ?? []) : [],
   );
@@ -124,13 +175,14 @@ export function SkillsSection({ onSettings }: SectionProps) {
   selectedRef.current = selected;
   const autosave = useAutosaveDraft(
     async () => {
-      const name = textValue(parseSkillName(content) || selected || "new-skill");
+      const currentContent = contentRef.current;
+      const name = textValue(parseSkillName(currentContent) || selected || "new-skill");
       const creating = creatingRef.current;
       // 改了 frontmatter 的 name = 改名(目录随之搬走),不是另建一个技能。
       const loaded = loadedNameRef.current;
       const previousName = !creating && loaded && loaded !== name ? loaded : undefined;
       try {
-        await api.post("skills/detail", { name, content, previousName, createOnly: creating || undefined });
+        await api.post("skills/detail", { name, content: currentContent, previousName, createOnly: creating || undefined });
       } catch (error) {
         if (error instanceof ApiError && error.errorCode === "skill_name_taken") {
           throw new Error(t("settings:mcp.skill_name_taken", { name }));
@@ -138,6 +190,10 @@ export function SkillsSection({ onSettings }: SectionProps) {
         throw error;
       }
       creatingRef.current = false;
+      // 落盘成功后再同步会话缓存:随后 load() 换新 selectedSkill 触发的回填 effect 读到的就是刚保存的内容,
+      // 不会用旧缓存冲掉编辑器;改名时旧名条目一并移除。
+      cachedSkillContent.set(name, currentContent);
+      if (previousName) cachedSkillContent.delete(previousName);
       // selected 是发起这次保存时的选中项;保存途中用户切走了就不把选中项拽回来。
       const stillHere = selectedRef.current === selected;
       await load();
@@ -173,7 +229,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
     const cachedText = cachedSkillContent.get(selected);
     if (cachedText !== undefined && !autosave.isDirty()) {
       loadedNameRef.current = selected;
-      setContent(cachedText);
+      applyExternalContent(cachedText);
     }
     const cachedFiles = cachedSkillFiles.get(selected);
     if (cachedFiles !== undefined) {
@@ -189,10 +245,10 @@ export function SkillsSection({ onSettings }: SectionProps) {
         if (autosave.isDirty()) return;
         loadedNameRef.current = selected;
         creatingRef.current = false;
-        setContent(nextText);
+        applyExternalContent(nextText);
       })
       .catch(() => {
-        if (!cachedSkillContent.has(selected)) setContent("");
+        if (!cachedSkillContent.has(selected)) applyExternalContent("");
       });
     api
       .get<{ files: SkillFileInfo[] }>(`skills/${encodeURIComponent(selected)}/files`)
@@ -218,7 +274,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
     if (removingActive) {
       setSelected("");
       loadedNameRef.current = null;
-      setContent("");
+      applyExternalContent("");
     }
     await load();
     await pullSettings(onSettings);
@@ -255,7 +311,9 @@ export function SkillsSection({ onSettings }: SectionProps) {
       setSelected(result.skill.name);
       loadedNameRef.current = result.skill.name;
       creatingRef.current = false;
-      setContent(result.skill.content ?? "");
+      const importedText = result.skill.content ?? "";
+      cachedSkillContent.set(result.skill.name, importedText);
+      applyExternalContent(importedText);
       autosave.reset();
       reveal(result.skill.name);
       setGithubUrl("");
@@ -291,7 +349,9 @@ export function SkillsSection({ onSettings }: SectionProps) {
         setSelected(first.name);
         loadedNameRef.current = first.name;
         creatingRef.current = false;
-        setContent(first.content ?? "");
+        const importedText = first.content ?? "";
+        cachedSkillContent.set(first.name, importedText);
+        applyExternalContent(importedText);
         autosave.reset();
         reveal(first.name);
       }
@@ -319,8 +379,9 @@ export function SkillsSection({ onSettings }: SectionProps) {
       await load();
       creatingRef.current = false;
       loadedNameRef.current = name;
+      cachedSkillContent.set(name, initialContent);
       setSelected(name);
-      setContent(initialContent);
+      applyExternalContent(initialContent);
       setFiles([]);
       autosave.reset();
       reveal(name);
@@ -418,18 +479,12 @@ export function SkillsSection({ onSettings }: SectionProps) {
               </Notice>
             ) : null}
 
-            <SettingsGroup fields>
-              <SettingsField label="SKILL.md" description={t("settings:mcp.skill_md_desc")}>
-                <Textarea
-                  value={content}
-                  onChange={(event) => {
-                    autosave.markDirty();
-                    setContent(event.target.value);
-                  }}
-                  className="h-96 max-h-[32rem] font-mono text-xs leading-relaxed"
-                />
-              </SettingsField>
-            </SettingsGroup>
+            <SkillMarkdownField
+              seed={contentSeed}
+              contentRef={contentRef}
+              onMarkDirty={autosave.markDirty}
+              description={t("settings:mcp.skill_md_desc")}
+            />
 
             <SettingsAdvancedSection open={advancedOpen} onOpenChange={setAdvancedOpen}>
               <div className="space-y-5 pt-2">

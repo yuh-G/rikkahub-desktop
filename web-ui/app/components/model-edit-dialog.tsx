@@ -1330,8 +1330,9 @@ function CustomBodyRow({
         </Button>
       </div>
       <Textarea
+        autoSize
         placeholder={t("model_edit.body_value_placeholder")}
-        className="font-mono text-xs"
+        className="max-h-64 font-mono text-xs"
         rows={2}
         value={row.rawValue}
         onChange={(event) => onChange({ rawValue: event.target.value })}

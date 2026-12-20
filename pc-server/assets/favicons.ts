@@ -14,7 +14,11 @@ import { executableDir, rootDir } from "../foundation/paths";
 import { resolveBundledIconPath } from "./icons";
 
 const MAX_FAVICON_BYTES = 128 * 1024;
-const SOURCE_TIMEOUT_MS = 2_500;
+const SOURCE_TIMEOUT_MS = 1_500;
+const DNS_LOOKUP_TIMEOUT_MS = 1_200;
+const TOTAL_RESOLVE_BUDGET_MS = 2_600;
+// 剩余预算不足一次有意义的 DNS/请求时不再发起新尝试
+const MIN_ATTEMPT_BUDGET_MS = 80;
 const MAX_REDIRECT_HOPS = 3;
 const POSITIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -251,15 +255,24 @@ async function defaultDnsLookup(hostname: string): Promise<readonly string[]> {
 async function isSafeDirectHostname(
   hostname: string,
   dnsLookup: (host: string) => Promise<readonly string[]>,
+  budgetMs: number,
 ): Promise<boolean> {
   const normalized = normalizePublicFaviconDomain(hostname);
   if (!normalized) return false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
-    const addresses = await dnsLookup(hostname);
+    const addresses = await Promise.race([
+      dnsLookup(hostname),
+      new Promise<null>((resolveTimeout) => {
+        timer = setTimeout(() => resolveTimeout(null), Math.min(DNS_LOOKUP_TIMEOUT_MS, budgetMs));
+      }),
+    ]);
     if (!addresses || addresses.length === 0) return false;
     return addresses.every((addr) => !isPrivateOrReservedIp(addr));
   } catch {
     return false;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
@@ -449,9 +462,12 @@ async function fetchDirectOriginFavicon(
   initialUrl: string,
   fetchFn: (input: string, init?: RequestInit) => Promise<Response>,
   dnsLookup: (host: string) => Promise<readonly string[]>,
+  deadlineMs: number,
 ): Promise<FaviconPayload | null> {
   let currentUrl = initialUrl;
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    const remainingBeforeDns = deadlineMs - Date.now();
+    if (remainingBeforeDns <= MIN_ATTEMPT_BUDGET_MS) return null;
     let parsed: URL;
     try {
       parsed = new URL(currentUrl);
@@ -459,10 +475,15 @@ async function fetchDirectOriginFavicon(
       return null;
     }
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    if (!(await isSafeDirectHostname(parsed.hostname, dnsLookup))) return null;
+    if (!(await isSafeDirectHostname(parsed.hostname, dnsLookup, remainingBeforeDns))) return null;
 
+    const remainingBeforeFetch = deadlineMs - Date.now();
+    if (remainingBeforeFetch <= MIN_ATTEMPT_BUDGET_MS) return null;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), SOURCE_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.min(SOURCE_TIMEOUT_MS, remainingBeforeFetch),
+    );
     let response: Response;
     try {
       response = await fetchFn(currentUrl, {
@@ -514,9 +535,12 @@ async function fetchDirectOriginFavicon(
 async function fetchAggregatorFavicon(
   aggregatorUrl: string,
   fetchFn: (input: string, init?: RequestInit) => Promise<Response>,
+  deadlineMs: number,
 ): Promise<FaviconPayload | null> {
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= MIN_ATTEMPT_BUDGET_MS) return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SOURCE_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), Math.min(SOURCE_TIMEOUT_MS, remaining));
   try {
     const response = await fetchFn(aggregatorUrl, {
       method: "GET",
@@ -565,6 +589,10 @@ function deriveApexFallbackDomain(domain: string): string | null {
   return labels.slice(-2).join(".");
 }
 
+function budgetExhausted(deadlineMs: number): boolean {
+  return deadlineMs - Date.now() <= MIN_ATTEMPT_BUDGET_MS;
+}
+
 function setCacheEntry(domain: string, payload: FaviconPayload | null, nowMs: number): void {
   if (faviconCache.has(domain)) {
     faviconCache.delete(domain);
@@ -608,6 +636,7 @@ export async function resolveSiteFavicon(
   const dnsLookup = deps?.dnsLookup ?? defaultDnsLookup;
 
   const task = (async (): Promise<FaviconPayload | null> => {
+    const deadlineMs = Date.now() + TOTAL_RESOLVE_BUDGET_MS;
     const directCandidates = [`https://${domain}/favicon.ico`];
     const apex = deriveApexFallbackDomain(domain);
     if (apex && apex !== domain) {
@@ -615,7 +644,8 @@ export async function resolveSiteFavicon(
     }
 
     for (const url of directCandidates) {
-      const hit = await fetchDirectOriginFavicon(url, fetchFn, dnsLookup);
+      if (budgetExhausted(deadlineMs)) break;
+      const hit = await fetchDirectOriginFavicon(url, fetchFn, dnsLookup, deadlineMs);
       if (hit) {
         setCacheEntry(domain, hit, now());
         return hit;
@@ -630,14 +660,17 @@ export async function resolveSiteFavicon(
     ];
 
     for (const url of aggregatorCandidates) {
-      const hit = await fetchAggregatorFavicon(url, fetchFn);
+      if (budgetExhausted(deadlineMs)) break;
+      const hit = await fetchAggregatorFavicon(url, fetchFn, deadlineMs);
       if (hit) {
         setCacheEntry(domain, hit, now());
         return hit;
       }
     }
 
-    setCacheEntry(domain, null, now());
+    // 预算耗尽说明候选链被截断(后续源未尝试或被提前中止),不是真实未命中:
+    // 不写负缓存,下次请求重新尝试。
+    if (!budgetExhausted(deadlineMs)) setCacheEntry(domain, null, now());
     return null;
   })();
 

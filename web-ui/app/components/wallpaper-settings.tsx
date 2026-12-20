@@ -183,7 +183,6 @@ export function WallpaperSettingsPanel({ className }: { className?: string }) {
           )}
         >
           <span
-            data-ds-round-control="true"
             className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--ds-surface-elevated)] text-[var(--ds-brand-primary)] shadow-[var(--ds-elevation-100)]"
           >
             {uploading ? (

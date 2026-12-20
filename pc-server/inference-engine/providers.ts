@@ -73,6 +73,7 @@ const AUX_STREAM_TIMEOUT_MS = 600_000;
 export let modelsDevCache: Record<string, any> | null = null;
 let modelsDevLoading: Promise<void> | null = null;
 let modelsDevLastFailedAt = 0;
+let modelsDevDiskStale = false;
 
 /** 代理配置变化后清除失败冷却,让后续查询可立刻重新拉取 models.dev。 */
 export function resetModelsDevRetryCooldown(): void {
@@ -81,16 +82,18 @@ export function resetModelsDevRetryCooldown(): void {
 
 /** 启动早期（`loadState` / `normalizeState` 之前）同步从本地磁盘缓存预热 `activeModelsCatalog`：
  *  零网络阻塞（纯本地 JSON 读取 ~10ms），保证首帧 `enrichModel` 与 `/api/model-spec` 立即可用全量目录能力；
- *  若缓存未满 1 天 TTL 同时置好 `modelsDevCache` 让后续 `loadModelsDev()` 直接 0ms 跳过，
- *  若已过 TTL 则保留 `modelsDevCache = null` 以便后台照常静默拉取最新目录。 */
+ *  即使磁盘缓存超过 1 天 TTL，也先注入 `modelsDevCache` 并标记 `modelsDevDiskStale = true`，
+ *  让后续 `loadModelsDev()` 走真正非阻塞 SWR（立刻 0ms 返回旧快照，后台异步刷新最新目录），
+ *  彻底杜绝无代理环境下 `models.dev` 10s 超时卡死首屏 `/api/model-spec`。 */
 export function primeModelsDevFromDiskSync(): void {
   try {
     const stat = statSync(MODELS_DEV_CACHE_PATH);
     const parsed = JSON.parse(readFileSync(MODELS_DEV_CACHE_PATH, "utf8")) as Record<string, any>;
     if (!parsed || typeof parsed !== "object") return;
     setActiveModelsCatalog(parsed);
-    if (Date.now() - stat.mtimeMs < MODELS_DEV_TTL_MS) {
-      modelsDevCache = parsed;
+    modelsDevCache = parsed;
+    modelsDevDiskStale = Date.now() - stat.mtimeMs >= MODELS_DEV_TTL_MS;
+    if (!modelsDevDiskStale) {
       modelsDevLastFailedAt = 0;
     }
   } catch {
@@ -99,10 +102,20 @@ export function primeModelsDevFromDiskSync(): void {
 }
 
 // 启动时 fire-and-forget 触发(见 server-main.ts),之后内存命中。失败只打日志,绝不抛。
-// SWR 语义:非强制调用只要内存已有缓存就 0ms 立即返回(哪怕后台正有 force=true 刷新在跑,
-// 绝不让用户刚点完「获取模型列表」就被 10s 网络超时卡住编辑弹窗或上下文查询)。
+// SWR 语义:非强制调用只要内存已有缓存就 0ms 立即返回(若来自过期的磁盘缓存则在后台静默启动一次异步刷新,
+// 绝不让用户打开会话或模型编辑弹窗被 10s 网络超时卡住)。
 export async function loadModelsDev(force = false): Promise<void> {
-  if (!force && modelsDevCache !== null) return Promise.resolve();
+  if (!force && modelsDevCache !== null) {
+    if (
+      modelsDevDiskStale &&
+      !modelsDevLoading &&
+      (modelsDevLastFailedAt === 0 || Date.now() - modelsDevLastFailedAt >= MODELS_DEV_RETRY_COOLDOWN_MS)
+    ) {
+      modelsDevDiskStale = false;
+      void loadModelsDev(true);
+    }
+    return Promise.resolve();
+  }
   if (modelsDevLoading) return modelsDevLoading;
   if (!force && modelsDevLastFailedAt > 0 && Date.now() - modelsDevLastFailedAt < MODELS_DEV_RETRY_COOLDOWN_MS) {
     return Promise.resolve();
@@ -137,6 +150,7 @@ export async function loadModelsDev(force = false): Promise<void> {
         try { unlinkSync(tmp); } catch { /* best-effort */ }
       }
       modelsDevCache = parsed;
+      modelsDevDiskStale = false;
       setActiveModelsCatalog(modelsDevCache);
       modelsDevLastFailedAt = 0;
     } catch (err) {

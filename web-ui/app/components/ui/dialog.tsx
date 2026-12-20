@@ -38,7 +38,7 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-[var(--ds-overlay)] will-change-[opacity] duration-(--ds-duration-base) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit)",
+        "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-[var(--ds-overlay)] duration-(--ds-duration-base) ease-(--ds-ease-soft) data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit)",
         className
       )}
       style={style}
@@ -93,7 +93,7 @@ function DialogContent({
           // 对齐 DsDialog:surface-200 暖画布 + elevation-300 多层投影 + 0.5px 白内衬微环,无硬边框,默认 420px 宽。
           // 用 w-[calc(100%-2rem)] + 无断点前缀 max-w-[420px] 确保调用方传入 max-w-lg / max-w-2xl / max-w-[92vw] 时
           // twMerge 可直接覆盖默认上限且保留视口双侧留白;grid-cols-[minmax(0,1fr)] 锁死隐式列轨防超长无空格文件名撑爆。
-          "ds-inset-overlay bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] fixed top-[50%] left-[50%] z-50 grid w-[calc(100%-2rem)] max-w-[420px] grid-cols-[minmax(0,1fr)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[var(--ds-radius-lg)] px-6 pt-[18px] pb-6 shadow-[var(--ds-elevation-300)] will-change-[transform,opacity] duration-150 ease-out data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit) outline-none",
+          "ds-inset-overlay bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] fixed top-[50%] left-[50%] z-50 grid w-[calc(100%-2rem)] max-w-[420px] grid-cols-[minmax(0,1fr)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[var(--ds-radius-lg)] px-6 pt-[18px] pb-6 shadow-[var(--ds-elevation-300)] duration-150 ease-out data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit) outline-none",
           className
         )}
         {...props}

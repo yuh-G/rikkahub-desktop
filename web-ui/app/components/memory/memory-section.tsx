@@ -101,9 +101,11 @@ function MemoryItem({ entry, scope, assistantId }: {
       {editing ? (
         <div className="space-y-2">
           <Textarea
+            autoSize
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             rows={2}
+            className="max-h-48"
             autoFocus
             data-local-escape
             onKeyDown={(event) => {

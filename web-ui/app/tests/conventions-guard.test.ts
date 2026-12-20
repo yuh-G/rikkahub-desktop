@@ -256,6 +256,88 @@ describe("前端约定门禁", () => {
     ).toEqual([]);
   });
 
+  // ---- GPU 合成纪律(#81:v7 在 Intel/AMD 核显 + 分数缩放下全局卡顿的教训) ----
+  const CSS_SOURCES = [join(APP_ROOT, "app.css"), ...walkFiles(join(APP_ROOT, "styles"), (rel) => rel.endsWith(".css"))];
+  const stripCssComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+  test("corner-shape 只允许用在输入卡 .chat-input-box,禁止全局或大范围启用超椭圆圆角", () => {
+    const violations: string[] = [];
+    for (const file of CSS_SOURCES) {
+      const css = stripCssComments(readFileSync(file, "utf8"));
+      for (const match of css.matchAll(/([^{}]+)\{[^{}]*\bcorner-shape\s*:/g)) {
+        const selectors = match[1]!.split(",").map((s) => s.trim());
+        if (selectors.some((s) => !/^\.chat-input-box(::before)?$/.test(s))) {
+          violations.push(`${relative(APP_ROOT, file)}: ${match[1]!.trim()}`);
+        }
+      }
+    }
+    expect(
+      violations,
+      "corner-shape 会让 Chromium 放弃圆角矩形 GPU 快路径与阴影缓存;只给少量静态大面板逐个启用。",
+    ).toEqual([]);
+  });
+
+  test("一次性进场动画用 backwards 填充,播完即释放合成层(both/forwards 仅限退场动画)", () => {
+    const violations: string[] = [];
+    for (const file of CSS_SOURCES) {
+      const css = stripCssComments(readFileSync(file, "utf8"));
+      for (const match of css.matchAll(/animation\s*:\s*([^;]+);/g)) {
+        const value = match[1]!;
+        if (/\binfinite\b/.test(value) || !/\b(both|forwards)\b/.test(value)) continue;
+        if (!/^\s*[\w-]*exit[\w-]*\s/.test(value)) {
+          violations.push(`${relative(APP_ROOT, file)}: animation: ${value.trim()}`);
+        }
+      }
+    }
+    expect(
+      violations,
+      "both/forwards 会让 transform/filter 终态长期占用 GPU 合成层;进场动画终态即元素自然样式,用 backwards。",
+    ).toEqual([]);
+  });
+
+  test("弹窗遮罩走 --ds-overlay 令牌(禁止写死遮罩色,backdrop-blur 仅限设置模态顶带替身方案);UI 原语不常驻 will-change", () => {
+    const files = walkFiles(
+      APP_ROOT,
+      (rel) => /\.tsx?$/.test(rel) && !rel.endsWith(".test.ts") && !rel.endsWith(".test.tsx"),
+    );
+    const violations: string[] = [];
+    for (const file of files) {
+      const rel = relative(APP_ROOT, file).replaceAll("\\", "/");
+      const code = stripComments(readFileSync(file, "utf8"));
+      for (const match of code.matchAll(/overlayClassName=["{`]([^"}`]*)/g)) {
+        const value = match[1]!;
+        if (/\b(bg-black|bg-white)/.test(value)) {
+          violations.push(`${rel}: ${match[0]}`);
+        }
+        if (/\bbackdrop-blur/.test(value) && !(rel === "components/settings/settings-dialog.tsx" && value === "backdrop-blur-sm")) {
+          violations.push(`${rel}: ${match[0]}`);
+        }
+      }
+      if (rel.startsWith("components/ui/") && /\bwill-change-/.test(code)) {
+        violations.push(`${rel}: will-change-*`);
+      }
+    }
+    expect(
+      violations,
+      "遮罩色统一由 --ds-overlay 管理;全屏遮罩模糊仅限与 TitleBarOverlay 配套的设置模态 backdrop-blur-sm。",
+    ).toEqual([]);
+  });
+
+  test("field-sizing-* 只由 Textarea 的 autoSize 开关输出,大型编辑框保持定高布局边界", () => {
+    const files = walkFiles(
+      APP_ROOT,
+      (rel) =>
+        /\.tsx?$/.test(rel) &&
+        !rel.endsWith(".test.ts") &&
+        !rel.endsWith(".test.tsx") &&
+        rel !== "components/ui/textarea.tsx",
+    );
+    const violations = files
+      .filter((file) => /\bfield-sizing-/.test(stripComments(readFileSync(file, "utf8"))))
+      .map((file) => relative(APP_ROOT, file).replaceAll("\\", "/"));
+    expect(violations, "需要随内容长高的输入框请传 <Textarea autoSize />。").toEqual([]);
+  });
+
   test("Button 组件保持 aria-haspopup 门控，防止 <*Trigger asChild><Button title> 吞点击回归", () => {
     const buttonSrc = stripComments(readFileSync(join(APP_ROOT, "components", "ui", "button.tsx"), "utf8"));
     expect(buttonSrc).toContain('props["aria-haspopup"]');

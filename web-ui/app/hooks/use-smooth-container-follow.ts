@@ -119,6 +119,12 @@ export interface SmoothContainerFollowResult {
   lastProgrammaticWriteAtRef: React.MutableRefObject<number>;
   setPinnedState: (next: boolean) => void;
   repinBottom: () => void;
+  /**
+   * 按真实滚动几何校准图钉（图钉的唯一几何裁决入口，scroll 事件与外部「内容高度变化」共用）。
+   * 距底在容差内 → 钉住（尊重用户上翻冷却）；超出容差且处于静息态 → 解钉；
+   * 流式/收尾期超出容差属于提词器滞后带，不做裁决并返回 false，交由调用方判断是否为用户上翻。
+   */
+  syncPinFromGeometry: () => boolean;
 }
 
 export function useSmoothContainerFollow({
@@ -271,6 +277,23 @@ export function useSmoothContainerFollow({
     setPinnedState(true);
   }, [resetControllerFromScroller, setPinnedState]);
 
+  const syncPinFromGeometry = React.useCallback((): boolean => {
+    const el = scrollerElRef.current;
+    if (!el || el.clientHeight <= 0) return false;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distance <= repinTolerancePx) {
+      if (performance.now() - lastUserEscapeAtRef.current > USER_ESCAPE_COOLDOWN_MS) {
+        setPinnedState(true);
+      }
+      return true;
+    }
+    if (!streamingRef.current && !inSettleQuietRef.current) {
+      setPinnedState(false);
+      return true;
+    }
+    return false;
+  }, [repinTolerancePx, setPinnedState]);
+
   const isSmoothFollowing = active && enabled && (streaming || effectiveSettleQuiet) && pinned;
   const shouldFollowRef = React.useRef(isSmoothFollowing);
   shouldFollowRef.current = isSmoothFollowing;
@@ -351,12 +374,8 @@ export function useSmoothContainerFollow({
         Math.abs(currentTop - lastWrittenScrollTopRef.current) <= 2.5;
       if (isRecentProgrammatic) return;
 
-      const distance = scrollerEl.scrollHeight - currentTop - scrollerEl.clientHeight;
-      if (distance <= repinTolerancePx) {
-        if (now - lastUserEscapeAtRef.current > USER_ESCAPE_COOLDOWN_MS) {
-          setPinnedState(true);
-        }
-      } else if (currentTop < prevTop - 2 && now - lastGestureAt < USER_GESTURE_WINDOW_MS) {
+      if (syncPinFromGeometry()) return;
+      if (currentTop < prevTop - 2 && now - lastGestureAt < USER_GESTURE_WINDOW_MS) {
         lastUserEscapeAtRef.current = now;
         setPinnedState(false);
       }
@@ -379,7 +398,7 @@ export function useSmoothContainerFollow({
       scrollerEl.removeEventListener("keydown", handleKeyDown);
       scrollerEl.removeEventListener("scroll", handleScroll);
     };
-  }, [repinTolerancePx, scrollerEl, setPinnedState, userGestureEnabled]);
+  }, [scrollerEl, setPinnedState, syncPinFromGeometry, userGestureEnabled]);
 
   // 活跃追随期注册 FrameCoordinator 三相提词器任务 + 浅层 ResizeObserver 唤醒
   React.useEffect(() => {
@@ -682,5 +701,6 @@ export function useSmoothContainerFollow({
     lastProgrammaticWriteAtRef,
     setPinnedState,
     repinBottom,
+    syncPinFromGeometry,
   };
 }

@@ -535,7 +535,6 @@ export function AppearanceSection({ settings }: PageProps) {
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   >
                     <span
-                      data-ds-round-control="true"
                       className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--ds-on-surface)] text-[var(--ds-icon)]"
                     >
                       <Palette className="size-4" />

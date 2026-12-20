@@ -4,7 +4,7 @@ import { inflateSync } from "node:zlib";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "bun:test";
 
-import Logo from "~/components/logo";
+import Logo, { AppBrandIcon } from "~/components/logo";
 import { HydrateFallback } from "~/root";
 
 const repoRoot = resolve(import.meta.dir, "..", "..", "..");
@@ -245,6 +245,40 @@ describe("RikkaHub N2 Brand Logo & Asset Archive", () => {
       expect(src).toContain("512x512");
       expect(src).toContain("64x64");
       expect(src).toContain("48x48");
+    }
+  });
+
+  test("应用内主图标(设置→关于 / 站点图标 / 消息导出图)使用与 app-icon.svg 同源的矢量 AppBrandIcon", () => {
+    const sourceSvg = readFileSync(resolve(repoRoot, "brand-assets/N2-duo-blade-swoop/app-icon.svg"), "utf8");
+    const dualHtml = renderToStaticMarkup(
+      <div>
+        <AppBrandIcon className="icon-a" />
+        <AppBrandIcon className="icon-b" />
+      </div>,
+    );
+
+    // 单一来源:品牌源文件里的每条路径与渐变色标都必须原样出现在组件输出里
+    expect(dualHtml).toContain('viewBox="0 0 512 512"');
+    const sourcePaths = Array.from(sourceSvg.matchAll(/<path d="([^"]+)"/g), (m) => m[1]!);
+    const sourceStops = Array.from(sourceSvg.matchAll(/stop-color="([^"]+)"/g), (m) => m[1]!);
+    expect(sourcePaths.length).toBe(3);
+    for (const d of sourcePaths) expect(dualHtml).toContain(`d="${d}"`);
+    for (const color of sourceStops) expect(dualHtml).toContain(`stop-color="${color}"`);
+
+    // 多实例同屏时 linearGradient id 彼此唯一,避免 url(#id) 指向隐藏节点而填充失效
+    const gradIds = Array.from(dualHtml.matchAll(/<linearGradient id="([^"]+)"/g), (m) => m[1]);
+    expect(gradIds.length).toBe(2);
+    expect(gradIds[0]).not.toBe(gradIds[1]);
+    expect(dualHtml).toContain(`fill="url(#${gradIds[0]})"`);
+    expect(dualHtml).toContain(`fill="url(#${gradIds[1]})"`);
+
+    // 应用内不再引用位图图标(WebKitGTK 磁盘缓存会在升级后继续给出旧版 PNG)
+    for (const uiFile of [
+      "web-ui/app/components/settings/about.tsx",
+      "web-ui/app/components/ui/site-favicon.tsx",
+      "web-ui/app/components/message/exported-image.tsx",
+    ]) {
+      expect(readFileSync(resolve(repoRoot, uiFile), "utf8")).not.toContain("/app-icon.png");
     }
   });
 });

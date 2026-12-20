@@ -115,7 +115,7 @@ export function CustomThemeDialog({
               }}
               placeholder={t("custom_theme_dialog.theme_placeholder")}
               rows={CUSTOM_THEME_EDITOR_ROWS}
-              className="field-sizing-fixed h-56 max-h-56 overflow-y-auto font-mono text-xs"
+              className="h-56 max-h-56 overflow-y-auto font-mono text-xs"
             />
           </div>
 

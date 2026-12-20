@@ -115,6 +115,53 @@ export function SettingsPageHeader({
 }
 
 /**
+ * 内容区滚动视口(模态与整页同源)。原生滚动容器走合成线程滚动,`scrollbar-gutter:stable`
+ * 恒定预留细滚动槽,切页零横向位移。停靠双栏页(SETTINGS_DOCKED_PAGES)在容器宽 >=45rem
+ * 时关闭外层滚动并锁死满高,由左右两栏各自内滚;窄于 45rem 堆叠成单栏时退回外层整页滚动。
+ * 外壳须以 key={pageKey} 挂载:切页即重挂,内容从顶部开始。
+ */
+export function SettingsPageViewport({
+  docked,
+  animate,
+  hasSub,
+  className,
+  panelClassName,
+  children,
+}: {
+  docked: boolean;
+  /** 切页时播放 .rk-content-enter 进场。 */
+  animate: boolean;
+  /** 有二级标签时内容区作为 tabpanel。 */
+  hasSub: boolean;
+  className?: string;
+  panelClassName?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "@container styled-scrollbar min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]",
+        docked && "@[45rem]:flex @[45rem]:flex-col @[45rem]:overflow-hidden @[45rem]:[scrollbar-gutter:auto]",
+        animate && "rk-content-enter",
+        className,
+      )}
+    >
+      <div
+        id={SETTINGS_PAGE_PANEL_ID}
+        role={hasSub ? "tabpanel" : undefined}
+        className={cn(
+          "min-h-full px-6 pt-1 pb-8",
+          docked && "@[45rem]:flex @[45rem]:h-full @[45rem]:min-h-0 @[45rem]:flex-1 @[45rem]:flex-col",
+          panelClassName,
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
  * 页面所需的 settings。SSE 推送的全局快照即权威值;页面保存后的乐观更新也写回同一处
  * (setSettings 是全应用唯一写入点)。快照尚未到达(冷启动直达设置)时主动拉一次。
  */

@@ -63,7 +63,7 @@ export function ProxyNavDot() {
     const refresh = async () => {
       try {
         const s = await api.get<{ activeUrl: string | null }>("settings/proxy/status");
-        setSt({ activeUrl: s.activeUrl });
+        setSt((prev) => (prev && prev.activeUrl === s.activeUrl ? prev : { activeUrl: s.activeUrl }));
       } catch {
         // 后端未起或请求失败时静默, 不显示点
       }

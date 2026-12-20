@@ -13,21 +13,19 @@ import {
   SETTINGS_PAGES,
 } from "~/components/settings/settings-registry";
 import {
-  SETTINGS_PAGE_PANEL_ID,
   SettingsPageHeader,
+  SettingsPageViewport,
   useSettingsSnapshot,
 } from "~/components/settings/settings-panel";
 import { SettingsSidebarNav, useSettingsSearchFocus } from "~/components/settings/settings-search";
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "~/components/ui/dialog";
 import { Kbd } from "~/components/ui/kbd";
-import { ScrollArea } from "~/components/ui/scroll-area";
 import { windowDragRegionProps } from "~/components/window-controls";
 import { useIsDesktop } from "~/hooks/use-mobile";
 import { areHotkeysPaused } from "~/lib/hotkey-events";
 import { DEFAULT_KEYBINDINGS, formatToken, normalizeTokens } from "~/lib/hotkeys";
 import { prefersReducedMotion } from "~/lib/motion";
-import { cn } from "~/lib/utils";
 import { onStartupPending, onWebAuthRequired } from "~/services/api";
 import { useSettingsStore } from "~/stores/app-store";
 import {
@@ -74,8 +72,8 @@ export function SettingsDialog() {
       <DialogContent
         showCloseButton={false}
         overlayClassName="backdrop-blur-sm"
-        // 顶带毛玻璃方案:遮罩改为覆盖整屏,让真实顶带(品牌行 + [-口×])随内容一起
-        // backdrop-blur;清晰可点的顶带由替身层复刻(见 titlebar-overlay.tsx 头注)。
+        // 顶带毛玻璃方案(v6 同款):遮罩覆盖整屏,以 --ds-overlay + backdrop-blur-sm 压暗虚化主界面,
+        // 让真实顶带(品牌行 + [-口×])随内容一起毛玻璃;清晰可点的顶带由 z-[90] 替身层复刻(见 titlebar-overlay.tsx 头注)。
         // 替身与真实顶带逐字同源(共享 SidebarBrandRow / WindowControlsBar),模态开合
         // 无缝衔接——打开时顶带不变色、不位移,只是从「原生 chrome」换成「替身」。
         overlayProps={{
@@ -205,26 +203,14 @@ function SettingsDialogBody() {
         {!pageMounted ? (
           <div className="min-h-0 flex-1" />
         ) : settings ? (
-          // 全部分页统一承载在 Radix ScrollArea(悬浮滚动条 0px 布局占位),消除原生滚动条显隐引起的 10–17px 横向抖动;
-          // 停靠双栏页(SETTINGS_DOCKED_PAGES)经 [data-settings-scroll][data-docked] 在 >=45rem 时锁死 h-full 接通双栏内滚,
-          // 窄于 45rem 堆叠成单栏时自动退回外层悬浮滚动。
-          <ScrollArea
+          <SettingsPageViewport
             key={pageKey}
-            data-settings-scroll=""
-            data-docked={docked ? "" : undefined}
-            className={cn("@container min-h-0 flex-1", animatePageSwitch && "rk-content-enter")}
+            docked={docked}
+            animate={animatePageSwitch}
+            hasSub={renderedHasSub}
           >
-            <div
-              id={SETTINGS_PAGE_PANEL_ID}
-              role={renderedHasSub ? "tabpanel" : undefined}
-              className={cn(
-                "min-h-full px-6 pt-1 pb-8",
-                docked && "@[45rem]:flex @[45rem]:h-full @[45rem]:min-h-0 @[45rem]:flex-col",
-              )}
-            >
-              <Page settings={settings} onSettings={setSettings} />
-            </div>
-          </ScrollArea>
+            <Page settings={settings} onSettings={setSettings} />
+          </SettingsPageViewport>
         ) : (
           <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">
             <Loader2 className="mr-2 size-4 animate-spin" />

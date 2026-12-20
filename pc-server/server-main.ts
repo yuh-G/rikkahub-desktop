@@ -245,7 +245,7 @@ function serveOn(hostname: string, port: number) {
         }
         // origin 接力落地判定(内部只对桌面 origin 的 document 请求有副作用,其余 no-op):
         // 写落脚点记录,接力待取数据匹配凭证时返回注入 index.html <head> 的数据块。
-        return await routeStatic(url, originRelay.noteDocumentLanding(request, url));
+        return await routeStatic(url, originRelay.noteDocumentLanding(request, url), request);
       } catch (err) {
         console.error(err);
         // 9-1:此前只进 stdout(Tauri release 下无处可看)。请求方拿到 500,

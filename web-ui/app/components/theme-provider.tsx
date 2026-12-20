@@ -774,7 +774,6 @@ export function ThemeSwatchCircle({
   return (
     <span
       aria-hidden="true"
-      data-ds-round-control="true"
       className={`relative inline-flex shrink-0 overflow-hidden rounded-full ${outerClass}${className ? ` ${className}` : ""}`}
       style={{
         backgroundColor: bg,
@@ -782,7 +781,6 @@ export function ThemeSwatchCircle({
       }}
     >
       <span
-        data-ds-round-control="true"
         className={`absolute rounded-full ${innerClass}`}
         style={{ backgroundColor: accent }}
       />

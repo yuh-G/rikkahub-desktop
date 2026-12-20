@@ -1,7 +1,7 @@
 // api/static.ts — 内嵌 web-ui 静态文件服务（SPA fallback 与缓存策略）
 // 纪律：只负责静态资源定位与 Cache-Control；API 路由在 server.ts / api/handlers。
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { executableDir, rootDir } from "../foundation/paths";
 import { mime } from "./request";
@@ -32,7 +32,7 @@ export function resolveStaticRoot(): string | null {
   return candidates.find((candidate) => existsSync(join(candidate, "index.html"))) ?? null;
 }
 
-export async function routeStatic(url: URL, headInjection?: string) {
+export async function routeStatic(url: URL, headInjection?: string, request?: Request) {
   const staticRoot = resolveStaticRoot();
   if (!staticRoot) {
     return new Response("web-ui is not built. Run `cd web-ui && bun install && bun run build`.", { status: 200 });
@@ -42,16 +42,28 @@ export async function routeStatic(url: URL, headInjection?: string) {
   // 批次二 R1-3:前缀校验必须带路径分隔符——裸 startsWith(staticRoot) 会放行同前缀
   // 兄弟目录(/x/build/client2/... 通过 /x/build/client 的校验),是经典穿越模式。
   if (target.startsWith(staticRoot + sep) && existsSync(target)) {
-    const contentType = mime(target);
-    if (headInjection && contentType.startsWith("text/html")) {
-      return htmlWithHeadInjection(target, headInjection);
+    const stat = statSync(target);
+    if (stat.isFile()) {
+      const contentType = mime(target);
+      if (headInjection && contentType.startsWith("text/html")) {
+        return htmlWithHeadInjection(target, headInjection);
+      }
+      const cacheControl = staticCacheControl(url.pathname, target);
+      const headers: Record<string, string> = {
+        "Content-Type": contentType,
+        "Cache-Control": cacheControl,
+      };
+      if (contentType.startsWith("text/html")) headers["Content-Security-Policy"] = HTML_CSP;
+      if (cacheControl === "no-cache") {
+        const etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+        headers["ETag"] = etag;
+        const ifNoneMatch = request?.headers.get("if-none-match");
+        if (ifNoneMatch && ifNoneMatch.split(",").some((token) => token.trim() === etag)) {
+          return new Response(null, { status: 304, headers });
+        }
+      }
+      return new Response(Bun.file(target), { headers });
     }
-    const headers: Record<string, string> = {
-      "Content-Type": contentType,
-      "Cache-Control": staticCacheControl(url.pathname, target),
-    };
-    if (contentType.startsWith("text/html")) headers["Content-Security-Policy"] = HTML_CSP;
-    return new Response(Bun.file(target), { headers });
   }
   // SPA fallback (index.html): 绝不缓存。覆盖安装后 WebView2 每次都拿最新的 index.html,
   // 它引用的 hash 化 css/js 会自然跟到新版本,彻底杜绝"装了新版还在跑旧前端"的缓存污染。
@@ -85,15 +97,24 @@ function htmlWithHeadInjection(filePath: string, injection: string): Response {
   });
 }
 
-// 静态资源 Cache-Control 策略,解决覆盖安装时 WebView2 缓存旧前端的问题:
-//   index.html → no-store:唯一被直接请求的"无 hash"入口,只要它最新,引用的
+// 静态资源 Cache-Control 策略,解决覆盖安装/包管理器升级时 WebKitGTK / WebView2 缓存旧资源的问题:
+//   index.html → no-store:唯一被直接请求的文档入口,只要它最新,引用的
 //               /assets/*.<hash>.css|js 会自动指向新版本。
 //   /assets/* → immutable + 1 年:Vite 按内容 hash 命名,内容变则文件名变,可安全永久缓存。
-//   其余(favicon 等,无 hash)→ 1 小时短缓存兜底。
+//   /fonts/* → 文件名带 fontsource 内容 hash 后缀(-<8 位>.woff2)的同样 immutable;
+//               无 hash 的(CascadiaCode.woff2 等)1 小时短缓存。字体子集上百个,不走逐个协商校验。
+//   其余无 hash 静态资源(/app-icon.png、/favicon.ico 等)→ no-cache + ETag:
+//               允许浏览器缓存副本但每次复用前必须经 If-None-Match 校验(同版本 304 零流量,
+//               升级换包后首次启动立即拿到新字节,彻底杜绝 WebKitGTK 持久化磁盘缓存残留旧版图标)。
+const HASHED_FONT_RE = /-[\w-]{8}\.woff2$/;
+
 function staticCacheControl(pathname: string, target: string): string {
   if (target.endsWith("index.html") || pathname === "/") return "no-store";
   if (pathname.startsWith("/assets/") && /\.(css|js|mjs|woff2?|ttf|otf|wasm)$/i.test(target)) {
     return "public, max-age=31536000, immutable";
   }
-  return "public, max-age=3600";
+  if (pathname.startsWith("/fonts/")) {
+    return HASHED_FONT_RE.test(target) ? "public, max-age=31536000, immutable" : "public, max-age=3600";
+  }
+  return "no-cache";
 }

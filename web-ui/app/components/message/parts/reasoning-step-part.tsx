@@ -11,6 +11,7 @@ import { useSmoothContainerFollow } from "~/hooks/use-smooth-container-follow";
 import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
 
 import { useSettingsStore } from "~/stores";
+import { useChainExpandStore } from "~/stores/chain-expand-store";
 
 import { ControlledChainOfThoughtStep } from "../chain-of-thought";
 
@@ -107,14 +108,43 @@ interface ReasoningStepPartProps {
   isTransitional?: boolean;
   /** 是否允许在流式思考期间自动展开 96px 预览窗（对话模式为 true；工作区模式高频多步推理为 false，默认全程单行静默）。 */
   autoPreview?: boolean;
+  /** 会话级虚拟化保活键：记住用户手动点开/折叠的表态，避免上下滚动卸载重建后丢失状态或反复触发 200ms 撑高动画。 */
+  expandKey?: string;
   isFirst?: boolean;
   isLast?: boolean;
 }
 
-enum ReasoningCardState {
+export enum ReasoningCardState {
   Collapsed = "collapsed",
   Preview = "preview",
   Expanded = "expanded",
+}
+
+export function resolveInitialReasoningExpandState(params: {
+  loading: boolean;
+  messageLoading: boolean;
+  hasSuccessor: boolean;
+  isTransitional: boolean;
+  autoPreview: boolean;
+  autoCloseThinking?: boolean;
+  persistedExpanded?: boolean;
+}): ReasoningCardState {
+  if (params.persistedExpanded !== undefined) {
+    return params.persistedExpanded ? ReasoningCardState.Expanded : ReasoningCardState.Collapsed;
+  }
+  if (params.loading) {
+    return params.autoPreview && !params.isTransitional
+      ? ReasoningCardState.Preview
+      : ReasoningCardState.Collapsed;
+  }
+  if (
+    (!params.messageLoading || params.hasSuccessor) &&
+    params.autoPreview &&
+    params.autoCloseThinking === false
+  ) {
+    return ReasoningCardState.Expanded;
+  }
+  return ReasoningCardState.Collapsed;
 }
 
 interface ThinkingTitleScanCache {
@@ -216,17 +246,30 @@ export const ReasoningStepPart = React.memo(function ReasoningStepPart({
   hasSuccessor = false,
   isTransitional = false,
   autoPreview = true,
+  expandKey,
   isFirst,
   isLast,
 }: ReasoningStepPartProps) {
   const loading = Boolean(messageLoading) && reasoning.finishedAt == null;
   const { t } = useTranslation("message");
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
-  const userToggledRef = React.useRef(false);
+  const persistedExpanded = useChainExpandStore((state) =>
+    expandKey ? state.expandedByKey[expandKey] : undefined,
+  );
+  const userToggledRef = React.useRef(persistedExpanded !== undefined);
+  if (persistedExpanded !== undefined) {
+    userToggledRef.current = true;
+  }
   const [expandState, setExpandState] = React.useState<ReasoningCardState>(() =>
-    autoPreview && loading && !isTransitional
-      ? ReasoningCardState.Preview
-      : ReasoningCardState.Collapsed,
+    resolveInitialReasoningExpandState({
+      loading,
+      messageLoading: Boolean(messageLoading),
+      hasSuccessor,
+      isTransitional,
+      autoPreview,
+      autoCloseThinking: displaySetting?.autoCloseThinking,
+      persistedExpanded,
+    }),
   );
   // 标题只在流式中展示:完成态(历史消息批量挂载)跳过扫描;流式中走 O(Δ) 尾行增量扫描。
   const titleScanRef = React.useRef<ThinkingTitleScanCache>({
@@ -313,6 +356,9 @@ export const ReasoningStepPart = React.memo(function ReasoningStepPart({
 
   const onExpandedChange = (nextExpanded: boolean) => {
     userToggledRef.current = true;
+    if (expandKey) {
+      useChainExpandStore.getState().setExpanded(expandKey, nextExpanded);
+    }
     setExpandState(nextExpanded ? ReasoningCardState.Expanded : ReasoningCardState.Collapsed);
   };
 
@@ -348,7 +394,7 @@ export const ReasoningStepPart = React.memo(function ReasoningStepPart({
       <ControlledChainOfThoughtStep
         expanded={expandState === ReasoningCardState.Expanded}
         onExpandedChange={onExpandedChange}
-        animateContentOnMount={loading}
+        animateContentOnMount={loading && persistedExpanded === undefined}
         isFirst={isFirst}
         isLast={isLast}
         active={loading}

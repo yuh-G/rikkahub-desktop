@@ -890,7 +890,8 @@ function AssistantEditor({
                       )}
                     </div>
                     <Textarea
-                      className="min-h-24"
+                      autoSize
+                      className="max-h-64 min-h-24"
                       value={textValue(message.content)}
                       onChange={(event) =>
                         updateAt("presetMessages", presetMessages, index, { content: event.target.value })
@@ -1033,7 +1034,8 @@ function AssistantEditor({
                       )}
                     </div>
                     <Textarea
-                      className="min-h-24 font-mono text-xs"
+                      autoSize
+                      className="max-h-64 min-h-24 font-mono text-xs"
                       value={typeof body.value === "string" ? body.value : JSON.stringify(body.value ?? "", null, 2)}
                       onChange={(event) => updateAt("customBodies", customBodies, index, { value: event.target.value })}
                       placeholder={t("settings:assistants.body_value_ph")}

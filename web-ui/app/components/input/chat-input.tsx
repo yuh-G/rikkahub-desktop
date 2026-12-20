@@ -178,6 +178,8 @@ function ChatInputInner({
   const imageInputRef = React.useRef<HTMLInputElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const valueRef = React.useRef(value);
+  valueRef.current = value;
 
   // ── 输入框高度拖拽 ──────────────────────────────────────────────────
   // 用户可上下拖动输入框上沿调整高度（左右不拖），高度持久化到 displaySetting，
@@ -406,7 +408,7 @@ function ChatInputInner({
           // 域5-1(3F):执行器返回 false / 抛错 = 未受理(如压缩占用),把原始指令文本回填
           // 输入框,用户键入的参数不丢。受理(默认 true)则维持"已清空"。
           const { command, argument } = parsedCommand;
-          const originalText = value;
+          const originalText = valueRef.current;
           onValueChange("");
           try {
             const accepted = await onSlashCommand(command, argument, slashComposer);
@@ -438,10 +440,11 @@ function ChatInputInner({
         setPickerRequest((previous) => ({ picker, seq: (previous?.seq ?? 0) + 1 }));
       }
     }
-  }, [actionDisabled, canSend, canStop, isGenerating, onSend, onSlashCommand, onStop, onValueChange, parsedCommand, slashComposer, t, value]);
+  }, [actionDisabled, canSend, canStop, isGenerating, onSend, onSlashCommand, onStop, onValueChange, parsedCommand, slashComposer, t]);
 
   const handleOptimize = React.useCallback(async () => {
-    const original = value.trim();
+    const currentValue = valueRef.current;
+    const original = currentValue.trim();
     if (!original || optimizing) return;
     setOptimizing(true);
     setOptimizeHint(null);
@@ -453,7 +456,7 @@ function ChatInputInner({
       const res = await api.post<{ text: string }>(
         "prompt/optimize",
         // conversationId:未配置优化模型时后端回退此会话的模型;新对话页可省略。
-        { text: value, context, ...(conversationId ? { conversationId } : {}) },
+        { text: currentValue, context, ...(conversationId ? { conversationId } : {}) },
         { timeout: 60_000 },
       );
       const optimized = String(res.text ?? "").trim();
@@ -480,7 +483,7 @@ function ChatInputInner({
       setOptimizeHint(null);
       setOptimizing(false);
     }
-  }, [value, optimizing, onValueChange, getOptimizeContext, conversationId]);
+  }, [optimizing, onValueChange, getOptimizeContext, conversationId, t]);
 
   const handleTextChange = React.useCallback(
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -502,14 +505,15 @@ function ChatInputInner({
         return;
       }
 
-      const needLineBreak = value.length > 0 && !value.endsWith("\n");
-      onValueChange(`${value}${needLineBreak ? "\n" : ""}${content}`);
+      const currentValue = valueRef.current;
+      const needLineBreak = currentValue.length > 0 && !currentValue.endsWith("\n");
+      onValueChange(`${currentValue}${needLineBreak ? "\n" : ""}${content}`);
       if (error) {
         setError(null);
       }
       textareaRef.current?.focus();
     },
-    [canUseQuickMessage, error, onValueChange, value],
+    [canUseQuickMessage, error, onValueChange],
   );
 
   const stopAsr = React.useCallback(() => {
@@ -549,7 +553,7 @@ function ChatInputInner({
         8000,
         Number(provider.sampleRate || (provider.type === "openai_realtime" ? 24000 : 16000)),
       );
-      const baseText = value;
+      const baseText = valueRef.current;
       let latestTranscript = "";
       const applyTranscript = (transcript: string) => {
         latestTranscript = transcript.trim();
@@ -623,7 +627,6 @@ function ChatInputInner({
     releaseAsrResources,
     settings,
     stopAsr,
-    value,
   ]);
 
   const handleSuggestionSelect = React.useCallback(
@@ -899,6 +902,7 @@ function ChatInputInner({
             ) : null}
             <Textarea
               ref={textareaRef}
+              autoSize
               value={value}
               onChange={handleTextChange}
               onKeyDown={handleKeyDown}
@@ -1240,7 +1244,7 @@ interface QuickMessageButtonProps {
   onSelect: (content: string) => void;
 }
 
-function QuickMessageButton({
+const QuickMessageButton = React.memo(function QuickMessageButton({
   quickMessages,
   disabled = false,
   onSelect,
@@ -1289,4 +1293,4 @@ function QuickMessageButton({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});

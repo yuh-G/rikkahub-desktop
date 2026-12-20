@@ -148,12 +148,13 @@
   --ds-danger-bg: color-mix(in srgb, var(--destructive) 8%, var(--card));
 
   /* 同心嵌套圆角 (Outer = Inner + Padding: 18px = 12px + 6px) */
-  --ds-corner-radius-scale: 1;
   --ds-radius-sm: 8px;
   --ds-radius-md: 12px;
   --ds-radius-lg: 18px;
   --ds-radius-pill: 9999px;
   --ds-chat-composer-radius: 20px;
+  /* 滚动条粗细(全局与 .styled-scrollbar 同源;贴滚动容器右缘的叠层以此让出滚动槽) */
+  --ds-scrollbar-size: 6px;
 
   /* 0.5px 光学高光内微环 + 暖调多级扩散海拔 (零 1px 布局边框) */
   --ds-elevation-100:
@@ -822,43 +823,6 @@
   }
 }
 
-/* 渐进增强苹果连续曲率超椭圆圆角(G2 Squircle):所有矩形卡片/菜单/输入框获得柔和连续曲率，
-   而胶囊按钮、纯圆头像/开关/滑块及容器页签反圆角严格保持正圆弧(corner-shape: round)，零 JS 监听开销。 */
-@supports (corner-shape: superellipse(1.5)) {
-  :root {
-    --ds-corner-shape: superellipse(1.5);
-    --ds-corner-radius-scale: 1.348;
-    --ds-radius-sm: calc(8px * 1.348);
-    --ds-radius-md: calc(12px * 1.348);
-    --ds-radius-lg: calc(18px * 1.348);
-    --ds-chat-composer-radius: calc(20px * 1.348);
-  }
-  *,
-  ::before,
-  ::after {
-    corner-shape: var(--ds-corner-shape);
-  }
-  .rounded-full,
-  [class*="rounded-full"],
-  [class*="rounded-full"]::before,
-  [class*="rounded-full"]::after,
-  [data-ds-round-control],
-  [data-ds-pill-control],
-  [data-container-tab],
-  [data-container-tab] *,
-  [role="switch"],
-  [role="switch"] *,
-  [data-slot="avatar"],
-  [data-slot="avatar"] *,
-  [data-slot="slider"],
-  [data-slot="slider"] *,
-  .markdown :is(code, .inline-code, mark, kbd),
-  input[type="radio"],
-  input[type="color"] {
-    corner-shape: round;
-  }
-}
-
 /* Global scrollbar style, matching ScrollArea (radix) appearance */
 @layer base {
   * {
@@ -867,8 +831,8 @@
   }
 
   *::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: var(--ds-scrollbar-size);
+    height: var(--ds-scrollbar-size);
   }
 
   *::-webkit-scrollbar-track {
@@ -995,8 +959,8 @@
 }
 
 .styled-scrollbar::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: var(--ds-scrollbar-size);
+  height: var(--ds-scrollbar-size);
 }
 
 .styled-scrollbar::-webkit-scrollbar-thumb {
@@ -1106,17 +1070,17 @@
   pointer-events: none;
 }
 
-/* 进场类:新内容从哪来(上浮 8px / 缩放 0.96),一律 soft 曲线。 */
+/* 进场类:新内容从哪来(上浮 8px / 缩放 0.96),一律 soft 曲线;用 backwards 播完即释放合成层。 */
 .rikkahub-animate-fade-in-up {
-  animation: rikkahub-fade-in-up var(--ds-duration-base) var(--ds-ease-soft) both;
+  animation: rikkahub-fade-in-up var(--ds-duration-base) var(--ds-ease-soft) backwards;
 }
 
 .rikkahub-animate-fade-in-down {
-  animation: rikkahub-fade-in-down var(--ds-duration-base) var(--ds-ease-soft) both;
+  animation: rikkahub-fade-in-down var(--ds-duration-base) var(--ds-ease-soft) backwards;
 }
 
 .rikkahub-animate-scale-in {
-  animation: rikkahub-scale-in var(--ds-duration-fast) var(--ds-ease-soft) both;
+  animation: rikkahub-scale-in var(--ds-duration-fast) var(--ds-ease-soft) backwards;
 }
 
 /* 纯淡入:内容就地换了一份(切分支、阶段文字),没有方向可言。 */
@@ -1126,7 +1090,7 @@
   }
 }
 .rikkahub-animate-fade-in {
-  animation: rikkahub-fade-in var(--ds-duration-fast) var(--ds-ease-soft) both;
+  animation: rikkahub-fade-in var(--ds-duration-fast) var(--ds-ease-soft) backwards;
 }
 
 /* 换态图标:新状态的图标从 0.8 长到 1(完成的对勾、复制成功、发送/停止互换)。
@@ -1138,7 +1102,7 @@
   }
 }
 .rikkahub-icon-in {
-  animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) both;
+  animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) backwards;
 }
 
 /* 打字指示器:1.8s 三相位驻留波形 (0.2857 基底 → 1.0 峰值平台 → 35% 静息留白) */
@@ -1205,7 +1169,7 @@
 }
 
 .rk-status-enter-quiet {
-  animation: rk-status-enter-quiet var(--ds-duration-base) var(--ds-ease-rise) both;
+  animation: rk-status-enter-quiet var(--ds-duration-base) var(--ds-ease-rise) backwards;
 }
 
 .rk-status-exit-quiet {
@@ -1226,7 +1190,7 @@
 
 .group\/message:hover .rk-message-actions-reveal,
 .group\/message:focus-within .rk-message-actions-reveal,
-.rk-message-actions-reveal:has([data-state="open"]),
+.rk-message-actions-reveal:has([aria-haspopup][data-state="open"]),
 .rk-message-actions-reveal:has([aria-expanded="true"]) {
   opacity: 1;
   scale: 1;
@@ -1237,7 +1201,7 @@
 
 /* 键盘聚焦与下拉菜单展开态：0ms 立即保持可见，不让交互失焦 */
 .group\/message:focus-within .rk-message-actions-reveal,
-.rk-message-actions-reveal:has([data-state="open"]),
+.rk-message-actions-reveal:has([aria-haspopup][data-state="open"]),
 .rk-message-actions-reveal:has([aria-expanded="true"]) {
   transition-delay: 0ms;
 }
@@ -1275,11 +1239,11 @@
 
 .rk-msg-enter-user {
   transform-origin: bottom right;
-  animation: rk-msg-enter-user var(--ds-duration-fast) var(--ds-ease-soft) both;
+  animation: rk-msg-enter-user var(--ds-duration-fast) var(--ds-ease-soft) backwards;
 }
 
 .rk-msg-enter-assistant {
-  animation: rk-msg-enter-assistant 220ms cubic-bezier(0.165, 0.84, 0.44, 1) both;
+  animation: rk-msg-enter-assistant 220ms cubic-bezier(0.165, 0.84, 0.44, 1) backwards;
 }
 
 .rikkahub-animate-shimmer {
@@ -1302,73 +1266,65 @@
   pointer-events: none;
 }
 
-/* Layer 4: 28px + 7 档幂律 (y ≈ x^1.5) 视口边缘羽化遮罩
-   纯 GPU mask-image 合成，跨浅/深/花色主题零色差；贴底流式时底边 0px 保持最后一行 100% 锐利 */
-@property --rk-scroll-fade-top {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-
-@property --rk-scroll-fade-bottom {
-  syntax: "<length>";
-  inherits: false;
-  initial-value: 0px;
-}
-
-.rk-scroll-fade-mask {
+/* Layer 4: 视口边缘羽化(核显零离屏 RenderSurface)
+   - 不透明主题:两条边缘渐变叠层只在合成线程切换 opacity,滚动内容保持不透明直通光栅化,
+     不再常驻全视口 mask 离屏缓冲,也没有 @property 逐帧重绘;
+   - 壁纸模式:实色叠层无法与壁纸对齐,改用静态边缘遮罩,且只在确有一侧需要羽化时挂载 mask。 */
+.rk-scroll-fade-host {
   --rk-scroll-fade-size: 28px;
+  /* 羽化条颜色 = 宿主所在面板底色;宿主放到别的底色上时只需覆写此变量 */
+  --rk-scroll-fade-surface: var(--ds-primary-pane-surface);
   --rk-scroll-fade-top: 0px;
   --rk-scroll-fade-bottom: 0px;
-  transition:
-    --rk-scroll-fade-top var(--ds-duration-fast) var(--ds-ease-soft),
-    --rk-scroll-fade-bottom var(--ds-duration-fast) var(--ds-ease-soft);
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    #0000000d calc(var(--rk-scroll-fade-top) * 0.15),
-    #00000026 calc(var(--rk-scroll-fade-top) * 0.3),
-    #0000004d calc(var(--rk-scroll-fade-top) * 0.45),
-    #00000080 calc(var(--rk-scroll-fade-top) * 0.6),
-    #000000b3 calc(var(--rk-scroll-fade-top) * 0.75),
-    #000000d9 calc(var(--rk-scroll-fade-top) * 0.87),
-    #000 var(--rk-scroll-fade-top),
-    #000 calc(100% - var(--rk-scroll-fade-bottom)),
-    #000000d9 calc(100% - var(--rk-scroll-fade-bottom) * 0.87),
-    #000000b3 calc(100% - var(--rk-scroll-fade-bottom) * 0.75),
-    #00000080 calc(100% - var(--rk-scroll-fade-bottom) * 0.6),
-    #0000004d calc(100% - var(--rk-scroll-fade-bottom) * 0.45),
-    #00000026 calc(100% - var(--rk-scroll-fade-bottom) * 0.3),
-    #0000000d calc(100% - var(--rk-scroll-fade-bottom) * 0.15),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    #0000000d calc(var(--rk-scroll-fade-top) * 0.15),
-    #00000026 calc(var(--rk-scroll-fade-top) * 0.3),
-    #0000004d calc(var(--rk-scroll-fade-top) * 0.45),
-    #00000080 calc(var(--rk-scroll-fade-top) * 0.6),
-    #000000b3 calc(var(--rk-scroll-fade-top) * 0.75),
-    #000000d9 calc(var(--rk-scroll-fade-top) * 0.87),
-    #000 var(--rk-scroll-fade-top),
-    #000 calc(100% - var(--rk-scroll-fade-bottom)),
-    #000000d9 calc(100% - var(--rk-scroll-fade-bottom) * 0.87),
-    #000000b3 calc(100% - var(--rk-scroll-fade-bottom) * 0.75),
-    #00000080 calc(100% - var(--rk-scroll-fade-bottom) * 0.6),
-    #0000004d calc(100% - var(--rk-scroll-fade-bottom) * 0.45),
-    #00000026 calc(100% - var(--rk-scroll-fade-bottom) * 0.3),
-    #0000000d calc(100% - var(--rk-scroll-fade-bottom) * 0.15),
-    transparent
-  );
 }
-
-.rk-scroll-fade-mask[data-fade-top="true"] {
+.rk-scroll-fade-host[data-fade-top="true"] {
   --rk-scroll-fade-top: var(--rk-scroll-fade-size);
 }
-
-.rk-scroll-fade-mask[data-fade-bottom="true"] {
+.rk-scroll-fade-host[data-fade-bottom="true"] {
   --rk-scroll-fade-bottom: var(--rk-scroll-fade-size);
+}
+
+.rk-scroll-edge-fade-top,
+.rk-scroll-edge-fade-bottom {
+  --rk-scroll-fade-ramp: var(--rk-scroll-fade-surface),
+    color-mix(in srgb, var(--rk-scroll-fade-surface) 72%, transparent) 38%,
+    color-mix(in srgb, var(--rk-scroll-fade-surface) 24%, transparent) 72%, transparent;
+  position: absolute;
+  left: 0;
+  right: var(--ds-scrollbar-size);
+  height: var(--rk-scroll-fade-size);
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--ds-duration-fast) var(--ds-ease-soft);
+}
+.rk-scroll-edge-fade-top {
+  top: 0;
+  background: linear-gradient(to bottom, var(--rk-scroll-fade-ramp));
+}
+.rk-scroll-edge-fade-bottom {
+  bottom: 0;
+  background: linear-gradient(to top, var(--rk-scroll-fade-ramp));
+}
+.rk-scroll-fade-host[data-fade-top="true"] > .rk-scroll-edge-fade-top,
+.rk-scroll-fade-host[data-fade-bottom="true"] > .rk-scroll-edge-fade-bottom {
+  opacity: 1;
+}
+
+:root[data-wallpaper-mode] .rk-scroll-edge-fade-top,
+:root[data-wallpaper-mode] .rk-scroll-edge-fade-bottom {
+  display: none;
+}
+:root[data-wallpaper-mode] .rk-scroll-fade-host:is([data-fade-top="true"], [data-fade-bottom="true"]) {
+  --rk-scroll-fade-mask: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--rk-scroll-fade-top),
+    #000 calc(100% - var(--rk-scroll-fade-bottom)),
+    transparent 100%
+  );
+  -webkit-mask-image: var(--rk-scroll-fade-mask);
+  mask-image: var(--rk-scroll-fade-mask);
 }
 
 /* 主题切换走 CSS 变量瞬间切换。曾用 `html.theme-transition *` 给所有元素加 0.3s 过渡
@@ -1495,6 +1451,18 @@
 .chat-input-box:focus-within {
   box-shadow: var(--ds-chat-composer-shadow-focus);
 }
+/* 输入卡采用连续曲率圆角(G2 squircle)。corner-shape 只用在这类静态、不裁剪滚动内容的单个大面板上:
+   v7 曾给全局 * 启用,Chromium 因此失去圆角矩形的 GPU 快路径与阴影缓存,核显上全局卡顿(#81)。
+   同半径下超椭圆视觉更小,按 1.348 放大半径保持视觉等大;壁纸模式的毛玻璃 ::before 同形。 */
+@supports (corner-shape: superellipse(1.5)) {
+  .chat-input-box {
+    border-radius: calc(var(--ds-chat-composer-radius) * 1.348);
+  }
+  .chat-input-box,
+  .chat-input-box::before {
+    corner-shape: superellipse(1.5);
+  }
+}
 
 /* 语音/发送动作钮的规则在文件末尾的顶层 @layer utilities 里(.cpd-action-btn),
    原因同拖拽排序:放在 components 层会被 Button 自带的 transition/size 工具类压掉。 */
@@ -1577,6 +1545,15 @@
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root[data-wallpaper-mode] .chat-input-box {
+    isolation: isolate;
+  }
+  :root[data-wallpaper-mode] .chat-input-box::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
     backdrop-filter: blur(16px) saturate(1.16);
     -webkit-backdrop-filter: blur(16px) saturate(1.16);
   }
@@ -1762,7 +1739,7 @@
 /* 按钮内图标换态(麦克风 ↔ 上箭头 ↔ 停止 ↔ 转圈):key 变化时从 0.8 长出。 */
 .cpd-icon-enter {
   display: flex;
-  animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) both;
+  animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) backwards;
 }
 
 /* 减少动态效果:所有过渡与动画压到一瞬(用 .01ms 而非 none,Radix Presence 才能照常收到
@@ -1857,7 +1834,8 @@
       animation: none !important;
     }
     .rk-message-actions-reveal,
-    .rk-scroll-fade-mask {
+    .rk-scroll-edge-fade-top,
+    .rk-scroll-edge-fade-bottom {
       transition: none !important;
     }
   }
@@ -1905,7 +1883,8 @@
     animation: none !important;
   }
   [data-reduce-motion="true"] .rk-message-actions-reveal,
-  [data-reduce-motion="true"] .rk-scroll-fade-mask {
+  [data-reduce-motion="true"] .rk-scroll-edge-fade-top,
+  [data-reduce-motion="true"] .rk-scroll-edge-fade-bottom {
     transition: none !important;
   }
 }
@@ -1923,12 +1902,13 @@
    不拍旧快照、不加遮罩,也没有新旧文字重叠的阶段。
    设置/详情/弹窗标签页:面板骨架与行分隔线原地静止(零位移避免 1px 分隔线与文字亚像素抖动),
    仅以 0.65 高底色做 140ms 克制纯透明度落定(既不断帧闪灰底,也柔和承接新内容);
-   会话:180ms 淡入并微升 4px(配合 RetainedTimelines 旧槽交叉淡出,用 both 保持最终合成层)。 */
+   会话:180ms 淡入并微升 4px(配合 RetainedTimelines 旧槽交叉淡出)。
+   填充模式用 backwards:首帧前即处于起始态,播完即释放合成层(终态与元素自然样式一致)。 */
 .rk-content-enter {
-  animation: rk-content-fade 140ms var(--ds-ease-soft) both;
+  animation: rk-content-fade 140ms var(--ds-ease-soft) backwards;
 }
 .rk-content-enter--conversation {
-  animation: rk-conversation-enter var(--ds-duration-fast) var(--ds-ease-soft) both;
+  animation: rk-conversation-enter var(--ds-duration-fast) var(--ds-ease-soft) backwards;
 }
 @keyframes rk-content-fade {
   from {
@@ -1953,21 +1933,10 @@
   .rk-content-enter--conversation { animation: none; }
 }
 
-/* 设置页统一走 Radix ScrollArea(悬浮滚动条 0px 布局占位,切页永不出现 10–17px 原生滚动条挤宽抖动):
-   覆写 Radix Viewport 内层默认的 display:table(恢复 sticky 吸顶与双栏定高滚动链);
-   停靠双栏页在容器宽 >=45rem(= 扣除 px-6 后的 SettingsSplit @2xl 42rem)时锁死 100% 高度由双栏各自内滚,
-   窄于 45rem 堆叠成单栏时退回自然高度,由外层悬浮滚动条整页接管。 */
-[data-settings-scroll] > [data-slot="scroll-area-viewport"] > div,
+/* 画室与更新弹窗内的 Radix ScrollArea:覆写 Viewport 内层默认的 display:table */
 [data-studio-scroll] > [data-slot="scroll-area-viewport"] > div,
 [data-update-scroll] > [data-slot="scroll-area-viewport"] > div {
   display: block !important;
-}
-@container (min-width: 45rem) {
-  [data-settings-scroll][data-docked] > [data-slot="scroll-area-viewport"] > div {
-    display: flex !important;
-    flex-direction: column;
-    height: 100%;
-  }
 }
 
 /* 抽屉(vaul):它在运行时注入不分层的 0.5s 动画样式,工具类压不过;这里按它的选择器再加
@@ -2045,8 +2014,6 @@ body.rk-dragging-cursor * {
   }
   100% {
     opacity: 1;
-    filter: blur(0px) saturate(1);
-    transform: scale(1);
   }
 }
 
@@ -2057,7 +2024,7 @@ body.rk-dragging-cursor * {
   animation: rk-water-caustic-drift 8.5s ease-in-out infinite;
 }
 .rk-artwork-emerge {
-  animation: rk-artwork-emerge 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: rk-artwork-emerge 460ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

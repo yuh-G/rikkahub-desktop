@@ -27,15 +27,30 @@ type ContextLimitState = {
   limit: number | null | undefined;
 };
 let sharedContextLimit: ContextLimitState = { modelKey: "", limit: undefined };
-let lastProvidersRef: ProviderProfile[] | undefined;
+let lastProvidersSpecFingerprint = "";
 const contextLimitListeners = new Set<() => void>();
 function notifyContextLimit() {
   for (const listener of contextLimitListeners) listener();
 }
+
+function buildProvidersSpecFingerprint(providers: ProviderProfile[] | undefined): string {
+  if (!Array.isArray(providers) || providers.length === 0) return "";
+  const parts: string[] = [];
+  for (const p of providers) {
+    for (const m of p.models ?? []) {
+      parts.push(
+        `${p.id}\u0001${p.type}\u0001${p.baseUrl ?? ""}\u0001${m.id}\u0001${m.modelId}\u0001${m.contextLength ?? ""}\u0001${(m.abilities ?? []).join(",")}\u0001${JSON.stringify(m.reasoningOverride ?? null)}`,
+      );
+    }
+  }
+  return parts.join("\u0002");
+}
+
 function ensureContextLimit(modelKey: string, providers: ProviderProfile[] | undefined) {
-  const providersChanged = providers !== lastProvidersRef;
+  const nextFingerprint = buildProvidersSpecFingerprint(providers);
+  const providersChanged = nextFingerprint !== lastProvidersSpecFingerprint;
   if (providersChanged) {
-    lastProvidersRef = providers;
+    lastProvidersSpecFingerprint = nextFingerprint;
     clearSharedModelSpecCache();
   }
   if (!providersChanged && sharedContextLimit.modelKey === modelKey) {

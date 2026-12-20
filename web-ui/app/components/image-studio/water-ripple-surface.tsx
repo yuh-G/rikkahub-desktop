@@ -17,6 +17,8 @@ interface PointerWave {
 }
 
 const BUFFER_SIZE = 84;
+// ~30fps:水波缓流视觉无异,高刷屏上大幅减少逐帧像素求解与纹理上传开销。
+const MIN_RIPPLE_FRAME_INTERVAL_MS = 32;
 
 function parseCssRgbTuple(raw: string, fallback: [number, number, number]): [number, number, number] {
   const m = raw.match(/rgba?\(\s*([0-9.]+)[\s,]+([0-9.]+)[\s,]+([0-9.]+)/i);
@@ -105,6 +107,7 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
 
     let palette = readThemePalette();
     let rafId = 0;
+    let lastDrawMs = -Infinity;
     const startMs = performance.now();
     startMsRef.current = startMs;
 
@@ -152,6 +155,11 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     const renderFrame = (nowMs: number) => {
+      if (nowMs - lastDrawMs < MIN_RIPPLE_FRAME_INTERVAL_MS) {
+        rafId = shouldAnimate() ? window.requestAnimationFrame(renderFrame) : 0;
+        return;
+      }
+      lastDrawMs = nowMs;
       const t = (nowMs - startMs) * 0.001;
       const activePointerWaves = pointerWavesRef.current.filter(
         (w) => t - w.bornAt >= 0 && t - w.bornAt < 2.6,
@@ -343,8 +351,8 @@ export function WaterRippleWaitingFrame({
         />
       </div>
 
-      {/* 3. 中央温润毛玻璃状态卡片（零 font-mono，零杂乱散装胶囊，严格对齐应用界面字体） */}
-      <div className="relative z-10 mx-4 flex max-w-sm flex-col items-center gap-2 rounded-[var(--ds-radius-lg)] bg-[var(--ds-surface-elevated)]/80 px-5 py-4 text-center shadow-[var(--ds-elevation-200)] backdrop-blur-xl dark:bg-black/45">
+      {/* 3. 中央温润高透状态卡片（零 font-mono，零动态画布顶层 backdrop-blur 每帧双重 Kawase 模糊开销） */}
+      <div className="relative z-10 mx-4 flex max-w-sm flex-col items-center gap-2 rounded-[var(--ds-radius-lg)] bg-[var(--ds-canvas-status-surface)] px-5 py-4 text-center shadow-[var(--ds-elevation-200)]">
         <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs tabular-nums text-[var(--ds-text-secondary)]">
           <AIIcon name={modelLabel || providerName || "auto"} role="model" size={15} />
           <span className="max-w-44 truncate font-medium text-[var(--ds-text-primary)]">
