@@ -3,6 +3,7 @@ import { ImageOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Skeleton } from "~/components/ui/skeleton";
+import { isImageUrlDecoded, markImageUrlDecoded } from "~/lib/decoded-image-cache";
 import { resolveFileUrl } from "~/lib/files";
 import { cn } from "~/lib/utils";
 
@@ -16,15 +17,29 @@ interface ImagePartProps {
 
 export function ImagePart({ url, metadata }: ImagePartProps) {
   const { t } = useTranslation(["message", "common"]);
-  const [error, setError] = React.useState(false);
-  const [loaded, setLoaded] = React.useState(false);
-  const [previewOpen, setPreviewOpen] = React.useState(false);
   const imageUrl = resolveFileUrl(url);
+  const [error, setError] = React.useState(false);
+  const [loaded, setLoaded] = React.useState(() => isImageUrlDecoded(imageUrl));
+  const [previewOpen, setPreviewOpen] = React.useState(false);
 
-  React.useEffect(() => {
-    setError(false);
-    setLoaded(false);
-  }, [imageUrl]);
+  // URL 切换时在 render 期派生重置（绝不用 useEffect 滞后重置，否则会覆盖浏览器缓存同步触发的 onLoad）
+  const prevImageUrlRef = React.useRef(imageUrl);
+  if (prevImageUrlRef.current !== imageUrl) {
+    prevImageUrlRef.current = imageUrl;
+    if (error) setError(false);
+    const nextDecoded = isImageUrlDecoded(imageUrl);
+    if (loaded !== nextDecoded) setLoaded(nextDecoded);
+  }
+
+  const handleImgRef = React.useCallback(
+    (node: HTMLImageElement | null) => {
+      if (node && node.complete && node.naturalWidth > 0) {
+        markImageUrlDecoded(imageUrl);
+        setLoaded((prev) => (prev ? prev : true));
+      }
+    },
+    [imageUrl],
+  );
 
   const metaPrompt =
     typeof metadata?.prompt === "string" && metadata.prompt.trim() ? metadata.prompt.trim() : undefined;
@@ -60,10 +75,14 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
           aria-label={t("tool_part.image_preview_title")}
         >
           <img
+            ref={handleImgRef}
             src={imageUrl}
             alt="Message attachment"
             className="block h-auto max-h-[460px] w-auto max-w-full rounded-[var(--ds-radius-lg)]"
-            onLoad={() => setLoaded(true)}
+            onLoad={() => {
+              markImageUrlDecoded(imageUrl);
+              setLoaded(true);
+            }}
             onError={() => setError(true)}
           />
         </button>

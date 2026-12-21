@@ -11,6 +11,7 @@ import { useSettingsStore } from "~/stores";
 import {
   CodeBlock,
   MarkdownDocumentStreamingContext,
+  registerCodeBlockMarkdownRenderer,
   warmShikiBaseHighlighterOnIdle,
 } from "./code-block";
 import {
@@ -768,5 +769,7 @@ const Markdown = React.memo(function Markdown({
     </MarkdownDocumentStreamingContext.Provider>
   );
 });
+
+registerCodeBlockMarkdownRenderer(Markdown);
 
 export default Markdown;

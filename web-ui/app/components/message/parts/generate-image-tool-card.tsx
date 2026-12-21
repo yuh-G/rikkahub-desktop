@@ -24,6 +24,7 @@ import { COPY_FEEDBACK_MS } from "~/components/ui/copy-button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Skeleton } from "~/components/ui/skeleton";
 import { copyTextToClipboard } from "~/lib/clipboard";
+import { isImageUrlDecoded, markImageUrlDecoded } from "~/lib/decoded-image-cache";
 import { getModelDisplayName } from "~/lib/display";
 import { extractErrorMessage } from "~/lib/error";
 import { resolveFileUrl } from "~/lib/files";
@@ -414,8 +415,10 @@ function SucceededArtwork({
       <div data-testid="chat-generate-image-succeeded" className="my-2 flex w-fit max-w-md flex-col gap-1.5">
         <div className={cn("grid justify-items-start gap-2", urls.length > 1 && "grid-cols-2")}>
           {urls.map((url, index) => {
+            const resolvedUrl = resolveFileUrl(url);
+            const alreadyDecoded = isImageUrlDecoded(resolvedUrl);
             const isBroken = Boolean(broken[url]);
-            const isLoaded = Boolean(loaded[url]);
+            const isLoaded = Boolean(loaded[url]) || alreadyDecoded;
             if (isBroken) {
               return (
                 <div
@@ -445,19 +448,28 @@ function SucceededArtwork({
                   type="button"
                   onClick={() => setPreviewUrl(url)}
                   aria-label={t("tool_part.image_preview_title")}
-                  className={cn(
-                    "block w-fit max-w-full cursor-zoom-in overflow-hidden rounded-[var(--ds-radius-lg)] text-left transition-[opacity,filter] duration-150 hover:brightness-[0.98]",
-                    isLoaded ? "opacity-100" : "pointer-events-none absolute inset-0 opacity-0",
-                    emerge && "rk-artwork-emerge",
-                  )}
-                >
-                  <img
-                    src={resolveFileUrl(url)}
-                    alt={alt}
-                    onLoad={() => setLoaded((prev) => (prev[url] ? prev : { ...prev, [url]: true }))}
-                    onError={() => setBroken((prev) => (prev[url] ? prev : { ...prev, [url]: true }))}
-                    className="block h-auto max-h-[440px] w-auto max-w-full rounded-[var(--ds-radius-lg)]"
-                  />
+                    className={cn(
+                      "block w-fit max-w-full cursor-zoom-in overflow-hidden rounded-[var(--ds-radius-lg)] text-left transition-[opacity,filter] duration-150 hover:brightness-[0.98]",
+                      isLoaded ? "opacity-100" : "pointer-events-none absolute inset-0 opacity-0",
+                      emerge && !alreadyDecoded && "rk-artwork-emerge",
+                    )}
+                  >
+                    <img
+                      ref={(node) => {
+                        if (node && node.complete && node.naturalWidth > 0) {
+                          markImageUrlDecoded(resolvedUrl);
+                          setLoaded((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+                        }
+                      }}
+                      src={resolvedUrl}
+                      alt={alt}
+                      onLoad={() => {
+                        markImageUrlDecoded(resolvedUrl);
+                        setLoaded((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+                      }}
+                      onError={() => setBroken((prev) => (prev[url] ? prev : { ...prev, [url]: true }))}
+                      className="block h-auto max-h-[440px] w-auto max-w-full rounded-[var(--ds-radius-lg)]"
+                    />
                 </button>
                 {isLoaded ? (
                   <div className="pointer-events-none absolute top-2.5 right-2.5 flex items-center gap-0.5 rounded-[var(--ds-radius-md)] bg-black/62 p-1 text-white opacity-0 shadow-[var(--ds-elevation-200)] ring-1 ring-inset ring-white/15 backdrop-blur-md transition-opacity duration-150 group-focus-within/gen-card:pointer-events-auto group-focus-within/gen-card:opacity-100 group-hover/gen-card:pointer-events-auto group-hover/gen-card:opacity-100">

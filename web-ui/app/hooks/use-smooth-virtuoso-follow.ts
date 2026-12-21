@@ -1,16 +1,20 @@
 /**
  * Layer 4: Virtuoso 滚动域提词器适配层（基于通用 useSmoothContainerFollow 引擎）。
  *
- * 保留 react-virtuoso 全部既有防线（firstItemIndex / skipAnimationFrameInResizeObserver / #185），
- * 仅薄封装 Virtuoso 专属的 isAtBottomRef 双侧同步、150ms 冷却门控 atBottomStateChange 回调，
- * 以及 suppressVirtuosoFollow 压制标志。
+ * Virtuoso 原生 followOutput 永久保持字面量 false，彻底消除其 followOutputSystem 100ms
+ * "SIZE_INCREASED" 闭包抢底陷阱与双跟随器竞态；本层统一收口贴底图钉权威（isAtBottomRef 双侧同步、
+ * 实时几何校验与定向门控的 atBottomStateChange 回调）。
  */
 
 import * as React from "react";
 import {
+  PHYSICAL_BOTTOM_EPSILON_PX,
   USER_ESCAPE_COOLDOWN_MS,
+  USER_GESTURE_WINDOW_MS,
   useSmoothContainerFollow,
 } from "~/hooks/use-smooth-container-follow";
+
+const VIRTUOSO_REPIN_TOLERANCE_PX = 40;
 
 export interface UseSmoothVirtuosoFollowOptions {
   /** Virtuoso 滚动容器真实 DOM 元素（来自 scrollerRef 回调）。 */
@@ -32,9 +36,9 @@ export interface UseSmoothVirtuosoFollowOptions {
 export interface SmoothVirtuosoFollowResult {
   /** 当前是否由本引擎接管平滑追底。 */
   isSmoothFollowing: boolean;
-  /** 是否应压制 Virtuoso 原生 followOutput（含用户刚解钉的冷却/离底期间，防 Virtuoso 抢夺回底）。 */
-  suppressVirtuosoFollow: boolean;
-  /** 带 150ms 用户上翻冷却门控的 Virtuoso atBottomStateChange 包装回调，保持双侧单源一致。 */
+  /** 最近一次用户主动上翻逃逸的高精度时间戳（performance.now()，无逃逸时为 -Infinity）。 */
+  lastUserEscapeAtRef: React.MutableRefObject<number>;
+  /** 带实时几何与定向门控的 Virtuoso atBottomStateChange 包装回调，保持双侧单源一致。 */
   handleVirtuosoAtBottomStateChange: (atBottom: boolean) => void;
   /** 显式重钉底部（点击「回到底部」或发出新消息时调用，立即清除冷却锁）。 */
   repinBottom: () => void;
@@ -63,11 +67,11 @@ export function useSmoothVirtuosoFollow({
   );
 
   const {
-    pinned,
     isSmoothFollowing,
     inSettleQuiet,
     pinnedRef,
     lastUserEscapeAtRef,
+    lastUserScrollDirRef,
     lastProgrammaticWriteAtRef,
     setPinnedState,
     repinBottom,
@@ -78,7 +82,7 @@ export function useSmoothVirtuosoFollow({
     active,
     streaming: isGenerating,
     enabled,
-    repinTolerancePx: 40,
+    repinTolerancePx: VIRTUOSO_REPIN_TOLERANCE_PX,
     settleQuietMs: 1600,
     initialPinned: isAtBottomRef.current,
     onPinChange: handlePinChange,
@@ -86,6 +90,8 @@ export function useSmoothVirtuosoFollow({
 
   const inSettleQuietRef = React.useRef(inSettleQuiet);
   inSettleQuietRef.current = inSettleQuiet;
+  const scrollerElRef = React.useRef(scrollerEl);
+  scrollerElRef.current = scrollerEl;
 
   // 切换容器时同步外部 isAtBottomRef（如切会话/搜索聚焦）
   React.useEffect(() => {
@@ -95,15 +101,36 @@ export function useSmoothVirtuosoFollow({
     }
   }, [isAtBottomRef, pinnedRef, scrollerEl, setPinnedState]);
 
-  // Virtuoso atBottomStateChange 的冷却门控入口：用户刚主动上翻 150ms 内绝不让滞后回调覆盖回 true
+  // Virtuoso atBottomStateChange（内部 50ms 节流、4px 阈值）的实时几何与定向门控：
+  // 1. atBottom=true 时必须复核当前实时 DOM 确实贴紧底边，且最近用户手势非上翻逃逸（杜绝 flushSync 瞬态夹紧的迟到回调伪重钉）；
+  // 2. atBottom=false 时统一对齐 40px 容差带，避免 4px..40px 静息停留区双阈值来回振荡。
   const handleVirtuosoAtBottomStateChange = React.useCallback(
     (atBottom: boolean) => {
       const now = typeof performance !== "undefined" ? performance.now() : 0;
-      if (atBottom && now - lastUserEscapeAtRef.current <= USER_ESCAPE_COOLDOWN_MS) {
+      const el = scrollerElRef.current;
+      const liveDistance =
+        el && el.clientHeight > 0
+          ? el.scrollHeight - el.scrollTop - el.clientHeight
+          : null;
+
+      if (atBottom) {
+        if (now - lastUserEscapeAtRef.current <= USER_ESCAPE_COOLDOWN_MS) {
+          return;
+        }
+        if (
+          lastUserScrollDirRef.current < 0 &&
+          now - lastUserEscapeAtRef.current <= USER_GESTURE_WINDOW_MS
+        ) {
+          return;
+        }
+        if (liveDistance !== null && liveDistance > PHYSICAL_BOTTOM_EPSILON_PX) {
+          return;
+        }
+        setPinnedState(true);
         return;
       }
+
       if (
-        !atBottom &&
         enabled &&
         active &&
         (isGenerating || inSettleQuietRef.current) &&
@@ -115,16 +142,30 @@ export function useSmoothVirtuosoFollow({
           return;
         }
       }
-      setPinnedState(atBottom);
+      if (
+        liveDistance !== null &&
+        liveDistance <= VIRTUOSO_REPIN_TOLERANCE_PX &&
+        lastUserScrollDirRef.current >= 0
+      ) {
+        return;
+      }
+      setPinnedState(false);
     },
-    [active, enabled, isGenerating, lastProgrammaticWriteAtRef, lastUserEscapeAtRef, pinnedRef, setPinnedState],
+    [
+      active,
+      enabled,
+      isGenerating,
+      lastProgrammaticWriteAtRef,
+      lastUserEscapeAtRef,
+      lastUserScrollDirRef,
+      pinnedRef,
+      setPinnedState,
+    ],
   );
-
-  const suppressVirtuosoFollow = isSmoothFollowing || isGenerating || inSettleQuiet || !pinned;
 
   return {
     isSmoothFollowing,
-    suppressVirtuosoFollow,
+    lastUserEscapeAtRef,
     handleVirtuosoAtBottomStateChange,
     repinBottom,
     syncPinFromGeometry,

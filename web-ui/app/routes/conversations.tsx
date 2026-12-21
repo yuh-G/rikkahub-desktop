@@ -47,6 +47,7 @@ import { useAvailableCommands } from "~/hooks/use-available-commands";
 import { useConversationList } from "~/hooks/use-conversation-list";
 import { emitHotkeyAction, onHotkeyAction, type HotkeyBusAction } from "~/lib/hotkey-events";
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
+import { USER_GESTURE_WINDOW_MS } from "~/hooks/use-smooth-container-follow";
 import { useSmoothVirtuosoFollow } from "~/hooks/use-smooth-virtuoso-follow";
 import { createClientCommandExecutors, type SlashCommandComposer, type SlashCommandExecutor } from "~/lib/client-commands";
 import { extractErrorMessage } from "~/lib/error";
@@ -58,6 +59,12 @@ import {
 } from "~/lib/export-markdown";
 import { exportTextFile } from "~/lib/export-file";
 import { refreshSettingsStore } from "~/lib/settings-sync";
+import {
+  estimateTimelineMessageHeight,
+  quantizeTimelineColumnWidth,
+  readMeasuredTimelineHeight,
+  recordMeasuredTimelineHeight,
+} from "~/lib/timeline-height-estimates";
 import { cn, scrollBehavior } from "~/lib/utils";
 import { conversationTitleOrEmpty } from "~/lib/display";
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
@@ -168,10 +175,18 @@ const VirtuosoListFooter = ({ context }: { context?: TimelineVirtuosoContext }) 
   <div ref={context?.runwayRef} className="h-4" style={{ overflowAnchor: "none" }} />
 );
 const VIRTUOSO_COMPONENTS = { Header: VirtuosoListHeader, Footer: VirtuosoListFooter };
-const followOutputWhenAtBottom = (atBottom: boolean) => (atBottom ? ("auto" as const) : false);
 const computeTimelineItemKey = (_: number, item: SelectedNodeMessage) => item.message.id;
-// 列表总高缩小不超过该值视为分数 DPI 下的亚像素舍入抖动,不触发底部幽灵空白自愈。
+// 列表总高变化幅度不超过该值视为分数 DPI 下的亚像素舍入抖动,不触发贴底对齐。
 const TOTAL_HEIGHT_JITTER_PX = 2;
+// 中短会话（<= 20 条消息且估算总高 <= 24000px，覆盖 95%+ 日常对话）在首帧瞬时上屏后于二阶段保持全量驻留：
+// 既保留首帧 increaseViewportBy=0 的零空白秒开，又在用户开始滚动前一次性完成全部条目的真实高度测量（paddingTop/Bottom=0），
+// 彻底杜绝中短对话上下滚动时在 scroll 回调内 flushSync 同步挂载/卸载重型 Markdown 引发的 175ms 底部夹紧闪跳与滚动条抽搐。
+// 超长对话（> 20 条或 > 24000px 或分页窗口 nodesOffset > 0）自动无缝回退至 800px 标准虚拟化缓冲区。
+const SHORT_TIMELINE_MAX_ITEMS = 20;
+const SHORT_TIMELINE_HYSTERESIS_MAX_ITEMS = 24;
+const SHORT_TIMELINE_MAX_ESTIMATED_HEIGHT_PX = 24_000;
+const SHORT_TIMELINE_FULL_MOUNT_OVERSCAN_PX = 32_000;
+const STANDARD_TIMELINE_OVERSCAN_PX = 800;
 const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
 // 工作台面板两段式渐进宽度(占横向组宽的百分比):
 //   compact(25%):仅浏览文件树时保持紧凑窄栏,把宽敞空间留给主对话;
@@ -757,6 +772,8 @@ function MessageRow({
   nodeId,
   role,
   knownIds,
+  widthBucket,
+  freezeMeasurement,
   className,
   children,
   id,
@@ -765,10 +782,16 @@ function MessageRow({
   nodeId: string;
   role: string;
   knownIds: Set<string>;
+  widthBucket: number;
+  freezeMeasurement: boolean;
   className?: string;
   children: React.ReactNode;
   id: string;
 }) {
+  const rowRef = React.useRef<HTMLDivElement | null>(null);
+  const latestMeasureMetaRef = React.useRef({ messageId, widthBucket, freezeMeasurement });
+  latestMeasureMetaRef.current = { messageId, widthBucket, freezeMeasurement };
+
   const [enter] = React.useState<"user" | "assistant" | "fade" | null>(() =>
     knownIds.has(messageId)
       ? null
@@ -782,8 +805,24 @@ function MessageRow({
     knownIds.add(messageId);
     knownIds.add(nodeId);
   }, [knownIds, messageId, nodeId]);
+
+  React.useLayoutEffect(() => {
+    const el = rowRef.current;
+    if (el && !freezeMeasurement && el.offsetHeight > 0) {
+      recordMeasuredTimelineHeight(widthBucket, messageId, el.offsetHeight);
+    }
+    return () => {
+      const currentEl = rowRef.current;
+      const meta = latestMeasureMetaRef.current;
+      if (currentEl && !meta.freezeMeasurement && currentEl.offsetHeight > 0) {
+        recordMeasuredTimelineHeight(meta.widthBucket, meta.messageId, currentEl.offsetHeight);
+      }
+    };
+  }, [freezeMeasurement, messageId, widthBucket]);
+
   return (
     <div
+      ref={rowRef}
       id={id}
       className={cn(
         className,
@@ -958,11 +997,15 @@ const ConversationTimeline = React.memo(
     // "回到底部"按钮的滚动距离判定与平滑追底挂载用(复现实测:平滑滚动跨越大段未测量的巨型条目时
     // 会因尺寸修正中途卡死,永远到不了底;远距离改瞬时跳转,近距离保留平滑动画)
     const scrollerElRef = React.useRef<HTMLElement | Window | null>(null);
+    const lastScrollerWidthRef = React.useRef(0);
     const [scrollerEl, setScrollerEl] = React.useState<HTMLElement | null>(null);
     const [runwayEl, setRunwayEl] = React.useState<HTMLDivElement | null>(null);
     const virtuosoContext = React.useMemo<TimelineVirtuosoContext>(() => ({ runwayRef: setRunwayEl }), []);
     const handleScrollerRef = React.useCallback((el: HTMLElement | Window | null) => {
       scrollerElRef.current = el;
+      if (el instanceof HTMLElement && el.clientWidth > 0) {
+        lastScrollerWidthRef.current = el.clientWidth;
+      }
       setScrollerEl(el instanceof HTMLElement ? el : null);
     }, []);
     // I-2:滚到已加载顶部时向上翻页(去重/到头判断在 loadOlderConversationNodes 内)
@@ -1083,13 +1126,16 @@ const ConversationTimeline = React.memo(
     const hasRenderedContent = !detailLoading && !detailError && selectedNodeMessages.length > 0;
     React.useEffect(() => {
       if (overscanExpanded || !hasRenderedContent) return;
-      const expand = () => setOverscanExpanded(true);
-      if (typeof window.requestIdleCallback === "function") {
-        const handle = window.requestIdleCallback(expand, { timeout: 1500 });
-        return () => window.cancelIdleCallback(handle);
-      }
-      const timer = window.setTimeout(expand, 300);
-      return () => window.clearTimeout(timer);
+      // 首帧以 overscan=0 完成绘制上屏后，紧接在下一宏任务展开预渲染缓冲（不再拖延至 300~1500ms 之后，
+      // 防止用户已开始上翻阅读且 Virtuoso 50ms 方向锁归零后才迟到触发缓冲区挂载引发无锚定位移）。
+      let timer = 0;
+      const frame = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(() => setOverscanExpanded(true), 0);
+      });
+      return () => {
+        window.cancelAnimationFrame(frame);
+        if (timer) window.clearTimeout(timer);
+      };
     }, [overscanExpanded, hasRenderedContent]);
     const [isAtTop, setIsAtTop] = React.useState(false);
     const quickJumpRangeRef = React.useRef<QuickJumpRangeHandle | null>(null);
@@ -1190,11 +1236,11 @@ const ConversationTimeline = React.memo(
     // ?msg= 指向当前显示的会话;隐藏着的保活实例不认它(否则会去它自己的消息里找、找不到还拉全量)。
     const focusMessageId = active ? searchParams.get("msg") : null;
 
-    // Layer 4: 帧同步无过冲阻尼追底 + 150ms 防抢夺图钉 + 划选冻结锁
+    // Layer 4: 帧同步无过冲阻尼追底 + 定向回吸图钉 + 划选冻结锁
     const autoScrollEnabled = !focusMessageId && settings?.displaySetting.enableAutoScroll !== false;
     const {
       isSmoothFollowing,
-      suppressVirtuosoFollow,
+      lastUserEscapeAtRef,
       handleVirtuosoAtBottomStateChange,
       repinBottom,
       syncPinFromGeometry,
@@ -1209,28 +1255,64 @@ const ConversationTimeline = React.memo(
     });
     isSmoothFollowingRef.current = isSmoothFollowing;
 
-    // 列表总高变化后的唯一静息校准点(同帧多次变化合并为一次;rAF 等 Virtuoso 自身 followOutput 贴底先落地):
-    // 1. 内容异步撑高/收缩不会触发 scroll 事件,按真实几何重算图钉,避免残留过期的贴底态;
-    // 2. 1.5.0 内测 bug1 底部幽灵空白自愈:Virtuoso 的 followOutput 不追踪已有行缩高(官方 issue #241),
-    //    贴底态下最后一项大幅缩高(推理块收起、手动折叠长卡片)时补一次显式贴底。
-    //    增长(流式输出/向上翻页 prepend)与亚像素舍入抖动不触发。
+    const autoScrollEnabledRef = React.useRef(autoScrollEnabled);
+    autoScrollEnabledRef.current = autoScrollEnabled;
+
+    // 列表总高变化后的唯一静息校准点(同帧多次变化合并为一次,同步锁存合并窗起点 baseline 与贴底态 wasPinned):
+    // 1. 静息贴底锚定定律:只要变化前处于贴底态(wasPinned)且近期无任何用户上翻逃逸,无论是首屏二阶段全量驻留、
+    //    慢速核显下数秒后异步落定的 Mermaid 图表撑高,还是折叠思维链/代码块缩高(1.5.0 bug1 幽灵空白自愈),
+    //    均自动对齐到底部;一旦用户上翻离底(wasPinned=false 或处于逃逸窗口),绝不触发任何抢底跳转。
+    // 2. 非贴底态下的高度变化仅按真实几何同步图钉状态。
     const heightSyncFrameRef = React.useRef<number | null>(null);
+    const heightSyncBaselineRef = React.useRef<number | null>(null);
+    const heightSyncWasPinnedRef = React.useRef(false);
     const handleTotalListHeightChanged = React.useCallback(
       (height: number) => {
-        const baseline = totalListHeightRef.current;
+        if (heightSyncBaselineRef.current === null) {
+          heightSyncBaselineRef.current = totalListHeightRef.current;
+          heightSyncWasPinnedRef.current = isAtBottomRef.current;
+        }
         totalListHeightRef.current = height;
         if (!activeStateRef.current.active || heightSyncFrameRef.current !== null) return;
         heightSyncFrameRef.current = requestAnimationFrame(() => {
           heightSyncFrameRef.current = null;
+          const baseline = heightSyncBaselineRef.current ?? 0;
+          const wasPinned = heightSyncWasPinnedRef.current;
+          heightSyncBaselineRef.current = null;
           if (!activeStateRef.current.active || isSmoothFollowingRef.current) return;
-          syncPinFromGeometry();
-          const shrunk = baseline > 0 && baseline - totalListHeightRef.current > TOTAL_HEIGHT_JITTER_PX;
-          if (shrunk && isAtBottomRef.current) {
-            virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
+
+          const now = typeof performance !== "undefined" ? performance.now() : 0;
+          const heightChanged =
+            baseline === 0 ||
+            Math.abs(totalListHeightRef.current - baseline) > TOTAL_HEIGHT_JITTER_PX;
+          const escapedRecently =
+            now - lastUserEscapeAtRef.current <= USER_GESTURE_WINDOW_MS;
+
+          if (
+            heightChanged &&
+            wasPinned &&
+            !escapedRecently &&
+            autoScrollEnabledRef.current
+          ) {
+            const el = scrollerElRef.current;
+            const needsBottomAlign =
+              !(el instanceof HTMLElement) ||
+              el.clientHeight <= 0 ||
+              el.scrollHeight - el.scrollTop - el.clientHeight > TOTAL_HEIGHT_JITTER_PX;
+            if (needsBottomAlign) {
+              repinBottom();
+              virtuosoRef.current?.scrollToIndex({
+                index: "LAST",
+                align: "end",
+                behavior: "auto",
+              });
+            }
+            return;
           }
+          syncPinFromGeometry();
         });
       },
-      [syncPinFromGeometry],
+      [lastUserEscapeAtRef, repinBottom, syncPinFromGeometry],
     );
     React.useEffect(
       () => () => {
@@ -1238,6 +1320,44 @@ const ConversationTimeline = React.memo(
       },
       [],
     );
+
+    // 静息态尾部追加跟底：Virtuoso followOutput 已永久设为 false，流式期由 useSmoothContainerFollow 丝滑推进；
+    // 非流式静息期若贴底状态下尾部追加了新节点（以 nodesOffset + length 严格递增判别，天然排除顶部 prepend 翻页），单次瞬时对齐新尾项。
+    const tailAppendSeedRef = React.useRef<{
+      activeId: string | null;
+      tailEndIndex: number;
+    }>({
+      activeId,
+      tailEndIndex: nodesOffset + selectedNodeMessages.length,
+    });
+    React.useEffect(() => {
+      const nextTailEnd = nodesOffset + selectedNodeMessages.length;
+      if (tailAppendSeedRef.current.activeId !== activeId) {
+        tailAppendSeedRef.current = { activeId, tailEndIndex: nextTailEnd };
+        return;
+      }
+      const appendedAtTail = nextTailEnd > tailAppendSeedRef.current.tailEndIndex;
+      tailAppendSeedRef.current = { activeId, tailEndIndex: nextTailEnd };
+      if (
+        appendedAtTail &&
+        active &&
+        autoScrollEnabled &&
+        isAtBottomRef.current &&
+        !isGenerating &&
+        !isSmoothFollowingRef.current &&
+        selectedNodeMessages.length > 0
+      ) {
+        const targetIndex = selectedNodeMessages.length - 1;
+        const frame = window.requestAnimationFrame(() => {
+          virtuosoRef.current?.scrollToIndex({
+            index: targetIndex,
+            behavior: "auto",
+            align: "end",
+          });
+        });
+        return () => window.cancelAnimationFrame(frame);
+      }
+    }, [active, activeId, autoScrollEnabled, isGenerating, nodesOffset, selectedNodeMessages.length]);
 
     // 用户发出新消息时（即使与助手占位消息同批抵达）自动清冷却并重钉底部；距底超 2 屏时直达末轮
     const lastUserMessageIdRef = React.useRef<string | null>(null);
@@ -1290,7 +1410,7 @@ const ConversationTimeline = React.memo(
         return;
       }
       if (!focusMessageId) {
-        // 无聚焦消息:进入/切换会话时滚底部一次。流式新消息的跟底交给 followOutput。
+        // 无聚焦消息:进入/切换会话时滚底部一次。流式新消息的跟底统一交给 useSmoothVirtuosoFollow。
         const bottomKey = `${activeId}:bottom`;
         if (didInitialScrollRef.current === bottomKey) return;
         didInitialScrollRef.current = bottomKey;
@@ -1368,6 +1488,52 @@ const ConversationTimeline = React.memo(
       };
     }
     const initialLocation = initialLocationSeedRef.current.value;
+
+    // 按消息实测缓存 + 结构化估算播种 Virtuoso 初始尺寸树（同 initialLocationSeedRef，每个挂载周期仅生成一次稳定引用，流式 0Hz 开销）。
+    // 注意：切勿同时传 defaultItemHeight，react-virtuoso 属性应用顺序中 defaultItemHeight 先填非空 sizeTree 会使 heightEstimates 被静默忽略。
+    const { effectiveColWidth, widthBucket: timelineWidthBucket } = quantizeTimelineColumnWidth(
+      scrollerEl?.clientWidth ||
+        lastScrollerWidthRef.current ||
+        (typeof window !== "undefined" ? window.innerWidth : 1024),
+    );
+    const heightEstimatesSeedRef = React.useRef<{
+      key: string;
+      wasEmpty: boolean;
+      value: number[];
+      totalHeight: number;
+      keepShortMounted: boolean;
+    } | null>(null);
+    const estimatesSeedKey = `${activeId ?? "home"}:${listRemountEpoch}`;
+    if (
+      heightEstimatesSeedRef.current === null ||
+      heightEstimatesSeedRef.current.key !== estimatesSeedKey ||
+      (heightEstimatesSeedRef.current.wasEmpty && selectedNodeMessages.length > 0)
+    ) {
+      const estimates = selectedNodeMessages.map(
+        ({ message }) =>
+          readMeasuredTimelineHeight(timelineWidthBucket, message.id) ??
+          estimateTimelineMessageHeight(message, effectiveColWidth),
+      );
+      let totalHeight = 0;
+      for (let i = 0; i < estimates.length; i += 1) {
+        totalHeight += estimates[i]!;
+      }
+      heightEstimatesSeedRef.current = {
+        key: estimatesSeedKey,
+        wasEmpty: selectedNodeMessages.length === 0,
+        value: estimates,
+        totalHeight,
+        keepShortMounted:
+          nodesOffset === 0 &&
+          selectedNodeMessages.length <= SHORT_TIMELINE_MAX_ITEMS &&
+          totalHeight <= SHORT_TIMELINE_MAX_ESTIMATED_HEIGHT_PX,
+      };
+    }
+    const initialHeightEstimates = heightEstimatesSeedRef.current.value;
+    const keepShortTimelineMounted =
+      heightEstimatesSeedRef.current.keepShortMounted &&
+      nodesOffset === 0 &&
+      selectedNodeMessages.length <= SHORT_TIMELINE_HYSTERESIS_MAX_ITEMS;
 
     // I-2:firstItemIndex 使回调下标携带全局偏移,轮次条用已加载数组的本地坐标。只走命令式通道更新快速跳转条,
     // 绝不 setState 重渲染本组件(根治 #185 白屏正反馈,见 QuickJumpOverlay 注释);引用稳定,不在每次渲染给 Virtuoso 换新回调。
@@ -1518,10 +1684,7 @@ const ConversationTimeline = React.memo(
               firstItemIndex={nodesOffset}
               startReached={handleStartReached}
               initialTopMostItemIndex={initialLocation}
-              // 未测量条目的高度估算基准。首帧挂载条数 ≈ 视口高 ÷ 估算值:旧值 120 在 900px 视口下首帧挂 ~8 条,
-              // 而长消息会话单条实测 1500px+,等于首帧多画 4-8 倍——"打开卡 0.5-1s"的主因之一。取偏大的 600:
-              // 长消息会话首帧只挂 1-2 条;短消息会话低估的部分由实测后同帧渐进补挂,真实高度测得后照常精确修正。
-              defaultItemHeight={600}
+              heightEstimates={initialHeightEstimates}
               // 尺寸测量不等下一帧(官方对新浏览器的推荐配置):Virtuoso 缺省把 ResizeObserver 回调推迟到 rAF,
               // 挂载稳定期"渲染→测量"要迭代多轮,纯帧等待就 100-200ms。关掉后同帧完成。
               // 前提:rangeChanged 绝不重渲染本组件(见 QuickJumpOverlay),否则"测量→回调→重渲染→再测量"
@@ -1529,22 +1692,21 @@ const ConversationTimeline = React.memo(
               // "ResizeObserver loop completed with undelivered notifications",v6 起即如此,被推迟的通知下一帧补投。
               skipAnimationFrameInResizeObserver
               computeItemKey={computeTimelineItemKey}
-              // Virtuoso 只看 followOutput 的值是否为 false 来决定「末项长高时立刻贴底」：哪怕传入的函数
-              // 返回 false，只要它是函数，每次折行都会被拉到底、把提词器的平滑滞后打回原形。
-              // 因此由本引擎接管时（流式/收尾/用户离底/隐藏保活槽）必须传字面量 false。
-              followOutput={
-                !active ||
-                suppressVirtuosoFollow ||
-                focusMessageId ||
-                settings?.displaySetting.enableAutoScroll === false
-                  ? false
-                  : followOutputWhenAtBottom
-              }
+              // 永久关闭 Virtuoso 原生 followOutput：流式与收尾统一由 useSmoothVirtuosoFollow 三相提词器接管，
+              // 静息尾部新消息由 tailAppendSeedRef 显式定位，彻底根除 Virtuoso followOutputSystem 100ms
+              // "SIZE_INCREASED" 闭包在分数缩放/上方重挂载微增 1px 时将用户上翻强行拉回底部的顽疾(#82)。
+              followOutput={false}
               atBottomStateChange={handleVirtuosoAtBottomStateChange}
               atTopStateChange={setIsAtTop}
               totalListHeightChanged={handleTotalListHeightChanged}
               rangeChanged={handleRangeChanged}
-              increaseViewportBy={active && overscanExpanded ? 800 : 0}
+              increaseViewportBy={
+                active && overscanExpanded
+                  ? keepShortTimelineMounted
+                    ? SHORT_TIMELINE_FULL_MOUNT_OVERSCAN_PX
+                    : STANDARD_TIMELINE_OVERSCAN_PX
+                  : 0
+              }
               components={VIRTUOSO_COMPONENTS}
               context={virtuosoContext}
               itemContent={(index, { node, message }) => {
@@ -1564,6 +1726,8 @@ const ConversationTimeline = React.memo(
                     nodeId={node.id}
                     role={message.role}
                     knownIds={knownMessageIds}
+                    widthBucket={timelineWidthBucket}
+                    freezeMeasurement={isGenerating && isLastLoaded}
                     className={cn("mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24", contentClassName)}
                   >
                     <ChatMessage

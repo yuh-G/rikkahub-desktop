@@ -29,6 +29,7 @@ import {
 import { getStreamFrameCoordinator, type FrameTask } from "~/lib/stream-frame-coordinator";
 
 export const USER_ESCAPE_COOLDOWN_MS = 150;
+export const PHYSICAL_BOTTOM_EPSILON_PX = 4;
 const DEFAULT_REPIN_BOTTOM_TOLERANCE_PX = 40;
 const DEFAULT_FOLLOW_SETTLE_QUIET_MS = 1600;
 const SCROLLBAR_GUTTER_PX = 18;
@@ -37,9 +38,120 @@ const IDLE_SLEEP_FRAMES = 6;
  * 滚动事件兜底解钉只认「刚有过用户输入」的向上位移：虚拟列表为保持可见内容稳定而做的滚动补偿
  * （如思维链自动收起）不是用户意图，绝不能把跟随打断。
  */
-const USER_GESTURE_WINDOW_MS = 800;
+export const USER_GESTURE_WINDOW_MS = 800;
 /** 收尾时跑道超出滞后的那部分以 60px/s（约 1px/帧）缓缓收回，内容轻轻落到静息位。 */
 const RUNWAY_RETIRE_PX_PER_MS = 0.06;
+
+export interface ScrollPinTransitionInput {
+  now: number;
+  currentTop: number;
+  currentHeight: number;
+  clientHeight: number;
+  prevTop: number;
+  prevHeight: number;
+  pinned: boolean;
+  streaming: boolean;
+  inSettleQuiet: boolean;
+  repinTolerancePx: number;
+  lastGestureAt: number;
+  lastUserEscapeAt: number;
+  lastUserScrollDir: -1 | 0 | 1;
+}
+
+export interface ScrollPinTransitionDecision {
+  nextPinned: boolean;
+  nextUserEscapeAt: number;
+  nextUserScrollDir: -1 | 0 | 1;
+}
+
+/**
+ * 滚动事件图钉状态转移纯函数（供运行时 handleScroll 与回归单测同源调用）：
+ * 1. 向上滚动（含触控板惯性滑行）：只要近期有过用户输入且手势未转为向下，持续刷新逃逸冷却戳并保持解钉；
+ * 2. 定向回吸定律：已解钉态下，仅当视口真实向底推进（deltaTop > 0.5 且距底缩短）且最近手势非上翻逃逸时才恢复图钉，
+ *    从数学上彻底免疫虚拟列表上方挂载引起的 flushSync 高度坍缩夹紧与 ResizeObserver scrollBy 正向锚定补偿；
+ * 3. 已钉住态下的静息离底解钉（如快速跳转条定位至历史轮次或焦点外翻页）。
+ */
+export function evaluateScrollPinTransition(
+  input: ScrollPinTransitionInput,
+): ScrollPinTransitionDecision {
+  const {
+    now,
+    currentTop,
+    currentHeight,
+    clientHeight,
+    prevTop,
+    prevHeight,
+    pinned,
+    streaming,
+    inSettleQuiet,
+    repinTolerancePx,
+    lastGestureAt,
+    lastUserEscapeAt,
+    lastUserScrollDir,
+  } = input;
+
+  if (clientHeight <= 0) {
+    return {
+      nextPinned: pinned,
+      nextUserEscapeAt: lastUserEscapeAt,
+      nextUserScrollDir: lastUserScrollDir,
+    };
+  }
+
+  const deltaTop = currentTop - prevTop;
+  const distance = currentHeight - currentTop - clientHeight;
+  const prevDistance = prevHeight > 0 ? prevHeight - prevTop - clientHeight : distance;
+  const hasRecentGesture = now - lastGestureAt < USER_GESTURE_WINDOW_MS;
+
+  if (deltaTop < -1 && hasRecentGesture && lastUserScrollDir <= 0) {
+    const shouldUnpin = streaming || inSettleQuiet || distance > PHYSICAL_BOTTOM_EPSILON_PX;
+    return {
+      nextPinned: shouldUnpin ? false : pinned,
+      nextUserEscapeAt: now,
+      nextUserScrollDir: -1,
+    };
+  }
+
+  if (!pinned) {
+    const movedCloserToBottom =
+      deltaTop > 0.5 &&
+      (distance < prevDistance - 0.5 || distance <= PHYSICAL_BOTTOM_EPSILON_PX);
+    const allowDirectionalRepin =
+      lastUserScrollDir > 0 ||
+      (lastUserScrollDir === 0 && now - lastUserEscapeAt > USER_GESTURE_WINDOW_MS);
+    if (
+      movedCloserToBottom &&
+      allowDirectionalRepin &&
+      distance <= repinTolerancePx &&
+      now - lastUserEscapeAt > USER_ESCAPE_COOLDOWN_MS
+    ) {
+      return {
+        nextPinned: true,
+        nextUserEscapeAt: lastUserEscapeAt,
+        nextUserScrollDir: lastUserScrollDir,
+      };
+    }
+    return {
+      nextPinned: false,
+      nextUserEscapeAt: lastUserEscapeAt,
+      nextUserScrollDir: lastUserScrollDir,
+    };
+  }
+
+  if (!streaming && !inSettleQuiet && distance > repinTolerancePx) {
+    return {
+      nextPinned: false,
+      nextUserEscapeAt: lastUserEscapeAt,
+      nextUserScrollDir: lastUserScrollDir,
+    };
+  }
+
+  return {
+    nextPinned: pinned,
+    nextUserEscapeAt: lastUserEscapeAt,
+    nextUserScrollDir: lastUserScrollDir,
+  };
+}
 
 let globalMouseDown = false;
 let mouseListenersAttached = false;
@@ -116,13 +228,14 @@ export interface SmoothContainerFollowResult {
   inSettleQuiet: boolean;
   pinnedRef: React.MutableRefObject<boolean>;
   lastUserEscapeAtRef: React.MutableRefObject<number>;
+  lastUserScrollDirRef: React.MutableRefObject<-1 | 0 | 1>;
   lastProgrammaticWriteAtRef: React.MutableRefObject<number>;
   setPinnedState: (next: boolean) => void;
   repinBottom: () => void;
   /**
-   * 按真实滚动几何校准图钉（图钉的唯一几何裁决入口，scroll 事件与外部「内容高度变化」共用）。
-   * 距底在容差内 → 钉住（尊重用户上翻冷却）；超出容差且处于静息态 → 解钉；
-   * 流式/收尾期超出容差属于提词器滞后带，不做裁决并返回 false，交由调用方判断是否为用户上翻。
+   * 按真实滚动几何校准图钉（供内容高度异步变化、无 scroll 事件触发时的静息校准点调用）：
+   * 仅在视口已贴紧真实物理底边（无可继续下滚余量）且非用户刚上翻逃逸时恢复图钉；
+   * 静息态距底超出容差则解钉；流式/收尾期滞后带不做裁决并返回 false。
    */
   syncPinFromGeometry: () => boolean;
 }
@@ -159,9 +272,11 @@ export function useSmoothContainerFollow({
   const scrollerElRef = React.useRef<HTMLElement | null>(scrollerEl);
   scrollerElRef.current = scrollerEl;
 
-  const lastUserEscapeAtRef = React.useRef(0);
+  const lastUserEscapeAtRef = React.useRef(-Infinity);
+  const lastUserScrollDirRef = React.useRef<-1 | 0 | 1>(0);
   const lastScrollTopRef = React.useRef(0);
-  const lastProgrammaticWriteAtRef = React.useRef(0);
+  const lastScrollHeightRef = React.useRef(0);
+  const lastProgrammaticWriteAtRef = React.useRef(-Infinity);
   const lastWrittenScrollTopRef = React.useRef<number | null>(null);
   const floorRef = React.useRef(0);
   const readScrollTopRef = React.useRef(0);
@@ -240,6 +355,8 @@ export function useSmoothContainerFollow({
       lastWrittenScrollTopRef.current = null;
     }
     lastScrollTopRef.current = scrollerEl.scrollTop;
+    lastScrollHeightRef.current = scrollerEl.scrollHeight;
+    lastUserScrollDirRef.current = 0;
     releaseBackpressure();
     resetControllerFromScroller(scrollerEl);
   }, [enabled, releaseBackpressure, resetControllerFromScroller, scrollerEl, seedAtBottomOnMount]);
@@ -271,7 +388,8 @@ export function useSmoothContainerFollow({
   }, [active, enabled, settleQuietMs, streaming]);
 
   const repinBottom = React.useCallback(() => {
-    lastUserEscapeAtRef.current = 0;
+    lastUserEscapeAtRef.current = -Infinity;
+    lastUserScrollDirRef.current = 1;
     idleFramesRef.current = 0;
     resetControllerFromScroller(scrollerElRef.current);
     setPinnedState(true);
@@ -281,13 +399,17 @@ export function useSmoothContainerFollow({
     const el = scrollerElRef.current;
     if (!el || el.clientHeight <= 0) return false;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distance <= repinTolerancePx) {
-      if (performance.now() - lastUserEscapeAtRef.current > USER_ESCAPE_COOLDOWN_MS) {
+    const now = typeof performance !== "undefined" ? performance.now() : 0;
+    if (distance <= PHYSICAL_BOTTOM_EPSILON_PX) {
+      const escapedRecently =
+        lastUserScrollDirRef.current < 0 &&
+        now - lastUserEscapeAtRef.current <= USER_GESTURE_WINDOW_MS;
+      if (!escapedRecently && now - lastUserEscapeAtRef.current > USER_ESCAPE_COOLDOWN_MS) {
         setPinnedState(true);
       }
       return true;
     }
-    if (!streamingRef.current && !inSettleQuietRef.current) {
+    if (!streamingRef.current && !inSettleQuietRef.current && distance > repinTolerancePx) {
       setPinnedState(false);
       return true;
     }
@@ -305,15 +427,25 @@ export function useSmoothContainerFollow({
     ensureGlobalMouseTracker();
 
     let touchStartY: number | null = null;
+    let lastTouchY: number | null = null;
     let touchTarget: EventTarget | null = null;
-    let lastGestureAt = 0;
+    let scrollbarDragLastY: number | null = null;
+    let lastGestureAt = -Infinity;
     const noteGesture = () => {
       lastGestureAt = performance.now();
     };
 
     const triggerUserEscape = () => {
       lastUserEscapeAtRef.current = performance.now();
+      lastUserScrollDirRef.current = -1;
       setPinnedState(false);
+    };
+
+    const noteDownwardIntent = (clearCooldown = false) => {
+      lastUserScrollDirRef.current = 1;
+      if (clearCooldown) {
+        lastUserEscapeAtRef.current = -Infinity;
+      }
     };
 
     const handleWheel = (event: WheelEvent) => {
@@ -321,12 +453,16 @@ export function useSmoothContainerFollow({
       if (event.deltaY < -0.5) {
         if (isEventConsumedByNestedScroller(event.target, scrollerEl, event.deltaY)) return;
         triggerUserEscape();
+      } else if (event.deltaY > 0.5) {
+        if (isEventConsumedByNestedScroller(event.target, scrollerEl, event.deltaY)) return;
+        noteDownwardIntent(event.deltaY > 2);
       }
     };
 
     const handleTouchStart = (event: TouchEvent) => {
       noteGesture();
       touchStartY = event.touches[0]?.clientY ?? null;
+      lastTouchY = touchStartY;
       touchTarget = event.target;
     };
 
@@ -334,15 +470,44 @@ export function useSmoothContainerFollow({
       noteGesture();
       if (touchStartY === null) return;
       const currentY = event.touches[0]?.clientY;
-      if (currentY !== undefined && currentY - touchStartY > 5) {
+      if (currentY === undefined) return;
+      const stepDy = lastTouchY !== null ? currentY - lastTouchY : 0;
+      lastTouchY = currentY;
+      if (currentY - touchStartY > 5 || stepDy > 4) {
         if (isEventConsumedByNestedScroller(touchTarget ?? event.target, scrollerEl, -1)) return;
+        touchStartY = currentY;
         triggerUserEscape();
+      } else if (currentY - touchStartY < -5 || stepDy < -4) {
+        if (isEventConsumedByNestedScroller(touchTarget ?? event.target, scrollerEl, 1)) return;
+        touchStartY = currentY;
+        noteDownwardIntent(true);
       }
     };
 
     const handleTouchEnd = () => {
       touchStartY = null;
+      lastTouchY = null;
       touchTarget = null;
+    };
+
+    const stopScrollbarDrag = () => {
+      scrollbarDragLastY = null;
+      window.removeEventListener("pointermove", handleScrollbarPointerMove);
+      window.removeEventListener("pointerup", stopScrollbarDrag);
+      window.removeEventListener("pointercancel", stopScrollbarDrag);
+    };
+
+    const handleScrollbarPointerMove = (event: PointerEvent) => {
+      if (scrollbarDragLastY === null) return;
+      noteGesture();
+      const dy = event.clientY - scrollbarDragLastY;
+      if (dy < -1) {
+        scrollbarDragLastY = event.clientY;
+        triggerUserEscape();
+      } else if (dy > 1) {
+        scrollbarDragLastY = event.clientY;
+        noteDownwardIntent(true);
+      }
     };
 
     const handlePointerDown = (event: PointerEvent) => {
@@ -350,7 +515,16 @@ export function useSmoothContainerFollow({
       if (isEventConsumedByNestedScroller(event.target, scrollerEl)) return;
       const rect = scrollerEl.getBoundingClientRect();
       if (event.clientX >= rect.right - SCROLLBAR_GUTTER_PX) {
-        triggerUserEscape();
+        scrollbarDragLastY = event.clientY;
+        window.addEventListener("pointermove", handleScrollbarPointerMove, { passive: true });
+        window.addEventListener("pointerup", stopScrollbarDrag, { passive: true });
+        window.addEventListener("pointercancel", stopScrollbarDrag, { passive: true });
+        if (pinnedRef.current) {
+          triggerUserEscape();
+        } else {
+          // 已解钉态点击滚动条下方空白轨道将直接向下跳底；若实为向上跳页，handleScroll 的 deltaTop < -1 分支会即刻接管为逃逸。
+          noteDownwardIntent(true);
+        }
       }
     };
 
@@ -359,14 +533,21 @@ export function useSmoothContainerFollow({
       if (event.key === "PageUp" || event.key === "ArrowUp" || event.key === "Home") {
         if (isEventConsumedByNestedScroller(event.target, scrollerEl)) return;
         triggerUserEscape();
+      } else if (event.key === "PageDown" || event.key === "ArrowDown" || event.key === "End") {
+        if (isEventConsumedByNestedScroller(event.target, scrollerEl)) return;
+        noteDownwardIntent(true);
       }
     };
 
     const handleScroll = () => {
       const now = performance.now();
       const currentTop = scrollerEl.scrollTop;
+      const currentHeight = scrollerEl.scrollHeight;
+      const clientHeight = scrollerEl.clientHeight;
       const prevTop = lastScrollTopRef.current;
+      const prevHeight = lastScrollHeightRef.current;
       lastScrollTopRef.current = currentTop;
+      lastScrollHeightRef.current = currentHeight;
 
       const isRecentProgrammatic =
         lastWrittenScrollTopRef.current !== null &&
@@ -374,10 +555,26 @@ export function useSmoothContainerFollow({
         Math.abs(currentTop - lastWrittenScrollTopRef.current) <= 2.5;
       if (isRecentProgrammatic) return;
 
-      if (syncPinFromGeometry()) return;
-      if (currentTop < prevTop - 2 && now - lastGestureAt < USER_GESTURE_WINDOW_MS) {
-        lastUserEscapeAtRef.current = now;
-        setPinnedState(false);
+      if (clientHeight <= 0) return;
+      const decision = evaluateScrollPinTransition({
+        now,
+        currentTop,
+        currentHeight,
+        clientHeight,
+        prevTop,
+        prevHeight,
+        pinned: pinnedRef.current,
+        streaming: streamingRef.current,
+        inSettleQuiet: inSettleQuietRef.current,
+        repinTolerancePx,
+        lastGestureAt,
+        lastUserEscapeAt: lastUserEscapeAtRef.current,
+        lastUserScrollDir: lastUserScrollDirRef.current,
+      });
+      lastUserEscapeAtRef.current = decision.nextUserEscapeAt;
+      lastUserScrollDirRef.current = decision.nextUserScrollDir;
+      if (decision.nextPinned !== pinnedRef.current) {
+        setPinnedState(decision.nextPinned);
       }
     };
 
@@ -390,6 +587,7 @@ export function useSmoothContainerFollow({
     scrollerEl.addEventListener("scroll", handleScroll, { passive: true });
 
     return () => {
+      stopScrollbarDrag();
       scrollerEl.removeEventListener("wheel", handleWheel);
       scrollerEl.removeEventListener("touchstart", handleTouchStart);
       scrollerEl.removeEventListener("touchmove", handleTouchMove);
@@ -398,7 +596,7 @@ export function useSmoothContainerFollow({
       scrollerEl.removeEventListener("keydown", handleKeyDown);
       scrollerEl.removeEventListener("scroll", handleScroll);
     };
-  }, [scrollerEl, setPinnedState, syncPinFromGeometry, userGestureEnabled]);
+  }, [repinTolerancePx, scrollerEl, setPinnedState, userGestureEnabled]);
 
   // 活跃追随期注册 FrameCoordinator 三相提词器任务 + 浅层 ResizeObserver 唤醒
   React.useEffect(() => {
@@ -601,6 +799,7 @@ export function useSmoothContainerFollow({
         lastProgrammaticWriteAtRef.current = performance.now();
         lastWrittenScrollTopRef.current = desired;
         lastScrollTopRef.current = desired;
+        lastScrollHeightRef.current = scrollHeight;
         readScrollTopRef.current = desired;
       },
       onVisibilityHidden: () => {
@@ -620,6 +819,7 @@ export function useSmoothContainerFollow({
         lastProgrammaticWriteAtRef.current = performance.now();
         lastWrittenScrollTopRef.current = scrollerEl.scrollTop;
         lastScrollTopRef.current = scrollerEl.scrollTop;
+        lastScrollHeightRef.current = scrollerEl.scrollHeight;
       },
     };
 
@@ -698,6 +898,7 @@ export function useSmoothContainerFollow({
     inSettleQuiet: effectiveSettleQuiet,
     pinnedRef,
     lastUserEscapeAtRef,
+    lastUserScrollDirRef,
     lastProgrammaticWriteAtRef,
     setPinnedState,
     repinBottom,

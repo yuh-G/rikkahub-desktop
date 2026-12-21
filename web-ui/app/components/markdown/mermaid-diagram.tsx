@@ -19,9 +19,25 @@ let colorProbeCanvasCtx: CanvasRenderingContext2D | null = null;
 let mermaidUidCounter = 0;
 
 const MERMAID_SVG_CACHE_LIMIT = 64;
+const MERMAID_HEIGHT_CACHE_LIMIT = 256;
 const mermaidSvgCache = new Map<string, string>();
+const mermaidHeightCache = new Map<string, number>();
 const lastPaletteSignatureByTheme = new Map<string, string>();
 const cachedPaletteByTheme = new Map<string, MermaidPalette>();
+
+function rememberMermaidHeight(source: string, heightPx: number): void {
+  if (!source || !(heightPx > 0)) return;
+  const clamped = Math.min(420, Math.max(200, Math.round(heightPx)));
+  if (mermaidHeightCache.has(source)) {
+    mermaidHeightCache.delete(source);
+  } else if (mermaidHeightCache.size >= MERMAID_HEIGHT_CACHE_LIMIT) {
+    const oldest = mermaidHeightCache.keys().next().value;
+    if (typeof oldest === "string") {
+      mermaidHeightCache.delete(oldest);
+    }
+  }
+  mermaidHeightCache.set(source, clamped);
+}
 
 function readMermaidSvgCache(key: string): string | null {
   const cached = mermaidSvgCache.get(key);
@@ -445,6 +461,14 @@ export function MermaidDiagram({
     });
   };
 
+  React.useLayoutEffect(() => {
+    if (fullHeight || !svg || error) return;
+    const el = viewportRef.current;
+    if (el && el.offsetHeight > 0) {
+      rememberMermaidHeight(trimmedCode, el.offsetHeight);
+    }
+  }, [error, fullHeight, svg, trimmedCode]);
+
   if (error) {
     return (
       <div className={cn("space-y-2 p-4", className)}>
@@ -460,8 +484,10 @@ export function MermaidDiagram({
   }
 
   if (!svg) {
+    const rememberedHeight = !fullHeight ? mermaidHeightCache.get(trimmedCode) : undefined;
     return (
       <div
+        style={rememberedHeight ? { minHeight: `${rememberedHeight}px` } : undefined}
         className={cn(
           "flex items-center justify-center p-8 text-xs text-[var(--ds-text-tertiary)]",
           fullHeight ? "h-full" : "min-h-[200px]",

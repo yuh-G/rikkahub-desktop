@@ -2,6 +2,8 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import Markdown from "~/components/markdown/markdown";
+import { ImagePart } from "~/components/message/parts/image-part";
 import { prefetchSettingsAsyncData } from "~/components/settings/settings-registry";
 import {
   acquireFaviconLoadSlot,
@@ -10,6 +12,19 @@ import {
 } from "~/components/ui/site-favicon";
 import { Textarea } from "~/components/ui/textarea";
 import { TooltipProvider } from "~/components/ui/tooltip";
+import { evaluateScrollPinTransition } from "~/hooks/use-smooth-container-follow";
+import {
+  clearDecodedImageUrlCacheForTests,
+  markImageUrlDecoded,
+} from "~/lib/decoded-image-cache";
+import { resolveFileUrl } from "~/lib/files";
+import {
+  clearMeasuredTimelineHeightsForTests,
+  estimateTimelineMessageHeight,
+  quantizeTimelineColumnWidth,
+  readMeasuredTimelineHeight,
+  recordMeasuredTimelineHeight,
+} from "~/lib/timeline-height-estimates";
 import api from "~/services/api";
 import { useSettingsStore } from "~/stores";
 import { useChainExpandStore } from "~/stores/chain-expand-store";
@@ -30,6 +45,8 @@ describe("Issue #81 & #82 行为回归", () => {
 
   afterEach(() => {
     resetSiteFaviconMemoForTests();
+    clearDecodedImageUrlCacheForTests();
+    clearMeasuredTimelineHeightsForTests();
     useSettingsStore.setState({ settings: initialSettings });
     useSettingsStore.getInitialState().settings = initialServerSettings;
     useChainExpandStore.setState({ expandedByKey: {} });
@@ -195,5 +212,133 @@ describe("Issue #81 & #82 行为回归", () => {
     } finally {
       getSpy.mockRestore();
     }
+  });
+
+  test("Issue #82 定向回吸定律：上翻触发虚拟列表缩高夹紧（纵使主线程耗时 >200ms）或上方撑高 scrollBy 正向补偿均绝不误重钉，仅真实向下回滚才恢复图钉", () => {
+    // 复刻 125% DPI 实测轨迹：用户从底端(st=2645.6, sh=3131, ch=485)向上滚一格，
+    // 204.6ms 后 Virtuoso flushSync 挂载短用户消息致 sh 坍缩至 2675、浏览器将 st 夹紧到 2190.4(距底 -0.4 <= 40)
+    const clampedOnUpwardMount = evaluateScrollPinTransition({
+      now: 5863.8,
+      currentTop: 2190.4,
+      currentHeight: 2675,
+      clientHeight: 485,
+      prevTop: 2645.6,
+      prevHeight: 3131,
+      pinned: false,
+      streaming: false,
+      inSettleQuiet: false,
+      repinTolerancePx: 40,
+      lastGestureAt: 5659.2,
+      lastUserEscapeAt: 5659.2,
+      lastUserScrollDir: -1,
+    });
+    expect(clampedOnUpwardMount.nextPinned).toBe(false);
+    expect(clampedOnUpwardMount.nextUserEscapeAt).toBe(5863.8);
+    expect(clampedOnUpwardMount.nextUserScrollDir).toBe(-1);
+
+    // 复刻微幅上滑(距底 25px <= 40)跨过 overscan 挂载长助手消息(+2131px)，Virtuoso upwardFixSystem 调用 scrollBy(+2131) 正向补偿：
+    // 尽管 deltaTop = +2131 > 0.5 且距底仍在 25px 容差内，因最近用户手势方向为 -1（上翻），绝不误重钉
+    const upwardFixScrollBy = evaluateScrollPinTransition({
+      now: 6200,
+      currentTop: 4296,
+      currentHeight: 4806,
+      clientHeight: 485,
+      prevTop: 2165,
+      prevHeight: 4806,
+      pinned: false,
+      streaming: false,
+      inSettleQuiet: false,
+      repinTolerancePx: 40,
+      lastGestureAt: 5659.2,
+      lastUserEscapeAt: 5863.8,
+      lastUserScrollDir: -1,
+    });
+    expect(upwardFixScrollBy.nextPinned).toBe(false);
+
+    // 用户随后主动向下滚回距底 40px 容差带内（lastUserScrollDir=1, deltaTop > 0, 距底缩短）：正常恢复图钉
+    const intentionalDownwardRepin = evaluateScrollPinTransition({
+      now: 6500,
+      currentTop: 4305,
+      currentHeight: 4806,
+      clientHeight: 485,
+      prevTop: 4220,
+      prevHeight: 4806,
+      pinned: false,
+      streaming: false,
+      inSettleQuiet: false,
+      repinTolerancePx: 40,
+      lastGestureAt: 6490,
+      lastUserEscapeAt: -Infinity,
+      lastUserScrollDir: 1,
+    });
+    expect(intentionalDownwardRepin.nextPinned).toBe(true);
+  });
+
+  test("Issue #82 虚拟列表挂载零跳变：markdown 预览代码块首帧同步直出（无 180px Suspense 占位），已解码图片重挂载首帧即显（无骨架屏坍缩）", () => {
+    const mdPreviewHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, {
+          content: "```markdown\n### 内嵌预览标题\n正文段落\n```",
+          isAnimating: false,
+        }),
+      ),
+    );
+    expect(mdPreviewHtml).toContain("内嵌预览标题");
+    expect(mdPreviewHtml).not.toContain("h-[180px]");
+
+    const rawUrl = "/files/demo-chart.png";
+    const resolved = resolveFileUrl(rawUrl);
+    const coldHtml = renderToStaticMarkup(
+      React.createElement(TooltipProvider, null, React.createElement(ImagePart, { url: rawUrl })),
+    );
+    expect(coldHtml).toContain("h-48 w-64");
+
+    markImageUrlDecoded(resolved);
+    const remountHtml = renderToStaticMarkup(
+      React.createElement(TooltipProvider, null, React.createElement(ImagePart, { url: rawUrl })),
+    );
+    expect(remountHtml).not.toContain("h-48 w-64");
+    expect(remountHtml).toContain("opacity-100");
+  });
+
+  test("Issue #82 按消息高度估算与实测缓存：准确区分短用户气泡与长助手回复、遵守 420px 代码块封顶，且拒绝 0px 污染", () => {
+    const { effectiveColWidth, widthBucket } = quantizeTimelineColumnWidth(1516);
+    expect(effectiveColWidth).toBe(736);
+
+    const shortUserEst = estimateTimelineMessageHeight(
+      {
+        id: "u1",
+        role: "USER",
+        parts: [{ type: "text", text: "继续完善一下上面的方案" }],
+      } as Parameters<typeof estimateTimelineMessageHeight>[0],
+      effectiveColWidth,
+    );
+    expect(shortUserEst).toBeGreaterThanOrEqual(72);
+    expect(shortUserEst).toBeLessThan(160);
+
+    const bigCodeFence = `\`\`\`ts\n${"const x = 1;\n".repeat(120)}\`\`\``;
+    const longProse = Array.from({ length: 35 }, (_, i) => `第 ${i + 1} 段说明：${"深入解析虚拟列表高度收敛机制与锚定原理。".repeat(3)}`).join("\n\n");
+    const longAsstEst = estimateTimelineMessageHeight(
+      {
+        id: "a1",
+        role: "ASSISTANT",
+        parts: [
+          { type: "reasoning", reasoning: "思考过程……", finishedAt: "2026-12-20T00:00:02Z" },
+          { type: "text", text: `${longProse}\n\n${bigCodeFence}` },
+        ],
+      } as Parameters<typeof estimateTimelineMessageHeight>[0],
+      effectiveColWidth,
+    );
+    expect(longAsstEst).toBeGreaterThan(1800);
+    // 120 行代码块因 max-h-[420px] 封顶不会被误估成 3000px+ 代码高
+    expect(longAsstEst).toBeLessThan(4200);
+
+    // 0px 测量值（隐藏态异常）绝不写入缓存；正实测高度按列宽桶精确命中
+    recordMeasuredTimelineHeight(widthBucket, "a1", 0);
+    expect(readMeasuredTimelineHeight(widthBucket, "a1")).toBeUndefined();
+    recordMeasuredTimelineHeight(widthBucket, "a1", 2800.6);
+    expect(readMeasuredTimelineHeight(widthBucket, "a1")).toBe(2801);
   });
 });

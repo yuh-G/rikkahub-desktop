@@ -158,7 +158,7 @@ export const MarkdownTable = React.memo(function MarkdownTable({
       <div
         {...bodyActivateProps}
         className={cn(
-          "max-h-[420px] w-full max-w-full [contain:content]",
+          "max-h-[420px] w-full max-w-full [scrollbar-gutter:stable] [contain:content]",
           scrollActive ? "styled-scrollbar overflow-auto overscroll-contain" : "overflow-hidden",
         )}
       >

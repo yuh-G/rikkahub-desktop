@@ -1240,8 +1240,18 @@ const CodeBlockModeSwitch = React.memo(function CodeBlockModeSwitch({
   );
 });
 
-// Markdown 预览懒加载。必须是模块级单例:若在组件内 React.lazy,每个实例/每次
-// 重挂载都是新的组件类型,Suspense 会重复走 fallback(预览闪加载态)。
+// Markdown 预览渲染器注册槽：由 markdown.tsx 模块初始化时同步注入，彻底破除循环依赖下的
+// React.lazy 微任务延迟与 180px Suspense 占位高度跳变；LazyMarkdown 仅保留作独立挂载孤立测试兜底。
+export interface EmbeddedMarkdownPreviewProps {
+  content: string;
+  className?: string;
+}
+let RegisteredMarkdownPreview: React.ComponentType<EmbeddedMarkdownPreviewProps> | null = null;
+export function registerCodeBlockMarkdownRenderer(
+  renderer: React.ComponentType<EmbeddedMarkdownPreviewProps>,
+): void {
+  RegisteredMarkdownPreview = renderer;
+}
 const LazyMarkdown = React.lazy(() => import("./markdown"));
 
 // 源码/预览共享同一固定块高(产品稿:无论内容多长,块最多这么大,内部滚动)。
@@ -1501,17 +1511,23 @@ export const CodeBlock = React.memo(function CodeBlock({
           >
             {showPreview ? (
               previewLanguage === "markdown" ? (
-                <React.Suspense
-                  fallback={
-                    <div className="flex h-[180px] items-center justify-center text-sm text-muted-foreground">
-                      {t("code_block.preview_loading")}
-                    </div>
-                  }
-                >
+                RegisteredMarkdownPreview ? (
                   <div className="p-4">
-                    <LazyMarkdown content={code} />
+                    <RegisteredMarkdownPreview content={code} />
                   </div>
-                </React.Suspense>
+                ) : (
+                  <React.Suspense
+                    fallback={
+                      <div className="flex h-[180px] items-center justify-center text-sm text-muted-foreground">
+                        {t("code_block.preview_loading")}
+                      </div>
+                    }
+                  >
+                    <div className="p-4">
+                      <LazyMarkdown content={code} />
+                    </div>
+                  </React.Suspense>
+                )
               ) : previewLanguage === "mermaid" ? (
                 <MermaidDiagram code={code} interactive={scrollActive} />
               ) : (
