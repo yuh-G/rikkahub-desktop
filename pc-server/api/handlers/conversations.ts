@@ -541,7 +541,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       broadcastConversation(conversation);
       return json({ status: "deleted" });
     }
-    const messageEdit = sub.match(/^messages\/([^/]+)\/edit$/);
+    const messageEdit = sub.match(/^messages\/([^/]+)\/(edit|save-edit)$/);
     if (messageEdit && request.method === "POST") {
       // 压缩互斥:理由见 send 入口(压缩落库覆盖期间写入)。
       if (compressing.has(conversation.id)) {
@@ -564,31 +564,26 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       const editedParts = msg.role === "USER"
         ? applyInputRegexTransformParts((body.parts ?? msg.parts) as MessagePart[], assistant)
         : (body.parts ?? msg.parts) as MessagePart[];
-      // 对齐安卓 ChatService.editMessage:编辑不覆盖原文,而是在同一节点追加新分支并
-      // 选中——旧版本保留,气泡下出现 <1/2> 切换器。USER 编辑沿用 PC 一步式语义
-      // (等价安卓的 编辑+重新发送 两步):截断后续并重新生成;ASSISTANT 编辑对齐安卓,
-      // 只加分支,不截断后续、不重新生成。
+      // 旧客户端仍走 edit。仅保存使用独立路径，避免旧服务端忽略新参数后截断后文。
+      const regenerate = msg.role === "USER" && messageEdit[2] === "edit";
       const edited = message(msg.role, editedParts, msg.modelId);
       node.messages.push(edited);
       node.selectIndex = node.messages.length - 1;
-      if (msg.role === "USER") {
-        const nodesBeforeEdit = conversation.messages;
-        conversation.messages = conversation.messages.slice(0, nodeIndex + 1);
+      const nodesBeforeEdit = conversation.messages;
+      if (regenerate) {
+        conversation.messages = nodesBeforeEdit.slice(0, nodeIndex + 1);
         conversation.chatSuggestions = [];
-        conversation.updateAt = Date.now();
-        persistConversation(conversation);
-        releaseFilesOfRemovedMessages(nodesBeforeEdit, conversation.messages);
-      } else {
-        conversation.updateAt = Date.now();
-        persistConversation(conversation);
       }
+      conversation.updateAt = Date.now();
+      persistConversation(conversation);
+      if (regenerate) releaseFilesOfRemovedMessages(nodesBeforeEdit, conversation.messages);
       // I-2:被编辑节点按 id 推 node_update(理由同分支切换);其后的截断由快照清单捕获。
       broadcastNodeUpdate(conversation, node);
       broadcastConversation(conversation);
-      if (msg.role === "USER") {
+      if (regenerate) {
         void generateAnswer(conversation);
       }
-      return json({ status: "updated" }, { status: msg.role === "USER" ? 202 : 200 });
+      return json({ status: "updated" }, { status: regenerate ? 202 : 200 });
     }
     const messageTranslate = sub.match(/^messages\/([^/]+)\/translate$/);
     if (messageTranslate && request.method === "POST") {

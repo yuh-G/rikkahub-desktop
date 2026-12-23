@@ -153,6 +153,24 @@ describe("会话生图生命周期(单归属 + 同生共死)", () => {
     expect(await externalizeConversationInlineImages(conv.id, "msg-inline")).toBe(0);
   });
 
+  test("仅保存用户修改保留旧版本、后续节点和附件", async () => {
+    storeFile(503);
+    const conv = conversationOf("conv-save-edit", [imageNode("n-tail", "m-tail", 503)]);
+    const path = "conversations/" + conv.id + "/messages/" + conv.id + "-mu1/save-edit";
+    const url = new URL("http://localhost/api/" + path);
+    const parts = [{ type: "text" as const, text: "updated" }];
+    const response = await handleConversationRoutes(
+      new Request(url, { method: "POST", body: JSON.stringify({ parts }) }), url, path,
+    );
+    expect(response?.status).toBe(200);
+    expect(conv.messages).toHaveLength(2);
+    expect(conv.messages[0].selectIndex).toBe(1);
+    expect(conv.messages[0].messages[0].id).toBe(conv.id + "-mu1");
+    expect(conv.messages[0].messages[1].parts).toEqual(parts);
+    expect(conv.messages[1].id).toBe("n-tail");
+    expect(fileAlive(503)).toBe(true);
+  });
+
   test("删除含图消息即回收孤儿文件;同会话其他消息仍引用的文件保留", async () => {
     storeFile(501);
     storeFile(502);
