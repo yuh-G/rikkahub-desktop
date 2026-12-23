@@ -117,6 +117,8 @@
     "drop_anywhere_to_upload": "Release to upload to the current chat",
     "editing_tip": "Editing message — the original is kept as another version",
     "cancel_edit": "Cancel Edit",
+    "original_cleanup_failed": "Attachment removed. Could not confirm original file cleanup.",
+    "retry_original_cleanup": "Retry cleanup",
     "delete_attachment_failed": "Failed to delete attachment",
     "upload_image": "Upload Image",
     "upload_document": "Upload Document",

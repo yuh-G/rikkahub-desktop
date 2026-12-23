@@ -874,8 +874,6 @@ function ChatInputInner({
                       if (fileId != null && canDeleteServerFile) {
                         try {
                           await api.delete<{ status: string }>(`files/${fileId}`);
-                          const original = originalImageUrl(part.metadata?.originalImageUrl);
-                          if (original) await api.delete(original.slice("/api/".length, -"/content".length));
                         } catch (deleteError) {
                           const message =
                             deleteError instanceof Error
@@ -886,6 +884,20 @@ function ChatInputInner({
                         }
                       }
                       await onRemovePart(index, part);
+                      const original = originalImageUrl(part.metadata?.originalImageUrl);
+                      if (fileId != null && canDeleteServerFile && original) {
+                        // A cleanup failure must not leave a deleted preview in the draft.
+                        const cleanup = async (): Promise<void> => {
+                          try {
+                            await api.delete(original.slice("/api/".length, -"/content".length));
+                          } catch {
+                            toast.error(t("chat.original_cleanup_failed"), {
+                              action: { label: t("chat.retry_original_cleanup"), onClick: () => void cleanup() },
+                            });
+                          }
+                        };
+                        await cleanup();
+                      }
                     }}
                   />
                 );

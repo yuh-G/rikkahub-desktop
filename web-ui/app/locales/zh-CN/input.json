@@ -117,6 +117,8 @@
     "drop_anywhere_to_upload": "松开鼠标即可上传到当前对话",
     "editing_tip": "正在编辑消息，原内容会保留为另一个版本",
     "cancel_edit": "取消编辑",
+    "original_cleanup_failed": "附件已移除，未能确认原件清理结果",
+    "retry_original_cleanup": "重试清理",
     "delete_attachment_failed": "删除附件失败",
     "upload_image": "上传图片",
     "upload_document": "上传文档",
