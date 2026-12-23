@@ -1,4 +1,4 @@
-import { shouldSendOnEnter } from "~/lib/send-shortcut";
+import { sendMode, shouldSendOnEnter } from "~/lib/send-shortcut";
 import * as React from "react";
 
 import { File, FileDown, Image, LoaderCircle, Scissors, Square, Undo2, X } from "lucide-react";
@@ -155,7 +155,7 @@ function ChatInputInner({
 }: ChatInputProps) {
   const { t } = useTranslation("input");
   const sendOnEnter = useSettingsStore(
-    (state) => state.settings?.displaySetting.sendOnEnter ?? true,
+    (state) => sendMode(state.settings?.displaySetting),
   );
   const extensions = useExtensionSelection(conversationId, draftKey);
   const settings = extensions.settings;

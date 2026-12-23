@@ -24,6 +24,7 @@ import {
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { SegmentedControl, type SegmentedItem } from "~/components/ui/segmented-tabs";
+import { sendMode } from "~/lib/send-shortcut";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Slider } from "~/components/ui/slider";
 import { cn } from "~/lib/utils";
@@ -672,8 +673,12 @@ export function ShortcutsSection({ settings }: PageProps) {
           htmlFor="send-shortcut"
           control={
             <Select
-              value={String(settings.displaySetting.sendOnEnter ?? true)}
-              onValueChange={(value) => patchDisplay({ sendOnEnter: value === "mod" ? "mod" : value === "true" })}
+              value={String(sendMode(settings.displaySetting))}
+              onValueChange={(value) => patchDisplay(
+                value === "mod"
+                  ? { modifierOnlySend: true }
+                  : { modifierOnlySend: false, sendOnEnter: value === "true" },
+              )}
             >
               <SelectTrigger id="send-shortcut" className="w-48">
                 <SelectValue />

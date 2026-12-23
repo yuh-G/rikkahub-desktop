@@ -1,4 +1,4 @@
-import { shouldSendOnEnter } from "~/lib/send-shortcut";
+import { sendMode, shouldSendOnEnter } from "~/lib/send-shortcut";
 import * as React from "react";
 import {
   AlertTriangle,
@@ -100,7 +100,7 @@ export function StudioComposer({
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   const { t } = useTranslation();
-  const sendOnEnter = useSettingsStore((s) => s.settings?.displaySetting.sendOnEnter ?? true);
+  const sendOnEnter = useSettingsStore((s) => sendMode(s.settings?.displaySetting));
   const internalTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const resolvedTextareaRef = textareaRef ?? internalTextareaRef;
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);

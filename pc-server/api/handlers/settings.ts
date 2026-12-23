@@ -152,7 +152,7 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
     updateSettings({
       ...state.settings,
       keybindings: defaults.keybindings,
-      displaySetting: { ...state.settings.displaySetting, sendOnEnter: defaults.displaySetting.sendOnEnter },
+      displaySetting: { ...state.settings.displaySetting, sendOnEnter: defaults.displaySetting.sendOnEnter, modifierOnlySend: false },
     });
     return json({ status: "ok" });
   }

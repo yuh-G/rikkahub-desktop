@@ -215,7 +215,10 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
       // - uiFontSize / chatFontSize: PC-only font size fields
       // - themeMode/colorTheme/userThemes/language: 专题8,UI 主题与语言的权威存储
       //   (从 localStorage 迁来,防端口变更导致 origin 隔离丢失)
+      // Early desktop builds used a string here. Android expects a boolean.
+      if (displaySetting.sendOnEnter === "mod") displaySetting.sendOnEnter = false;
       const pcOnlyDisplayFields = [
+        "modifierOnlySend",
         "chatFontFamilyCss", "uiFontSize", "chatFontSize", "chatInputHeight",
         "themeMode", "colorTheme", "userThemes", "language", "wallpaper",
         "githubStarPromptDismissed", "showMessageLinkIcons",

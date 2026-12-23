@@ -18,7 +18,7 @@ beforeAll(() => {
     settings: {
       ...defaults,
       keybindings: { ...defaults.keybindings, newConversation: { keys: ["Ctrl", "Shift", "Y"], enabled: false } },
-      displaySetting: { ...defaults.displaySetting, sendOnEnter: false, showUserAvatar: false },
+      displaySetting: { ...defaults.displaySetting, sendOnEnter: false, modifierOnlySend: true, showUserAvatar: false },
     },
   } as unknown as State);
 });
@@ -31,6 +31,7 @@ describe("settings/keybindings/reset", () => {
     const defaults = defaultSettings();
     expect(state.settings.keybindings).toEqual(defaults.keybindings);
     expect(state.settings.displaySetting.sendOnEnter).toBe(defaults.displaySetting.sendOnEnter);
+    expect(state.settings.displaySetting.modifierOnlySend).toBe(false);
     expect(state.settings.displaySetting.showUserAvatar).toBe(false);
   });
 });

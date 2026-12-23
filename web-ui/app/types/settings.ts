@@ -53,8 +53,8 @@ export interface DisplaySetting {
   codeBlockAutoWrap: boolean;
   codeBlockAutoCollapse: boolean;
   showLineNumbers: boolean;
-  /** Legacy true/false select Enter/Shift+Enter respectively. */
-  sendOnEnter: boolean | "mod";
+  sendOnEnter: boolean;
+  modifierOnlySend?: boolean;
   enableAutoScroll: boolean;
   fontSizeRatio: number;
   /**
