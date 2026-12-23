@@ -1,5 +1,3 @@
-import { imageReferences } from "@server/workspace/image-references";
-import { ReferencedImage } from "./parts/referenced-image";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
@@ -19,6 +17,8 @@ import { ToolPart as ToolStepPart, PendingToolAttentionCard } from "./parts/tool
 import { WorkspaceActionCard, WorkspaceActionStep } from "./parts/workspace-tool-part";
 import { VideoPart } from "./parts/video-part";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
+import { imageReferences } from "@server/workspace/image-references";
+import { ReferencedImage } from "./parts/referenced-image";
 import { usePaneContainer } from "~/components/workspace/pane-container-context";
 import { applyAssistantRegexes } from "~/lib/assistant-regex";
 // 分组规则(抽屉合并方案,2026-09-05 拍板):连续 reasoning/工具调用合并进一张
