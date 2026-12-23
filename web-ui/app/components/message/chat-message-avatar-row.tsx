@@ -1,3 +1,4 @@
+import { modelProviderName } from "~/lib/model-provider-name";
 import { useTranslation } from "react-i18next";
 
 import { AIIcon } from "~/components/ui/ai-icon";
@@ -31,8 +32,15 @@ export function ChatMessageAvatarRow({
   assistant,
   model,
 }: ChatMessageAvatarRowProps) {
-  const { t, i18n } = useTranslation(["common", "page"]);
+  const { t, i18n } = useTranslation(["common", "page", "settings"]);
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
+
+  const details = displaySetting?.showModelDetails === true;
+  const provider = useSettingsStore(({ settings }) =>
+    details && settings && message.role === "ASSISTANT" && message.modelId
+      ? modelProviderName(settings.providers, message.modelId)
+      : undefined,
+  );
 
   if (!hasMessageContent && !loading) {
     return null;
@@ -69,7 +77,7 @@ export function ChatMessageAvatarRow({
   }
 
   const showModelIcon = displaySetting?.showModelIcon !== false;
-  const showModelName = displaySetting?.showModelName === true;
+  const showModelName = details || displaySetting?.showModelName === true;
   if (!showModelIcon && !showModelName) {
     return null;
   }
@@ -78,7 +86,10 @@ export function ChatMessageAvatarRow({
   const defaultAssistantName = t("common:quick_jump.role_assistant", { defaultValue: "Assistant" });
   const assistantName = assistant?.name?.trim() || defaultAssistantName;
   const modelName = getModelDisplayName(model.displayName, model.modelId) || defaultAssistantName;
-  const title = useAssistantAvatar ? assistantName : modelName;
+  const unknown = details ? t("settings:general.opt.model_unknown") : "";
+  const title = details
+    ? assistantName + " — " + (provider != null && model.id === message.modelId ? modelName : unknown) + " | " + (provider || unknown)
+    : useAssistantAvatar ? assistantName : modelName;
 
   return (
     <div className="flex w-full justify-start px-1">
@@ -105,7 +116,7 @@ export function ChatMessageAvatarRow({
         ) : null}
         {showModelName ? (
           <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-foreground/90">{title}</div>
+            <div className={details ? "wrap-anywhere text-sm font-medium text-foreground/90" : "truncate text-sm font-medium text-foreground/90"}>{title}</div>
             {createdAtLabel ? (
               <div className="truncate text-mini tabular-nums text-[var(--ds-text-tertiary)]">{createdAtLabel}</div>
             ) : null}

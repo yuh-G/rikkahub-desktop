@@ -107,6 +107,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("general/app", "general.language", { keywords: "language" }),
   row("general/app", "general.display_title"),
   row("general/app", "general.opt.show_user_avatar"),
+  row("general/app", "general.opt.show_model_details"),
   row("general/app", "general.opt.show_model_name"),
   row("general/app", "general.opt.show_model_icon"),
   row("general/app", "general.opt.show_assistant_bubble"),
