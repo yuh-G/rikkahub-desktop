@@ -41,6 +41,7 @@ export type {
 export interface DisplaySetting {
   userNickname: string;
   userAvatar?: AssistantAvatar;
+  keepOriginalImages?: boolean;
   showUserAvatar: boolean;
   showAssistantBubble?: boolean;
   showModelIcon?: boolean;
@@ -54,7 +55,6 @@ export interface DisplaySetting {
   codeBlockAutoCollapse: boolean;
   showLineNumbers: boolean;
   sendOnEnter: boolean;
-  keepOriginalImages?: boolean;
   enableAutoScroll: boolean;
   fontSizeRatio: number;
   /**
