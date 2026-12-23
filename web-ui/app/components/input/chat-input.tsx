@@ -728,9 +728,10 @@ function ChatInputInner({
     async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
       if (!canUpload) return;
 
-      // 粘贴长文本自动转换为文件(专题4:PC 端固定开启,阈值 5000 字,见常量注释)
+      // 新消息粘贴长文本自动转换为文件(专题4:PC 端固定开启,阈值 5000 字,见常量注释)
       {
         const text = event.clipboardData.getData("text/plain");
+        if (isEditing && text.length > 0) return;
         if (text.length > PASTE_LONG_TEXT_THRESHOLD) {
           event.preventDefault();
           const file = new globalThis.File([text], "pasted_text.txt", {
@@ -756,7 +757,7 @@ function ChatInputInner({
       const result = await uploadFilesToDraft(files, onAddParts);
       if (result.error) setError(result.error);
     },
-    [canUpload, onAddParts, t],
+    [canUpload, isEditing, onAddParts, t],
   );
 
   const sendHint = sendOnEnter ? t("chat.send_hint_enter") : t("chat.send_hint_newline");
