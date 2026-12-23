@@ -232,6 +232,8 @@
       "show_user_avatar": "显示用户头像",
       "show_assistant_bubble": "显示助手气泡",
       "show_model_icon": "显示模型图标",
+      "keep_original_images": "保留图片附件原件",
+      "keep_original_images_desc": "新上传的图片转码时额外上传原件供放大查看。原件会占用更多存储，可能包含位置等隐私信息。",
       "show_model_name": "显示模型名称",
       "show_token_usage": "显示 Token 用量",
       "show_message_link_icons": "在消息链接中显示图标",

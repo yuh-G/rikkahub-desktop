@@ -11,7 +11,8 @@ import i18n from "~/i18n";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
 import { detectUploadFile } from "~/lib/upload-detect";
 import api from "~/services/api";
-import { useAppStore } from "~/stores";
+import { planImageUpload } from "./image-originals";
+import { useAppStore, useSettingsStore } from "~/stores";
 import type { UIMessagePart, UploadFilesResponseDto } from "~/types";
 
 // 专题4:只列真的有后端解析器的格式。老 Office(.doc/.xls/.ppt)与 .xlsx 此前也在
@@ -139,23 +140,15 @@ export async function uploadFilesToDraft(
     }
 
     const formData = new FormData();
-    const safeFiles = await Promise.all(
-      uploadableFiles.map(async ({ file, mimeType }) => {
-        // 用 magic bytes 检测结果覆盖浏览器的 file.type，修正跨平台 MIME 歧义
-        const safeFile =
-          file.type !== mimeType
-            ? new globalThis.File([file], file.name, { type: mimeType })
-            : file;
-        // Image normalization can throw on corrupt/unsupported images — never let that
-        // abort the whole upload; fall back to the original file.
-        try {
-          return await normalizeImageForModelUpload(safeFile);
-        } catch {
-          return safeFile;
-        }
-      }),
+    const keep = useSettingsStore.getState().settings?.displaySetting.keepOriginalImages === true;
+    const sources = uploadableFiles.map(({ file, mimeType }) =>
+      file.type === mimeType ? file : new globalThis.File([file], file.name, { type: mimeType }),
     );
-    safeFiles.forEach((safeFile) => {
+    const safeFiles = await Promise.all(
+      sources.map((file) => normalizeImageForModelUpload(file).catch(() => file)),
+    );
+    const { uploads, originals } = planImageUpload(sources, safeFiles, keep);
+    uploads.forEach((safeFile) => {
       formData.append("files", safeFile, safeFile.name);
     });
 
@@ -169,9 +162,14 @@ export async function uploadFilesToDraft(
       formData,
       (percent) => useAppStore.getState().setUploadProgress(percent),
     );
-    const parts = response.files.map((uploaded, idx) =>
-      toMessagePart(uploaded, safeFiles[idx]?.size, extraMetadata),
-    );
+    if (response.files.length !== uploads.length) throw new Error(i18n.t("input:chat.upload_failed"));
+    const parts = safeFiles.map((preview, idx) => {
+      const originalIndex = originals.get(idx);
+      const metadata = originalIndex === undefined
+        ? extraMetadata
+        : { ...extraMetadata, originalImageUrl: response.files[originalIndex].url };
+      return toMessagePart(response.files[idx], preview.size, metadata);
+    });
     onAddParts(parts);
     return { error: null };
   } catch (uploadError) {

@@ -1,3 +1,4 @@
+import { originalImageUrl } from "~/lib/image-originals";
 import * as React from "react";
 import { ImageOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -98,7 +99,7 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
         ) : null}
       </div>
       <ChatImagePreviewDialog
-        rawUrl={url}
+        rawUrl={originalImageUrl(metadata?.originalImageUrl) ?? url}
         open={previewOpen}
         onOpenChange={setPreviewOpen}
         alt="Message attachment preview"

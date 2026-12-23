@@ -1,3 +1,4 @@
+import { originalImageUrl } from "~/lib/image-originals";
 import * as React from "react";
 
 import { File, FileDown, Image, LoaderCircle, Scissors, Square, Undo2, X } from "lucide-react";
@@ -873,6 +874,8 @@ function ChatInputInner({
                       if (fileId != null && canDeleteServerFile) {
                         try {
                           await api.delete<{ status: string }>(`files/${fileId}`);
+                          const original = originalImageUrl(part.metadata?.originalImageUrl);
+                          if (original) await api.delete(original.slice("/api/".length, -"/content".length));
                         } catch (deleteError) {
                           const message =
                             deleteError instanceof Error

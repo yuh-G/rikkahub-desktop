@@ -258,6 +258,12 @@ export function AppSection({ settings }: PageProps) {
 
       <SettingsGroup title={t("settings:general.display_title")}>
         <SettingsRows>
+          <SettingsSwitchRow
+            label={t("settings:general.opt.keep_original_images")}
+            description={t("settings:general.opt.keep_original_images_desc")}
+            checked={display.keepOriginalImages === true}
+            onCheckedChange={(checked) => patchDisplay({ keepOriginalImages: checked })}
+          />
           {DISPLAY_TOGGLES.map(([key, labelKey]) => (
             <SettingsSwitchRow
               key={key}
