@@ -39,7 +39,30 @@ import {
   withSettingsLocation,
 } from "~/stores/settings-dialog-store";
 
+const SIZE_KEY = "settings-dialog-size";
+
+function readDialogSize(): React.CSSProperties {
+  try {
+    const { width, height } = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "{}");
+    if (Number.isFinite(width) && Number.isFinite(height)) return { width, height };
+  } catch {
+    // Storage may be unavailable.
+  }
+  return {};
+}
+
 export function SettingsDialog() {
+  const [size, setSize] = React.useState(readDialogSize);
+
+  function saveSize(next: React.CSSProperties) {
+    setSize(next);
+    try {
+      if (next.width === undefined) localStorage.removeItem(SIZE_KEY);
+      else localStorage.setItem(SIZE_KEY, JSON.stringify(next));
+    } catch {
+      // Keep the in-memory preference.
+    }
+  }
   const open = useSettingsDialogStore((state) => state.open);
   const isDesktop = useIsDesktop();
   const navigate = useNavigate();
@@ -112,9 +135,38 @@ export function SettingsDialog() {
           // 居中偏移交给基础类的 translate-x/y-[-50%](tailwind v4 是独立 translate 属性,
           // 这里若再写 transform 会与之叠加成双重 -50%)。
           top: "50%",
+          ...size,
+          minWidth: "min(900px, 100vw - 32px)",
+          maxWidth: "calc(100vw - 32px)",
+          minHeight: "min(520px, 100svh - 48px)",
+          maxHeight: "calc(100svh - 48px)",
         }}
       >
         <SettingsDialogBody />
+        <div
+          aria-hidden="true"
+          className="absolute right-0 bottom-0 z-10 size-5 touch-none cursor-nwse-resize select-none after:absolute after:right-1 after:bottom-1 after:size-2 after:border-r-2 after:border-b-2 after:border-current after:opacity-40"
+          onDoubleClick={() => saveSize({})}
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            const handle = event.currentTarget;
+            const panel = handle.parentElement!;
+            const { clientX, clientY, pointerId } = event;
+            const { offsetWidth, offsetHeight } = panel;
+            handle.setPointerCapture(pointerId);
+            handle.onpointermove = (move) => {
+              if (move.pointerId !== pointerId) return;
+              // Both edges move because the panel stays centered.
+              panel.style.width = Math.max(0, offsetWidth + 2 * (move.clientX - clientX)) + "px";
+              panel.style.height = Math.max(0, offsetHeight + 2 * (move.clientY - clientY)) + "px";
+            };
+            handle.onlostpointercapture = () => {
+              handle.onpointermove = null;
+              handle.onlostpointercapture = null;
+              saveSize({ width: panel.offsetWidth, height: panel.offsetHeight });
+            };
+          }}
+        />
       </DialogContent>
     </Dialog>
   );
