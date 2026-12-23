@@ -1,3 +1,4 @@
+import { inlineReadImages } from "~/lib/inline-read-images";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
@@ -296,6 +297,16 @@ export const MessageParts = React.memo(
             );
           }
 
+          const inline = isWorkspace && role === "ASSISTANT" && !loading
+            ? inlineReadImages(parts, block.index)
+            : null;
+          if (inline) {
+            return inline.map((part, i) => (
+              <React.Fragment key={"inline-" + block.index + "-" + i}>
+                {renderContentPart(part, t, loading, onClickCitation, assistant, role, citationOrdinalMap, citationInfoMap)}
+              </React.Fragment>
+            ));
+          }
           return (
             <React.Fragment key={`content-${block.index}`}>
               {renderContentPart(
