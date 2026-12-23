@@ -19,6 +19,7 @@ export function ReferencedImage({ conversationId, messageId, path }: {
         disabled={loading}
         aria-expanded={!!url}
         className="cursor-pointer text-left text-xs break-all underline"
+        dir="ltr"
         onClick={async () => {
           if (url) {
             setUrl("");
