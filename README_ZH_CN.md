@@ -383,6 +383,9 @@ server {
 | `--password <pw>` | `RIKKAHUB_PASSWORD` | 无 | 网页界面与 API 的访问密码。 |
 | `--no-open` | | 自动打开浏览器 | 启动时不打开浏览器。 |
 | | `RIKKAHUB_PC_DATA_DIR` | 程序旁的 `pc-data/` | 数据目录。 |
+| | `RIKKAHUB_MODEL_HEADER_TIMEOUT_MS` | 600000 | 聊天响应头等待 (ms, 1–2147483647). |
+| | `RIKKAHUB_MODEL_STREAM_IDLE_MS` | 120000 | 聊天流式读取空闲 (ms, 1–2147483647). |
+| | `RIKKAHUB_PI_HTTP_IDLE_MS` | Pi SDK | Pi HTTP 空闲 (ms, 1–2147483647). |
 | | `RIKKAHUB_ANALYTICS` | 发布版开启 | 设为 `0` 关闭匿名使用统计。 |
 
 <div align="right">

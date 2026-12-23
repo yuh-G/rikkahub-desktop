@@ -1,3 +1,4 @@
+import { MODEL_STREAM_IDLE_MS } from "../app-config/model-timeouts";
 // inference-engine/tool-loop.ts — 统一流式工具循环骨架（P1-5，方案见 项目重构方案.md「P1-5 方案」）
 //
 // 三家 provider（OpenAI/Claude/Google）的流式工具循环骨架原本各写一遍、逐字重复约 60%——
@@ -60,7 +61,7 @@ export const MAX_TOOL_STEPS = 256;
 // 劣质中转站常见)时,若无此上限 reader.read() 永久悬挂,generating 卡死、挡住 working-set
 // 清扫且不可自愈。三家流式 reader 统一走 readWithIdleTimeout 包装(此前仅 OpenAI 有;
 // 包装函数已于专题7下沉到 foundation/net.ts 供全库复用)。
-export const STREAM_IDLE_TIMEOUT_MS = 120_000;
+export const STREAM_IDLE_TIMEOUT_MS = MODEL_STREAM_IDLE_MS;
 
 // R3-1:头超时 + 外部 signal 桥接。下沉自 OpenAI adapter 的 fetchRound 包装,现为骨架能力,
 // 三家共用。响应头到达(fetch settle)即 cleanup 清定时器、摘外部 abort 监听——之后的流式

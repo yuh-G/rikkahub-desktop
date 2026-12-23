@@ -386,6 +386,9 @@ Please report packaging issues to their maintainers.
 | `--password <pw>` | `RIKKAHUB_PASSWORD` | none | Access password for the web UI and API. |
 | `--no-open` | | opens the browser | Don't open a browser window at startup. |
 | | `RIKKAHUB_PC_DATA_DIR` | `pc-data/` next to the binary | Data folder. |
+| | `RIKKAHUB_MODEL_HEADER_TIMEOUT_MS` | 600000 | Chat response headers (ms, 1–2147483647). |
+| | `RIKKAHUB_MODEL_STREAM_IDLE_MS` | 120000 | Chat stream inactivity (ms, 1–2147483647). |
+| | `RIKKAHUB_PI_HTTP_IDLE_MS` | Pi SDK | Pi HTTP inactivity (ms, 1–2147483647). |
 | | `RIKKAHUB_ANALYTICS` | on in release builds | `0` turns off anonymous usage statistics. |
 
 <div align="right">

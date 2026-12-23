@@ -1,3 +1,4 @@
+import { MODEL_HEADER_TIMEOUT_MS } from "../app-config/model-timeouts";
 // inference-engine/interactions.ts — Gemini Interactions API(POST /interactions)
 //
 // 与 generateContent 平行的 Google 第二协议面,镜像安卓 InteractionsAPI.kt +
@@ -488,7 +489,7 @@ export async function streamInteractionsChatWithTools(
       body: JSON.stringify(nonStream ? { ...requestBody, stream: false } : { ...requestBody, stream: true }),
       signal: sig,
     }),
-    headerTimeoutMs: () => 600_000,
+    headerTimeoutMs: () => MODEL_HEADER_TIMEOUT_MS,
     makeNonStreamBody: (requestBody) => ({ ...requestBody, stream: false }),
     async readRound(response, sig, nonStream) {
       const result: InteractionsStreamRoundResult = { textOut: "", thinkingOut: "", functionCalls: [], replaySteps: [], usage: undefined, raw: "" };

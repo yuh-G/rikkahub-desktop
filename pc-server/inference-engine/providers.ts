@@ -1,3 +1,4 @@
+import { MODEL_HEADER_TIMEOUT_MS } from "../app-config/model-timeouts";
 // inference-engine/providers.ts — LLM Provider 流式实现与解析辅助
 // 纪律：负责 Provider HTTP 调用、流式解析、工具循环；不直接写 state.json / SQLite / SSE。
 // 临时反向依赖 server.ts：本文件仍从 server.ts import 尚未拆出的辅助函数。
@@ -594,9 +595,9 @@ export async function streamClaudeChatWithTools(
             // 的调用统一注入 timeout:0(禁用 Bun 300s socket 空闲定时器),计时权归 headerTimeoutMs。
           }),
       ).then((outcome) => outcome.response),
-    // R3-1:头超时统一 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式——
+    // R3-1:头超时默认 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式——
     // 非流式响应头要等全文生成完,长思考模型 5 分钟以上很常见,300s 会误杀)。
-    headerTimeoutMs: () => 600_000,
+    headerTimeoutMs: () => MODEL_HEADER_TIMEOUT_MS,
     makeNonStreamBody: (requestBody) => ({ ...requestBody, stream: false }),
     async readRound(response, sig, nonStream) {
       const round = nonStream
@@ -1019,9 +1020,9 @@ export async function streamGoogleChatWithTools(
       signal: sig,
       // Bun timeout 由 net.ts fetch 拦截器统一注入 timeout:0(见 Claude 适配器处注释)。
     }),
-    // R3-1:头超时统一 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式,
+    // R3-1:头超时默认 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式,
     // 理由同 Claude/OpenAI 适配器处注释)。
-    headerTimeoutMs: () => 600_000,
+    headerTimeoutMs: () => MODEL_HEADER_TIMEOUT_MS,
     makeNonStreamBody: (requestBody) => requestBody,
     async readRound(response, sig, nonStream) {
       const round = nonStream
@@ -1984,9 +1985,9 @@ export async function fetchOpenAiTextStreaming(
       signal: sig,
       // Bun timeout 由 net.ts fetch 拦截器统一注入 timeout:0(见 Claude 适配器处注释)。
     }),
-    // R3-1:头超时统一 600s(原 OpenAI 自建包装,现下沉为骨架能力;用户需求 2026-08-01:
+    // R3-1:头超时默认 600s(原 OpenAI 自建包装,现下沉为骨架能力;用户需求 2026-08-01:
     // 非流式从 300s 对齐流式 600s——非流式响应头要等全文生成完,长思考模型误杀风险更高)。
-    headerTimeoutMs: () => 600_000,
+    headerTimeoutMs: () => MODEL_HEADER_TIMEOUT_MS,
     async readRound(response, sig) {
       capturePassiveProviderUsageHeaders(providerItem, response.headers);
       const r = await readOpenAiResponseIntoMessage(response, hooks, sig, assistant);

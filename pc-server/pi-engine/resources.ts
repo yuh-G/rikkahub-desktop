@@ -1,3 +1,4 @@
+import { PI_HTTP_IDLE_MS } from "../app-config/model-timeouts";
 // pi-engine/resources.ts — pi 会话资源装配(P4,方案 §三/§4.2 的落点;P2 起输入是契约数据)
 //
 // 统一管理模型的执行层:每类资源只有一个"家",由应用侧组装成契约 EngineInstructions
@@ -120,6 +121,7 @@ export async function createPiSessionResources(options: {
         enabled: true,
         ...(compactionKeepRecentTokens != null ? { keepRecentTokens: compactionKeepRecentTokens } : {}),
       },
+      ...(PI_HTTP_IDLE_MS !== undefined ? { httpIdleTimeoutMs: PI_HTTP_IDLE_MS } : {}),
       thinkingBudgets: { ...PI_THINKING_BUDGETS },
       images: { autoResize: false },
       cacheWarming: cacheWarming ? "streaming" : "off",
