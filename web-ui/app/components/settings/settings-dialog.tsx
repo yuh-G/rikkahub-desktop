@@ -165,7 +165,12 @@ export function SettingsDialog() {
             handle.onlostpointercapture = () => {
               handle.onpointermove = null;
               handle.onlostpointercapture = null;
-              saveSize({ width: panel.offsetWidth, height: panel.offsetHeight });
+              // Commit the clamped size even when React sees the same values as last time.
+              const width = panel.offsetWidth;
+              const height = panel.offsetHeight;
+              panel.style.width = width + "px";
+              panel.style.height = height + "px";
+              saveSize({ width, height });
             };
           }}
         />
