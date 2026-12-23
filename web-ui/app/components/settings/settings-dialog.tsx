@@ -135,6 +135,8 @@ export function SettingsDialog() {
           // 居中偏移交给基础类的 translate-x/y-[-50%](tailwind v4 是独立 translate 属性,
           // 这里若再写 transform 会与之叠加成双重 -50%)。
           top: "50%",
+          // Keep pointer tracking synchronous while retaining the dialog's open/close animations.
+          transitionProperty: "opacity, transform",
           ...size,
           minWidth: "min(900px, 100vw - 32px)",
           maxWidth: "calc(100vw - 32px)",
