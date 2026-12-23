@@ -41,8 +41,12 @@ export function inlineReadImages(parts: UIMessagePart[], index: number): UIMessa
     if (fence) continue;
     const path = imagePath(target);
     if (!path) continue;
-    const hits = [...images.keys()].filter((key) => key === path ||
-      (!/^(?:[a-z]:)?\//i.test(path) && key.endsWith("/" + path)));
+    const relative = !/^(?:[a-z]:)?\//i.test(path);
+    const hits = [...images.keys()].filter((key) => {
+      if (key === path) return true;
+      const suffix = /^[a-z]:\//i.test(key) ? path.toLowerCase() : path;
+      return relative && key.endsWith("/" + suffix);
+    });
     if (hits.length !== 1) continue;
     const before = part.text.slice(offset, line.index);
     if (before.trim()) result.push({ ...part, text: before });

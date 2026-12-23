@@ -19,3 +19,11 @@ test("workspace inline images require an earlier unambiguous read", () => {
     expect(inlineReadImages([a, text(value)], 1)).toBeNull();
   }
 });
+
+test("relative Windows references ignore case without folding POSIX paths or guessing", () => {
+  const ref = text("![](Pic.PNG)");
+  const win = read("C:/Work/Pic.PNG");
+  expect(inlineReadImages([win, ref], 1)?.[0].type).toBe("image");
+  expect(inlineReadImages([read("/work/pic.png"), ref], 1)).toBeNull();
+  expect(inlineReadImages([win, read("D:/other/pic.png"), ref], 2)).toBeNull();
+});
