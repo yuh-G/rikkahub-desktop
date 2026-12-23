@@ -1,3 +1,5 @@
+import { imageReferences } from "@server/workspace/image-references";
+import { ReferencedImage } from "./parts/referenced-image";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
@@ -308,6 +310,16 @@ export const MessageParts = React.memo(
                 citationOrdinalMap,
                 citationInfoMap,
               )}
+              {isWorkspace && role === "ASSISTANT" && !loading && conversationId && messageId &&
+                block.part.type === "text" && block.part.text.includes(String.fromCharCode(96)) &&
+                imageReferences(block.part.text).map((path) => (
+                  <ReferencedImage
+                    key={JSON.stringify([conversationId, messageId, path])}
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    path={path}
+                  />
+                ))}
             </React.Fragment>
           );
         })}
