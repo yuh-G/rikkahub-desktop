@@ -72,7 +72,7 @@ export function ChatMessageAvatarRow({
     );
   }
 
-  if (message.role !== "ASSISTANT" || !model) {
+  if (message.role !== "ASSISTANT" || (!model && !details)) {
     return null;
   }
 
@@ -85,11 +85,12 @@ export function ChatMessageAvatarRow({
   const useAssistantAvatar = assistant?.useAssistantAvatar === true;
   const defaultAssistantName = t("common:quick_jump.role_assistant", { defaultValue: "Assistant" });
   const assistantName = assistant?.name?.trim() || defaultAssistantName;
-  const modelName = getModelDisplayName(model.displayName, model.modelId) || defaultAssistantName;
+  const identified = model && provider != null && model.id === message.modelId;
+  const modelName = model ? getModelDisplayName(model.displayName, model.modelId) : "";
   const unknown = details ? t("settings:general.opt.model_unknown") : "";
   const title = details
-    ? assistantName + " — " + (provider != null && model.id === message.modelId ? modelName : unknown) + " | " + (provider || unknown)
-    : useAssistantAvatar ? assistantName : modelName;
+    ? [assistantName, identified && modelName || unknown].join(" — ") + " | " + (identified && provider || unknown)
+    : useAssistantAvatar ? assistantName : modelName || defaultAssistantName;
 
   return (
     <div className="flex w-full justify-start px-1">
@@ -103,7 +104,7 @@ export function ChatMessageAvatarRow({
               avatar={assistant?.avatar}
               className="size-9"
             />
-          ) : (
+          ) : model && (!details || identified) ? (
             <AIIcon
               name={model.modelId}
               role="model"
@@ -112,7 +113,7 @@ export function ChatMessageAvatarRow({
               className="rounded-full bg-secondary"
               imageClassName="h-[72%] w-[72%]"
             />
-          )
+          ) : null
         ) : null}
         {showModelName ? (
           <div className="min-w-0">
