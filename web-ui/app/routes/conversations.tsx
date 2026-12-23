@@ -2336,6 +2336,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
       if (!draft) return;
 
       beginEdit(activeId, {
+        role: message.role,
         messageId: message.id,
         sourceParts: draft.sourceParts,
         textPartIndex: draft.textPartIndex,
@@ -2389,14 +2390,11 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
 
     const nextParts = buildEditedParts(editingSession, draftParts);
 
-    const detailNow = useConversationStore.getState().entries[activeId]?.detail;
-    const editedNodeIndex =
-      detailNow?.messages.findIndex((node) => node.messages.some((m) => m.id === editingSession.messageId)) ?? -1;
-    const editedRole = editedNodeIndex >= 0
-      ? detailNow?.messages[editedNodeIndex]?.messages.find((m) => m.id === editingSession.messageId)?.role
-      : undefined;
-    let action = "edit";
-    if (editedRole === "USER") {
+    // The original message may have left the loaded window while the draft was open.
+    const { role } = editingSession;
+    if (role !== "USER" && role !== "ASSISTANT") return;
+    let action = "save-edit";
+    if (role === "USER") {
       const regenerate = await confirmChoice({
         title: t("message:chat_message.edit_action"),
         description: t("message:chat_message.edit_truncate_confirm"),
@@ -2405,7 +2403,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         danger: true,
       });
       if (regenerate === null) return;
-      if (!regenerate) action = "save-edit";
+      if (regenerate === true) action = "edit";
     }
 
     await api.post<{ status: string }>(
