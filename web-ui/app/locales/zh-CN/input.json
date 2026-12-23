@@ -127,6 +127,7 @@
     "placeholder_not_ready": "请先选择会话",
     "send_hint_enter": "按 Enter 发送，Shift + Enter 换行",
     "send_hint_newline": "按 Shift + Enter 发送，Enter 换行",
+    "send_hint_mod": "按 Ctrl / ⌘ + Enter 发送，Enter 换行",
     "long_text_as_file": "长文本已转为文件附件",
     "pasted_text_edit_hint": "长文本 · 点击编辑",
     "pasted_text_dialog_title": "编辑粘贴长文本",

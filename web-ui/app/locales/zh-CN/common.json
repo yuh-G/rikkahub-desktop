@@ -229,6 +229,7 @@
     "prompt_edit_placeholder": "描述如何修改、融合或重绘上方参考图…",
     "composer_shortcut_enter_hint": "按 Enter 立即生成，Shift + Enter 换行 · 支持拖拽或 Ctrl + V 粘贴参考图",
     "composer_shortcut_shift_hint": "按 Shift + Enter 立即生成，Enter 换行 · 支持拖拽或 Ctrl + V 粘贴参考图",
+    "composer_shortcut_mod_hint": "按 Ctrl / ⌘ + Enter 立即生成，Enter 换行 · 支持拖拽或 Ctrl + V 粘贴参考图",
     "reference_image": "参考图",
     "reference_upload_local": "上传本地图片",
     "reference_pick_recent": "从近期作品选取",

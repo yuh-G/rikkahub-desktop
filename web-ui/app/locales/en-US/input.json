@@ -127,6 +127,7 @@
     "placeholder_not_ready": "Please select a conversation first",
     "send_hint_enter": "Press Enter to send, Shift + Enter for newline",
     "send_hint_newline": "Press Shift + Enter to send, Enter for newline",
+    "send_hint_mod": "Press Ctrl / ⌘ + Enter to send, Enter for newline",
     "long_text_as_file": "Long text converted to file attachment",
     "pasted_text_edit_hint": "Pasted text · Click to edit",
     "pasted_text_dialog_title": "Edit pasted text",

@@ -238,7 +238,7 @@
       "link_icon_preview_prefix": "查看 ",
       "link_icon_preview_middle": " 和 ",
       "link_icon_preview_suffix": " 了解更多。",
-      "send_on_enter": "Enter 发送",
+      "send_on_enter": "发送快捷键",
       "auto_scroll": "自动滚动"
     },
     "font_title": "字体字号",
@@ -1257,7 +1257,7 @@
       "openImageGeneration": "图像生成",
       "zoomInOut": "放大 / 缩小界面"
     },
-    "send_on_enter_desc": "开启：Enter 发送、Shift+Enter 换行；关闭则相反。",
+    "send_on_enter_desc": "适用于聊天和图像生成。Ctrl 或 ⌘ + Enter 始终可用，选择该项时 Enter 和 Shift + Enter 均换行。",
     "reset_all_confirm_title": "恢复全部快捷键默认设置？",
     "reset_all_confirm_desc": "所有快捷键与 Enter 发送将恢复为默认值。"
   },

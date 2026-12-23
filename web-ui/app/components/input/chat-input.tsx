@@ -1,3 +1,4 @@
+import { shouldSendOnEnter } from "~/lib/send-shortcut";
 import * as React from "react";
 
 import { File, FileDown, Image, LoaderCircle, Scissors, Square, Undo2, X } from "lucide-react";
@@ -693,10 +694,7 @@ function ChatInputInner({
       if (event.key !== "Enter") return;
       if (event.nativeEvent.isComposing) return;
 
-      // 镜像逻辑：
-      // sendOnEnter = true: Enter 发送，Shift+Enter 换行
-      // sendOnEnter = false: Shift+Enter 发送，Enter 换行
-      const shouldSend = sendOnEnter ? !event.shiftKey : event.shiftKey;
+      const shouldSend = shouldSendOnEnter(sendOnEnter, event);
       if (!shouldSend) return; // 换行角色的组合始终放行(域9-1:解析中也不动换行)
 
       // 域9-1:发送角色的组合在附件解析中短路(不换行、不发送、不 preventDefault);
@@ -759,7 +757,7 @@ function ChatInputInner({
     [canUpload, onAddParts, t],
   );
 
-  const sendHint = sendOnEnter ? t("chat.send_hint_enter") : t("chat.send_hint_newline");
+  const sendHint = sendOnEnter === "mod" ? t("chat.send_hint_mod") : sendOnEnter ? t("chat.send_hint_enter") : t("chat.send_hint_newline");
   const placeholder = ready ? t("chat.placeholder_ready") : t("chat.placeholder_not_ready");
 
   return (

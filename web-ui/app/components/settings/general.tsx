@@ -666,11 +666,25 @@ export function ShortcutsSection({ settings }: PageProps) {
   return (
     <KeybindingSettings
       leading={
-        <SettingsSwitchRow
+        <SettingsRow
           label={t("settings:general.opt.send_on_enter")}
           description={t("settings:hotkeys.send_on_enter_desc")}
-          checked={settings.displaySetting.sendOnEnter !== false}
-          onCheckedChange={(checked) => patchDisplay({ sendOnEnter: checked })}
+          htmlFor="send-shortcut"
+          control={
+            <Select
+              value={String(settings.displaySetting.sendOnEnter ?? true)}
+              onValueChange={(value) => patchDisplay({ sendOnEnter: value === "mod" ? "mod" : value === "true" })}
+            >
+              <SelectTrigger id="send-shortcut" className="w-48">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="true">Enter</SelectItem>
+                <SelectItem value="false">Shift + Enter</SelectItem>
+                <SelectItem value="mod">Ctrl / ⌘ + Enter</SelectItem>
+              </SelectContent>
+            </Select>
+          }
         />
       }
     />

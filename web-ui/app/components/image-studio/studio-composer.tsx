@@ -1,3 +1,4 @@
+import { shouldSendOnEnter } from "~/lib/send-shortcut";
 import * as React from "react";
 import {
   AlertTriangle,
@@ -278,8 +279,7 @@ export function StudioComposer({
           }}
           onKeyDown={(e) => {
             if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-            const isModEnter = e.ctrlKey || e.metaKey;
-            const shouldSubmit = isModEnter || (sendOnEnter ? !e.shiftKey : e.shiftKey);
+            const shouldSubmit = shouldSendOnEnter(sendOnEnter, e);
             if (!shouldSubmit) return;
             e.preventDefault();
             if (canSubmit) {
@@ -519,7 +519,9 @@ export function StudioComposer({
 
       <div className="mt-1.5 text-center text-mini text-[var(--ds-composer-hint-text)] select-none">
         {t(
-          sendOnEnter
+          sendOnEnter === "mod"
+            ? "common:image_page.composer_shortcut_mod_hint"
+            : sendOnEnter
             ? "common:image_page.composer_shortcut_enter_hint"
             : "common:image_page.composer_shortcut_shift_hint",
         )}

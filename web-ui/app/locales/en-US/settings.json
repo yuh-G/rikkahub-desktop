@@ -238,7 +238,7 @@
       "link_icon_preview_prefix": "Check out ",
       "link_icon_preview_middle": " and ",
       "link_icon_preview_suffix": " for more details.",
-      "send_on_enter": "Send on Enter",
+      "send_on_enter": "Send shortcut",
       "auto_scroll": "Auto-scroll"
     },
     "font_title": "Fonts",
@@ -1257,7 +1257,7 @@
       "openImageGeneration": "Image generation",
       "zoomInOut": "Zoom in / out"
     },
-    "send_on_enter_desc": "On: Enter sends, Shift+Enter adds a line. Off: the reverse.",
+    "send_on_enter_desc": "Applies to chat and image generation. Ctrl or ⌘ + Enter always works. Select it to insert line breaks with both Enter and Shift + Enter.",
     "reset_all_confirm_title": "Reset all shortcuts to defaults?",
     "reset_all_confirm_desc": "All shortcuts and Send on Enter will be restored to their defaults."
   },
