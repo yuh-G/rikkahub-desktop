@@ -1,4 +1,3 @@
-import { originalImageUrl } from "~/lib/image-originals";
 import * as React from "react";
 
 import { File, FileDown, Image, LoaderCircle, Scissors, Square, Undo2, X } from "lucide-react";
@@ -18,6 +17,7 @@ import { WorkspacePermissionPicker } from "~/components/input/workspace-permissi
 import { useSlashCommand } from "~/hooks/use-slash-command";
 import type { ComposerPicker, ComposerPickerRequest, SlashCommandComposer } from "~/lib/client-commands";
 import { parseSlashCommand, type SlashCommandDto } from "~/lib/slash-commands";
+import { originalImageUrl } from "~/lib/image-originals";
 import { useChatInputStore, useSettingsStore } from "~/stores";
 import {
   CapsuleMicIcon,
