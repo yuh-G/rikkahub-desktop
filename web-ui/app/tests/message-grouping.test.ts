@@ -168,3 +168,14 @@ describe("thinkingBlockKey:块稳定身份(展开态主权)", () => {
     expect(tails[1]?.type === "thinking" && thinkingBlockKey(tails[1])).not.toBe(keyBefore);
   });
 });
+
+test("only consecutive user images form galleries, preserving part indices", () => {
+  const img = (url: string) => ({ type: "image" as const, url });
+  const parts = [img("a"), img("b"), img("c"), text(), img("d")];
+  expect(groupMessageParts(parts)).toHaveLength(5);
+  expect(groupMessageParts(parts, true)).toEqual([
+    { type: "gallery", images: parts.slice(0, 3), index: 0 },
+    { type: "content", part: parts[3], index: 3 },
+    { type: "content", part: parts[4], index: 4 },
+  ]);
+});

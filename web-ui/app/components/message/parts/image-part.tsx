@@ -10,12 +10,13 @@ import { cn } from "~/lib/utils";
 import { ChatImagePreviewDialog, OpenInStudioButton } from "./chat-image-viewer";
 
 interface ImagePartProps {
+  gallery?: boolean;
   url: string;
   metadata?: Record<string, unknown> | null;
 }
 
 
-export function ImagePart({ url, metadata }: ImagePartProps) {
+export function ImagePart({ url, metadata, gallery }: ImagePartProps) {
   const { t } = useTranslation(["message", "common"]);
   const imageUrl = resolveFileUrl(url);
   const [error, setError] = React.useState(false);
@@ -61,7 +62,7 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
 
   return (
     <>
-      <div className="group/chat-image relative my-2 inline-block w-fit max-w-md">
+      <div className={cn("group/chat-image relative inline-block w-fit", gallery ? "align-top" : "my-2 max-w-md")}>
         {!loaded && (
           <Skeleton className="h-48 w-64 rounded-[var(--ds-radius-lg)]" />
         )}
@@ -78,7 +79,7 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
             ref={handleImgRef}
             src={imageUrl}
             alt="Message attachment"
-            className="block h-auto max-h-[460px] w-auto max-w-full rounded-[var(--ds-radius-lg)]"
+            className={cn("block w-auto rounded-[var(--ds-radius-lg)]", gallery ? "h-[var(--gallery-height)] max-w-none" : "h-auto max-h-[460px] max-w-full")}
             onLoad={() => {
               markImageUrlDecoded(imageUrl);
               setLoaded(true);
@@ -106,5 +107,41 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
         aspectRatio={metaAspectRatio}
       />
     </>
+  );
+}
+
+
+export function ImageGallery({ images }: { images: ImagePartProps[] }) {
+  const [ratios, setRatios] = React.useState<Record<string, number>>({});
+  const first = images.slice(0, 3);
+  const sum = first.reduce((total, image) => total + (ratios[image.url] ?? 1), 0);
+  const gaps = (first.length - 1) * 12;
+
+  return (
+    <div className="my-2 w-[84vw] max-w-full [container-type:inline-size]">
+      <div
+        className="flex items-start gap-3 overflow-x-auto"
+        tabIndex={0}
+        style={{ "--gallery-height": "min(46svh, clamp(144px, (100cqw - " + gaps + "px) / " + sum + ", 460px))" } as React.CSSProperties}
+      >
+        {images.map((image, index) => (
+          <div
+            key={index + ":" + image.url}
+            className="relative shrink-0"
+            onLoadCapture={index < 3 ? (event) => {
+              const img = event.target;
+              if (!(img instanceof HTMLImageElement) || !img.naturalHeight) return;
+              const ratio = img.naturalWidth / img.naturalHeight;
+              setRatios((prev) => ({ ...prev, [image.url]: ratio }));
+            } : undefined}
+          >
+            <ImagePart url={image.url} metadata={image.metadata} gallery />
+            <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/60 px-1.5 text-xs text-white">
+              {index + 1}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }

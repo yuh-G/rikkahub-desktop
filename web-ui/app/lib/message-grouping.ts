@@ -33,6 +33,7 @@ export type ThinkingStep =
     };
 
 export type MessagePartBlock =
+  | { type: "gallery"; images: Extract<UIMessagePart, { type: "image" }>[]; index: number }
   | {
       type: "thinking";
       steps: ThinkingStep[];
@@ -73,7 +74,7 @@ export function isPendingTool(tool: ToolPart): boolean {
   return tool.approvalState?.type === "pending";
 }
 
-export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
+export function groupMessageParts(parts: UIMessagePart[], groupImages = false): MessagePartBlock[] {
   const result: MessagePartBlock[] = [];
   let currentThinkingSteps: ThinkingStep[] = [];
   let currentThinkingStartIndex = 0;
@@ -131,6 +132,17 @@ export function groupMessageParts(parts: UIMessagePart[]): MessagePartBlock[] {
     }
 
     flushThinkingSteps();
+    if (groupImages && part.type === "image") {
+      const prev = result.at(-1);
+      if (prev?.type === "gallery") {
+        prev.images.push(part);
+        return;
+      }
+      if (prev?.type === "content" && prev.part.type === "image") {
+        result[result.length - 1] = { type: "gallery", images: [prev.part, part], index: prev.index };
+        return;
+      }
+    }
     result.push({ type: "content", part, index });
   });
 

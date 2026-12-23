@@ -9,7 +9,7 @@ import { ChainOfThought, type ChainOfThoughtProps } from "./chain-of-thought";
 import { AudioPart } from "./parts/audio-part";
 import { DocumentPart } from "./parts/document-part";
 import { GenerateImageToolCard } from "./parts/generate-image-tool-card";
-import { ImagePart } from "./parts/image-part";
+import { ImageGallery, ImagePart } from "./parts/image-part";
 import { NoticeStepPart } from "./parts/notice-part";
 import { ReasoningStepPart } from "./parts/reasoning-step-part";
 import { TextPart } from "./parts/text-part";
@@ -139,7 +139,7 @@ export const MessageParts = React.memo(
   }: MessagePartsProps) => {
     const { t } = useTranslation("message");
     const isWorkspace = usePaneContainer() !== CHAT_CONTAINER;
-    const groupedParts = React.useMemo(() => groupMessageParts(parts), [parts]);
+    const groupedParts = React.useMemo(() => groupMessageParts(parts, role === "USER"), [parts, role]);
     const hasContentPart = React.useMemo(
       () =>
         parts.some((part) => {
@@ -167,6 +167,9 @@ export const MessageParts = React.memo(
       <>
         {loading && parts.length === 0 ? <TypingIndicator className="px-1 py-2" /> : null}
         {groupedParts.map((block, blockIndex) => {
+          if (block.type === "gallery") {
+            return <ImageGallery key={"gallery-" + block.index} images={block.images} />;
+          }
           if (block.type === "pendingTool") {
             // pending tool 从思考链中抽出，渲染独立 attention 卡片。ToolStepPart
             // 内部对 ask_user 已有专属醒目卡片；其它 pending tool 由我们在这里
