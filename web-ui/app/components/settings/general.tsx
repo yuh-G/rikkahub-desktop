@@ -258,6 +258,12 @@ export function AppSection({ settings }: PageProps) {
 
       <SettingsGroup title={t("settings:general.display_title")}>
         <SettingsRows>
+          <SettingsSwitchRow
+            label={t("settings:general.opt.show_model_details")}
+            description={t("settings:general.opt.model_details_desc")}
+            checked={display.showModelDetails === true}
+            onCheckedChange={(checked) => patchDisplay({ showModelDetails: checked })}
+          />
           {DISPLAY_TOGGLES.map(([key, labelKey]) => (
             <SettingsSwitchRow
               key={key}

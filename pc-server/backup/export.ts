@@ -217,6 +217,7 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
       //   (从 localStorage 迁来,防端口变更导致 origin 隔离丢失)
       const pcOnlyDisplayFields = [
         "chatFontFamilyCss", "uiFontSize", "chatFontSize", "chatInputHeight",
+        "showModelDetails",
         "themeMode", "colorTheme", "userThemes", "language", "wallpaper",
         "githubStarPromptDismissed", "showMessageLinkIcons",
       ];

@@ -1,3 +1,4 @@
+import { modelProviderName } from "~/lib/model-provider-name";
 import { useTranslation } from "react-i18next";
 
 import { AIIcon } from "~/components/ui/ai-icon";
@@ -31,8 +32,15 @@ export function ChatMessageAvatarRow({
   assistant,
   model,
 }: ChatMessageAvatarRowProps) {
-  const { t, i18n } = useTranslation(["common", "page"]);
+  const { t, i18n } = useTranslation(["common", "page", "settings"]);
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
+
+  const details = displaySetting?.showModelDetails === true;
+  const provider = useSettingsStore(({ settings }) =>
+    details && settings && message.role === "ASSISTANT" && message.modelId
+      ? modelProviderName(settings.providers, message.modelId)
+      : undefined,
+  );
 
   if (!hasMessageContent && !loading) {
     return null;
@@ -64,12 +72,12 @@ export function ChatMessageAvatarRow({
     );
   }
 
-  if (message.role !== "ASSISTANT" || !model) {
+  if (message.role !== "ASSISTANT" || (!model && !details)) {
     return null;
   }
 
   const showModelIcon = displaySetting?.showModelIcon !== false;
-  const showModelName = displaySetting?.showModelName === true;
+  const showModelName = details || displaySetting?.showModelName === true;
   if (!showModelIcon && !showModelName) {
     return null;
   }
@@ -77,8 +85,12 @@ export function ChatMessageAvatarRow({
   const useAssistantAvatar = assistant?.useAssistantAvatar === true;
   const defaultAssistantName = t("common:quick_jump.role_assistant", { defaultValue: "Assistant" });
   const assistantName = assistant?.name?.trim() || defaultAssistantName;
-  const modelName = getModelDisplayName(model.displayName, model.modelId) || defaultAssistantName;
-  const title = useAssistantAvatar ? assistantName : modelName;
+  const identified = model && provider != null && model.id === message.modelId;
+  const modelName = model ? getModelDisplayName(model.displayName, model.modelId) : "";
+  const unknown = details ? t("settings:general.opt.model_unknown") : "";
+  const title = details
+    ? [assistantName, identified && modelName || unknown].join(" — ") + " | " + (identified && provider || unknown)
+    : useAssistantAvatar ? assistantName : modelName || defaultAssistantName;
 
   return (
     <div className="flex w-full justify-start px-1">
@@ -92,7 +104,7 @@ export function ChatMessageAvatarRow({
               avatar={assistant?.avatar}
               className="size-9"
             />
-          ) : (
+          ) : model && (!details || identified) ? (
             <AIIcon
               name={model.modelId}
               role="model"
@@ -101,11 +113,11 @@ export function ChatMessageAvatarRow({
               className="rounded-full bg-secondary"
               imageClassName="h-[72%] w-[72%]"
             />
-          )
+          ) : null
         ) : null}
         {showModelName ? (
           <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-foreground/90">{title}</div>
+            <div className={details ? "wrap-anywhere text-sm font-medium text-foreground/90" : "truncate text-sm font-medium text-foreground/90"}>{title}</div>
             {createdAtLabel ? (
               <div className="truncate text-mini tabular-nums text-[var(--ds-text-tertiary)]">{createdAtLabel}</div>
             ) : null}
