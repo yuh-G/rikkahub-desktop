@@ -1,0 +1,193 @@
+/* The download area uses the same pine-and-paper palette across all three themes. */
+#downloads {
+  --dl-paper: #faf9f5;
+  --dl-gutter: clamp(20px, 5vw, 72px);
+  background: radial-gradient(ellipse 65% 115% at 50% 120%, #476153, transparent), #1f332a;
+  padding-block: clamp(64px, 6.5vw, 96px);
+  color: var(--dl-paper);
+  font:
+    16px/1.6 Inter,
+    "Noto Sans SC",
+    "PingFang SC",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    system-ui,
+    sans-serif;
+  text-align: center;
+  letter-spacing: normal;
+}
+#downloads .wrap {
+  width: min(1140px, 100% - var(--dl-gutter) * 2);
+  margin-inline: auto;
+}
+#downloads h2 {
+  color: inherit;
+  margin: 0;
+  font-size: clamp(32px, 3.25vw, 48px);
+  letter-spacing: -0.048em;
+  line-height: 1.2;
+  font-weight: 650;
+  text-wrap: balance;
+}
+#downloads svg {
+  width: 1em;
+  height: 1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+#downloads a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 0.9rem;
+  color: inherit;
+}
+#downloads a:focus-visible {
+  outline: 3px solid #d97757;
+  outline-offset: 4px;
+}
+#downloads .release-link {
+  margin-top: 18px;
+  color: #d7e2d8;
+}
+#downloads .release-link:hover {
+  color: white;
+}
+#downloads .release-link span:first-child::after {
+  content: "·";
+  margin-left: 8px;
+}
+#downloads .text-link {
+  font-weight: 520;
+}
+#downloads .text-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+#downloads .packages {
+  margin: 48px auto 32px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  max-width: 1000px;
+}
+#downloads .packages article {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  padding-block: 8px;
+}
+#downloads .packages article + article {
+  border-left: 1px solid #f8fffa30;
+}
+#downloads .packages h3 {
+  color: inherit;
+  margin: 0;
+  font-size: 26px;
+  font-weight: 570;
+  letter-spacing: -0.038em;
+  line-height: 1.4;
+}
+#downloads .packages p {
+  color: #c5d1c7;
+  margin: 5px 0 24px;
+  font-size: 0.9rem;
+  text-wrap: pretty;
+}
+#downloads .packages .btn {
+  background: var(--dl-paper);
+  color: #233a2e;
+  height: 44px;
+  min-width: 72%;
+  padding-inline: 24px;
+  gap: 9px;
+  font-size: 0.96rem;
+  font-weight: 570;
+  line-height: 1.25;
+  border-radius: 11px;
+  white-space: nowrap;
+}
+#downloads .packages .btn:hover {
+  background: #ebf4e9;
+  transform: translateY(-2px);
+}
+#downloads .packages .btn:active {
+  transform: scale(0.98);
+}
+#downloads .packages .btn svg {
+  width: 18px;
+  height: 18px;
+}
+#downloads .packages .text-link {
+  margin-top: 18px;
+  color: #e2eae4;
+}
+#downloads .alternatives {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding-top: 16px;
+}
+
+@media (max-width: 990px) {
+  #downloads .packages .btn {
+    padding: 0 12px;
+  }
+  #downloads .packages p,
+  #downloads .packages .text-link {
+    font-size: 0.8rem;
+  }
+}
+@media (max-width: 740px) {
+  #downloads .packages {
+    max-width: 440px;
+    grid-template-columns: 1fr;
+    margin: 22px auto 12px;
+  }
+  #downloads .packages article {
+    padding-block: 22px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 12px;
+    text-align: left;
+  }
+  #downloads .packages article + article {
+    border: 0;
+    border-top: 1px solid #f8fffa30;
+  }
+  #downloads .packages h3 {
+    font-size: 21px;
+  }
+  #downloads .packages p {
+    margin: 0;
+  }
+  #downloads .packages .btn {
+    grid-area: 1 / 2 / 3 / 3;
+    font-size: 14px;
+  }
+  #downloads .packages .text-link {
+    grid-column: 1 / -1;
+    justify-self: start;
+    margin-top: 6px;
+  }
+  #downloads .alternatives {
+    border-top: 1px solid #f8fffa30;
+    padding-top: 28px;
+  }
+}
+@media (max-width: 400px) {
+  #downloads h2 {
+    font-size: 7.8vw;
+  }
+  #downloads .alternatives {
+    gap: 14px;
+  }
+  #downloads .alternatives .text-link {
+    font-size: 13px;
+  }
+}

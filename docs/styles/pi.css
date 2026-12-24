@@ -1,0 +1,391 @@
+#pi-demo {
+  --pi-up: #138052;
+  --pi-down: #b23940;
+  --pi-rule: color-mix(in srgb, var(--ink) 10%, transparent);
+  --pi-sheet: color-mix(in srgb, var(--surface) 58%, var(--paper));
+  --pi-mono: "Cascadia Code", "Noto Sans SC", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  container: pi-demo / inline-size;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  font:
+    400 14px/1.5 Inter,
+    "Noto Sans SC",
+    "Microsoft YaHei",
+    sans-serif;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#pi-demo svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#pi-demo button {
+  font: inherit;
+  text-align: inherit;
+  background: none;
+  border: none;
+  color: inherit;
+  transition:
+    background-color 0.18s,
+    color 0.18s;
+}
+#pi-demo button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+#pi-demo strong,
+#pi-demo .pi-insert b {
+  font-weight: 600;
+}
+#pi-demo .pi-head,
+#pi-demo .pi-author,
+#pi-demo .pi-line,
+#pi-demo .pi-replay,
+#pi-demo .pi-insert,
+#pi-demo .pi-finished,
+#pi-demo .pi-busy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#pi-demo .pi-head {
+  height: 51px;
+  color: var(--muted);
+  padding: 0 18px 0 24px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--pi-rule);
+}
+#pi-demo .pi-head > svg {
+  color: var(--accent);
+}
+#pi-demo .pi-head strong {
+  color: var(--ink);
+}
+#pi-demo .pi-head i {
+  opacity: 0.55;
+  font-style: normal;
+}
+#pi-demo .pi-replay {
+  margin-left: auto;
+  padding: 7px 9px;
+  border-radius: 8px;
+  gap: 6px;
+}
+#pi-demo .pi-replay svg {
+  width: 15px;
+}
+#pi-demo .pi-replay:hover,
+#pi-demo .pi-line:hover {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+#pi-demo .pi-main {
+  padding: 21px clamp(12px, 4cqi, 36px) 16px;
+}
+#pi-demo .pi-question {
+  background: color-mix(in srgb, var(--ink) 6%, var(--surface));
+  border-radius: 18px;
+  width: fit-content;
+  max-width: 95%;
+  margin-left: auto;
+  padding: 10px 16px;
+}
+#pi-demo .pi-author {
+  margin: 18px 0 12px 4px;
+}
+#pi-demo .pi-author img {
+  width: 24px;
+  height: 24px;
+}
+#pi-demo .pi-status {
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: auto;
+}
+#pi-demo .pi-status .pi-finished {
+  gap: 4px;
+}
+#pi-demo .pi-finished svg {
+  color: var(--pi-up);
+}
+#pi-demo .pi-status .pi-busy::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  border-top-color: var(--accent);
+  animation: pi-busy 0.82s linear infinite;
+}
+@keyframes pi-busy {
+  to {
+    transform: rotate(360deg);
+  }
+}
+#pi-demo .pi-trace {
+  background: var(--panel);
+  box-shadow: 0 1px 3px #15181806;
+  border: 1px solid var(--pi-rule);
+  border-radius: 15px;
+  padding: 7px;
+}
+#pi-demo .pi-line {
+  width: 100%;
+  height: 40px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 515;
+}
+#pi-demo .pi-line.pi-pending {
+  color: var(--muted);
+}
+#pi-demo .pi-line svg:first-child {
+  color: var(--accent);
+}
+#pi-demo .pi-line svg:last-child {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+  transform: rotate(-90deg);
+  transition: transform 0.25s;
+}
+#pi-demo .pi-line[aria-expanded="true"] svg:last-child {
+  transform: rotate(0deg);
+}
+#pi-demo .pi-file {
+  font: 12.5px/1.4 var(--pi-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+#pi-demo .pi-extra {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+  font: 530 12px/1.4 var(--pi-mono);
+}
+#pi-demo .pi-green {
+  color: var(--pi-up);
+}
+#pi-demo .pi-red {
+  color: var(--pi-down);
+}
+#pi-demo .pi-detail {
+  --pi-lh: clamp(18px, 4cqi, 23px);
+  --pi-height: calc(var(--pi-lh) * 6 + 20px);
+  height: var(--pi-height);
+  overflow: hidden;
+  transition:
+    height 0.34s cubic-bezier(0.3, 0.66, 0.26, 1),
+    opacity 0.24s;
+}
+#pi-demo .pi-detail[aria-hidden="true"] {
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+#pi-demo .pi-sheet {
+  height: calc(var(--pi-height) - 4px);
+  border: 1px solid var(--pi-rule);
+  background: var(--pi-sheet);
+  margin: 2px 10px 2px 36px;
+  overflow: auto;
+  border-radius: 9px;
+  display: grid;
+  align-items: center;
+  font: clamp(11px, 2.5cqi, 14px)/var(--pi-lh) var(--pi-mono);
+}
+#pi-demo .pi-code > div {
+  white-space: pre;
+  width: 100%;
+  padding-inline: 12px;
+  min-width: max-content;
+  font-feature-settings:
+    "calt" 0,
+    "liga" 0,
+    "clig" 0;
+}
+#pi-demo .pi-code b {
+  display: inline-block;
+  width: 2ch;
+  margin-right: 14px;
+  text-align: right;
+  color: var(--muted);
+  font-weight: 400;
+}
+#pi-demo .pi-plus {
+  background: color-mix(in srgb, var(--pi-up) 15%, transparent);
+}
+#pi-demo .pi-minus {
+  background: color-mix(in srgb, var(--pi-down) 13%, transparent);
+}
+#pi-demo .pi-output {
+  padding-inline: 16px;
+  white-space: nowrap;
+}
+#pi-demo .pi-output div:first-child {
+  margin-bottom: calc(var(--pi-lh) * 0.35);
+}
+#pi-demo .pi-output div:last-child {
+  margin-top: calc(var(--pi-lh) * 0.35);
+}
+#pi-demo .pi-notes {
+  padding: 12px 18px;
+  color: var(--muted);
+  font:
+    400 13px/1.85 Inter,
+    "Noto Sans SC",
+    sans-serif;
+}
+#pi-demo .pi-answer {
+  display: grid;
+  align-items: center;
+  margin: 12px 2px 10px;
+}
+#pi-demo .pi-answer > div {
+  grid-area: 1 / 1;
+}
+#pi-demo .pi-working {
+  color: var(--muted);
+}
+#pi-demo .pi-insert {
+  color: var(--accent);
+  font-size: 13px;
+  padding: 9px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border));
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+#pi-demo .pi-insert:hover:enabled {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+#pi-demo .pi-insert:disabled {
+  color: var(--muted);
+  cursor: default;
+  border-color: var(--pi-rule);
+  background: transparent;
+}
+#pi-demo .pi-insert b {
+  display: inline;
+  margin-right: 6px;
+}
+#pi-demo .pi-caption {
+  padding: 0 20px 15px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+#pi-demo .pi-caption span {
+  display: inline-block;
+  text-wrap: balance;
+}
+#pi-demo.pi-playing .pi-finished,
+#pi-demo:not(.pi-playing) .pi-busy,
+#pi-demo.pi-with-pdf .pi-basic,
+#pi-demo:not(.pi-with-pdf) .pi-bonus {
+  display: none;
+}
+#pi-demo.pi-playing .pi-complete,
+#pi-demo:not(.pi-playing) .pi-working {
+  visibility: hidden;
+}
+
+@container pi-demo (max-width: 480px) {
+  #pi-demo .pi-main {
+    padding: 14px 12px 12px;
+    font-size: 13px;
+  }
+  #pi-demo .pi-head {
+    padding: 0 8px 0 14px;
+    font-size: 12px;
+    height: 44px;
+    gap: 6px;
+  }
+  #pi-demo .pi-author {
+    margin: 14px 0 10px;
+  }
+  #pi-demo .pi-question {
+    padding: 8px 13px;
+    border-radius: 14px;
+  }
+  #pi-demo .pi-replay {
+    padding: 6px;
+  }
+  #pi-demo .pi-trace {
+    padding: 4px;
+  }
+  #pi-demo .pi-line {
+    height: 36px;
+    padding-inline: 7px;
+    font-size: 12px;
+    gap: 6px;
+  }
+  #pi-demo .pi-line svg {
+    width: 15px;
+  }
+  #pi-demo .pi-file {
+    font-size: 11px;
+  }
+  #pi-demo .pi-sheet {
+    margin-inline: 3px;
+    font-size: clamp(10px, 2.7cqi, 12px);
+  }
+  #pi-demo .pi-code > div {
+    padding-inline: 5px;
+  }
+  #pi-demo .pi-code b {
+    margin-right: 6px;
+  }
+  #pi-demo .pi-answer {
+    min-height: 3em;
+    margin: 8px 1px;
+  }
+  #pi-demo .pi-notes {
+    font-size: 12px;
+    padding: 7px 12px;
+  }
+  #pi-demo .pi-insert {
+    font-size: 12px;
+    padding: 8px 11px;
+  }
+  #pi-demo .pi-caption {
+    font-size: 11px;
+    padding: 0 10px 11px;
+  }
+}
+@container pi-demo (max-width: 332px) {
+  #pi-demo .pi-line {
+    gap: 5px;
+    padding-inline: 4px;
+  }
+  #pi-demo .pi-line > span:nth-child(2) {
+    white-space: nowrap;
+  }
+  #pi-demo .pi-code b {
+    display: none;
+  }
+  #pi-demo .pi-code > div {
+    padding-inline: 2px;
+  }
+  #pi-demo .pi-insert {
+    font-size: 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #pi-demo *,
+  #pi-demo *::before {
+    animation: none;
+    transition: none;
+  }
+}

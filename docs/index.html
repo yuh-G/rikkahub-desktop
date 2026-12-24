@@ -1,810 +1,1274 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-
-  <!-- Google Search Console ownership verification. Required for Search Console to surface
-       crawl status / indexing requests / sitemap analytics for this domain. Safe to leave
-       in place permanently — the tag has no runtime effect on visitors. -->
-  <meta name="google-site-verification" content="EwtloXnYiu0yqZeDE0MGhx4nB2wrM3GnSHXztlq-n6w" />
-
-  <title>Rikkahub Desktop · Rikkahub 桌面版 — Windows 端原生 LLM 聊天客户端</title>
-
-  <!-- Primary SEO meta. Description is keyword-dense but still reads naturally to
-       satisfy both search rankings and humans. Listed alternate names (PC / 桌面版 /
-       电脑版) so search queries for any of those terms surface this page. -->
-  <meta name="description" content="Rikkahub Desktop（Rikkahub 桌面版 / Rikkahub 电脑版 / Rikkahub PC）— 原生 Windows LLM 聊天客户端，支持 OpenAI、Anthropic、Google 等多种供应商切换，本地化运行，无遥测、无云端账号。基于 @re-ovo 的 Android 版 Rikkahub 重构。" />
-  <meta name="keywords" content="rikkahub, rikkahub desktop, rikkahub 桌面版, rikkahub 电脑版, rikkahub PC, rikkahub Windows, Windows LLM client, AI 聊天客户端, OpenAI, Anthropic Claude, Google Gemini, MCP, 本地模型, Ollama, LM Studio" />
-  <meta name="author" content="yuh-G" />
-  <meta name="robots" content="index, follow" />
-  <link rel="canonical" href="https://rikkahub-desktop.pages.dev/" />
-
-  <!-- Open Graph for social card previews. -->
-  <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="Rikkahub Desktop" />
-  <meta property="og:title" content="Rikkahub Desktop · 原生 Windows LLM 聊天客户端" />
-  <meta property="og:description" content="支持 OpenAI / Anthropic / Google 等多供应商切换，本地化运行，基于 @re-ovo 的 Android 版 Rikkahub 重构。" />
-  <meta property="og:url" content="https://rikkahub-desktop.pages.dev/" />
-  <meta property="og:image" content="https://rikkahub-desktop.pages.dev/icon.png" />
-  <meta property="og:locale" content="zh_CN" />
-  <meta property="og:locale:alternate" content="en_US" />
-
-  <!-- Twitter / X card. -->
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Rikkahub Desktop · Native Windows LLM Chat Client" />
-  <meta name="twitter:description" content="支持 OpenAI / Anthropic / Google 等多供应商切换，基于 @re-ovo 的 Android 版 Rikkahub 重构。" />
-  <meta name="twitter:image" content="https://rikkahub-desktop.pages.dev/icon.png" />
-
-  <!-- Hreflang for the language switcher. Both `zh` and `en` point to the same URL
-       since language is client-toggled; `x-default` gives search engines the canonical. -->
-  <link rel="alternate" hreflang="zh-CN" href="https://rikkahub-desktop.pages.dev/" />
-  <link rel="alternate" hreflang="en" href="https://rikkahub-desktop.pages.dev/" />
-  <link rel="alternate" hreflang="x-default" href="https://rikkahub-desktop.pages.dev/" />
-
-  <link rel="icon" type="image/png" href="icon.png" />
-
-  <!-- JSON-LD structured data: tells Google this is a downloadable software application,
-       enables richer search results (logo, OS, "Free" pricing label, download button). -->
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    "name": "Rikkahub Desktop",
-    "alternateName": ["Rikkahub PC", "Rikkahub 桌面版", "Rikkahub 电脑版", "Rikkahub Windows"],
-    "description": "原生 Windows LLM 聊天客户端，支持 OpenAI、Anthropic、Google 等多种供应商切换。基于 @re-ovo 的 Android 版 Rikkahub 重构。",
-    "applicationCategory": "ProductivityApplication",
-    "operatingSystem": "Windows 10, Windows 11",
-    "url": "https://rikkahub-desktop.pages.dev/",
-    "downloadUrl": "https://github.com/yuh-G/rikkahub-desktop/releases/latest",
-    "image": "https://rikkahub-desktop.pages.dev/icon.png",
-    "softwareVersion": "1.1.0",
-    "fileSize": "37MB",
-    "softwareRequirements": "Windows 10 1809+ or Windows 11",
-    "author": {
-      "@type": "Person",
-      "name": "yuh-G",
-      "url": "https://github.com/yuh-G"
-    },
-    "offers": {
-      "@type": "Offer",
-      "price": "0",
-      "priceCurrency": "USD"
-    },
-    "license": "https://github.com/yuh-G/rikkahub-desktop/blob/master/LICENSE",
-    "isBasedOn": {
-      "@type": "SoftwareApplication",
-      "name": "RikkaHub",
-      "url": "https://rikka-ai.com/",
-      "author": {
-        "@type": "Person",
-        "name": "@re-ovo",
-        "url": "https://github.com/re-ovo"
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="google-site-verification" content="EwtloXnYiu0yqZeDE0MGhx4nB2wrM3GnSHXztlq-n6w" />
+    <title>Rikkahub Desktop · 多模型 AI 对话、绘图与 Pi 编程工作区</title>
+    <meta
+      name="description"
+      content="Rikkahub 桌面版支持 Windows、Linux 与 Docker。接入云端或本地模型，在一个应用中对话、画图、用 Pi 编写代码。会话保存在本地，支持与 RikkaHub Android 双向迁移备份。"
+    />
+    <meta name="author" content="yuh-G" />
+    <meta name="theme-color" content="#fbfaf6" />
+    <link rel="canonical" href="https://rikkahub-desktop.pages.dev/" />
+    <link rel="alternate" hreflang="zh-CN" href="https://rikkahub-desktop.pages.dev/" />
+    <link rel="alternate" hreflang="en" href="https://rikkahub-desktop.pages.dev/?lang=en" />
+    <link rel="alternate" hreflang="x-default" href="https://rikkahub-desktop.pages.dev/" />
+    <link rel="icon" type="image/png" href="icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Rikkahub Desktop" />
+    <meta property="og:title" content="Rikkahub Desktop · 多模型 AI 对话、绘图与 Pi 编程工作区" />
+    <meta
+      property="og:description"
+      content="连接你喜欢的模型，在桌面上对话、创作图像、编写代码。支持 Windows、Linux 和 Docker。"
+    />
+    <meta property="og:url" content="https://rikkahub-desktop.pages.dev/" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:image" content="https://rikkahub-desktop.pages.dev/assets/share.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Rikkahub Desktop · AI chat, image creation and a Pi coding workspace" />
+    <meta
+      name="twitter:description"
+      content="Bring your models, tools and conversations together on Windows, Linux or Docker."
+    />
+    <meta name="twitter:image" content="https://rikkahub-desktop.pages.dev/assets/share.jpg" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Rikkahub Desktop",
+        "alternateName": ["Rikkahub PC", "Rikkahub 桌面版", "Rikkahub 电脑版"],
+        "applicationCategory": "ProductivityApplication",
+        "operatingSystem": ["Windows 10", "Windows 11", "Linux"],
+        "description": "多模型 AI 桌面客户端，提供对话、图像生成与 Pi 编程工作区，也可通过 Docker 部署。",
+        "url": "https://rikkahub-desktop.pages.dev/",
+        "downloadUrl": "https://github.com/yuh-G/rikkahub-desktop/releases/latest",
+        "image": "https://rikkahub-desktop.pages.dev/assets/share.jpg",
+        "author": { "@type": "Person", "name": "yuh-G", "url": "https://github.com/yuh-G" },
+        "license": "https://github.com/yuh-G/rikkahub-desktop/blob/main/LICENSE",
+        "isBasedOn": { "@type": "SoftwareApplication", "name": "RikkaHub", "url": "https://rikka-ai.com/" }
       }
-    }
-  }
-  </script>
-
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800;900&family=Geist+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'Noto Sans SC', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-            mono: ['Geist Mono', 'ui-monospace', 'monospace'],
-          },
-        },
-      },
-    };
-  </script>
-  <style>
-    html { scroll-behavior: smooth; }
-    body { font-family: 'Geist', 'Noto Sans SC', sans-serif; -webkit-font-smoothing: antialiased; }
-    .grid-bg {
-      background-image:
-        linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
-      background-size: 48px 48px;
-      mask-image: radial-gradient(ellipse 80% 60% at 50% 30%, black 30%, transparent 90%);
-      -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 30%, black 30%, transparent 90%);
-    }
-    .hero-glow::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      background:
-        radial-gradient(ellipse 50% 40% at 30% 20%, rgba(99, 102, 241, 0.25), transparent 60%),
-        radial-gradient(ellipse 40% 30% at 70% 30%, rgba(168, 85, 247, 0.2), transparent 60%),
-        radial-gradient(ellipse 60% 40% at 50% 80%, rgba(59, 130, 246, 0.15), transparent 60%);
-    }
-    .gradient-text {
-      background: linear-gradient(135deg, #a78bfa 0%, #818cf8 50%, #60a5fa 100%);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-    }
-    .window-frame {
-      box-shadow:
-        0 0 0 1px rgba(255, 255, 255, 0.05),
-        0 30px 60px -15px rgba(99, 102, 241, 0.25),
-        0 60px 120px -30px rgba(0, 0, 0, 0.5);
-    }
-    .feat-card { transition: transform 0.2s, border-color 0.2s, background 0.2s; }
-    .feat-card:hover { transform: translateY(-2px); }
-    @keyframes fadein-up {
-      from { opacity: 0; transform: translateY(20px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    .animate-fadein { animation: fadein-up 0.8s ease-out backwards; }
-  </style>
-</head>
-<body class="bg-[#0a0a0f] text-zinc-100 antialiased overflow-x-hidden">
-  <nav class="fixed top-0 left-0 right-0 z-50 border-b border-white/[0.06] bg-[#0a0a0f]/70 backdrop-blur-xl">
-    <div class="mx-auto flex max-w-7xl items-center justify-between px-6 py-3.5">
-      <a href="#top" class="flex items-center gap-2.5">
-        <img src="icon.png" alt="Rikkahub" class="size-7 rounded-md" />
-        <span class="text-[15px] font-semibold tracking-tight">Rikkahub Desktop</span>
-      </a>
-      <div class="flex items-center gap-1 text-sm">
-        <a href="#features" data-i18n="nav.features" class="hidden rounded-md px-3 py-1.5 text-zinc-400 transition hover:text-white sm:inline-block">功能</a>
-        <a href="#screenshots" data-i18n="nav.screenshots" class="hidden rounded-md px-3 py-1.5 text-zinc-400 transition hover:text-white sm:inline-block">截图</a>
-        <a href="#credit" data-i18n="nav.credit" class="hidden rounded-md px-3 py-1.5 text-zinc-400 transition hover:text-white sm:inline-block">致谢</a>
-        <a href="https://github.com/yuh-G/rikkahub-desktop" target="_blank" rel="noopener" class="rounded-md px-3 py-1.5 text-zinc-400 transition hover:text-white">GitHub</a>
-        <!-- Language toggle. The button's text always shows the OTHER language to communicate
-             "click to switch to" semantics. Persisted via localStorage; first visit uses
-             navigator.language. -->
-        <button data-lang-btn onclick="toggleLang()"
-                class="ml-1 inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-white/[0.15] hover:text-white">
-          <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-          </svg>
-          <span data-lang-label>EN</span>
-        </button>
-        <a href="https://github.com/yuh-G/rikkahub-desktop/releases/latest" target="_blank" rel="noopener"
-           data-download="primary" data-i18n="nav.download"
-           class="ml-1 rounded-md bg-white px-4 py-1.5 font-medium text-black transition hover:bg-zinc-200">下载</a>
-      </div>
-    </div>
-  </nav>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ HERO ━━━━━━━━━━━━━━━━━━━ -->
-  <header id="top" class="hero-glow relative overflow-hidden pt-32 pb-20 sm:pt-44 sm:pb-32">
-    <div class="grid-bg absolute inset-0"></div>
-    <div class="relative mx-auto max-w-6xl px-6 text-center">
-      <a href="https://github.com/yuh-G/rikkahub-desktop/releases/latest" target="_blank" rel="noopener"
-         class="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-4 py-1.5 text-xs text-zinc-400 transition hover:border-white/[0.15] hover:text-white animate-fadein">
-        <span class="size-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-        <span data-i18n="hero.badge">最新版本可用 — 查看 Releases</span>
-        <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
-      </a>
-
-      <h1 class="mt-8 text-5xl font-extrabold tracking-tight sm:text-7xl lg:text-8xl animate-fadein" style="animation-delay: 0.1s">
-        <span data-i18n="hero.titleLine1">您的 AI 对话</span><br />
-        <span class="gradient-text" data-i18n="hero.titleLine2">由您掌控</span>
-      </h1>
-
-      <!-- The longer descriptive tagline — text per user instruction. Used in place of the
-           punchier previous subtitle so the hero conveys the full project context: it's a
-           Windows-native client, supports provider switching, and explicitly credits the
-           Android original. -->
-      <p data-i18n="hero.tagline"
-         class="mx-auto mt-8 max-w-3xl text-base text-zinc-400 sm:text-lg leading-relaxed animate-fadein" style="animation-delay: 0.2s">
-        Rikkahub 是一个原生 Windows LLM 聊天客户端，支持切换不同的供应商进行聊天，依赖原作者 RE 构建的 Android 版 Rikkahub 重构而成。
-      </p>
-
-      <div class="mt-12 flex flex-wrap items-center justify-center gap-3 animate-fadein" style="animation-delay: 0.3s">
-        <!-- Primary download button — goes to Cloudflare R2 mirror (fast in China & globally).
-             The R2 URL is set at runtime from the LATEST_VERSION constant defined in the
-             init script at the bottom, so each release we only edit one line. Crawlers see
-             a real href (the GitHub fallback) at static-parse time and only get JS-upgraded
-             to the R2 URL when a browser loads the page — best of both worlds for SEO and UX. -->
-        <a data-download="primary"
-           href="https://github.com/yuh-G/rikkahub-desktop/releases/latest" target="_blank" rel="noopener"
-           class="group inline-flex items-center gap-2 rounded-xl bg-white px-7 py-3.5 text-base font-semibold text-black shadow-2xl shadow-white/10 transition hover:bg-zinc-200">
-          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
-          </svg>
-          <span data-i18n="hero.ctaDownload">下载 Windows 版</span>
-          <span class="font-mono text-xs font-normal text-zinc-500 transition group-hover:text-zinc-700">.exe · ~37MB</span>
-        </a>
-        <a href="https://github.com/yuh-G/rikkahub-desktop" target="_blank" rel="noopener"
-           class="inline-flex items-center gap-2 rounded-xl border border-white/[0.12] bg-white/[0.03] px-7 py-3.5 text-base font-semibold text-white transition hover:border-white/[0.25] hover:bg-white/[0.06]">
-          <svg class="size-5" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.04-.02-2.05-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5.99.11-.78.42-1.3.76-1.6-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.89-.01 3.29 0 .32.22.7.83.58A12.01 12.01 0 0 0 24 12c0-6.63-5.37-12-12-12Z"/></svg>
-          <span data-i18n="hero.ctaGithub">在 GitHub 查看</span>
-        </a>
-      </div>
-
-      <!-- Hint about download sources. The primary download goes through Cloudflare R2
-           (fast globally, especially in China where GitHub Releases is slow). Provide the
-           GitHub Releases URL as an explicit fallback for users who distrust mirrors. -->
-      <p class="mt-4 text-xs text-zinc-500 animate-fadein" style="animation-delay: 0.35s">
-        <span data-i18n="hero.mirrorHint">下载源：Cloudflare 全球 CDN · </span>
-        <a href="https://github.com/yuh-G/rikkahub-desktop/releases/latest" target="_blank" rel="noopener"
-           class="underline-offset-2 hover:text-white hover:underline" data-i18n="hero.mirrorFallback">GitHub Releases 备用源 ↗</a>
-      </p>
-
-      <p data-i18n="hero.requirements" class="mt-2 text-xs text-zinc-600 animate-fadein" style="animation-delay: 0.4s">
-        Windows 10 1809+ / Windows 11 · 自带 WebView2 引导器 · 无需管理员权限
-      </p>
-
-      <div class="mt-20 sm:mt-24 animate-fadein" style="animation-delay: 0.5s">
-        <div class="window-frame relative mx-auto max-w-5xl overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900">
-          <div class="flex items-center gap-1.5 border-b border-white/[0.06] bg-zinc-900/80 px-4 py-2.5">
-            <span class="size-3 rounded-full bg-red-500/80"></span>
-            <span class="size-3 rounded-full bg-yellow-500/80"></span>
-            <span class="size-3 rounded-full bg-green-500/80"></span>
-            <span class="ml-3 font-mono text-xs text-zinc-500">rikkahub.exe</span>
-          </div>
-          <img src="screenshots/chat.png" alt="Rikkahub Desktop chat" loading="eager"
-               class="w-full" onerror="this.parentElement.style.display='none'" />
+    </script>
+    <meta name="robots" content="index,follow" />
+    <meta property="og:image:alt" content="Rikkahub Desktop 多模型对话与 Pi 工作区分栏" />
+    <link rel="apple-touch-icon" href="icon.png" />
+    <link rel="stylesheet" href="styles/site.css" />
+    <link rel="stylesheet" href="styles/motion.css" />
+    <link rel="stylesheet" href="styles/chapters.css" />
+    <link rel="stylesheet" href="styles/workspace.css" />
+    <link rel="stylesheet" href="styles/pi.css" />
+    <link rel="stylesheet" href="styles/overview.css" />
+    <link rel="stylesheet" href="styles/search.css" />
+    <link rel="stylesheet" href="styles/studio.css" />
+    <link rel="stylesheet" href="styles/providers.css" />
+    <link rel="stylesheet" href="styles/gateway.css" />
+    <link rel="stylesheet" href="styles/downloads.css" />
+    <script defer src="scripts/motion.js"></script>
+    <script defer src="scripts/playback.js"></script>
+    <script defer src="scripts/overview.js"></script>
+    <script defer src="scripts/search.js"></script>
+    <script defer src="scripts/studio.js"></script>
+    <script defer src="scripts/providers.js"></script>
+    <script defer src="scripts/workspace.js"></script>
+    <script defer src="scripts/pi.js"></script>
+    <script defer src="scripts/gateway.js"></script>
+    <script defer src="scripts/site.js"></script>
+    <script defer src="scripts/controls.js"></script>
+    <script defer src="scripts/hero.js"></script>
+    <noscript>
+      <style>
+        [data-locale],
+        #more,
+        #nav-btn,
+        .s-models,
+        #screen,
+        .stream-demo,
+        #pi-demo,
+        .flow-window,
+        .flow-mobile-description,
+        .editor,
+        .connect-tabs,
+        .transfer-direction,
+        .transfer-route,
+        #navigation [data-docs],
+        #credits [data-docs] {
+          display: none !important;
+        }
+        .flow-tabs,
+        .flow-tabs button {
+          display: block;
+          text-align: left;
+          pointer-events: none;
+        }
+        .flow-tabs button small,
+        .connect-example[hidden],
+        .transfer-steps p[hidden] {
+          display: block !important;
+        }
+        .flow-tabs button svg {
+          display: none;
+        }
+        #chapters :is(.pi-chapter, .prompt-chapter, .flow-tour) {
+          grid-template-columns: 1fr;
+        }
+        .flow-actions .solid {
+          border-radius: 13px;
+        }
+      </style>
+    </noscript>
+  </head>
+  <body class="ink" id="top">
+    <a class="skip" href="#main" data-en="Skip to content">跳到正文</a>
+    <header id="navigation">
+      <div class="s-nav">
+        <a class="s-brand" href="#top"><img width="38" height="38" src="assets/brand.svg" alt="" />Rikkahub Desktop</a>
+        <div class="s-actions">
+          <button data-locale="">
+            <svg aria-hidden="true" class="s-icon s-globe" viewBox="0 0 24 24">
+              <path d="M2 12h20m-1 0a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 3c-5 4-5 14 0 18 5-4 5-14 0-18Z"></path></svg
+            ><span data-en="中文">EN</span></button
+          ><a class="cta-solid" href="#downloads"
+            ><span data-en="Download">下载</span
+            ><svg aria-hidden="true" class="s-icon s-download" viewBox="0 0 24 24">
+              <path d="M12 2v13m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4"></path></svg
+          ></a>
+          <button id="nav-btn" aria-expanded="false" aria-controls="nav-items" aria-label="菜单" data-label-en="Menu">
+            <svg aria-hidden="true" class="s-icon s-menu" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"></path></svg>
+          </button>
         </div>
+        <nav id="nav-items" aria-label="主导航" data-label-en="Main navigation">
+          <a href="#overview"><span data-en="Overview">产品介绍</span></a>
+          <a href="#stream"><span data-en="Streaming">流式体验</span></a>
+          <a href="#pi">Pi Agent</a><a href="#open"><span data-en="Customize">模型与定制</span></a
+          ><a href="#transfer"><span data-en="Android">APP 互通</span></a
+          ><button data-docs=""><span data-en="Docs">文档</span></button>
+        </nav>
       </div>
-    </div>
-  </header>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ ATTRIBUTION ━━━━━━━━━━━━━━━━━━━ -->
-  <section id="credit" class="relative px-6 py-20">
-    <div class="mx-auto max-w-4xl">
-      <div class="relative overflow-hidden rounded-3xl border border-white/[0.08] bg-gradient-to-br from-indigo-500/[0.08] via-purple-500/[0.05] to-transparent p-8 sm:p-12">
-        <div class="pointer-events-none absolute -right-20 -top-20 size-60 rounded-full bg-purple-500/15 blur-3xl"></div>
-        <div class="relative">
-          <div class="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-xs font-medium text-zinc-400">
-            <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-            <span data-i18n="credit.badge">致敬原作</span>
+    </header>
+    <main>
+      <section class="hero" aria-labelledby="title" id="main">
+        <div class="ink-top">
+          <div class="s-title">
+            <a
+              class="s-release"
+              href="https://github.com/yuh-G/rikkahub-desktop/releases/latest"
+              target="_blank"
+              rel="noopener"
+            >
+              <i></i><span data-version="" data-en="Latest release">最新版本</span>
+              <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg>
+            </a>
+            <h1 id="title">Rikkahub Desktop</h1>
+            <p>
+              <span data-en="Chat with your favorite AI models,">连接你常用的 AI 模型，</span
+              ><span data-en=" create images, and code with Pi.">在桌面上对话、画图，用 Pi 编程。</span>
+            </p>
+            <div class="flow-actions">
+              <div class="split">
+                <a
+                  href="https://github.com/yuh-G/rikkahub-desktop/releases/latest"
+                  class="btn solid"
+                  data-download="primary"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24">
+                    <path
+                      fill="currentColor"
+                      d="M1 1h10.3v10.3H1zm11.7 0H23v10.3H12.7zM1 12.7h10.3V23H1zm11.7 0H23V23H12.7z"
+                    ></path>
+                  </svg>
+                  <span data-en="Download for Windows">下载 Windows 版</span>
+                </a>
+                <button
+                  type="button"
+                  id="more"
+                  aria-label="更多下载选项"
+                  data-label-en="More download options"
+                  aria-expanded="false"
+                  aria-controls="platforms"
+                >
+                  <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg>
+                </button>
+                <div id="platforms" hidden="">
+                  <a href="https://github.com/yuh-G/rikkahub-desktop/releases/latest" data-download="portable"
+                    ><span data-en="Windows portable">Windows 便携版</span><small>.zip</small></a
+                  >
+                  <a href="https://github.com/yuh-G/rikkahub-desktop/releases/latest" data-download="debian"
+                    >Debian / Ubuntu<small>.deb</small></a
+                  >
+                  <a href="https://github.com/yuh-G/rikkahub-desktop/releases/latest" data-download="linux"
+                    >Linux x64<small>.tar.gz</small></a
+                  >
+                  <a
+                    href="https://github.com/yuh-G/rikkahub-desktop/blob/main/README_ZH_CN.md#docker"
+                    data-readme="docker"
+                    target="_blank"
+                    rel="noopener"
+                    ><span data-en="Deploy with Docker">Docker 部署</span><small>↗</small></a
+                  >
+                  <a href="https://github.com/P-A-N-52/rikkahub-desktop" target="_blank" rel="noopener"
+                    ><span data-en="macOS community build">macOS 社区构建</span><small>↗</small></a
+                  >
+                </div>
+              </div>
+              <a class="btn secondary" href="https://github.com/yuh-G/rikkahub-desktop" target="_blank" rel="noopener">
+                <img width="20" height="20" src="assets/github.svg" alt="" />GitHub
+                <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"></path></svg>
+              </a>
+            </div>
           </div>
-          <h2 data-i18n="credit.title" class="mt-5 text-3xl font-bold tracking-tight sm:text-4xl">基于 @re-ovo 的 Rikkahub 重构</h2>
-          <p data-i18n-html="credit.body" class="mt-5 max-w-3xl text-base leading-relaxed text-zinc-400 sm:text-lg">
-            本项目是 <a href="https://github.com/re-ovo" target="_blank" rel="noopener" class="font-semibold text-white underline-offset-4 hover:underline">@re-ovo</a> 所设计与开发的开源项目 Rikkahub 在 Windows 平台的移植版本。所有产品方向、命名、视觉品牌与产品理念均归原作者所有。本桌面版仅在 Windows 平台对其重构实现，并尽可能保持与原作的功能与数据格式一致 — 你可以在 PC 端直接导入手机端备份。
+          <svg class="ink-links" aria-hidden="true"></svg>
+          <div class="s-models" role="group" aria-label="切换工作区预览" data-label-en="Switch workspace preview">
+            <button
+              data-provider="openai"
+              aria-pressed="false"
+              aria-label="切换到 OpenAI 示例"
+              data-label-en="Preview OpenAI"
+              style="--c: #2e7861"
+            >
+              <i><img src="assets/openai.svg" alt="" /></i><span>OpenAI</span></button
+            ><button
+              data-provider="gemini"
+              aria-pressed="false"
+              aria-label="切换到 Gemini 示例"
+              data-label-en="Preview Gemini"
+              style="--c: #427deb"
+            >
+              <i><img src="assets/gemini-color.svg" alt="" /></i><span>Gemini</span></button
+            ><button
+              data-provider="deepseek"
+              aria-pressed="false"
+              aria-label="切换到 DeepSeek 示例"
+              data-label-en="Preview DeepSeek"
+              style="--c: #3472ff"
+            >
+              <i><img src="assets/deepseek-color.svg" alt="" /></i><span>DeepSeek</span></button
+            ><button
+              data-provider="claude"
+              aria-pressed="false"
+              aria-label="切换到 Claude 示例"
+              data-label-en="Preview Claude"
+              style="--c: #df6b39"
+            >
+              <i><img src="assets/claude-color.svg" alt="" /></i><span>Claude</span></button
+            ><button
+              data-provider="qwen"
+              aria-pressed="false"
+              aria-label="切换到 Qwen 示例"
+              data-label-en="Preview Qwen"
+              style="--c: #7663ed"
+            >
+              <i><img src="assets/qwen-color.svg" alt="" /></i><span>Qwen</span></button
+            ><button
+              data-provider="ollama"
+              aria-pressed="false"
+              aria-label="切换到 Ollama 示例"
+              data-label-en="Preview Ollama"
+              style="--c: #6c8277"
+            >
+              <i><img src="assets/ollama.svg" alt="" /></i><span>Ollama</span>
+            </button>
+          </div>
+        </div>
+        <div id="screen" class="wide">
+          <span id="screenshots" class="anchor" aria-hidden="true"></span>
+          <div id="desk-live"></div>
+          <div class="live-hint">
+            <span
+              ><svg aria-hidden="true" class="s-icon s-split" viewBox="0 0 24 24">
+                <path d="M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3m7 0v16"></path></svg
+              ><span data-en="Switch models and tabs, explore sources or inspect the changes."
+                >切换模型和标签，展开搜索来源或查看代码改动。</span
+              ></span
+            >
+            <span
+              ><span data-en="Local demo. No requests or file changes."
+                >本地交互示例，不会调用模型或修改文件。</span
+              ></span
+            >
+          </div>
+        </div>
+      </section>
+      <noscript
+        ><p class="wide">
+          使用文档 · 敬请期待。<a href="https://github.com/yuh-G/rikkahub-desktop/blob/main/README_ZH_CN.md#-快速开始"
+            >快速开始 ↗</a
+          >
+        </p></noscript
+      >
+      <div id="chapters">
+        <section class="wide chapter" id="overview">
+          <span id="features" class="anchor" aria-hidden="true"></span>
+          <div class="about-lead description">
+            <div>
+              <div class="overline"><span data-en="Overview">产品介绍</span></div>
+              <h2>
+                <span data-en="From chat to creation, ">从对话到创作，</span
+                ><span data-en="from creation to work">从创作到工作</span>
+              </h2>
+            </div>
+            <div class="about-text">
+              <p>
+                <span
+                  data-en="Rikkahub Desktop is a multi-model AI client based on RikkaHub for Android. Run it on Windows or Linux, or host it yourself with Docker."
+                  >Rikkahub Desktop 是基于 RikkaHub 安卓版重构的多模型 AI 桌面客户端，支持 Windows 和 Linux，也可以用
+                  Docker 自托管。</span
+                >
+              </p>
+              <p>
+                <span
+                  data-en="Read, write, create images or work on a project with Pi. Chat and workspaces share your models and tools, with a searchable local history."
+                  >在同一个应用里读资料、写文章、做配图，或把项目交给
+                  Pi。普通对话和工作区共用模型与工具，历史都保存在本地，随时可查。</span
+                >
+              </p>
+            </div>
+          </div>
+          <div class="flow-tour">
+            <div class="flow-tabs" role="group" aria-label="产品功能" data-label-en="Product features">
+              <button aria-pressed="true" aria-controls="flow-chat">
+                <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                  <path d="M3 21V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v10a2 2 0 0 1-2 2H7zm5-12h8m-8 4h5"></path></svg
+                ><span
+                  ><strong><span data-en="Chat and knowledge">对话与知识</span></strong
+                  ><small
+                    ><span
+                      data-en="Ask about documents and search the web. Expand the search card to see the query, source summaries and original links."
+                      >带着文档提问，联网查证回答。展开检索卡片，就能看到搜索词、来源摘要和原文链接。</span
+                    ></small
+                  ></span
+                ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></button
+              ><button aria-pressed="false" aria-controls="flow-art">
+                <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                  <path
+                    d="M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3Zm-3 14 5-5 5 5m-2-2 5-6 5 6M8 8h.1"
+                  ></path></svg
+                ><span
+                  ><strong><span data-en="Studio and gallery">画板与作品库</span></strong
+                  ><small
+                    ><span
+                      data-en="Create an image in chat, then add references, change the aspect ratio or repaint a selection in the studio. Reopen earlier work in the gallery."
+                      >在对话里生成图片，再到画板添加参考图、调整画幅或局部重绘。打开作品库，随时接着改。</span
+                    ></small
+                  ></span
+                ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></button
+              ><button aria-pressed="false" aria-controls="flow-provider">
+                <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                  <path d="m2 7 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5"></path></svg
+                ><span
+                  ><strong><span data-en="Connect your providers">自由接入供应商</span></strong
+                  ><small
+                    ><span
+                      data-en="Use a subscription, an API key or a local model. Choose a protocol, endpoint or gateway for each model."
+                      >登录已有订阅、填入 API Key，或接入本地模型。按模型选择协议和服务地址，也能单独指定中转站。</span
+                    ></small
+                  ></span
+                ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></button
+              ><button aria-pressed="false" aria-controls="flow-pi">
+                <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                  <path d="M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3M6 9l3 3-3 3m6 0h5"></path></svg
+                ><span
+                  ><strong><span data-en="Pi workspace">Pi 工作区</span></strong
+                  ><small
+                    ><span
+                      data-en="Open a project, let Pi edit files and run tests, then review the diff. Enable Pi community plugins for individual assistants."
+                      >打开项目，让 Pi 改文件、跑测试，逐行审阅结果。支持 Pi 社区插件，可为不同助手启用不同工具。</span
+                    ></small
+                  ></span
+                ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg></button
+              ><button aria-pressed="false" aria-controls="flow-custom">
+                <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                  <path
+                    d="M3 7h4m6 0h8M3 17h9m6 0h3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0m5 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0"
+                  ></path></svg
+                ><span
+                  ><strong><span data-en="Make it yours">高度自定义</span></strong
+                  ><small
+                    ><span
+                      data-en="Customize search engines, chat prompts and workspace instructions. Edit system prompts and tool descriptions or add a scripted search service."
+                      >从搜索引擎到对话提示词、工作区指令，几乎都能自己调整。还可以编辑工具调用说明，或用脚本接入自己的搜索服务。</span
+                    ></small
+                  ></span
+                ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg>
+              </button>
+            </div>
+            <div class="flow-window">
+              <div class="flow-bar">
+                <img src="assets/brand.svg" width="23" height="23" alt="" />Rikkahub Desktop
+                <small><span data-en="Interactive preview">交互示例</span></small>
+              </div>
+              <div
+                id="flow-chat"
+                class="flow-pane"
+                aria-label="对话与知识"
+                data-label-en="Chat and knowledge"
+                role="region"
+              ></div>
+              <div
+                id="flow-art"
+                class="flow-pane"
+                aria-label="画板与作品库"
+                data-label-en="Studio and gallery"
+                role="region"
+                hidden=""
+              ></div>
+              <div
+                id="flow-provider"
+                class="flow-pane"
+                aria-label="自由接入供应商"
+                data-label-en="Connect your providers"
+                role="region"
+                hidden=""
+              ></div>
+              <div
+                id="flow-pi"
+                class="flow-pane"
+                aria-label="Pi 工作区"
+                data-label-en="Pi workspace"
+                role="region"
+                hidden=""
+              >
+                <div class="fw-head">
+                  <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="M2 5h8l3 3h9v12H2Z"></path></svg
+                  ><strong>Inkpad</strong> <span> / </span><span data-en="Workspace">工作区</span>
+                  <button aria-pressed="false" aria-controls="fw-files" id="fw-toggle">
+                    <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="M2 5h8l3 3h9v12H2Z"></path></svg
+                    ><span data-en="Files">文件</span>
+                  </button>
+                </div>
+                <div class="fw-columns">
+                  <div class="fw-thread">
+                    <div class="fw-question">
+                      <span data-en="Keep version numbers in exported file names and run the tests."
+                        >保留导出文件名里的版本号，跑一下测试。</span
+                      >
+                    </div>
+                    <div class="fw-avatar">
+                      <img src="assets/claude-color.svg" alt="" width="23" height="23" />Claude Sonnet 4.6
+                    </div>
+                    <div class="fw-changes">
+                      <details open="">
+                        <summary>
+                          <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                            <path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"></path></svg
+                          ><span data-en="Edit file">修改文件</span><code>src/export.ts</code><small>+1 <b>−1</b></small
+                          ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                            <path d="m9 6 6 6-6 6"></path>
+                          </svg>
+                        </summary>
+                        <pre><code>  function pdfName(name: string) {
+<del>−   const stem = name.split(".")[0];</del>
+<ins>+   const stem = name.replace(/\.md$/i, "");</ins>
+    return stem + ".pdf";
+  }</code></pre>
+                      </details>
+                      <details>
+                        <summary>
+                          <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                            <path d="M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3M6 9l3 3-3 3m6 0h5"></path></svg
+                          ><code>npm test</code
+                          ><small
+                            ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                              <path d="m4 12 5 5L20 6"></path></svg
+                            ><span data-en="4 passed">4 项通过</span></small
+                          ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                            <path d="m9 6 6 6-6 6"></path>
+                          </svg>
+                        </summary>
+                        <pre class="fw-output">
+✓ tests/export.test.ts
+  notes.v2.md → notes.v2.pdf
+  4 passed · 0 failed</pre
+                        >
+                      </details>
+                    </div>
+                    <p>
+                      <span data-en="Removed only the final .md. The exported file is"
+                        >只移除末尾的 .md，导出后文件名为</span
+                      >
+                      <code>notes.v2.pdf</code><span data-en=".">。</span>
+                    </p>
+                  </div>
+                  <aside id="fw-files" hidden="">
+                    <strong
+                      ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                        <path d="M2 5h8l3 3h9v12H2Z"></path></svg
+                      >Inkpad</strong
+                    >
+                    <span>▾ src</span><code>editor.ts</code><code class="fw-current">export.ts</code>
+                    <span>▾ tests</span><code>export.test.ts</code><span>README.md</span>
+                  </aside>
+                </div>
+                <details class="fw-plugin">
+                  <summary>
+                    <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                      <path
+                        d="M3 7h5V5a3 3 0 0 1 6 0v2h4v5h2a2 2 0 0 1 0 4h-2v5h-5v-1a3 3 0 0 0-6 0v1H3V7Z"
+                      ></path></svg
+                    ><span data-en="Pi community plugins">Pi 社区插件</span
+                    ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg>
+                  </summary>
+                  <p>
+                    <span
+                      data-en="Install from the marketplace, Git or local files. Enable plugins for an assistant to add tools, slash commands and confirmation dialogs."
+                      >从插件市场、Git
+                      或本地文件添加插件，再按助手启用。插件可以在会话中提供工具、斜杠指令和确认框。</span
+                    >
+                  </p>
+                </details>
+              </div>
+              <div
+                id="flow-custom"
+                class="flow-pane"
+                aria-label="高度自定义"
+                data-label-en="Make it yours"
+                role="region"
+                hidden=""
+              ></div>
+            </div>
+            <div class="flow-mobile-description">
+              <p>
+                <span
+                  data-en="Ask about documents and search the web. Expand the search card to see the query, source summaries and original links."
+                  >带着文档提问，联网查证回答。展开检索卡片，就能看到搜索词、来源摘要和原文链接。</span
+                >
+              </p>
+              <p hidden="">
+                <span
+                  data-en="Create an image in chat, then add references, change the aspect ratio or repaint a selection in the studio. Reopen earlier work in the gallery."
+                  >在对话里生成图片，再到画板添加参考图、调整画幅或局部重绘。打开作品库，随时接着改。</span
+                >
+              </p>
+              <p hidden="">
+                <span
+                  data-en="Use a subscription, an API key or a local model. Choose a protocol, endpoint or gateway for each model."
+                  >登录已有订阅、填入 API Key，或接入本地模型。按模型选择协议和服务地址，也能单独指定中转站。</span
+                >
+              </p>
+              <p hidden="">
+                <span
+                  data-en="Open a project, let Pi edit files and run tests, then review the diff. Enable Pi community plugins for individual assistants."
+                  >打开项目，让 Pi 改文件、跑测试，逐行审阅结果。支持 Pi 社区插件，可为不同助手启用不同工具。</span
+                >
+              </p>
+              <p hidden="">
+                <span
+                  data-en="Customize search engines, chat prompts and workspace instructions. Edit system prompts and tool descriptions or add a scripted search service."
+                  >从搜索引擎到对话提示词、工作区指令，几乎都能自己调整。还可以编辑工具调用说明，或用脚本接入自己的搜索服务。</span
+                >
+              </p>
+            </div>
+          </div>
+          <div class="quick-tip">
+            <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"></path></svg
+            ><span
+              ><span
+                data-en="No Rikkahub account required. Requests go to the services you configure. Your providers set their rates and limits."
+                >无需注册 Rikkahub 账号。模型请求发送到你配置的服务，费用和额度由服务商决定。</span
+              ></span
+            >
+            <a
+              data-readme="start"
+              href="https://github.com/yuh-G/rikkahub-desktop/blob/main/README_ZH_CN.md#-快速开始"
+              target="_blank"
+              rel="noopener"
+              ><span data-en="Quick start">快速开始</span
+              ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg
+            ></a>
+          </div>
+        </section>
+        <section class="wide chapter s-stream" id="stream">
+          <div class="description">
+            <div class="overline">
+              <svg aria-hidden="true" class="s-icon s-flow" viewBox="0 0 24 24">
+                <path d="M2 10v4M6 7v10M10 3v18M14 6v12M18 8v8M22 10v4"></path></svg
+              ><span data-en="Streaming">流式输出</span>
+            </div>
+            <h2><span data-en="Silky-smooth streaming.">超级丝滑的流式输出。</span></h2>
+            <p>
+              <span
+                data-en="Even when text arrives in bursts, Rikkahub eases new words into view and follows each line smoothly. Try Fast mode to compare the same response as it arrives and as it appears in the app."
+                >模型返回的文字时快时慢，Rikkahub
+                将它们平滑铺开。新字逐渐显现，换行自然衔接，长回复也能连贯滚动。打开高速模式，看看同一段回复的两种显示效果。</span
+              >
+            </p>
+          </div>
+          <div class="stream-demo" data-status="playing">
+            <div class="stream-top">
+              <span><span data-en="One response">同一段回复</span></span
+              ><span class="stream-legend"
+                ><span data-en="Sample packets · Desktop rendering engine">模拟分包 · 客户端渲染引擎</span></span
+              >
+              <button data-speed="" aria-pressed="false"><span data-en="Fast">高速</span></button
+              ><button class="play-control" data-play="" aria-label="暂停" data-label-en="Pause">
+                <svg aria-hidden="true" class="s-icon s-play" viewBox="0 0 24 24">
+                  <path d="M6 4.5a1 1 0 0 1 1.5-.9l13 7.5a1 1 0 0 1 0 1.8l-13 7.5a1 1 0 0 1-1.5-.9Z"></path></svg
+                ><svg aria-hidden="true" class="s-icon s-pause" viewBox="0 0 24 24">
+                  <path d="M7 5h2v14H7zM15 5h2v14h-2z"></path></svg
+                ><svg aria-hidden="true" class="s-icon s-repeat" viewBox="0 0 24 24">
+                  <path d="M4 11a8 8 0 1 1 2.4 7M4 5v6h6"></path>
+                </svg>
+              </button>
+            </div>
+            <div class="streams">
+              <div class="raw-column">
+                <div class="s-channel"><i></i><span data-en="Incoming packets">原始分包</span></div>
+                <div class="raw-clip" tabindex="0" role="region" aria-label="原始分包" data-label-en="Incoming packets">
+                  <p class="raw-tail"></p>
+                </div>
+              </div>
+              <div class="ink-column">
+                <div class="s-channel"><img width="22" src="assets/brand.svg" alt="" />Rikkahub Desktop</div>
+                <div class="ink-clip" tabindex="0" role="region" aria-label="流式输出" data-label-en="Smooth streaming">
+                  <div class="ink-tail"></div>
+                </div>
+                <button data-follow="" hidden="">
+                  <svg aria-hidden="true" class="s-icon s-download" viewBox="0 0 24 24">
+                    <path d="M12 2v13m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4"></path></svg
+                  ><span data-en="Follow">回到底部</span>
+                </button>
+              </div>
+            </div>
+            <div class="meter-bg"><i class="meter"></i></div>
+          </div>
+          <div class="s-asides">
+            <p>
+              <span
+                data-en="A 32-step fade affects only new text. Scroll up to keep your place while the answer continues, then return to the bottom to follow it again."
+                >32 档渐显只作用于新文字，前文保持清晰。向上滚动就能停在原处核对内容，回到底部再继续跟随。</span
+              >
+            </p>
+            <p>
+              <span
+                data-en="Reasoning previews and terminal output use the same scroll controller. Completed code blocks can reuse their syntax highlighting."
+                >思考预览和终端输出沿用同一套滚动跟随逻辑。长代码生成时，已完成的代码块可以复用高亮结果。</span
+              >
+            </p>
+          </div>
+        </section>
+        <section class="wide chapter pi-chapter" id="pi">
+          <span id="agent" class="anchor" aria-hidden="true"></span>
+          <div class="pi-copy">
+            <div class="description">
+              <div class="overline">
+                <svg aria-hidden="true" class="s-icon s-code" viewBox="0 0 24 24">
+                  <path d="M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"></path></svg
+                >Pi Agent
+              </div>
+              <h2>
+                <span data-en="Native Pi integration. ">原生集成 Pi，</span
+                ><span data-en="Your work stays in Rikkahub.">资产由应用管理。</span>
+              </h2>
+              <p>
+                <span
+                  data-en="Rikkahub Desktop embeds Pi directly, without launching the Pi CLI or parsing terminal text. The app manages your conversations, model settings, MCP servers and skills across chats and workspaces."
+                  >Rikkahub Desktop 直接集成 Pi 源码，无需启动 Pi CLI 或解析终端文本。会话、模型配置、MCP 服务和 Skills
+                  都由桌面端统一管理，普通对话与工作区共用一套配置。</span
+                >
+              </p>
+            </div>
+            <div class="pi-facts">
+              <details open="">
+                <summary>
+                  <span data-en="Pi community plugins">支持 Pi 社区插件</span
+                  ><svg aria-hidden="true" class="s-icon s-plus" viewBox="0 0 24 24">
+                    <path d="M4 12h16M12 4v16"></path>
+                  </svg>
+                </summary>
+                <p>
+                  <span
+                    data-en="Install plugins from the marketplace, Git or local files, then enable them for an assistant. Plugin tools, commands, choices and confirmations appear directly in the workspace."
+                    >从插件市场、Git
+                    或本地安装插件，按助手启用。插件提供的工具、指令、选项和确认框都可以直接出现在工作区会话里。</span
+                  >
+                </p>
+              </details>
+              <details>
+                <summary>
+                  <span data-en="Review changes and steer the task">审阅改动，执行中随时插话</span
+                  ><svg aria-hidden="true" class="s-icon s-plus" viewBox="0 0 24 24">
+                    <path d="M4 12h16M12 4v16"></path>
+                  </svg>
+                </summary>
+                <p>
+                  <span
+                    data-en="File edits, approvals and command output arrive as structured events. Review each line or send an instruction while a tool is running. Pi receives it before its next model request."
+                    >文件修改、审批请求和命令输出通过结构化事件传回桌面端。你可以逐行核对差异，也能在工具运行时补充要求，Pi
+                    会在下一次模型请求前收到。</span
+                  >
+                </p>
+              </details>
+              <details>
+                <summary>
+                  <span data-en="Compress context without losing the transcript">压缩工作记忆，保留原始记录</span
+                  ><svg aria-hidden="true" class="s-icon s-plus" viewBox="0 0 24 24">
+                    <path d="M4 12h16M12 4v16"></path>
+                  </svg>
+                </summary>
+                <p>
+                  <span
+                    data-en="Pi can summarize earlier steps for the model while the original conversation and tool results stay visible. Both chats and workspaces are searchable and included in backups."
+                    >Pi
+                    把早期步骤压成摘要，窗口中仍能翻回当时的讨论、工具结果和改动。搜索与备份覆盖普通对话和工作区。</span
+                  >
+                </p>
+              </details>
+              <details>
+                <summary>
+                  <span data-en="Resume from local history after a restart">引擎重启，从会话库接着工作</span
+                  ><svg aria-hidden="true" class="s-icon s-plus" viewBox="0 0 24 24">
+                    <path d="M4 12h16M12 4v16"></path>
+                  </svg>
+                </summary>
+                <p>
+                  <span
+                    data-en="Pi and its plugins run in a separate process. An interrupted task can fail, but saved history stays in your library. The next turn reloads context from the selected history."
+                    >Pi
+                    与插件在单独进程中运行。即使当前任务中断，已经保存的记录仍在。下一轮根据你选中的历史重新载入上下文。</span
+                  >
+                </p>
+              </details>
+            </div>
+          </div>
+          <div id="pi-demo"></div>
+        </section>
+        <section class="wide chapter prompt-chapter" id="open">
+          <div class="description">
+            <div class="overline">
+              <svg aria-hidden="true" class="s-icon s-tune" viewBox="0 0 24 24">
+                <path
+                  d="M3 7h4m6 0h8M3 17h9m6 0h3M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0m5 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0"
+                ></path></svg
+              ><span data-en="Prompts">提示词</span>
+            </div>
+            <h2><span data-en="Tell the model when to reach for a tool.">从助手到工具，都能改提示词。</span></h2>
+            <p>
+              <span
+                data-en="Go beyond an assistant’s system prompt. Edit the instructions for titles, suggestions, translation, OCR, chat summaries, prompt refinement and image tool calls."
+                >你可以修改助手的系统提示词，甚至告诉模型何时该调用绘图工具。标题、聊天建议、翻译、OCR、对话压缩和提示词优化也有独立的指令。</span
+              >
+            </p>
+          </div>
+          <div class="editor">
+            <div class="editor-tabs">
+              <button aria-pressed="false">
+                <span data-en="System prompt">系统提示词</span
+                ><svg aria-hidden="true" class="s-icon s-next" viewBox="0 0 24 24">
+                  <path d="m9 6 6 6-6 6"></path>
+                </svg></button
+              ><button aria-pressed="true">
+                <span data-en="Tool instructions">工具调用说明</span
+                ><svg aria-hidden="true" class="s-icon s-next" viewBox="0 0 24 24">
+                  <path d="m9 6 6 6-6 6"></path>
+                </svg></button
+              ><button aria-pressed="false">
+                <span data-en="Translation">翻译</span
+                ><svg aria-hidden="true" class="s-icon s-next" viewBox="0 0 24 24">
+                  <path d="m9 6 6 6-6 6"></path>
+                </svg></button
+              ><button aria-pressed="false">
+                <span data-en="Chat summary">对话压缩</span
+                ><svg aria-hidden="true" class="s-icon s-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"></path></svg>
+              </button>
+            </div>
+            <div class="editor-body">
+              <div class="prompt-item" hidden="">
+                <div>
+                  <code>system</code
+                  ><button data-reset="">
+                    <svg aria-hidden="true" class="s-icon s-repeat" viewBox="0 0 24 24">
+                      <path d="M4 11a8 8 0 1 1 2.4 7M4 5v6h6"></path></svg
+                    ><span data-en="Reset">恢复示例</span>
+                  </button>
+                </div>
+                <textarea
+                  aria-label="系统提示词"
+                  data-label-en="System prompt"
+                  spellcheck="false"
+                  data-example="You are my technical editor. Keep code and commands intact. Give the conclusion first, then the verification steps."
+                >
+你是我的技术编辑。保留代码和命令，先给出结论，再列出验证步骤。</textarea
+                >
+                <p>
+                  <span data-en="Each assistant can have its own model, tools, memories and preset messages."
+                    >按助手保存，搭配不同的模型、工具、记忆与预设消息。</span
+                  >
+                </p>
+              </div>
+              <div class="prompt-item">
+                <div>
+                  <code>generate_image</code
+                  ><button data-reset="">
+                    <svg aria-hidden="true" class="s-icon s-repeat" viewBox="0 0 24 24">
+                      <path d="M4 11a8 8 0 1 1 2.4 7M4 5v6h6"></path></svg
+                    ><span data-en="Reset">恢复示例</span>
+                  </button>
+                </div>
+                <textarea
+                  aria-label="工具调用说明"
+                  data-label-en="Tool instructions"
+                  spellcheck="false"
+                  data-example="Use the image tool for posters and product renders. Prefer Mermaid for architecture diagrams and SVG for icons."
+                >
+需要品牌海报或产品效果图时调用绘图工具。架构图优先用 Mermaid，图标优先写 SVG。</textarea
+                >
+                <p>
+                  <span data-en="This instruction guides when the main model calls the image tool in both chat and Pi."
+                    >这段说明会传给主模型，指导它何时调用绘图工具。对话和 Pi 工作区共用。</span
+                  >
+                </p>
+              </div>
+              <div class="prompt-item" hidden="">
+                <div>
+                  <code>translate</code
+                  ><button data-reset="">
+                    <svg aria-hidden="true" class="s-icon s-repeat" viewBox="0 0 24 24">
+                      <path d="M4 11a8 8 0 1 1 2.4 7M4 5v6h6"></path></svg
+                    ><span data-en="Reset">恢复示例</span>
+                  </button>
+                </div>
+                <textarea
+                  aria-label="翻译"
+                  data-label-en="Translation"
+                  spellcheck="false"
+                  data-example="Translate {source_text} into {target_lang}. Preserve code blocks, parameter names and heading levels."
+                >
+把 {source_text} 翻译为 {target_lang}。保留代码块、参数名与 Markdown 标题层级。</textarea
+                >
+                <p>
+                  <span
+                    data-en="Translation can use its own model. Dedicated translation APIs may use provider-specific options."
+                    >翻译可以单独指定模型。专用翻译接口可能使用供应商自己的参数格式。</span
+                  >
+                </p>
+              </div>
+              <div class="prompt-item" hidden="">
+                <div>
+                  <code>compress</code
+                  ><button data-reset="">
+                    <svg aria-hidden="true" class="s-icon s-repeat" viewBox="0 0 24 24">
+                      <path d="M4 11a8 8 0 1 1 2.4 7M4 5v6h6"></path></svg
+                    ><span data-en="Reset">恢复示例</span>
+                  </button>
+                </div>
+                <textarea
+                  aria-label="对话压缩"
+                  data-label-en="Chat summary"
+                  spellcheck="false"
+                  data-example="Summarize {content} within {target_tokens} tokens. Keep decisions, open questions and file paths."
+                >
+在 {target_tokens} 个 token 内整理 {content}。保留已经做出的决定、未解决的问题和文件路径。</textarea
+                >
+                <p>
+                  <span data-en="Edit how regular chat is summarized. Pi’s built-in compaction prompt is read-only."
+                    >普通对话的压缩提示词可编辑。Pi 的原生压缩提示词可以查看。</span
+                  >
+                </p>
+              </div>
+              <div class="editor-caption">
+                <span data-en="Try editing · Stored in this page only">可直接试写 · 只保留在当前网页</span>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="wide chapter protocols" id="sources">
+          <div class="description">
+            <div class="overline">
+              <svg aria-hidden="true" class="s-icon s-layers" viewBox="0 0 24 24">
+                <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"></path></svg
+              ><span data-en="Connectivity">模型接入</span>
+            </div>
+            <h2><span data-en="Your models, in their own protocols.">你选模型，客户端适配协议。</span></h2>
+            <p>
+              <span
+                data-en="Chat and Pi share provider settings and subscriptions. Titles, translation, OCR and images can each use a different model."
+                >对话与工作区共用供应商和订阅。你也能分别为标题、翻译、OCR 与绘图指定模型。</span
+              >
+            </p>
+          </div>
+          <div class="connect-tabs">
+            <button aria-pressed="true" data-tab="native"><span data-en="Native APIs">原生接口</span></button
+            ><button aria-pressed="false" data-tab="gateway"><span data-en="Gateways">中转与网关</span></button
+            ><button aria-pressed="false" data-tab="sub"><span data-en="Subscriptions">订阅登录</span></button
+            ><button aria-pressed="false" data-tab="local"><span data-en="Local models">本地模型</span></button>
+          </div>
+          <div class="connect-panes">
+            <div class="connect-example">
+              <div>
+                <h3><span data-en="Use the provider’s own protocol">直接使用厂商的协议</span></h3>
+                <p>
+                  <span
+                    data-en="Dedicated request formats support OpenAI Chat Completions and Responses, Anthropic Messages, Gemini and Google Interactions. Reasoning settings account for both model and protocol."
+                    >OpenAI 的 Chat Completions 与 Responses、Anthropic Messages、Gemini 和 Google Interactions
+                    都有独立的请求处理。模型的推理档位跟着接口和实际能力走。</span
+                  >
+                </p>
+              </div>
+              <div class="endpoints">
+                <div>
+                  <span>01</span>OpenAI Responses<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <span>02</span>Anthropic Messages<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <span>03</span>Gemini Interactions<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+              </div>
+            </div>
+            <div class="connect-example" hidden="">
+              <div>
+                <h3><span data-en="Route a single model through a gateway">只让一个模型走指定网关</span></h3>
+                <p>
+                  <span
+                    data-en="Override the protocol, URL and key per model. Chat requests also accept custom headers and body fields. When a relay only returns a model name, the client tries to infer its context window and reasoning controls. Manual settings take priority."
+                    >同一供应商下，可以为单个模型覆盖协议、服务地址和 API
+                    Key。常规对话还能设置自定义请求头与请求体。若中转只返回模型名，客户端会尝试补全上下文长度和推理档位，手动设置优先。</span
+                  >
+                </p>
+              </div>
+              <div class="endpoints">
+                <div>
+                  <span>01</span>Base URL<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <span>02</span>Custom Headers<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <span>03</span>Custom Body<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+              </div>
+            </div>
+            <div class="connect-example" hidden="">
+              <div>
+                <h3><span data-en="Bring your existing subscriptions">让已有的订阅在桌面上工作</span></h3>
+                <p>
+                  <span
+                    data-en="Connect ChatGPT, Claude, Grok, GitHub Copilot or Kimi Code. Keep multiple accounts and preserve manual overrides when refreshing the model list. Claude subscriptions are for workspaces only."
+                    >支持 ChatGPT、Claude、Grok、GitHub Copilot 与 Kimi Code
+                    登录。多账号可以共存，刷新模型列表时保留手工配置。Claude 订阅仅用于工作区。</span
+                  >
+                </p>
+              </div>
+              <div class="endpoints">
+                <div>
+                  <span>01</span>ChatGPT<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <span>02</span>GitHub Copilot<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <span>03</span>Kimi Code<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+              </div>
+            </div>
+            <div class="connect-example" hidden="">
+              <div>
+                <h3><span data-en="Keep local and cloud models together">本地和云端模型放在一起</span></h3>
+                <p>
+                  <span
+                    data-en="Point an OpenAI-compatible provider at Ollama, LM Studio or llama.cpp. Configure a proxy for cloud providers and bypass it for local addresses."
+                    >把兼容 OpenAI 的供应商指向本地地址即可接入 Ollama、LM Studio 或
+                    llama.cpp。可以为云端服务指定代理，让局域网地址直连。</span
+                  >
+                </p>
+              </div>
+              <div class="endpoints">
+                <div>
+                  <span>01</span>Ollama<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <span>02</span>LM Studio<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <span>03</span>llama.cpp<svg aria-hidden="true" class="s-icon s-check" viewBox="0 0 24 24">
+                    <path d="m4 12 5 5L20 6"></path>
+                  </svg>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="wide chapter extras">
+          <article>
+            <svg aria-hidden="true" class="s-icon s-layers" viewBox="0 0 24 24">
+              <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"></path>
+            </svg>
+            <h3><span data-en="Pi plugins, MCP and Skills">Pi 插件、MCP 与技能</span></h3>
+            <p>
+              <span
+                data-en="Import skills from GitHub or local files. Connect MCP servers, bind plugins to assistants and use their commands inside workspaces."
+                >从 GitHub 或本地导入技能，通过 MCP 接入服务。把插件绑定到助手，直接在工作区运行插件指令。</span
+              >
+            </p>
+          </article>
+          <article>
+            <svg aria-hidden="true" class="s-icon s-flow" viewBox="0 0 24 24">
+              <path d="M2 10v4M6 7v10M10 3v18M14 6v12M18 8v8M22 10v4"></path>
+            </svg>
+            <h3><span data-en="Caching for long tasks">长任务里的缓存</span></h3>
+            <p>
+              <span
+                data-en="Inspect cache hit rates. Enable cache warming for eligible Claude workspace requests or use per-conversation cache keys with OpenAI."
+                >查看缓存命中率。对支持的 Claude 工作区请求可以开启缓存预热，OpenAI 可按会话设置缓存路由。</span
+              >
+            </p>
+          </article>
+          <article>
+            <svg aria-hidden="true" class="s-icon s-keyboard" viewBox="0 0 24 24">
+              <path d="M3 5h18v14H3ZM7 9h.1M10 9h.1M14 9h.1M17 9h.1M7 12h.1M10 12h.1M14 12h.1M17 12h.1M9 15h6"></path>
+            </svg>
+            <h3><span data-en="Add a thought while it works">回答中途，随时补充</span></h3>
+            <p>
+              <span
+                data-en="Keep sending while a response streams. Edit or withdraw queued messages before the next model request."
+                >回答没结束也能继续发送。还在队列里的内容可以改写或撤回，等到下一次模型请求再送达。</span
+              >
+            </p>
+          </article>
+          <article>
+            <svg aria-hidden="true" class="s-icon s-split" viewBox="0 0 24 24">
+              <path d="M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3m7 0v16"></path>
+            </svg>
+            <h3><span data-en="Up to three panes">多标签与分栏</span></h3>
+            <p>
+              <span
+                data-en="Compare projects or split conversations in a single workspace. Your project groups stay in place between launches."
+                >并排放置不同项目，或拆开同一工作区里的会话。项目分组在下次启动时仍然保留。</span
+              >
+            </p>
+          </article>
+          <article>
+            <svg aria-hidden="true" class="s-icon s-search" viewBox="0 0 24 24">
+              <path d="M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 5.5 5.5"></path>
+            </svg>
+            <h3><span data-en="Search down to the message">搜索与导出</span></h3>
+            <p>
+              <span
+                data-en="Jump to a message from search and export to Markdown or an image. Preview HTML, SVG and Mermaid diagrams inline."
+                >全文搜索直达原消息，选中的内容可导出为 Markdown 或图片。HTML、SVG 和 Mermaid 图表支持就地预览。</span
+              >
+            </p>
+          </article>
+          <article>
+            <svg aria-hidden="true" class="s-icon s-shield" viewBox="0 0 24 24">
+              <path d="m12 2 8 4v6c0 5-5 8-8 10-3-2-8-5-8-10V6zm-4 9 3 3 5-5"></path>
+            </svg>
+            <h3><span data-en="Local conversation library">本地会话库</span></h3>
+            <p>
+              <span
+                data-en="Conversations live in local SQLite, with optional backups to WebDAV or S3-compatible storage."
+                >会话保存在本地 SQLite 数据库，也能备份到 WebDAV 或兼容 S3 的存储。</span
+              >
+            </p>
+          </article>
+        </section>
+        <section id="transfer" class="wide chapter">
+          <div class="description">
+            <div class="overline">
+              <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24"><path d="M3 8h18l-4-4M21 16H3l4 4"></path></svg
+              ><span data-en="Android compatibility">APP 互通</span>
+            </div>
+            <h2><span data-en="Take your chats between phone and desktop.">手机和电脑，备份双向互通。</span></h2>
+            <p>
+              <span
+                data-en="Import backups from RikkaHub on Android into the desktop app, or restore a desktop ZIP on your phone. Bring your conversations, assistants and settings along."
+                >RikkaHub 安卓 APP 导出的备份可以在桌面端恢复，桌面端导出的 ZIP 也可以在 APP
+                中导入。把会话、助手和设置一起带过去。</span
+              >
+            </p>
+          </div>
+          <div class="transfer-guide">
+            <div class="transfer-direction" role="group" aria-label="选择导入方向" data-label-en="Transfer direction">
+              <button aria-pressed="true"><span data-en="Phone to desktop">APP 到电脑</span></button>
+              <button aria-pressed="false"><span data-en="Desktop to phone">电脑到 APP</span></button>
+            </div>
+            <div class="transfer-route" aria-hidden="true">
+              <div>
+                <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                  <path d="M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2Zm3 17h2"></path></svg
+                >RikkaHub
+              </div>
+              <div class="transfer-track">
+                <span
+                  ><svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                    <path d="M5 2h10l4 4v16H5Zm5 0v2h2v2h-2v2h2v2h-2v2m-1 2h4v4H9z"></path>
+                  </svg>
+                  ZIP</span
+                >
+              </div>
+              <div>
+                <svg aria-hidden="true" class="s-icon" viewBox="0 0 24 24">
+                  <path d="M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2Zm8 13v4m-4 0h8"></path></svg
+                >Desktop
+              </div>
+            </div>
+            <div aria-live="polite" class="transfer-steps">
+              <p>
+                <span
+                  data-en="Export a ZIP from Settings → Backup on your phone. On desktop, import it in Settings → Data → Backup &amp; restore."
+                  >在 APP 的「设置 → 备份」导出 ZIP 文件，再到桌面端的「设置 → 数据管理 → 备份与恢复」导入。</span
+                >
+              </p>
+              <p hidden="">
+                <span
+                  data-en="On desktop, export a ZIP from Settings → Data → Backup &amp; restore. On your phone, restore it in Settings → Backup."
+                  >在桌面端的「设置 → 数据管理 → 备份与恢复」导出 ZIP 文件，再到 APP 的「设置 → 备份」恢复。</span
+                >
+              </p>
+            </div>
+            <small
+              ><span data-en="Back up the destination device first. Restoring replaces existing data."
+                >导入前请先备份目标设备的数据，恢复会覆盖已有记录。</span
+              ></small
+            >
+          </div>
+        </section>
+        <section id="downloads" aria-labelledby="download-title">
+          <div class="wrap">
+            <h2 id="download-title" data-en="Get Rikkahub Desktop">下载 Rikkahub Desktop</h2>
+            <a
+              href="https://github.com/yuh-G/rikkahub-desktop/releases/latest"
+              class="release-link"
+              target="_blank"
+              rel="noopener"
+            >
+              <span data-version="" data-en="Latest release">最新版本</span><span data-en="Release notes">版本说明</span
+              ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"></path></svg>
+            </a>
+            <div class="packages">
+              <article>
+                <h3>Windows</h3>
+                <p>Windows 10 1809+ / 11 · x64</p>
+                <a data-download="primary" class="btn" href="https://github.com/yuh-G/rikkahub-desktop/releases/latest"
+                  ><svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3v12m-5-5 5 5 5-5m-14 5v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"></path></svg
+                  ><span data-en="Installer (.exe)">安装包 (.exe)</span></a
+                >
+                <a
+                  data-download="portable"
+                  href="https://github.com/yuh-G/rikkahub-desktop/releases/latest"
+                  class="text-link"
+                  ><span data-en="Portable web UI (.zip)">便携版 · 浏览器运行 (.zip)</span
+                  ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"></path></svg
+                ></a>
+              </article>
+              <article>
+                <h3>Linux</h3>
+                <p>Debian / Ubuntu / Mint · x64</p>
+                <a data-download="debian" class="btn" href="https://github.com/yuh-G/rikkahub-desktop/releases/latest"
+                  ><svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 3v12m-5-5 5 5 5-5m-14 5v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"></path></svg
+                  ><span data-en="Installer (.deb)">安装包 (.deb)</span></a
+                >
+                <a
+                  data-download="linux"
+                  href="https://github.com/yuh-G/rikkahub-desktop/releases/latest"
+                  class="text-link"
+                  ><span data-en="Desktop + server (.tar.gz)">通用版 · 含服务端 (.tar.gz)</span
+                  ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"></path></svg
+                ></a>
+              </article>
+              <article>
+                <h3>Docker</h3>
+                <p><span data-en="Self-hosted">自托管</span> · amd64 / arm64</p>
+                <a
+                  href="https://github.com/yuh-G/rikkahub-desktop/blob/main/README_ZH_CN.md#docker"
+                  data-readme="docker"
+                  class="btn"
+                  target="_blank"
+                  rel="noopener"
+                  ><span data-en="Deployment guide">部署指南</span
+                  ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"></path></svg
+                ></a>
+                <a
+                  href="https://github.com/yuh-G/rikkahub-desktop/pkgs/container/rikkahub-desktop"
+                  class="text-link"
+                  target="_blank"
+                  rel="noopener"
+                  ><span data-en="Container images">查看镜像</span
+                  ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"></path></svg
+                ></a>
+              </article>
+            </div>
+            <div class="alternatives">
+              <a class="text-link" href="https://github.com/P-A-N-52/rikkahub-desktop" target="_blank" rel="noopener"
+                ><span data-en="macOS community build">macOS 社区构建</span
+                ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"></path></svg
+              ></a>
+              <a
+                class="text-link"
+                href="https://github.com/yuh-G/rikkahub-desktop/releases"
+                target="_blank"
+                rel="noopener"
+                ><span data-en="All releases">全部版本</span
+                ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"></path></svg
+              ></a>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+    <footer id="credits">
+      <span id="credit" class="anchor" aria-hidden="true"></span>
+      <div class="wide">
+        <div>
+          <a class="s-brand" href="#top"
+            ><img width="38" height="38" src="assets/brand.svg" alt="" />Rikkahub Desktop</a
+          >
+          <p>
+            © 2026 yuh-G · <span data-en="Based on ">基于 </span
+            ><a href="https://github.com/rikkahub/rikkahub" target="_blank" rel="noopener"
+              >RikkaHub by @re-ovo<svg aria-hidden="true" class="s-icon s-link" viewBox="0 0 24 24">
+                <path d="M6 18 18 6M7 6h11v11"></path></svg
+            ></a>
           </p>
-          <div class="mt-7 flex flex-wrap gap-3">
-            <a href="https://rikka-ai.com/" target="_blank" rel="noopener"
-               class="inline-flex items-center gap-2 rounded-lg bg-white/[0.08] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-white/[0.12]">
-              <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-              rikka-ai.com
-              <svg class="size-3 opacity-50" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7m0 0H8m9 0v9"/></svg>
-            </a>
-            <a href="https://github.com/rikkahub/rikkahub" target="_blank" rel="noopener"
-               class="inline-flex items-center gap-2 rounded-lg bg-white/[0.08] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-white/[0.12]">
-              <svg class="size-4" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.04-.02-2.05-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5.99.11-.78.42-1.3.76-1.6-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.89-.01 3.29 0 .32.22.7.83.58A12.01 12.01 0 0 0 24 12c0-6.63-5.37-12-12-12Z"/></svg>
-              rikkahub/rikkahub
-              <svg class="size-3 opacity-50" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7m0 0H8m9 0v9"/></svg>
-            </a>
-          </div>
+        </div>
+        <div class="other">
+          <button data-docs=""><span data-en="Docs">文档</span></button
+          ><a href="https://github.com/yuh-G/rikkahub-desktop/releases" target="_blank" rel="noopener"
+            ><span data-en="Releases">更新日志</span
+            ><svg aria-hidden="true" class="s-icon s-link" viewBox="0 0 24 24">
+              <path d="M6 18 18 6M7 6h11v11"></path></svg></a
+          ><a href="https://github.com/yuh-G/rikkahub-desktop" target="_blank" rel="noopener"
+            >GitHub<svg aria-hidden="true" class="s-icon s-link" viewBox="0 0 24 24">
+              <path d="M6 18 18 6M7 6h11v11"></path></svg></a
+          ><a href="https://github.com/yuh-G/rikkahub-desktop/issues" target="_blank" rel="noopener"
+            ><span data-en="Feedback">反馈</span
+            ><svg aria-hidden="true" class="s-icon s-link" viewBox="0 0 24 24">
+              <path d="M6 18 18 6M7 6h11v11"></path></svg></a
+          ><a href="https://github.com/yuh-G/rikkahub-desktop/blob/main/LICENSE" target="_blank" rel="noopener"
+            ><span data-en="License">许可证</span
+            ><svg aria-hidden="true" class="s-icon s-link" viewBox="0 0 24 24">
+              <path d="M6 18 18 6M7 6h11v11"></path></svg
+          ></a>
         </div>
       </div>
-    </div>
-  </section>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ STATS ━━━━━━━━━━━━━━━━━━━ -->
-  <section class="px-6 py-12">
-    <div class="mx-auto max-w-5xl">
-      <div class="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.04] md:grid-cols-4">
-        <div class="bg-[#0a0a0f] p-6 text-center">
-          <div class="text-3xl font-bold sm:text-4xl">30+</div>
-          <div data-i18n="stats.providers" class="mt-1 text-sm text-zinc-500">内置供应商</div>
-        </div>
-        <div class="bg-[#0a0a0f] p-6 text-center">
-          <div class="text-3xl font-bold sm:text-4xl">17</div>
-          <div data-i18n="stats.search" class="mt-1 text-sm text-zinc-500">联网搜索引擎</div>
-        </div>
-        <div class="bg-[#0a0a0f] p-6 text-center">
-          <div class="text-3xl font-bold sm:text-4xl">7</div>
-          <div data-i18n="stats.tts" class="mt-1 text-sm text-zinc-500">TTS 引擎</div>
-        </div>
-        <div class="bg-[#0a0a0f] p-6 text-center">
-          <div class="text-3xl font-bold sm:text-4xl">0</div>
-          <div data-i18n="stats.telemetry" class="mt-1 text-sm text-zinc-500">遥测 / 云端账号</div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ FEATURES ━━━━━━━━━━━━━━━━━━━ -->
-  <section id="features" class="px-6 py-24">
-    <div class="mx-auto max-w-6xl">
-      <div class="text-center">
-        <div class="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-xs font-medium text-zinc-400">
-          <span data-i18n="features.badge">功能特色</span>
-        </div>
-        <h2 data-i18n="features.title" class="mt-6 text-4xl font-bold tracking-tight sm:text-5xl">为 AI 爱好者打造</h2>
-        <p data-i18n="features.subtitle" class="mx-auto mt-4 max-w-2xl text-zinc-400">每个细节都经过实际场景打磨。</p>
-      </div>
-
-      <div class="mt-16 grid gap-px overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.04] sm:grid-cols-2 lg:grid-cols-3">
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
-          </div>
-          <h3 data-i18n="feat1.title" class="mt-5 text-lg font-semibold">多供应商支持</h3>
-          <p data-i18n="feat1.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">OpenAI / Anthropic / Google + 任意 OpenAI 兼容端点。一个客户端聊遍全网模型。</p>
-        </div>
-
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-purple-500/15 text-purple-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-          </div>
-          <h3 data-i18n="feat2.title" class="mt-5 text-lg font-semibold">本地模型即开即用</h3>
-          <p data-i18n-html="feat2.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">Ollama / LM Studio / llama.cpp Server — 端点指向 <code class="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-xs">localhost:11434</code> 即可。</p>
-        </div>
-
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-blue-500/15 text-blue-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-          </div>
-          <h3 data-i18n="feat3.title" class="mt-5 text-lg font-semibold">MCP 与内置工具</h3>
-          <p data-i18n="feat3.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">Model Context Protocol + Streamable HTTP，Gemini Search Grounding 与 OpenAI web_search 一键切换。</p>
-        </div>
-
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          </div>
-          <h3 data-i18n="feat4.title" class="mt-5 text-lg font-semibold">世界书 · 提示词注入 · Skills</h3>
-          <p data-i18n="feat4.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">世界书条目按触发词自动注入，提示词注入按位置叠加到系统提示词，Skills 可从 GitHub 一键导入。三套机制可以混合使用，每个助手独立配置。</p>
-        </div>
-
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          </div>
-          <h3 data-i18n="feat5.title" class="mt-5 text-lg font-semibold">17 种联网搜索</h3>
-          <p data-i18n="feat5.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">Tavily、Exa、Brave、Perplexity、博查、智谱、秘塔、Firecrawl、Grok、Jina、SearXNG、自定义 JS……</p>
-        </div>
-
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-pink-500/15 text-pink-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-          </div>
-          <h3 data-i18n="feat6.title" class="mt-5 text-lg font-semibold">完整 Markdown 渲染</h3>
-          <p data-i18n="feat6.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">代码高亮、LaTeX 公式、Mermaid 图、表格、思维链与代码块预览。</p>
-        </div>
-
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M6 9v3a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V9"/><path d="M12 12v3"/></svg>
-          </div>
-          <h3 data-i18n="feat7.title" class="mt-5 text-lg font-semibold">分支与重新生成</h3>
-          <p data-i18n="feat7.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">在任意消息处生成多个分支，每个分支可独立切换模型对比。</p>
-        </div>
-
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-teal-500/15 text-teal-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          </div>
-          <h3 data-i18n="feat8.title" class="mt-5 text-lg font-semibold">Android 备份直接导入</h3>
-          <p data-i18n="feat8.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">.zip 备份一键导入 — 对话历史、设置、附件、Skills、MCP、提示词注入、世界书全保留。</p>
-        </div>
-
-        <div class="feat-card bg-[#0a0a0f] p-7 hover:bg-white/[0.02]">
-          <div class="inline-flex size-10 items-center justify-center rounded-lg bg-orange-500/15 text-orange-300">
-            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-          </div>
-          <h3 data-i18n="feat9.title" class="mt-5 text-lg font-semibold">TTS 与 ASR</h3>
-          <p data-i18n="feat9.body" class="mt-2 text-sm text-zinc-500 leading-relaxed">Windows 系统语音、OpenAI、Gemini、Qwen、Groq、MiniMax、MiMo，带一键测试。</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ SCREENSHOTS ━━━━━━━━━━━━━━━━━━━ -->
-  <section id="screenshots" class="px-6 py-24">
-    <div class="mx-auto max-w-6xl">
-      <div class="text-center">
-        <div class="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-xs font-medium text-zinc-400">
-          <span data-i18n="screenshots.badge">实际界面</span>
-        </div>
-        <h2 data-i18n="screenshots.title" class="mt-6 text-4xl font-bold tracking-tight sm:text-5xl">不止是聊天</h2>
-      </div>
-
-      <div class="mt-16 space-y-24">
-        <div class="grid items-center gap-12 lg:grid-cols-2">
-          <div>
-            <div class="inline-flex items-center gap-2 rounded-full border border-purple-500/20 bg-purple-500/10 px-3 py-1 text-xs font-medium text-purple-300">
-              <span data-i18n="screenshots.providerBadge">供应商管理</span>
-            </div>
-            <h3 data-i18n="screenshots.providerTitle" class="mt-4 text-3xl font-bold tracking-tight sm:text-4xl">所有供应商，一处管理</h3>
-            <p data-i18n="screenshots.providerBody1" class="mt-4 text-zinc-400 leading-relaxed">
-              内置 OpenAI、Anthropic、Google、AiHubMix、硅基流动、DeepSeek、OpenRouter、Vercel AI Gateway、阿里云百炼、火山引擎、月之暗面、智谱、阶跃星辰 等 30+ 供应商模板，添加 API Key 即用。
-            </p>
-            <p data-i18n="screenshots.providerBody2" class="mt-3 text-zinc-400 leading-relaxed">
-              支持自定义 Base URL、Response API、自定义请求头/请求体、Claude Prompt Caching、余额查询。每个模型还可设独立的供应商覆盖。
-            </p>
-          </div>
-          <div class="window-frame relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900">
-            <div class="flex items-center gap-1.5 border-b border-white/[0.06] bg-zinc-900/80 px-4 py-2.5">
-              <span class="size-3 rounded-full bg-red-500/80"></span>
-              <span class="size-3 rounded-full bg-yellow-500/80"></span>
-              <span class="size-3 rounded-full bg-green-500/80"></span>
-              <span class="ml-3 font-mono text-xs text-zinc-500" data-i18n="screenshots.frameSettings">设置 — 供应商</span>
-            </div>
-            <img src="screenshots/settings.png" alt="Settings — Providers" loading="lazy"
-                 class="w-full" onerror="this.parentElement.style.display='none'" />
-          </div>
-        </div>
-
-        <div class="grid items-center gap-12 lg:grid-cols-2">
-          <div class="window-frame relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900 lg:order-1">
-            <div class="flex items-center gap-1.5 border-b border-white/[0.06] bg-zinc-900/80 px-4 py-2.5">
-              <span class="size-3 rounded-full bg-red-500/80"></span>
-              <span class="size-3 rounded-full bg-yellow-500/80"></span>
-              <span class="size-3 rounded-full bg-green-500/80"></span>
-              <span class="ml-3 font-mono text-xs text-zinc-500" data-i18n="screenshots.frameImage">图像生成</span>
-            </div>
-            <img src="screenshots/image-gen.png" alt="Image generation" loading="lazy"
-                 class="w-full" onerror="this.parentElement.style.display='none'" />
-          </div>
-          <div class="lg:order-2">
-            <div class="inline-flex items-center gap-2 rounded-full border border-pink-500/20 bg-pink-500/10 px-3 py-1 text-xs font-medium text-pink-300">
-              <span data-i18n="screenshots.imageBadge">图像生成</span>
-            </div>
-            <h3 data-i18n="screenshots.imageTitle" class="mt-4 text-3xl font-bold tracking-tight sm:text-4xl">文本到图像</h3>
-            <p data-i18n="screenshots.imageBody1" class="mt-4 text-zinc-400 leading-relaxed">
-              支持 gpt-image-2、DALL·E 3、Imagen、Qwen-Image、FLUX 等主流模型。可上传参考图编辑，自动保存历史参考便于复用。
-            </p>
-            <p data-i18n="screenshots.imageBody2" class="mt-3 text-zinc-400 leading-relaxed">
-              生成的图片与对话历史一起本地存档，便于后续引用或导出。
-            </p>
-          </div>
-        </div>
-
-        <!-- Third showcase: Extensions (world books, prompt injections, MCP, Skills, etc.) —
-             text on the left, screenshot on the right (same orientation as the first
-             showcase so the page has a left-right-left rhythm down the page). -->
-        <div class="grid items-center gap-12 lg:grid-cols-2">
-          <div>
-            <div class="inline-flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
-              <span data-i18n="screenshots.extBadge">扩展生态</span>
-            </div>
-            <h3 data-i18n="screenshots.extTitle" class="mt-4 text-3xl font-bold tracking-tight sm:text-4xl">为每个助手注入个性</h3>
-            <p data-i18n="screenshots.extBody1" class="mt-4 text-zinc-400 leading-relaxed">
-              MCP 服务器、提示词注入、世界书、快捷消息、Agent Skills — 五种扩展机制可以混合使用。每个助手独立选择启用哪些扩展，互不干扰。
-            </p>
-            <p data-i18n="screenshots.extBody2" class="mt-3 text-zinc-400 leading-relaxed">
-              世界书条目按触发关键词自动注入上下文；提示词注入按"系统提示词前后 / 聊天开头结尾 / 指定深度"位置叠加；Skills 直接从 GitHub 仓库一键导入。
-            </p>
-          </div>
-          <div class="window-frame relative overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-900">
-            <div class="flex items-center gap-1.5 border-b border-white/[0.06] bg-zinc-900/80 px-4 py-2.5">
-              <span class="size-3 rounded-full bg-red-500/80"></span>
-              <span class="size-3 rounded-full bg-yellow-500/80"></span>
-              <span class="size-3 rounded-full bg-green-500/80"></span>
-              <span class="ml-3 font-mono text-xs text-zinc-500" data-i18n="screenshots.frameExt">设置 — MCP 与拓展</span>
-            </div>
-            <img src="screenshots/Extension.png" alt="Extensions — MCP, prompt injections, world books, Skills" loading="lazy"
-                 class="w-full" onerror="this.parentElement.style.display='none'" />
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ TECH STACK ━━━━━━━━━━━━━━━━━━━ -->
-  <section class="px-6 py-16">
-    <div class="mx-auto max-w-5xl">
-      <div class="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-8 text-center sm:p-12">
-        <p data-i18n="tech.label" class="text-sm font-medium text-zinc-500">基于现代技术构建</p>
-        <div class="mt-6 flex flex-wrap items-center justify-center gap-x-8 gap-y-4 font-mono text-sm text-zinc-400">
-          <a href="https://bun.sh" target="_blank" rel="noopener" class="transition hover:text-white">Bun</a>
-          <a href="https://tauri.app" target="_blank" rel="noopener" class="transition hover:text-white">Tauri v2</a>
-          <a href="https://react.dev" target="_blank" rel="noopener" class="transition hover:text-white">React 19</a>
-          <a href="https://reactrouter.com" target="_blank" rel="noopener" class="transition hover:text-white">React Router 7</a>
-          <a href="https://tailwindcss.com" target="_blank" rel="noopener" class="transition hover:text-white">Tailwind CSS</a>
-          <a href="https://ui.shadcn.com" target="_blank" rel="noopener" class="transition hover:text-white">shadcn/ui</a>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ FINAL CTA ━━━━━━━━━━━━━━━━━━━ -->
-  <section class="relative overflow-hidden px-6 py-32">
-    <div class="hero-glow absolute inset-0"></div>
-    <div class="relative mx-auto max-w-3xl text-center">
-      <h2 class="text-5xl font-extrabold tracking-tight sm:text-6xl">
-        <span data-i18n="cta.title1">现在就</span><span class="gradient-text" data-i18n="cta.title2">开始</span>
-      </h2>
-      <p data-i18n="cta.subtitle" class="mx-auto mt-5 max-w-xl text-zinc-400">
-        Windows 10/11 双击运行即可。覆盖安装无缝升级，数据永远在你自己的硬盘上。
-      </p>
-      <div class="mt-10 flex flex-wrap items-center justify-center gap-3">
-        <a href="https://github.com/yuh-G/rikkahub-desktop/releases/latest" target="_blank" rel="noopener"
-           data-download="primary"
-           class="inline-flex items-center gap-2 rounded-xl bg-white px-7 py-3.5 text-base font-semibold text-black shadow-2xl shadow-white/10 transition hover:bg-zinc-200">
-          <span data-i18n="cta.button">下载最新版</span>
-          <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
-        </a>
-        <a href="https://github.com/yuh-G/rikkahub-desktop" target="_blank" rel="noopener"
-           class="inline-flex items-center gap-2 rounded-xl border border-white/[0.12] bg-white/[0.03] px-7 py-3.5 text-base font-semibold text-white transition hover:border-white/[0.25] hover:bg-white/[0.06]">
-          <span data-i18n="cta.github">在 GitHub 查看</span>
-        </a>
-      </div>
-    </div>
-  </section>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ FOOTER ━━━━━━━━━━━━━━━━━━━ -->
-  <footer class="border-t border-white/[0.06] px-6 py-12">
-    <div class="mx-auto max-w-6xl">
-      <div class="flex flex-col items-center justify-between gap-6 text-sm text-zinc-500 sm:flex-row">
-        <div class="flex flex-col items-center gap-2 sm:items-start">
-          <div class="flex items-center gap-2">
-            <img src="icon.png" alt="" class="size-5 rounded" />
-            <span class="font-medium text-zinc-300">Rikkahub Desktop</span>
-          </div>
-          <div data-i18n-html="footer.attribution">
-            基于 <a href="https://github.com/rikkahub/rikkahub" class="text-zinc-400 underline-offset-2 hover:text-white hover:underline" target="_blank" rel="noopener">RikkaHub by @re-ovo</a> 重构 · © 2026 yuh-G
-          </div>
-        </div>
-        <div class="flex items-center gap-5">
-          <a href="https://github.com/yuh-G/rikkahub-desktop" target="_blank" rel="noopener" data-i18n="footer.github" class="transition hover:text-white">GitHub</a>
-          <a href="https://github.com/yuh-G/rikkahub-desktop/releases" target="_blank" rel="noopener" data-i18n="footer.releases" class="transition hover:text-white">所有版本</a>
-          <a href="https://github.com/yuh-G/rikkahub-desktop/blob/master/LICENSE" target="_blank" rel="noopener" data-i18n="footer.license" class="transition hover:text-white">许可证</a>
-          <a href="https://rikka-ai.com/" target="_blank" rel="noopener" data-i18n="footer.origSite" class="transition hover:text-white">原作官网</a>
-        </div>
-      </div>
-    </div>
-  </footer>
-
-  <!-- ━━━━━━━━━━━━━━━━━━━ i18n RUNTIME ━━━━━━━━━━━━━━━━━━━
-       Tiny client-side i18n: scans `[data-i18n]` (textContent) and `[data-i18n-html]`
-       (innerHTML — for strings with inline links) elements, looks the key up in the
-       translations table below, and swaps. Language preference is persisted in
-       localStorage as `rikkahub-lang` so a returning English user lands on English
-       without clicking. First-visit default comes from `navigator.language`. -->
-  <script>
-    const translations = {
-      zh: {
-        'nav.features': '功能',
-        'nav.screenshots': '截图',
-        'nav.credit': '致谢',
-        'nav.download': '下载',
-        'hero.badge': '最新版本可用 — 查看 Releases',
-        'hero.titleLine1': '您的 AI 对话',
-        'hero.titleLine2': '由您掌控',
-        'hero.tagline': 'Rikkahub 是一个原生 Windows LLM 聊天客户端，支持切换不同的供应商进行聊天，依赖原作者 RE 构建的 Android 版 Rikkahub 重构而成。',
-        'hero.ctaDownload': '下载 Windows 版',
-        'hero.ctaGithub': '在 GitHub 查看',
-        'hero.mirrorHint': '下载源：Cloudflare 全球 CDN · ',
-        'hero.mirrorFallback': 'GitHub Releases 备用源 ↗',
-        'hero.requirements': 'Windows 10 1809+ / Windows 11 · 自带 WebView2 引导器 · 无需管理员权限',
-        'credit.badge': '致敬原作',
-        'credit.title': '基于 @re-ovo 的 Rikkahub 重构',
-        'credit.body': '本项目是 <a href="https://github.com/re-ovo" target="_blank" rel="noopener" class="font-semibold text-white underline-offset-4 hover:underline">@re-ovo</a> 所设计与开发的开源项目 Rikkahub 在 Windows 平台的移植版本。所有产品方向、命名、视觉品牌与产品理念均归原作者所有。本桌面版仅在 Windows 平台对其重构实现，并尽可能保持与原作的功能与数据格式一致 — 你可以在 PC 端直接导入手机端备份。',
-        'stats.providers': '内置供应商',
-        'stats.search': '联网搜索引擎',
-        'stats.tts': 'TTS 引擎',
-        'stats.telemetry': '遥测 / 云端账号',
-        'features.badge': '功能特色',
-        'features.title': '为 AI 爱好者打造',
-        'features.subtitle': '每个细节都经过实际场景打磨。',
-        'feat1.title': '多供应商支持',
-        'feat1.body': 'OpenAI / Anthropic / Google + 任意 OpenAI 兼容端点。一个客户端聊遍全网模型。',
-        'feat2.title': '本地模型即开即用',
-        'feat2.body': 'Ollama / LM Studio / llama.cpp Server — 端点指向 <code class="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-xs">localhost:11434</code> 即可。',
-        'feat3.title': 'MCP 与内置工具',
-        'feat3.body': 'Model Context Protocol + Streamable HTTP，Gemini Search Grounding 与 OpenAI web_search 一键切换。',
-        'feat4.title': '世界书 · 提示词注入 · Skills',
-        'feat4.body': '世界书条目按触发词自动注入，提示词注入按位置叠加到系统提示词，Skills 可从 GitHub 一键导入。三套机制可以混合使用，每个助手独立配置。',
-        'feat5.title': '17 种联网搜索',
-        'feat5.body': 'Tavily、Exa、Brave、Perplexity、博查、智谱、秘塔、Firecrawl、Grok、Jina、SearXNG、自定义 JS……',
-        'feat6.title': '完整 Markdown 渲染',
-        'feat6.body': '代码高亮、LaTeX 公式、Mermaid 图、表格、思维链与代码块预览。',
-        'feat7.title': '分支与重新生成',
-        'feat7.body': '在任意消息处生成多个分支，每个分支可独立切换模型对比。',
-        'feat8.title': 'Android 备份直接导入',
-        'feat8.body': '.zip 备份一键导入 — 对话历史、设置、附件、Skills、MCP、提示词注入、世界书全保留。',
-        'feat9.title': 'TTS 与 ASR',
-        'feat9.body': 'Windows 系统语音、OpenAI、Gemini、Qwen、Groq、MiniMax、MiMo，带一键测试。',
-        'screenshots.badge': '实际界面',
-        'screenshots.title': '不止是聊天',
-        'screenshots.providerBadge': '供应商管理',
-        'screenshots.providerTitle': '所有供应商，一处管理',
-        'screenshots.providerBody1': '内置 OpenAI、Anthropic、Google、AiHubMix、硅基流动、DeepSeek、OpenRouter、Vercel AI Gateway、阿里云百炼、火山引擎、月之暗面、智谱、阶跃星辰 等 30+ 供应商模板，添加 API Key 即用。',
-        'screenshots.providerBody2': '支持自定义 Base URL、Response API、自定义请求头/请求体、Claude Prompt Caching、余额查询。每个模型还可设独立的供应商覆盖。',
-        'screenshots.imageBadge': '图像生成',
-        'screenshots.imageTitle': '文本到图像',
-        'screenshots.imageBody1': '支持 gpt-image-2、DALL·E 3、Imagen、Qwen-Image、FLUX 等主流模型。可上传参考图编辑，自动保存历史参考便于复用。',
-        'screenshots.imageBody2': '生成的图片与对话历史一起本地存档，便于后续引用或导出。',
-        'screenshots.extBadge': '扩展生态',
-        'screenshots.extTitle': '为每个助手注入个性',
-        'screenshots.extBody1': 'MCP 服务器、提示词注入、世界书、快捷消息、Agent Skills — 五种扩展机制可以混合使用。每个助手独立选择启用哪些扩展，互不干扰。',
-        'screenshots.extBody2': '世界书条目按触发关键词自动注入上下文；提示词注入按"系统提示词前后 / 聊天开头结尾 / 指定深度"位置叠加；Skills 直接从 GitHub 仓库一键导入。',
-        'screenshots.frameExt': '设置 — MCP 与拓展',
-        'screenshots.frameSettings': '设置 — 供应商',
-        'screenshots.frameImage': '图像生成',
-        'tech.label': '基于现代技术构建',
-        'cta.title1': '现在就',
-        'cta.title2': '开始',
-        'cta.subtitle': 'Windows 10/11 双击运行即可。覆盖安装无缝升级，数据永远在你自己的硬盘上。',
-        'cta.button': '下载最新版',
-        'cta.github': '在 GitHub 查看',
-        'footer.attribution': '基于 <a href="https://github.com/rikkahub/rikkahub" class="text-zinc-400 underline-offset-2 hover:text-white hover:underline" target="_blank" rel="noopener">RikkaHub by @re-ovo</a> 重构 · © 2026 yuh-G',
-        'footer.github': 'GitHub',
-        'footer.releases': '所有版本',
-        'footer.license': '许可证',
-        'footer.origSite': '原作官网',
-      },
-      en: {
-        'nav.features': 'Features',
-        'nav.screenshots': 'Screenshots',
-        'nav.credit': 'Credits',
-        'nav.download': 'Download',
-        'hero.badge': 'Latest release available — see Releases',
-        'hero.titleLine1': 'Your AI conversations',
-        'hero.titleLine2': 'under your control',
-        'hero.tagline': 'Rikkahub is a native Windows LLM chat client that lets you seamlessly switch between providers. Rebuilt for the desktop from the Android RikkaHub originally created by RE.',
-        'hero.ctaDownload': 'Download for Windows',
-        'hero.ctaGithub': 'View on GitHub',
-        'hero.mirrorHint': 'Served via Cloudflare global CDN · ',
-        'hero.mirrorFallback': 'GitHub Releases fallback ↗',
-        'hero.requirements': 'Windows 10 1809+ / Windows 11 · WebView2 bootstrapper included · No admin required',
-        'credit.badge': 'Credit where due',
-        'credit.title': "Rebuilt from @re-ovo's RikkaHub",
-        'credit.body': 'This project is a Windows desktop port of RikkaHub, designed and developed by <a href="https://github.com/re-ovo" target="_blank" rel="noopener" class="font-semibold text-white underline-offset-4 hover:underline">@re-ovo</a>. All product direction, naming, visual identity, and philosophy belong to the original author. This desktop edition re-implements it on Windows while staying as close as possible to the original\'s features and data formats — you can directly import backups from the mobile version.',
-        'stats.providers': 'Built-in providers',
-        'stats.search': 'Search engines',
-        'stats.tts': 'TTS engines',
-        'stats.telemetry': 'Telemetry / cloud accounts',
-        'features.badge': 'Features',
-        'features.title': 'Built for AI enthusiasts',
-        'features.subtitle': 'Every detail polished through real-world use.',
-        'feat1.title': 'Multi-provider support',
-        'feat1.body': 'OpenAI / Anthropic / Google plus any OpenAI-compatible endpoint. One client, every model.',
-        'feat2.title': 'Local models out of the box',
-        'feat2.body': 'Ollama / LM Studio / llama.cpp Server — just point the endpoint at <code class="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-xs">localhost:11434</code>.',
-        'feat3.title': 'MCP & built-in tools',
-        'feat3.body': 'Model Context Protocol with Streamable HTTP. Gemini Search Grounding and OpenAI web_search toggle in one click.',
-        'feat4.title': 'World books · Prompt injections · Skills',
-        'feat4.body': 'World book entries auto-inject by trigger keywords, prompt injections stack into the system prompt by position, Skills import directly from GitHub. Mix and match per assistant.',
-        'feat5.title': '17 search engines',
-        'feat5.body': 'Tavily, Exa, Brave, Perplexity, Bocha, Zhipu, Metaso, Firecrawl, Grok, Jina, SearXNG, custom JS, …',
-        'feat6.title': 'Full Markdown rendering',
-        'feat6.body': 'Syntax highlighting, LaTeX math, Mermaid diagrams, tables, reasoning chains, code preview.',
-        'feat7.title': 'Branching & regeneration',
-        'feat7.body': 'Branch at any message and switch models per branch to compare responses side by side.',
-        'feat8.title': 'Direct Android backup import',
-        'feat8.body': '.zip backups import cleanly — chat history, settings, attachments, Skills, MCP, prompt injections and world books all preserved.',
-        'feat9.title': 'TTS & ASR',
-        'feat9.body': 'Windows SAPI, OpenAI, Gemini, Qwen, Groq, MiniMax, MiMo — with one-tap test buttons.',
-        'screenshots.badge': 'Real UI',
-        'screenshots.title': 'More than just chat',
-        'screenshots.providerBadge': 'Provider management',
-        'screenshots.providerTitle': 'All providers, one place',
-        'screenshots.providerBody1': '30+ built-in provider templates including OpenAI, Anthropic, Google, AiHubMix, SiliconFlow, DeepSeek, OpenRouter, Vercel AI Gateway, Aliyun, Volcengine, Moonshot, Zhipu, StepFun — drop in your API key and go.',
-        'screenshots.providerBody2': 'Custom Base URL, Response API, custom request headers/bodies, Claude prompt caching, balance queries. Every model can also carry its own provider override.',
-        'screenshots.imageBadge': 'Image generation',
-        'screenshots.imageTitle': 'Text to image',
-        'screenshots.imageBody1': 'Supports gpt-image-2, DALL·E 3, Imagen, Qwen-Image, FLUX. Upload reference images for editing; history is kept for easy reuse.',
-        'screenshots.imageBody2': 'Generated images are archived alongside conversation history for later reuse or export.',
-        'screenshots.extBadge': 'Extension ecosystem',
-        'screenshots.extTitle': 'Tailor every assistant',
-        'screenshots.extBody1': 'MCP servers, prompt injections, world books, quick messages, Agent Skills — five extension mechanisms that mix freely. Each assistant picks its own set independently.',
-        'screenshots.extBody2': 'World book entries auto-inject by trigger keywords; prompt injections stack by position (before/after system prompt, top/bottom of chat, at depth); Skills import directly from a GitHub repo.',
-        'screenshots.frameExt': 'Settings — MCP & Extensions',
-        'screenshots.frameSettings': 'Settings — Providers',
-        'screenshots.frameImage': 'Image generation',
-        'tech.label': 'Built on modern foundations',
-        'cta.title1': 'Start ',
-        'cta.title2': 'now',
-        'cta.subtitle': 'Double-click on Windows 10/11. Seamless cover-install upgrades, data always on your own disk.',
-        'cta.button': 'Download latest',
-        'cta.github': 'View on GitHub',
-        'footer.attribution': 'Rebuilt from <a href="https://github.com/rikkahub/rikkahub" class="text-zinc-400 underline-offset-2 hover:text-white hover:underline" target="_blank" rel="noopener">RikkaHub by @re-ovo</a> · © 2026 yuh-G',
-        'footer.github': 'GitHub',
-        'footer.releases': 'All releases',
-        'footer.license': 'License',
-        'footer.origSite': 'Original site',
-      },
-    };
-
-    function setLang(lang) {
-      if (!translations[lang]) lang = 'en';
-      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-      try { localStorage.setItem('rikkahub-lang', lang); } catch (e) { /* private mode */ }
-      const dict = translations[lang];
-      document.querySelectorAll('[data-i18n]').forEach((el) => {
-        const key = el.getAttribute('data-i18n');
-        if (dict[key] !== undefined) el.textContent = dict[key];
-      });
-      document.querySelectorAll('[data-i18n-html]').forEach((el) => {
-        const key = el.getAttribute('data-i18n-html');
-        if (dict[key] !== undefined) el.innerHTML = dict[key];
-      });
-      document.querySelectorAll('[data-lang-label]').forEach((el) => {
-        // Button shows the OTHER language — "click here to switch to X".
-        el.textContent = lang === 'zh' ? 'EN' : '中';
-      });
-    }
-
-    function toggleLang() {
-      const current = document.documentElement.lang.startsWith('zh') ? 'zh' : 'en';
-      setLang(current === 'zh' ? 'en' : 'zh');
-    }
-
-    // Initial language pick: saved > browser default > zh.
-    (function () {
-      let saved = null;
-      try { saved = localStorage.getItem('rikkahub-lang'); } catch (e) { /* private mode */ }
-      const browser = (navigator.language || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en';
-      setLang(saved || browser);
-    })();
-
-    // ━━━━━━━━━━━━━━━━━━━ DYNAMIC DOWNLOAD URL UPGRADE ━━━━━━━━━━━━━━━━━━━
-    // The page loads with `[data-download="primary"]` buttons pointing at the GitHub
-    // Releases /latest page (set in the HTML attribute), so crawlers and JS-disabled
-    // browsers always have a working download. On load we:
-    //   1. Read the tiny `latest.txt` on R2 (one line, e.g. "1.5.0"). R2 is where the
-    //      .exe actually lives, and you upload latest.txt together with the .exe, so
-    //      whatever it says is guaranteed downloadable — no tag-published-but-exe-not-
-    //      uploaded-yet window. It's also the fastest route (esp. in China) and immune
-    //      to GitHub API rate limits. NOTE: needs a CORS policy on the R2 bucket
-    //      (allow GET from this site's origin), otherwise browsers block the fetch.
-    //   2. Fall back to the GitHub Releases API (auto-bumps on publish, but anonymous
-    //      calls are limited to 60 req/hr per IP — shared office IPs hit this fast).
-    //   3. If both routes fail, leave the buttons untouched — they already point at
-    //      the GitHub Releases /latest page, which is always correct. (The old code
-    //      rewrote them to a hardcoded-version R2 link that went stale — never do that.)
-    // Why this matters: the only file that has to track the current version is whatever
-    // you upload to R2 (the .exe itself, named Rikkahub_<version>_x64-setup.exe). You
-    // don't need to touch this page on every release — just publish the GitHub Release
-    // and drop the .exe on R2.
-    const RIKKAHUB_R2_BASE = 'https://pub-d26eee7d911c4bab937ebe1729a4cefe.r2.dev';
-    const RIKKAHUB_GITHUB_REPO = 'yuh-G/rikkahub-desktop';
-
-    function rikkahubR2DownloadUrl(version) {
-      return `${RIKKAHUB_R2_BASE}/Rikkahub_${version}_x64-setup.exe`;
-    }
-
-    async function resolveLatestVersion() {
-      // Primary: latest.txt on R2 — same store the .exe is served from, uploaded
-      // together with it, so the answer is always downloadable. Requires bucket CORS.
-      try {
-        const res = await fetch(`${RIKKAHUB_R2_BASE}/latest.txt`, { cache: 'no-store' });
-        if (res.ok) {
-          const tag = (await res.text()).trim().replace(/^v/i, '');
-          if (tag) return { version: tag, source: 'r2-latest-txt' };
-        }
-      } catch (err) {
-        console.warn('[rikkahub] R2 latest.txt check failed', err);
-      }
-      // Fallback: GitHub Releases API. CORS is open, but anonymous calls are rate
-      // limited (60 req/hr/IP) and the API can lead the R2 upload by a few minutes.
-      try {
-        const res = await fetch(`https://api.github.com/repos/${RIKKAHUB_GITHUB_REPO}/releases/latest`, {
-          headers: { Accept: 'application/vnd.github+json' },
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const tag = String(data.tag_name || '').replace(/^v/i, '').trim();
-          if (tag) return { version: tag, source: 'github-api' };
-        }
-      } catch (err) {
-        console.warn('[rikkahub] GitHub API check failed', err);
-      }
-      return null; // both probes failed — caller keeps the GitHub /latest links as-is
-    }
-
-    (async () => {
-      const resolved = await resolveLatestVersion();
-      if (!resolved) {
-        console.info('[rikkahub] version probes failed; keeping GitHub /releases/latest links');
-        return;
-      }
-      const { version, source } = resolved;
-      console.info(`[rikkahub] resolved latest version: ${version} (source: ${source})`);
-      const downloadUrl = rikkahubR2DownloadUrl(version);
-      document.querySelectorAll('[data-download="primary"]').forEach((el) => {
-        el.setAttribute('href', downloadUrl);
-      });
-      // Update visible version labels if any element opts in via data-rikkahub-version.
-      document.querySelectorAll('[data-rikkahub-version]').forEach((el) => {
-        el.textContent = `v${version}`;
-      });
-    })();
-  </script>
-</body>
+    </footer>
+  </body>
 </html>

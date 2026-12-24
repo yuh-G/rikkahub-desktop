@@ -1,0 +1,543 @@
+/* A small, local studio for the three existing icon studies. */
+#flow-art {
+  --art-line: color-mix(in srgb, var(--ink) 9%, transparent);
+  --art-highlight: color-mix(in srgb, var(--accent) 9%, transparent);
+  --art-grid: conic-gradient(#e8e7e2 25%, #faf9f7 0 50%, #e8e7e2 0 75%, #faf9f7 0) 0 0 / 16px 16px;
+  --art-raised: 0 1px 2px #19201b09, 0 3px 10px #19201b06;
+  container-type: inline-size;
+  min-width: 0;
+  text-align: left;
+  color: var(--ink);
+  background: var(--paper);
+  font-size: 13px;
+  line-height: 1.45;
+}
+#flow-art .art-shell {
+  display: grid;
+  grid-template-rows: 55px minmax(0, 1fr) 35px;
+  height: 500px;
+  min-width: 0;
+}
+#flow-art svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+#flow-art img {
+  display: block;
+  user-select: none;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+}
+#flow-art button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.4;
+  font-weight: 510;
+  font-size: inherit;
+  color: var(--muted);
+  border: none;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  transition:
+    color 0.16s,
+    background-color 0.16s,
+    box-shadow 0.16s;
+}
+#flow-art button:hover:not(:disabled) {
+  color: var(--accent);
+  background-color: var(--art-highlight);
+}
+#flow-art button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+#flow-art :focus-visible {
+  outline: 2px solid var(--clay);
+  outline-offset: 2px;
+}
+#flow-art strong {
+  font-weight: 570;
+  font-size: 13px;
+}
+#flow-art .art-tabs,
+#flow-art .art-tools,
+#flow-art .art-swatches,
+#flow-art .art-strip,
+#flow-art .art-title > div,
+#flow-art .art-open {
+  display: flex;
+  align-items: center;
+}
+#flow-art .art-tabs {
+  gap: 3px;
+  padding: 3px;
+  margin: auto;
+  background: var(--panel);
+  border-radius: 40px;
+}
+#flow-art .art-tabs button {
+  height: 30px;
+  padding-inline: 14px;
+  border-radius: 30px;
+}
+#flow-art .art-tabs button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--art-raised);
+}
+#flow-art .art-tabs button > span + span {
+  font-size: 11px;
+  color: var(--muted);
+}
+#flow-art #art-board,
+#flow-art #art-gallery {
+  border-block: 1px solid var(--art-line);
+  min-width: 0;
+}
+#flow-art #art-board {
+  display: grid;
+  grid-template-columns: clamp(156px, 24cqi, 195px) minmax(0, 1fr) 64px;
+  grid-template-areas: "settings work rail";
+}
+#flow-art .art-settings {
+  grid-area: settings;
+  padding: 0 16px;
+  background: color-mix(in srgb, var(--panel) 58%, var(--surface));
+  border-right: 1px solid var(--art-line);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+}
+#flow-art .art-settings > div + div {
+  border-top: 1px solid var(--art-line);
+  padding-top: 15px;
+}
+#flow-art .art-settings strong {
+  display: block;
+  margin-bottom: 9px;
+}
+#flow-art .art-title > div {
+  color: var(--ink);
+  gap: 10px;
+  font-weight: 480;
+}
+#flow-art .art-title img {
+  width: 39px;
+}
+#flow-art .art-strip {
+  gap: 9px;
+}
+#flow-art .art-strip button {
+  background-color: var(--surface);
+  width: 43px;
+  padding: 2px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--border);
+}
+#flow-art .art-strip button[aria-pressed="true"] {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+#flow-art .art-ratios {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+#flow-art .art-ratios button {
+  border-radius: 8px;
+  background-color: color-mix(in srgb, var(--ink) 5%, transparent);
+  font-size: 12px;
+  height: 31px;
+}
+#flow-art .art-ratios i {
+  width: 12px;
+  border-radius: 2px;
+  border: 1px solid currentColor;
+}
+#flow-art .art-ratios button:nth-child(3) i {
+  width: 9px;
+}
+#flow-art .art-ratios button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+#flow-art .art-swatches {
+  gap: 8px;
+}
+#flow-art .art-swatches button {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  padding: 3px;
+}
+#flow-art .art-swatches i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-shadow: inset 0 0 0 1px var(--border);
+  border-radius: inherit;
+}
+#flow-art .art-swatches button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+#flow-art [data-bg="grid"] i,
+#flow-art [data-paper="grid"] {
+  background: var(--art-grid);
+}
+#flow-art [data-bg="light"] i,
+#flow-art [data-paper="light"] {
+  background: white;
+}
+#flow-art [data-bg="dark"] i,
+#flow-art [data-paper="dark"] {
+  background: #343a38;
+}
+#flow-art .art-work {
+  grid-area: work;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  min-width: 0;
+  gap: 16px;
+  padding: 16px 14px 12px;
+}
+#flow-art .art-tools {
+  justify-self: center;
+  padding: 3px;
+  background: var(--surface);
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px var(--art-line),
+    var(--art-raised);
+}
+#flow-art .art-tools button {
+  height: 30px;
+  width: 32px;
+  border-radius: 8px;
+  color: var(--ink);
+}
+#flow-art .art-tools output {
+  width: 43px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+#flow-art .art-tools [data-compare] {
+  width: auto;
+  padding-inline: 10px;
+  margin-left: 4px;
+  font-size: 12px;
+}
+#flow-art .art-tools [data-compare][aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+#flow-art .art-workspace {
+  display: grid;
+  place-items: center;
+  container-type: size;
+  min-height: 0;
+}
+#flow-art .art-canvas {
+  width: min(100cqw, 100cqh * var(--ratio));
+  aspect-ratio: var(--ratio);
+  position: relative;
+  isolation: isolate;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 1px var(--art-line),
+    0 7px 18px -7px #272b282e;
+}
+#flow-art .art-canvas img {
+  height: 100%;
+  width: 100%;
+  object-fit: contain;
+  transform: scale(var(--scale));
+  transition: transform 0.24s var(--curve);
+}
+#flow-art .art-compare,
+#flow-art .art-compare input {
+  position: absolute;
+  inset: 0;
+}
+#flow-art .art-before {
+  clip-path: inset(0 calc(100% - var(--cut)) 0 0);
+  height: 100%;
+  background: var(--art-grid);
+}
+#flow-art [data-paper="light"] .art-before {
+  background: white;
+}
+#flow-art [data-paper="dark"] .art-before {
+  background: #343a38;
+}
+#flow-art .art-compare i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--cut);
+  width: 2px;
+  background: white;
+  transform: translateX(-50%);
+  box-shadow: 0 0 5px #1d2b2855;
+}
+#flow-art .art-compare i svg {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 29px;
+  height: 29px;
+  padding: 5px;
+  color: var(--ink);
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 5px #1d2b2836;
+}
+#flow-art .art-compare input {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: pan-y;
+}
+#flow-art .art-canvas:has(input:focus-visible) {
+  outline: 2px solid var(--clay);
+  outline-offset: 3px;
+}
+#flow-art .art-meta {
+  color: var(--muted);
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.45;
+}
+#flow-art .art-rail {
+  grid-area: rail;
+  flex-direction: column;
+  align-items: center;
+  gap: 11px;
+  padding-block: 17px;
+  border-left: 1px solid var(--art-line);
+}
+#flow-art .art-caption {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 8px 12px;
+  text-align: center;
+  text-wrap: balance;
+  align-self: center;
+}
+#flow-art #art-gallery {
+  padding: clamp(20px, 4cqi, 34px);
+  display: grid;
+  align-content: center;
+  gap: 20px;
+}
+#flow-art #art-gallery > strong {
+  font-size: 17px;
+}
+#flow-art .art-cards {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#flow-art .art-cards button {
+  display: grid;
+  text-align: left;
+  gap: 0;
+  justify-content: stretch;
+  border-radius: 13px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 4px;
+  box-shadow:
+    0 0 0 1px var(--art-line),
+    var(--art-raised);
+}
+#flow-art .art-cards button[aria-pressed="true"] {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+#flow-art .art-thumb {
+  display: block;
+  padding: 12%;
+  background: var(--panel);
+  border-radius: 10px;
+  position: relative;
+}
+#flow-art .art-thumb i {
+  display: none;
+}
+#flow-art [aria-pressed="true"] .art-thumb i {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  color: var(--on-accent);
+  background: var(--accent);
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+}
+#flow-art .art-thumb svg {
+  width: 13px;
+  height: 13px;
+}
+#flow-art .art-open {
+  justify-content: space-between;
+  padding: 10px 9px 7px;
+  font-size: 14px;
+}
+#flow-art .art-open svg {
+  color: var(--muted);
+}
+@container (max-width: 640px) {
+  #flow-art #art-board {
+    grid-template-columns: 146px minmax(0, 1fr) 55px;
+  }
+  #flow-art .art-settings {
+    padding-inline: 12px;
+  }
+  #flow-art .art-strip button {
+    width: 39px;
+  }
+}
+@container (max-width: 550px) {
+  #flow-art .art-shell {
+    height: auto;
+    grid-template-rows: 50px auto auto;
+  }
+  #flow-art #art-board {
+    grid-template-columns: minmax(0, 1fr) 52px;
+    grid-template-rows: clamp(303px, 86cqi, 366px) auto;
+    grid-template-areas: "work rail" "settings settings";
+  }
+  #flow-art .art-work {
+    gap: 11px;
+    padding: 13px 10px 8px;
+  }
+  #flow-art .art-settings {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-evenly;
+    padding: 11px 7px;
+    border: none;
+    border-top: 1px solid var(--art-line);
+    gap: 8px;
+  }
+  #flow-art .art-settings .art-selected,
+  #flow-art .art-settings .art-refs,
+  #flow-art .art-settings strong {
+    display: none;
+  }
+  #flow-art .art-settings > div + div {
+    border: none;
+    padding: 0;
+  }
+  #flow-art .art-ratios {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+  }
+  #flow-art .art-ratios button {
+    min-width: 40px;
+    padding-inline: 6px;
+  }
+  #flow-art .art-swatches {
+    gap: 3px;
+  }
+  #flow-art .art-swatches button {
+    width: 28px;
+    height: 28px;
+  }
+  #flow-art .art-rail {
+    gap: 10px;
+    padding-block: 12px;
+  }
+  #flow-art .art-meta {
+    font-size: 11px;
+  }
+  #flow-art .art-caption {
+    font-size: 11px;
+    padding-inline: 10px;
+  }
+  #flow-art #art-gallery {
+    min-height: 356px;
+    gap: 12px;
+    padding: 16px;
+  }
+  #flow-art #art-gallery > strong {
+    font-size: 15px;
+  }
+  #flow-art .art-cards {
+    grid-template-columns: 100%;
+    gap: 10px;
+  }
+  #flow-art .art-cards button {
+    grid-template-columns: 79px minmax(0, 1fr);
+    align-items: center;
+  }
+  #flow-art .art-thumb {
+    padding: 7px;
+  }
+  #flow-art .art-open {
+    padding-inline: 15px;
+  }
+  #flow-art [aria-pressed="true"] .art-thumb i {
+    top: 3px;
+    right: 3px;
+    width: 16px;
+    height: 16px;
+  }
+}
+@container (max-width: 425px) {
+  #flow-art .art-ratios i {
+    display: none;
+  }
+  #flow-art .art-tools button {
+    width: 29px;
+  }
+  #flow-art .art-tools output {
+    width: 37px;
+  }
+  #flow-art .art-tools [data-compare] {
+    padding-inline: 7px;
+  }
+}
+@container (max-width: 330px) {
+  #flow-art .art-ratios button {
+    min-width: 34px;
+    font-size: 11px;
+    padding-inline: 5px;
+  }
+  #flow-art .art-swatches button {
+    width: 25px;
+    height: 25px;
+  }
+  #flow-art .art-tools [data-compare] {
+    gap: 3px;
+    padding-inline: 5px;
+  }
+  #flow-art .art-tools [data-compare] svg {
+    display: none;
+  }
+  #flow-art .art-tools button {
+    width: 28px;
+  }
+  #flow-art .art-tabs button {
+    padding-inline: 11px;
+    font-size: 12px;
+  }
+}

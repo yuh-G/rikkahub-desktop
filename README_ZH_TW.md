@@ -102,8 +102,6 @@ Rikkahub Desktop 是一款桌面用戶端，基於 RikkaHub Android 重構。它
 
 ### 💬 對話
 
-<!-- ![帶網路搜尋與思考過程的對話](docs/screenshots/chat.png) -->
-
 - **效能最佳化**：超長對話依舊流暢執行。
 - **訊息佇列**：模型回答時也能繼續送出，排隊的訊息會在下一個自然間隙依序送出。
 - **串流 Markdown 渲染**：程式碼高亮、LaTeX、可匯出 CSV 的表格與內嵌連結圖示；HTML、SVG 和離線 Mermaid 程式碼區塊就地預覽。
@@ -116,8 +114,6 @@ Rikkahub Desktop 是一款桌面用戶端，基於 RikkaHub Android 重構。它
 
 ### 🧠 模型與供應商
 
-<!-- ![供應商設定](docs/screenshots/providers.png) -->
-
 - **原生協定**：OpenAI Chat Completions 與 Responses、Anthropic Messages、Google Gemini 以及 Gemini Interactions API。任何 OpenAI 相容端點都能接入，包括 [Ollama][ollama]、[LM Studio][lmstudio] 和 [llama.cpp][llamacpp] 提供的本機模型。
 - **多種供應商支援**：OpenAI / Anthropic / Google Gemini + 任何 OpenAI 相容介面。
 - **訂閱登入**，不需要 API Key：ChatGPT、Claude Pro / Max、SuperGrok / X Premium、GitHub Copilot 與 Kimi Code，支援多帳號並存、即時拉取模型與憑證自動續期。Claude 訂閱僅能用於工作區會話。
@@ -126,8 +122,6 @@ Rikkahub Desktop 是一款桌面用戶端，基於 RikkaHub Android 重構。它
 - **自動規格與思考對應**：自動辨識各模型的思考檔位與上下文長度，依供應商協定原生對應，內建餘額與訂閱配額探測。
 
 ### 🛠️ 工作區會話
-
-<!-- ![工作區會話：差異比對與終端機輸出](docs/screenshots/workspace.png) -->
 
 工作區會話由開源程式設計 Agent [Pi][pi] 驅動。開啟一個專案資料夾，或使用 Rikkahub Desktop 管理的預設資料夾，Pi 即可在其中讀寫檔案、執行程式碼。
 
@@ -169,8 +163,6 @@ Rikkahub Desktop 是一款桌面用戶端，基於 RikkaHub Android 重構。它
 - **雲端備份**：支援 WebDAV 與任何 S3 相容儲存空間。
 
 ### 🖥️ 桌面體驗
-
-<!-- ![設定頁](docs/screenshots/settings.png) -->
 
 - 9 套內建明暗主題、自訂配色與自訂桌布。
 - 多分頁，支援左右分欄。

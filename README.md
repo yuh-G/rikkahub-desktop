@@ -102,8 +102,6 @@ Rikkahub Desktop is a desktop client rebuilt from the RikkaHub Android app. It r
 
 ### 💬 Chat
 
-<!-- ![A conversation with web search and reasoning](docs/screenshots/chat.png) -->
-
 - **Built for long conversations**: very long chats stay smooth.
 - **Message queue**: keep typing while the model answers. Queued messages are sent at the next break, in order.
 - **Streaming Markdown** with code highlighting, LaTeX, CSV-exportable tables and inline link favicons. HTML, SVG and offline Mermaid blocks render in place.
@@ -116,8 +114,6 @@ Rikkahub Desktop is a desktop client rebuilt from the RikkaHub Android app. It r
 
 ### 🧠 Models and providers
 
-<!-- ![Provider settings](docs/screenshots/providers.png) -->
-
 - **Native protocols**: OpenAI Chat Completions and Responses, Anthropic Messages, Google Gemini and the Gemini Interactions API. Any OpenAI-compatible endpoint works, including local models served by [Ollama][ollama], [LM Studio][lmstudio] or [llama.cpp][llamacpp].
 - **Many providers**: OpenAI / Anthropic / Google Gemini, plus any OpenAI-compatible API.
 - **Subscription sign-in** instead of an API key: ChatGPT, Claude Pro / Max, SuperGrok / X Premium, GitHub Copilot and Kimi Code, with multi-account support, live model discovery and automatic token refresh. Claude subscriptions work in workspace sessions only.
@@ -126,8 +122,6 @@ Rikkahub Desktop is a desktop client rebuilt from the RikkaHub Android app. It r
 - **Adaptive reasoning and metadata**: automatically detects each model's reasoning levels and context limit, mapped to each provider's own parameters, with built-in balance and subscription quota probes.
 
 ### 🛠️ Workspace sessions
-
-<!-- ![A workspace session with a diff and terminal output](docs/screenshots/workspace.png) -->
 
 Workspace sessions are powered by [Pi][pi], an open-source coding agent. Open a project folder, or use the default folder that Rikkahub Desktop manages, and Pi reads, writes and runs code in it.
 
@@ -169,8 +163,6 @@ Workspace sessions sit in the same library as your chats, and Rikkahub Desktop s
 - **Cloud backup** to WebDAV or any S3-compatible storage.
 
 ### 🖥️ Desktop experience
-
-<!-- ![Settings](docs/screenshots/settings.png) -->
 
 - 9 built-in light and dark themes, custom color themes, and a custom wallpaper engine.
 - Multiple tabs, with side-by-side split view.
