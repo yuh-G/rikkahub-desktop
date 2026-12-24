@@ -117,7 +117,7 @@ import {
   useContainerTabsStore,
 } from "~/stores/container-tabs-store";
 import { useTabDragStore } from "~/stores/tab-drag-store";
-import { confirmDialog } from "~/stores/confirm-store";
+import { confirmChoice } from "~/stores/confirm-store";
 import {
   useWorkbench,
   useWorkbenchController,
@@ -2336,6 +2336,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
       if (!draft) return;
 
       beginEdit(activeId, {
+        role: message.role,
         messageId: message.id,
         sourceParts: draft.sourceParts,
         textPartIndex: draft.textPartIndex,
@@ -2389,24 +2390,24 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
 
     const nextParts = buildEditedParts(editingSession, draftParts);
 
-    // 编辑用户消息 = 从它重新生成,服务端会截掉它之后的所有轮次;不是最后一轮时先说清楚。
-    const detailNow = useConversationStore.getState().entries[activeId]?.detail;
-    const editedNodeIndex =
-      detailNow?.messages.findIndex((node) => node.messages.some((m) => m.id === editingSession.messageId)) ?? -1;
-    const editedRole = editedNodeIndex >= 0
-      ? detailNow?.messages[editedNodeIndex]?.messages.find((m) => m.id === editingSession.messageId)?.role
-      : undefined;
-    if (
-      editedRole === "USER" &&
-      detailNow &&
-      editedNodeIndex < detailNow.messages.length - 1 &&
-      !(await confirmDialog({ title: t("message:chat_message.edit_truncate_confirm"), danger: true }))
-    ) {
-      return;
+    // The original message may have left the loaded window while the draft was open.
+    const { role } = editingSession;
+    if (role !== "USER" && role !== "ASSISTANT") return;
+    let action = "save-edit";
+    if (role === "USER") {
+      const regenerate = await confirmChoice({
+        title: t("message:chat_message.edit_action"),
+        description: t("message:chat_message.edit_truncate_confirm"),
+        confirmLabel: t("message:chat_message.edit_regenerate"),
+        cancelLabel: t("message:chat_message.edit_save_only"),
+        danger: true,
+      });
+      if (regenerate === null) return;
+      if (regenerate === true) action = "edit";
     }
 
     await api.post<{ status: string }>(
-      `conversations/${activeId}/messages/${editingSession.messageId}/edit`,
+      `conversations/${activeId}/messages/${editingSession.messageId}/${action}`,
       { parts: stripEditDraftMetadata(nextParts) },
     );
 

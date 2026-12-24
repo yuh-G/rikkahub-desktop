@@ -74,7 +74,10 @@
     "collapse_translation": "Collapse translation",
     "copy_failed": "Copy failed",
     "regenerate_truncate_confirm": "Regenerating this reply removes every message below it (this can't be undone). Continue?",
-    "edit_truncate_confirm": "Sending this edit regenerates from this message and removes every message below it (this can't be undone). Continue?",
+    "edit_action": "How should this edit be saved?",
+    "edit_save_only": "Save only",
+    "edit_regenerate": "Save and regenerate",
+    "edit_truncate_confirm": "Saving only keeps later messages unchanged. Regenerating permanently removes every message after this one. Press Esc to cancel.",
     "retry": "Retry"
   },
   "memory": {
