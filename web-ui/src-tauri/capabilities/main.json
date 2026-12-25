@@ -37,8 +37,6 @@
     "allow-set-minimize-to-tray",
     "allow-is-tray-available",
     "allow-restart-app",
-    "allow-sync-notification-context",
-    "allow-show-task-notification",
-    "allow-dismiss-task-notification"
+    "allow-sync-notification-context"
   ]
 }

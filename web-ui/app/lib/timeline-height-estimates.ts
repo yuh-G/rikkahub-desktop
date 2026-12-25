@@ -78,7 +78,7 @@ export function clearMeasuredTimelineHeightsForTests(): void {
   measuredTimelineHeightCache.clear();
 }
 
-export function estimateMarkdownBlockHeight(text: string, effectiveColWidth: number): number {
+function estimateMarkdownBlockHeight(text: string, effectiveColWidth: number): number {
   const len = text.length;
   if (len === 0) return 0;
   const asciiColsPerLine = Math.max(28, Math.floor(effectiveColWidth / 8.6));

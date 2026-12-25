@@ -41,7 +41,6 @@ import { SearchInput } from "~/components/ui/search-input";
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api, { appendWebAuthQuery } from "~/services/api";
-import { useSettingsStore } from "~/stores/app-store";
 
 export function StudioComposer({
   prompt,

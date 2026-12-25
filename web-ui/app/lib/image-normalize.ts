@@ -1,8 +1,5 @@
 import i18n from "~/i18n";
 
-const DEFAULT_MAX_IMAGE_DIMENSION = 10_000;
-const DEFAULT_MAX_IMAGE_PIXELS = 16_000_000;
-
 /**
  * 四大通用视觉格式：入库 100% 原字节 0ms 直通保存（保留 4K/8K 原分辨率、透明通道与原始文件名），
  * 大模型协议尺寸/体积适配统一由后端 `foundation/image-wire.ts` 出站旁车层按需处理。
@@ -18,25 +15,6 @@ export const LOSSLESS_PASSTHROUGH_IMAGE_MIMES = new Set([
 const MAX_CANVAS_TRANSCODE_DIMENSION = 16_384;
 const MAX_CANVAS_TRANSCODE_PIXELS = 64_000_000;
 const DEFAULT_SVG_RASTER_LONG_EDGE = 2048;
-
-export function calculateImageSampleSize(
-  width: number,
-  height: number,
-  maxDimension = DEFAULT_MAX_IMAGE_DIMENSION,
-  maxPixels = DEFAULT_MAX_IMAGE_PIXELS,
-) {
-  if (width <= 0 || height <= 0) return 1;
-
-  let sampleSize = 1;
-  while (
-    height / sampleSize > maxDimension ||
-    width / sampleSize > maxDimension ||
-    (width / sampleSize) * (height / sampleSize) > maxPixels
-  ) {
-    sampleSize *= 2;
-  }
-  return sampleSize;
-}
 
 async function decodeImageFromObjectUrl(file: File): Promise<HTMLImageElement> {
   const objectUrl = URL.createObjectURL(file);

@@ -5,16 +5,10 @@ import {
   Copy,
   Download,
   Eye,
-  FlipHorizontal2,
-  Maximize2,
   PanelRight,
-  RotateCcw,
-  RotateCw,
   Trash2,
   WandSparkles,
   X,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -28,7 +22,11 @@ import {
 import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
-import { ImagePreviewStage } from "~/components/ui/image-preview-stage";
+import {
+  ImagePreviewControlsDock,
+  ImagePreviewStage,
+  useImagePreviewHotkeys,
+} from "~/components/ui/image-preview-stage";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { StatusBadge } from "~/components/ui/status-badge";
 import {
@@ -38,13 +36,6 @@ import {
 import { resolveFileUrl, resolveThumbnailFileUrl } from "~/lib/files";
 import { useStableDialogData } from "~/lib/motion";
 import { cn } from "~/lib/utils";
-
-function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-}
 
 export function ArtworkLightbox({
   artwork,
@@ -105,35 +96,12 @@ export function ArtworkLightbox({
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex >= 0 && currentIndex < galleryList.length - 1;
 
-  React.useEffect(() => {
-    if (!artwork) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-      if (isEditableKeyboardTarget(e.target)) return;
-
-      if (e.key === "ArrowLeft" && hasPrev) {
-        e.preventDefault();
-        onSelectArtwork(galleryList[currentIndex - 1]!);
-      } else if (e.key === "ArrowRight" && hasNext) {
-        e.preventDefault();
-        onSelectArtwork(galleryList[currentIndex + 1]!);
-      } else if (e.key === "+" || e.key === "=") {
-        e.preventDefault();
-        previewActionsRef.current.zoomIn();
-      } else if (e.key === "-" || e.key === "_") {
-        e.preventDefault();
-        previewActionsRef.current.zoomOut();
-      } else if (e.key === "0") {
-        e.preventDefault();
-        previewActionsRef.current.fitToWindow();
-      } else if (e.key === "1") {
-        e.preventDefault();
-        previewActionsRef.current.zoomToActualSize();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [artwork, currentIndex, galleryList, hasNext, hasPrev, onSelectArtwork]);
+  useImagePreviewHotkeys({
+    enabled: Boolean(artwork),
+    transform: preview,
+    onPrev: hasPrev ? () => onSelectArtwork(galleryList[currentIndex - 1]!) : null,
+    onNext: hasNext ? () => onSelectArtwork(galleryList[currentIndex + 1]!) : null,
+  });
 
   const compareSourceUrl = React.useMemo(
     () => resolveArtworkSourceUrl(active, galleryList),
@@ -153,7 +121,7 @@ export function ArtworkLightbox({
     <Dialog open={artwork !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         showCloseButton={false}
-        className="flex h-[90vh] max-h-[90vh] w-[94vw] max-w-[1320px] flex-col gap-0 overflow-hidden rounded-[var(--ds-radius-lg)] border border-white/10 bg-[#121417]/96 p-0 text-white shadow-2xl backdrop-blur-xl sm:max-w-[1320px] md:flex-row"
+        className="rk-dark-chrome dark flex h-[90vh] max-h-[90vh] w-[94vw] max-w-[1320px] flex-col gap-0 overflow-hidden rounded-[var(--ds-radius-lg)] border border-white/10 bg-[var(--ds-lightbox-bg)] p-0 text-white shadow-2xl backdrop-blur-xl sm:max-w-[1320px] md:flex-row"
       >
         <DialogTitle className="sr-only">
           {active?.prompt || t("common:image_page.inspector_title")}
@@ -163,101 +131,20 @@ export function ArtworkLightbox({
           <>
             {/* 左侧沉浸式检视画板（与对话预览同源共用 ImagePreviewStage） */}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              {/* 顶部画布工具坞（建筑感圆角矩形，零 font-mono） */}
+              {/* 顶部画布工具坞（与对话预览同源共用 ImagePreviewControlsDock） */}
               <div className="relative z-20 flex items-center justify-between gap-2 px-4 py-3">
-                <div className="flex items-center gap-0.5 rounded-[var(--ds-radius-md)] bg-white/10 p-1 backdrop-blur-md">
-                  <button
-                    type="button"
-                    onClick={preview.zoomOut}
-                    title={t("common:image_page.zoom_out")}
-                    aria-label={t("common:image_page.zoom_out")}
-                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                  >
-                    <ZoomOut className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={preview.fitToWindow}
-                    title={t("common:image_page.zoom_fit")}
-                    className="min-w-13 rounded-[var(--ds-radius-sm)] px-2 py-1 text-center text-xs tabular-nums text-white/90 transition-colors hover:bg-white/15"
-                  >
-                    {preview.metrics.zoomPercent}%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={preview.zoomIn}
-                    title={t("common:image_page.zoom_in")}
-                    aria-label={t("common:image_page.zoom_in")}
-                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                  >
-                    <ZoomIn className="size-3.5" />
-                  </button>
-
-                  <div className="mx-0.5 h-3.5 w-px bg-white/15" />
-
-                  <button
-                    type="button"
-                    onClick={preview.zoomToActualSize}
-                    title={
-                      preview.metrics.isActualSize
-                        ? t("common:image_page.zoom_fit")
-                        : t("common:image_page.zoom_actual")
-                    }
-                    aria-label={t("common:image_page.zoom_actual")}
-                    className={cn(
-                      "flex h-7 items-center justify-center rounded-[var(--ds-radius-sm)] px-2 text-mini font-medium tabular-nums transition-colors",
-                      preview.metrics.isActualSize && preview.manualScale !== null
-                        ? "bg-white/25 text-white"
-                        : "text-white/80 hover:bg-white/15 hover:text-white",
-                    )}
-                  >
-                    1:1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={preview.resetAll}
-                    title={t("common:image_page.zoom_fit")}
-                    aria-label={t("common:image_page.zoom_fit")}
-                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                  >
-                    <Maximize2 className="size-3.5" />
-                  </button>
-
-                  <div className="mx-0.5 h-3.5 w-px bg-white/15" />
-
-                  <button
-                    type="button"
-                    onClick={preview.rotateLeft}
-                    title={t("common:image_page.rotate_left")}
-                    aria-label={t("common:image_page.rotate_left")}
-                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                  >
-                    <RotateCcw className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={preview.rotateRight}
-                    title={t("common:image_page.rotate_right")}
-                    aria-label={t("common:image_page.rotate_right")}
-                    className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                  >
-                    <RotateCw className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={preview.toggleFlipX}
-                    title={t("common:image_page.flip_horizontal")}
-                    aria-label={t("common:image_page.flip_horizontal")}
-                    className={cn(
-                      "flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] transition-colors",
-                      preview.flipX
-                        ? "bg-white/25 text-white"
-                        : "text-white/80 hover:bg-white/15 hover:text-white",
-                    )}
-                  >
-                    <FlipHorizontal2 className="size-3.5" />
-                  </button>
-                </div>
+                <ImagePreviewControlsDock
+                  transform={preview}
+                  labels={{
+                    zoomOut: t("common:image_page.zoom_out"),
+                    zoomIn: t("common:image_page.zoom_in"),
+                    zoomFit: t("common:image_page.zoom_fit"),
+                    zoomActual: t("common:image_page.zoom_actual"),
+                    rotateLeft: t("common:image_page.rotate_left"),
+                    rotateRight: t("common:image_page.rotate_right"),
+                    flipHorizontal: t("common:image_page.flip_horizontal"),
+                  }}
+                />
 
                 <div className="flex items-center gap-1.5">
                   {compareSourceUrl ? (
@@ -316,6 +203,7 @@ export function ArtworkLightbox({
                 naturalSize={effectiveNaturalSize}
                 onViewportSizeChange={setViewportSize}
                 onNaturalSizeChange={setMeasuredDim}
+                onBackdropClick={onClose}
               >
                 {hasPrev ? (
                   <button

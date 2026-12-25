@@ -4,12 +4,13 @@
 
 import { existsSync } from "node:fs";
 import type { ApiMessage, Assistant, JsonValue, Message, MessagePart, Model, Provider, ToolOutputEntry } from "../foundation/types";
-import { SLICE_SEAM_OVERLAP } from "../foundation/image-wire";
+import { formatLongImageSliceNote } from "../foundation/image-wire";
 import { id, isRecord, parseDataUrl, textFromParts } from "../foundation/utils";
 import {
   ensureModelImageFileReady,
   estimateModelWireBase64BytesFromFile,
-  readModelWireDataUrlsFromFile,
+  readModelWirePreparedFromFile,
+  type ModelWirePreparedReadResult,
 } from "../files/image-cache";
 import {
   applyReasoningToBody,
@@ -65,13 +66,12 @@ export async function ensureMessageImageUrlReady(url: string, signal?: AbortSign
   }
 }
 
-export async function ensureMessagesModelImagesReady(
+function collectMessageModelImageFiles(
   messages: readonly Message[],
   targetModel?: Model,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (targetModel && !supportsInputModality(targetModel, "IMAGE")) return;
+): Map<string, string> {
   const seenPaths = new Map<string, string>();
+  if (targetModel && !supportsInputModality(targetModel, "IMAGE")) return seenPaths;
   for (const msg of messages) {
     if (!msg || msg.role === "SYSTEM") continue;
     for (const part of msg.parts ?? []) {
@@ -89,6 +89,23 @@ export async function ensureMessagesModelImagesReady(
       }
     }
   }
+  return seenPaths;
+}
+
+/** 同步快检消息历史中是否含待送模型的本地图像（覆盖顶层 image 与工具输出 image，纯文本轮零微任务开销）。 */
+export function hasModelVisibleLocalImages(
+  messages: readonly Message[],
+  targetModel?: Model,
+): boolean {
+  return collectMessageModelImageFiles(messages, targetModel).size > 0;
+}
+
+export async function ensureMessagesModelImagesReady(
+  messages: readonly Message[],
+  targetModel?: Model,
+  signal?: AbortSignal,
+): Promise<void> {
+  const seenPaths = collectMessageModelImageFiles(messages, targetModel);
   if (seenPaths.size === 0) return;
   await Promise.all(
     [...seenPaths.entries()].map(([filePath, mime]) => ensureModelImageFileReady(filePath, mime, signal)),
@@ -100,15 +117,19 @@ export async function ensureMessagesModelImagesReady(
  *   - 常规图片返回 1 项；
  *   - 超限极长图（>7680px & 长宽比>=3.2）命中旁车分片时返回 2..6 项连续重叠分片。
  */
-export function dataUrlsForMessageUrl(url: string): string[] {
-  if (!url) return [];
-  if (url.startsWith("data:") || /^https?:\/\//i.test(url)) return [url];
+export function preparedImagesForMessageUrl(url: string): ModelWirePreparedReadResult {
+  if (!url) return { urls: [] };
+  if (url.startsWith("data:") || /^https?:\/\//i.test(url)) return { urls: [url] };
   const local = resolveLocalFileForMessageUrl(url);
   if (local) {
-    const urls = readModelWireDataUrlsFromFile(local.path, local.mime);
-    if (urls.length > 0) return urls;
+    const prepared = readModelWirePreparedFromFile(local.path, local.mime);
+    if (prepared.urls.length > 0) return prepared;
   }
-  return [url];
+  return { urls: [url] };
+}
+
+export function dataUrlsForMessageUrl(url: string): string[] {
+  return preparedImagesForMessageUrl(url).urls;
 }
 
 export function dataUrlForMessageUrl(url: string) {
@@ -269,11 +290,15 @@ export function materializeMessageParts(parts: MessagePart[], targetModel?: Mode
         });
         continue;
       }
-      const urls = dataUrlsForMessageUrl(String(part.url ?? ""));
+      const prepared = preparedImagesForMessageUrl(String(part.url ?? ""));
+      const urls = prepared.urls;
       if (urls.length > 1) {
         result.push({
           kind: "text",
-          text: `[Long image split top-to-bottom into ${urls.length} overlapping slices (${SLICE_SEAM_OVERLAP}px seam overlap):]`,
+          text: formatLongImageSliceNote(urls.length, {
+            originalWidth: prepared.originalWidth,
+            originalHeight: prepared.originalHeight,
+          }),
         });
       }
       for (const url of urls) {
@@ -428,11 +453,15 @@ export function claudeBlocksFromUiParts(
         if (url) blocks.push({ type: "text", text: `[Image: ${url}]` });
         continue;
       }
-      const dataUrls = dataUrlsForMessageUrl(url);
+      const prepared = preparedImagesForMessageUrl(url);
+      const dataUrls = prepared.urls;
       if (dataUrls.length > 1) {
         blocks.push({
           type: "text",
-          text: `[Long image split top-to-bottom into ${dataUrls.length} overlapping slices (${SLICE_SEAM_OVERLAP}px seam overlap):]`,
+          text: formatLongImageSliceNote(dataUrls.length, {
+            originalWidth: prepared.originalWidth,
+            originalHeight: prepared.originalHeight,
+          }),
         });
       }
       let pushed = false;
@@ -1197,13 +1226,17 @@ function responseApiImageParts(part: Record<string, JsonValue>, role: string) {
   if (role === "assistant") {
     return [responseApiTextPart(rawUrl.startsWith("data:") ? "[image]" : `[image] ${rawUrl}`, "assistant")];
   }
-  const urls = dataUrlsForMessageUrl(rawUrl).filter(Boolean);
+  const prepared = preparedImagesForMessageUrl(rawUrl);
+  const urls = prepared.urls.filter(Boolean);
   if (urls.length === 0) return [];
   const items: Array<Record<string, string>> = [];
   if (urls.length > 1) {
     items.push(
       responseApiTextPart(
-        `[Long image split top-to-bottom into ${urls.length} overlapping slices (${SLICE_SEAM_OVERLAP}px seam overlap):]`,
+        formatLongImageSliceNote(urls.length, {
+          originalWidth: prepared.originalWidth,
+          originalHeight: prepared.originalHeight,
+        }),
         role,
       ),
     );
@@ -1212,20 +1245,6 @@ function responseApiImageParts(part: Record<string, JsonValue>, role: string) {
     items.push({ type: "input_image", image_url: url });
   }
   return items;
-}
-
-export function responseApiImagePart(part: Record<string, JsonValue>, role: string) {
-  const rawUrl = String(part.url ?? "");
-  if (!rawUrl) return null;
-  if (role === "assistant") {
-    return responseApiTextPart(rawUrl.startsWith("data:") ? "[image]" : `[image] ${rawUrl}`, "assistant");
-  }
-  const url = dataUrlForMessageUrl(rawUrl);
-  if (!url) return null;
-  return {
-    type: "input_image",
-    image_url: url,
-  };
 }
 
 

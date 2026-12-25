@@ -82,7 +82,11 @@ import {
   toolApprovalType,
 } from "./helpers";
 import { attachOcrToImageParts, generateSuggestionsForConversation, generateTitleForConversation, limitAuxiliaryText, markCompactionBoundary, modelExists, resolvePostGenerationModelIds, shouldAutoGenerateTitle } from "./auxiliary";
-import { ensureMessagesModelImagesReady, supportsInputModality } from "../inference-engine/message-builder";
+import {
+  ensureMessagesModelImagesReady,
+  hasModelVisibleLocalImages,
+  supportsInputModality,
+} from "../inference-engine/message-builder";
 
 
 /** 生成会话句柄（steer 边界节点分裂的统一管理核心，对齐 Codex transcript 逐项累积）。
@@ -779,15 +783,6 @@ async function runGeneration(
  *  但合成消息经 encodableMessages 剥回纯真实行(P9)——手动压缩是用户策展行为,
  *  摘要只覆盖真实对话;注入是配置不是对话,时间提醒只描述节奏,均不进摘要。
  *  窗口锚照常生效:切点前的历史已被上一轮摘要吸收,压缩对象从切点起即可。 */
-function hasMessageImageParts(messages: readonly Message[]): boolean {
-  for (const msg of messages) {
-    for (const part of msg.parts ?? []) {
-      if (part.type === "image") return true;
-    }
-  }
-  return false;
-}
-
 async function runPortableCompaction(
   ctx: CompactionContext,
   route: EngineRoute,
@@ -800,7 +795,7 @@ async function runPortableCompaction(
   const compact = driver.compact.bind(driver);
   const compactionRecords = parseEngineCompactions(conversation.engineCompactions);
   const neutral = selectedConversationMessages(conversation);
-  if (hasMessageImageParts(neutral)) {
+  if (hasModelVisibleLocalImages(neutral, ctx.model)) {
     await ensureMessagesModelImagesReady(neutral, ctx.model, signal);
   }
   const cut = effectiveEngineCompaction(compactionRecords, neutral, ctx.model);
@@ -1234,8 +1229,9 @@ export async function generateAnswer(
   // 返回 false = 被接管守卫拦下(消息已易主,本流不收尾)。
   let finalizedBroadcastSent = false;
   const turnStartedAt = Date.now();
-  let turnTerminalOutcome: "completed" | "error" | "aborted" | "pending_approval" | "superseded" = "completed";
+  let turnTerminalOutcome: "none" | "completed" | "error" | "aborted" | "pending_approval" | "superseded" = "none";
   let turnFailureText: string | null = null;
+  let wasAwaitingUserFeedback = false;
   const finalizeOutcome = (applyParts: () => void): boolean => {
     // 批6复审 G2:接管守卫——被新流接管且新流复用同一消息对象时,旧流的收尾若继续执行,
     // 会对新流正在写的回答做 transforms/盖 finishedAt/写估算 usage,失败分支甚至把
@@ -1315,9 +1311,10 @@ export async function generateAnswer(
         return;
       }
     }
-    // 发往上游模型前异步兜底确保选中路径内的超限大图已完成旁车衍生编码（无图会话零异步拍点开销，合规日常图 <0.1ms 扫头直过）
+    // 发往上游模型前异步兜底确保选中路径内的超限大图（含历史工具输出图片）已完成旁车衍生编码
+    // （纯文本会话经同步快检零微任务拍点开销；合规日常图 <0.1ms 扫头直过）
     const selectedHistory = selectedConversationMessages(conversation);
-    if (hasMessageImageParts(selectedHistory)) {
+    if (hasModelVisibleLocalImages(selectedHistory, picked.model)) {
       await ensureMessagesModelImagesReady(
         selectedHistory,
         picked.model,
@@ -1359,7 +1356,6 @@ export async function generateAnswer(
         return session.message;
       },
     });
-    let wasAwaitingUserFeedback = false;
     const sink: GenerationEventSink = (event) => {
       // P5:引擎瞬态状态(压缩中/自动重试)不落库不产 part,直通会话 SSE 状态条;
       // 其余事件照走应用器。generateAnswer finally 兜底 busy:false,中途 abort 不挂条。
@@ -1441,7 +1437,7 @@ export async function generateAnswer(
       }
       maybeAttachOcrFallbackAnnotation(conversation, session.node, session.message, picked.model);
     });
-    if (!finalized) turnTerminalOutcome = "superseded";
+    turnTerminalOutcome = finalized ? "completed" : "superseded";
     // 只有正常结束的轮次封存,且按收尾后的内容(输出变换会改正文)。
     if (finalized) sessionWriter.seal(conversation);
     const snapshot = buildPostGenerationSnapshot(conversation);
@@ -1542,6 +1538,10 @@ export async function generateAnswer(
     // 不来,不清会挂死"压缩中"。幂等,聊天引擎路径广播空集合无副作用。T1:判定改读
     // resumeSemantics——只有 run-and-suspend 引擎(pi)会发瞬态状态条,聊天引擎不发。
     if (isRunAndSuspend) broadcastEngineStatus(conversation.id, { busy: false });
+    if (wasAwaitingUserFeedback) {
+      wasAwaitingUserFeedback = false;
+      emitTaskNotificationClear(conversation.id);
+    }
     // 域4-1:审批等待注册表兜底清除——gateToolApproval 的正常路径(决定/中止)已注销,
     // 这里是"生成终局但审批仍挂着"的防御(引擎 run 因故结束而 execute 未走到注销)。
     // 幂等(delete 不存在键无副作用),与 busy:false 同点收口。「引擎无响应」登记同理。

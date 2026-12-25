@@ -34,10 +34,11 @@ import { resolveReadPathAsync, resolveToCwd } from "../../pi/packages/coding-age
 import type { PermissionCheck, PermissionGrant } from "../engines/contract";
 import {
   MODEL_WIRE_MIN_DIMENSION,
-  SLICE_SEAM_OVERLAP,
+  formatLongImageSliceNote,
   inspectImageHeaderFromFile,
   prepareImageForModelWire,
 } from "../foundation/image-wire";
+import { sliceCodePoints } from "../foundation/task-notification-format";
 import type { JsonValue } from "../foundation/types";
 import { jsonSafeDetails } from "../tools/format";
 import type { PermissionTarget, ToolCategory } from "../tools/permission";
@@ -104,7 +105,7 @@ const TOOL_CATEGORIES: Readonly<Record<string, ToolEntry>> = {
 /** 审批卡上显示的对象:命令或模型给的路径。应用只显示前 120 字,多传无用。 */
 function approvalSummary(args: ToolArgs): { summary?: string } {
   const value = args.command ?? args.path;
-  return typeof value === "string" && value.trim() ? { summary: value.trim().slice(0, 120) } : {};
+  return typeof value === "string" && value.trim() ? { summary: sliceCodePoints(value.trim(), 120) } : {};
 }
 
 /** pi 内建工具名 → 类别 + 对象;不是内建工具名时 undefined。 */
@@ -307,7 +308,11 @@ function createWireSafeReadToolDefinition(cwd: string): ToolDef {
             const firstSlice = prepared.slices[0]!;
             let textNote = `Read image file [${firstSlice.mime}]`;
             if (prepared.slices.length > 1) {
-              textNote += `\n[Long image (${prepared.originalWidth}x${prepared.originalHeight}) split top-to-bottom into ${prepared.slices.length} overlapping slices with ${SLICE_SEAM_OVERLAP}px seam overlap.]`;
+              textNote += `\n${formatLongImageSliceNote(prepared.slices.length, {
+                originalWidth: prepared.originalWidth,
+                originalHeight: prepared.originalHeight,
+                variant: "read",
+              })}`;
             } else if (prepared.wasResized) {
               const scale = (
                 (prepared.originalWidth / Math.max(1, firstSlice.width) +

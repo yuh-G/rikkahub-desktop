@@ -242,7 +242,6 @@
   --ds-text-tertiary: rgba(24, 27, 25, 0.5);
   --ds-brand-primary: var(--primary);
   --ds-brand-primary-text: var(--primary-foreground);
-  --ds-reasoning-hue-shift: 56;
   --ds-action-primary: var(--ds-brand-primary);
   --ds-action-primary-text: var(--ds-brand-primary-text);
   --ds-action-subtle-surface: var(--ds-on-surface);
@@ -260,6 +259,7 @@
   --ds-menu-bg: color-mix(in oklch, var(--popover) 96%, white);
   --ds-divider: var(--divider);
   --ds-overlay: rgba(15, 18, 16, 0.32);
+  --ds-lightbox-bg: rgba(18, 20, 23, 0.96);
 
   /* 推理强度滑轨语义令牌(全链路跟随主题有彩种子色 + OKLCH 同源动态极光星云) */
   --ds-reasoning-seed: color-mix(in srgb, var(--primary) 94%, #3b82f6);
@@ -344,7 +344,6 @@
   --avatar-fallback-bg: color-mix(in srgb, var(--foreground) 8%, transparent);
   --ds-brand-primary: var(--primary);
   --ds-brand-primary-text: var(--primary-foreground);
-  --ds-reasoning-hue-shift: 56;
   --ds-action-primary: var(--ds-brand-primary);
   --ds-action-primary-text: var(--ds-brand-primary-text);
   --ds-action-subtle-surface: var(--ds-on-surface);
@@ -601,7 +600,6 @@
   --avatar-fallback-bg: color-mix(in srgb, var(--foreground) 10%, transparent);
   --ds-brand-primary: var(--primary);
   --ds-brand-primary-text: var(--primary-foreground);
-  --ds-reasoning-hue-shift: 56;
   --ds-action-primary: var(--ds-brand-primary);
   --ds-action-primary-text: var(--ds-brand-primary-text);
   --ds-action-subtle-surface: var(--ds-on-surface);
@@ -1577,8 +1575,28 @@
   .rk-reasoning-peak-aurora,
   .rk-reasoning-peak-stars-far,
   .rk-reasoning-peak-stars-near {
-    animation: none;
+    animation: none !important;
   }
+}
+
+[data-reduce-motion="true"] .rk-reasoning-peak-stream,
+[data-reduce-motion="true"] .rk-reasoning-peak-aurora,
+[data-reduce-motion="true"] .rk-reasoning-peak-stars-far,
+[data-reduce-motion="true"] .rk-reasoning-peak-stars-near {
+  animation: none !important;
+}
+
+/* 沉浸式暗色灯箱作用域(ChatImagePreviewDialog / ArtworkLightbox):
+   由于 Portal 挂在 document.body,亮色模式下局部挂载须同步将语义文字/图标令牌映射为暗底高对比浅色,
+   确保传入的任意业务元数据插槽(--ds-text-primary / secondary / tertiary / icon)在亮暗双模式下均清晰可读。 */
+.rk-dark-chrome {
+  --ds-text-primary: rgba(255, 255, 255, 0.92);
+  --ds-text-secondary: rgba(255, 255, 255, 0.72);
+  --ds-text-tertiary: rgba(255, 255, 255, 0.54);
+  --ds-icon: rgba(255, 255, 255, 0.78);
+  --ds-on-surface: rgba(255, 255, 255, 0.08);
+  --ds-on-surface-hover: rgba(255, 255, 255, 0.14);
+  --ds-divider: rgba(255, 255, 255, 0.1);
 }
 
 /* 工具条图标钮:常态透明融入输入卡底色(去 !important 以免吞掉语音/菜单激活态底色),悬停浮现柔和洗层 */
@@ -2180,33 +2198,45 @@ body.rk-dragging-cursor * {
   }
 }
 
-/* ===== 更新引导弹窗：出版级紧凑 Release Notes 排版与进度流光 ===== */
+[data-reduce-motion="true"] .rk-water-ring,
+[data-reduce-motion="true"] .rk-water-caustic,
+[data-reduce-motion="true"] .rk-artwork-emerge {
+  animation: none !important;
+}
+
+/* ===== 更新引导弹窗：不透明高对比墨色、整数节律字阶与防伪粗体 Release Notes 排版 =====
+   根因治理：
+   1. 全局 -webkit-font-smoothing: antialiased(灰度抗锯齿) + Noto Sans SC Variable(size-adjust: 95.5%) 下，
+      原先 13px/12.5px 小字叠加 rgba 半透明 --ds-text-secondary(65%) 会让不足 1 物理像素的汉字笔画失去实黑笔芯，在 125% 缩放白底上发灰发糊；
+      现拉齐至与侧边栏同级的 0.875rem(14px) + 1.375rem(22px 整数像素行高)，并以 color-mix 合成 100% 不透明深墨色(88% 主色 + 12% 纸底)，既有主次层次又彻底杜绝半透明叠浅。
+   2. 标题与加粗字重统一取 550(< Chromium 600 伪粗体合成阈值)：可变字体(Inter / Noto Sans SC Variable)走原生 550 锐利轴，
+      单字重中文字体(HarmonyOS Sans SC / MiSans Regular)亦不会触发浏览器双影平移合成伪粗体糊边。 */
 .markdown.rk-update-notes {
   font-family: var(--rikkahub-ui-font, var(--font-sans));
-  font-size: 0.8125rem;
-  line-height: 1.64;
-  color: var(--ds-text-secondary);
+  font-size: 0.875rem;
+  line-height: 1.375rem;
+  color: color-mix(in srgb, var(--ds-text-primary) 88%, var(--ds-surface-100));
 }
 
 .markdown.rk-update-notes h1,
 .markdown.rk-update-notes h2 {
-  font-size: 0.90625rem;
-  line-height: 1.4;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  font-weight: 550;
+  letter-spacing: -0.012em;
   color: var(--ds-text-primary);
-  margin-top: 0.95rem;
-  margin-bottom: 0.35rem;
+  margin-top: 1rem;
+  margin-bottom: 0.375rem;
 }
 
 .markdown.rk-update-notes h3,
 .markdown.rk-update-notes h4 {
-  font-size: 0.84375rem;
-  line-height: 1.45;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 0.875rem;
+  line-height: 1.375rem;
+  font-weight: 550;
+  letter-spacing: -0.008em;
   color: var(--ds-text-primary);
-  margin-top: 0.8rem;
+  margin-top: 0.875rem;
   margin-bottom: 0.25rem;
 }
 
@@ -2216,9 +2246,9 @@ body.rk-dragging-cursor * {
 }
 
 .markdown.rk-update-notes p {
-  font-size: 0.8125rem;
-  line-height: 1.64;
-  margin-top: 0.35rem;
+  font-size: 0.875rem;
+  line-height: 1.375rem;
+  margin-top: 0.375rem;
 }
 
 .markdown.rk-update-notes p + p {
@@ -2227,39 +2257,41 @@ body.rk-dragging-cursor * {
 
 .markdown.rk-update-notes ul,
 .markdown.rk-update-notes ol {
-  margin-left: 1.15rem;
-  margin-top: 0.3rem;
-  margin-bottom: 0.3rem;
+  margin-left: 1.125rem;
+  margin-top: 0.375rem;
+  margin-bottom: 0.375rem;
 }
 
 .markdown.rk-update-notes li {
-  font-size: 0.8125rem;
-  line-height: 1.62;
+  font-size: 0.875rem;
+  line-height: 1.375rem;
   margin-top: 0.25rem;
 }
 
 .markdown.rk-update-notes li::marker {
-  color: var(--ds-text-tertiary);
+  color: var(--ds-icon);
 }
 
 .markdown.rk-update-notes strong {
   color: var(--ds-text-primary);
-  font-weight: 500;
+  font-weight: 550;
 }
 
 .markdown.rk-update-notes code.inline-code {
-  font-size: 0.75rem;
-  padding: 0.1rem 0.35rem;
+  font-size: 0.8125rem;
+  padding: 0.125rem 0.375rem;
   border-radius: 5px;
   background-color: var(--ds-on-surface);
   color: var(--ds-text-primary);
 }
 
 .markdown.rk-update-notes blockquote {
-  margin-top: 0.55rem;
-  margin-bottom: 0.55rem;
-  padding: 0.375rem 0.75rem;
-  font-size: 0.78125rem;
+  margin-top: 0.625rem;
+  margin-bottom: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  color: color-mix(in srgb, var(--ds-text-primary) 82%, var(--ds-surface-100));
 }
 
 .markdown.rk-update-notes hr {

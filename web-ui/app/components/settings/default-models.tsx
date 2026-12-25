@@ -520,7 +520,7 @@ export function DefaultModelsSection({
           setFastTab("title");
         }}
       >
-        <DialogContent className="max-w-3xl">
+        <DialogContent className="max-h-[calc(100svh-2rem)] max-w-3xl overflow-y-auto">
           <DialogHeader>
             <div className="flex items-center justify-between gap-3 pr-8">
               <DialogTitle>{activePrompt?.title ?? t("settings:models.edit_prompt")}</DialogTitle>

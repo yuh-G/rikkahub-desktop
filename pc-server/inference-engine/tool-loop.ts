@@ -16,8 +16,7 @@
 // 其余仍为纯参数化差异(文案/编码格式等),不做无谓统一。
 import {
   MODEL_IDLE_TIMEOUT_MS,
-  formatHeaderTimeoutMessage,
-  wrapResponseBodyWithIdleTimeout,
+  fetchWithModelWatchdog,
 } from "../foundation/model-timeouts";
 import type { Assistant, Message, Provider } from "../foundation/types";
 import { decideAppToolPermission } from "../tools/approval";
@@ -65,9 +64,9 @@ export const MAX_TOOL_STEPS = 256;
 // 默认 600s,设为 0(disabled)时关闭看门狗。
 export const STREAM_IDLE_TIMEOUT_MS = MODEL_IDLE_TIMEOUT_MS;
 
-// R3-1:两阶段空闲看门狗 + 外部 signal 桥接。响应头到达(fetch settle)即清理头定时器;
-// 随后对 2xx 响应体挂按需流空闲看门狗(兼容流式 SSE 与非流式 chunked JSON,空闲超限联动 abort 底层连接)。
-async function fetchRoundWithHeaderTimeout(
+// R3-1:两阶段空闲看门狗 + 外部 signal 桥接（单源委托 foundation/model-timeouts.fetchWithModelWatchdog）。
+// 响应头到达(fetch settle)即清理头定时器;随后对 2xx 响应体挂按需流空闲看门狗(空闲超限联动 abort 底层连接)。
+async function fetchRoundWithWatchdog(
   adapter: ProviderRoundAdapter,
   requestBody: Record<string, unknown>,
   requestText: string,
@@ -76,21 +75,13 @@ async function fetchRoundWithHeaderTimeout(
   nonStream: boolean,
 ): Promise<Response> {
   const timeoutMs = adapter.headerTimeoutMs(requestBody, nonStream);
-  if (timeoutMs <= 0) return adapter.fetchRound(requestBody, round, externalSignal, nonStream, requestText);
-  const headerController = new AbortController();
-  const chunkController = new AbortController();
-  const headerTimer = setTimeout(
-    () => headerController.abort(new Error(formatHeaderTimeoutMessage(timeoutMs))),
-    timeoutMs,
+  return fetchWithModelWatchdog(
+    ((_input, init) =>
+      adapter.fetchRound(requestBody, round, init?.signal ?? undefined, nonStream, requestText)) as typeof fetch,
+    "https://model-round.local",
+    { signal: externalSignal },
+    { idleTimeoutMs: timeoutMs },
   );
-  const signals = [externalSignal, headerController.signal, chunkController.signal].filter(
-    (item): item is AbortSignal => item != null,
-  );
-  const combinedSignal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
-  const response = await adapter
-    .fetchRound(requestBody, round, combinedSignal, nonStream, requestText)
-    .finally(() => clearTimeout(headerTimer));
-  return wrapResponseBodyWithIdleTimeout(response, timeoutMs, (err) => chunkController.abort(err));
 }
 
 export function toolCallContext(hooks?: StreamHooksWithSink): ToolDispatchContext | undefined {
@@ -246,7 +237,7 @@ export async function runStreamingToolLoop(
 
     let response: Response;
     try {
-      response = await fetchRoundWithHeaderTimeout(adapter, requestBody, requestText, round, signal, nonStreamRound);
+      response = await fetchRoundWithWatchdog(adapter, requestBody, requestText, round, signal, nonStreamRound);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       logRound(adapter, round, roundStarted, requestText, { ok: false, status: 0, responseBody: "", error: detail });

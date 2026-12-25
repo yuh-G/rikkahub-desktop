@@ -91,9 +91,13 @@ function DialogContent({
         }}
         className={cn(
           // 对齐 DsDialog:surface-200 暖画布 + elevation-300 多层投影 + 0.5px 白内衬微环,无硬边框,默认 420px 宽。
+          // 居中采用 CSS Positioned Layout 盒级居中(fixed inset-0 m-auto h-fit)替代 top-1/2 left-1/2 + translate(-50%,-50%):
+          //   1. 彻底根除 Windows 125%/150% 分数缩放及自适应奇数高度下百分比 translate 落入 0.5 物理像素导致的文字/1px 分隔线发糊;
+          //   2. 不再产生 transform 包含块副作用(内部子级 fixed 浮层不再被困在面板局部坐标系内);
+          //   3. 零额外包装 DOM,调用方传入 h-[90vh] / max-h-[85vh] / sm:inset-auto 等均可由 twMerge 直接覆盖。
           // 用 w-[calc(100%-2rem)] + 无断点前缀 max-w-[420px] 确保调用方传入 max-w-lg / max-w-2xl / max-w-[92vw] 时
           // twMerge 可直接覆盖默认上限且保留视口双侧留白;grid-cols-[minmax(0,1fr)] 锁死隐式列轨防超长无空格文件名撑爆。
-          "ds-inset-overlay bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] fixed top-[50%] left-[50%] z-50 grid w-[calc(100%-2rem)] max-w-[420px] grid-cols-[minmax(0,1fr)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[var(--ds-radius-lg)] px-6 pt-[18px] pb-6 shadow-[var(--ds-elevation-300)] duration-150 ease-out data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit) outline-none",
+          "ds-inset-overlay bg-[var(--ds-surface-200)] text-[var(--ds-text-primary)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] fixed inset-0 z-50 m-auto grid h-fit w-[calc(100%-2rem)] max-w-[420px] grid-cols-[minmax(0,1fr)] gap-4 rounded-[var(--ds-radius-lg)] px-6 pt-[18px] pb-6 shadow-[var(--ds-elevation-300)] duration-150 ease-out data-[state=closed]:duration-(--ds-duration-fast) data-[state=closed]:ease-(--ds-ease-exit) outline-none",
           className
         )}
         {...props}

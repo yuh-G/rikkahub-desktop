@@ -160,17 +160,17 @@ function StepJourneyRail({
             <div className="flex min-w-0 items-center gap-1.5">
               <span
                 className={cn(
-                  "inline-flex size-[18px] shrink-0 items-center justify-center rounded-full text-micro font-medium tabular-nums transition-colors duration-200",
+                  "inline-flex size-5 shrink-0 items-center justify-center rounded-full text-mini font-medium tabular-nums transition-colors duration-200",
                   isErrorStep
                     ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger)]"
                     : isDone
                       ? "bg-[var(--ds-success-bg)] text-[var(--ds-success)]"
                       : isCurrent
                         ? "bg-[var(--ds-brand-primary)] text-[var(--ds-brand-primary-text)]"
-                        : "bg-[var(--ds-on-surface)] text-[var(--ds-text-tertiary)]",
+                        : "bg-[var(--ds-on-surface)] text-[var(--ds-text-secondary)]",
                 )}
               >
-                {isDone ? <Check className="size-2.5 stroke-[2.5]" /> : idx + 1}
+                {isDone ? <Check className="size-3 stroke-[2.5]" /> : idx + 1}
               </span>
               <span
                 className={cn(
@@ -179,9 +179,7 @@ function StepJourneyRail({
                     ? "font-medium text-[var(--ds-danger)]"
                     : isCurrent
                       ? "font-medium text-[var(--ds-text-primary)]"
-                      : isDone
-                        ? "text-[var(--ds-text-secondary)]"
-                        : "text-[var(--ds-text-tertiary)]",
+                      : "text-[var(--ds-text-secondary)]",
                 )}
               >
                 {step.label}
@@ -215,7 +213,7 @@ function ReleaseNotesSheet({
   notes,
   title,
   htmlUrl,
-  maxHeightClass = "max-h-[268px]",
+  maxHeightClass = "max-h-[284px]",
 }: {
   notes: string;
   title: string;
@@ -241,8 +239,8 @@ function ReleaseNotesSheet({
     <div className="overflow-hidden rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-100)] shadow-[var(--ds-tool-card-shadow)]">
       <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-divider)] px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <FileText className="size-3.5 shrink-0 text-[var(--ds-text-tertiary)]" />
-          <span className="truncate text-xs font-medium text-[var(--ds-text-primary)]">
+          <FileText className="size-4 shrink-0 text-[var(--ds-icon)]" />
+          <span className="truncate text-compact font-medium text-[var(--ds-text-primary)]">
             {title}
           </span>
         </div>
@@ -250,7 +248,7 @@ function ReleaseNotesSheet({
           <button
             type="button"
             onClick={() => void openExternal(htmlUrl)}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-mini text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] focus-visible:ring-2 focus-visible:ring-ring/40 outline-none"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-xs text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] focus-visible:ring-2 focus-visible:ring-ring/40 outline-none"
           >
             <span>{t("update.view_on_github")}</span>
             <ArrowUpRight className="size-3" />
@@ -374,6 +372,20 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
     installerPath,
     errorMessage,
   });
+
+  // 首开帧由外层 DialogContent 统一播放进场动效，内层主体不叠双重 .rk-content-enter 透明度层；
+  // 仅在弹窗已打开状态下发生过任意阶段跃迁(含返回 overview)后启用阶段切换淡入（与 SettingsDialogBody 闩锁同构）。
+  const openedStageRef = React.useRef<UpdateStage | null>(null);
+  const hasSwitchedStageRef = React.useRef(false);
+  if (!open) {
+    openedStageRef.current = null;
+    hasSwitchedStageRef.current = false;
+  } else if (openedStageRef.current === null) {
+    openedStageRef.current = stage;
+  } else if (openedStageRef.current !== stage) {
+    hasSwitchedStageRef.current = true;
+  }
+  const animateStageSwitch = open && hasSwitchedStageRef.current;
 
   const isLocked = stage === "downloading" || stage === "launching";
 
@@ -665,15 +677,15 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
             <DialogDescription asChild>
               {info.isNewer ? (
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--ds-text-secondary)]">
-                  <span className="inline-flex items-center rounded-md bg-[var(--ds-on-surface)] px-1.5 py-0.5 font-mono text-mini font-medium text-[var(--ds-text-secondary)] tabular-nums">
+                  <span className="inline-flex items-center rounded-md bg-[var(--ds-on-surface)] px-1.5 py-0.5 font-mono text-xs font-medium text-[var(--ds-text-secondary)] tabular-nums">
                     {formatVersionTag(info.current)}
                   </span>
-                  <ArrowRight className="size-3 shrink-0 text-[var(--ds-text-tertiary)]" />
-                  <span className="inline-flex items-center rounded-md bg-[var(--ds-pill-bg)] px-1.5 py-0.5 font-mono text-mini font-medium text-[var(--ds-brand-primary)] tabular-nums">
+                  <ArrowRight className="size-3 shrink-0 text-[var(--ds-icon)]" />
+                  <span className="inline-flex items-center rounded-md bg-[var(--ds-pill-bg)] px-1.5 py-0.5 font-mono text-xs font-medium text-[var(--ds-brand-primary)] tabular-nums">
                     {formatVersionTag(info.latest)}
                   </span>
                   {packageSizeLabel ? (
-                    <span className="pl-0.5 font-mono text-mini text-[var(--ds-text-tertiary)] tabular-nums">
+                    <span className="pl-0.5 font-mono text-xs text-[var(--ds-text-secondary)] tabular-nums">
                       · {packageSizeLabel}
                     </span>
                   ) : null}
@@ -694,7 +706,13 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
         {canDirectUpdate ? <StepJourneyRail stage={stage} errorKind={errorKind} /> : null}
 
         {/* ── 阶段主体内容区 ─────────────────────────────────────────────── */}
-        <div key={stage} className="rk-content-enter relative z-[1] space-y-3 px-6 pb-5">
+        <div
+          key={stage}
+          className={cn(
+            "relative z-[1] space-y-3 px-6 pb-5",
+            animateStageSwitch && "rk-content-enter",
+          )}
+        >
           {stage === "latest" ? (
             <div className="flex items-center gap-3 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-100)] px-4 py-3.5 shadow-[var(--ds-tool-card-shadow)]">
               <ShieldCheck className="size-4 shrink-0 text-[var(--ds-success)]" />
@@ -972,7 +990,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="px-2.5 text-[var(--ds-text-tertiary)] hover:text-[var(--ds-text-primary)]"
+                className="px-2.5 text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                 onClick={() => void skipThisVersion()}
               >
                 {t("update.skip_version")}
@@ -1029,7 +1047,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
             </>
           ) : stage === "downloading" ? (
             <>
-              <span className="min-w-0 truncate text-mini text-[var(--ds-text-tertiary)]">
+              <span className="min-w-0 truncate text-xs text-[var(--ds-text-secondary)]">
                 {t("update.download_auto_ready_hint")}
               </span>
               <Button
@@ -1048,7 +1066,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="px-2.5 text-[var(--ds-text-tertiary)] hover:text-[var(--ds-text-primary)]"
+                  className="px-2.5 text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                   onClick={() => void skipThisVersion()}
                 >
                   {t("update.skip_version")}
@@ -1091,7 +1109,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
               </div>
             </>
           ) : stage === "launching" ? (
-            <div className="ml-auto text-xs text-[var(--ds-text-tertiary)]">
+            <div className="ml-auto text-xs text-[var(--ds-text-secondary)]">
               {t("update.updating")}
             </div>
           ) : (
@@ -1101,7 +1119,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="px-2.5 text-[var(--ds-text-tertiary)] hover:text-[var(--ds-text-primary)]"
+                className="px-2.5 text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
                 onClick={() => {
                   setErrorMessage(null);
                   if (errorKind === "download") {

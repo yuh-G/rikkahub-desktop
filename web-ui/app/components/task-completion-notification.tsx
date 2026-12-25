@@ -16,8 +16,16 @@ import * as React from "react";
 import { AlertCircle, Check, Folder, HelpCircle, ShieldAlert, X } from "lucide-react";
 import { useLocation, useNavigate } from "react-router";
 
+import {
+  TASK_NOTIFICATION_MAX_QUEUE_ITEMS,
+  buildTaskNotificationCardContent,
+  formatTaskDurationLabel,
+  type TaskNotificationCardViewModel,
+} from "@server/foundation/task-notification-format";
 import { AppBrandIcon } from "~/components/logo";
+import { PresenceSurface } from "~/components/ui/motion";
 import i18n from "~/i18n";
+import { prefersReducedMotion, useStableDialogData } from "~/lib/motion";
 import { isTauriEnvironment } from "~/lib/system-info";
 import { cn } from "~/lib/utils";
 import { onAppEvent } from "~/services/app-events";
@@ -29,10 +37,11 @@ import {
 } from "~/stores/container-tabs-store";
 import { warmConversationStream } from "~/stores/conversation-stream";
 import { closeSettingsDialog, useSettingsDialogStore } from "~/stores/settings-dialog-store";
-import type { TaskNotificationEventDto, TaskNotificationKindDto } from "~/types";
+import type { TaskNotificationEventDto } from "~/types";
+
+export { formatTaskDurationLabel, type TaskNotificationCardViewModel };
 
 const MAX_SEEN_EVENT_IDS = 128;
-const MAX_NOTIFICATION_QUEUE_ITEMS = 32;
 
 export interface TaskNotificationVisibilitySnapshot {
   readonly enabled: boolean;
@@ -42,7 +51,7 @@ export interface TaskNotificationVisibilitySnapshot {
   readonly visibleConversationIds: readonly string[];
 }
 
-export function isMainConversationViewObscured(
+function isMainConversationViewObscured(
   pathname: string,
   settingsDialogOpen: boolean,
 ): boolean {
@@ -66,110 +75,12 @@ export function shouldShowTaskCompletionPopup(
   return !snapshot.visibleConversationIds.includes(conversationId);
 }
 
-/** 格式化耗时：小于 3 秒不展示，3~59 秒显示 `12s`，1 分钟以上显示 `1m 24s`。 */
-export function formatTaskDurationLabel(durationMs: number): string {
-  if (!Number.isFinite(durationMs) || durationMs < 3000) return "";
-  const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
-}
-
-export interface TaskNotificationCardViewModel {
-  readonly id: string;
-  readonly conversationId: string;
-  readonly workspaceId: string | null;
-  readonly isWorkspace: boolean;
-  readonly kind: TaskNotificationKindDto;
-  readonly sourceLabel: string;
-  readonly stateLabel: string;
-  readonly title: string;
-  readonly body: string;
-  readonly closeLabel: string;
-}
-
 export function buildTaskNotificationCardViewModel(
   event: TaskNotificationEventDto,
   t: (key: string, options?: Record<string, unknown>) => string = (key, options) =>
     i18n.t(key, options),
 ): TaskNotificationCardViewModel {
-  const isWorkspace = Boolean(event.workspaceId);
-  const sourceLabel =
-    (isWorkspace ? event.workspaceName : event.assistantName)?.trim() || "RikkaHub";
-
-  let baseState: string;
-  switch (event.kind) {
-    case "error":
-      baseState = t("common:task_notification.state_error");
-      break;
-    case "awaiting_approval":
-      baseState = t("common:task_notification.state_awaiting_approval");
-      break;
-    case "awaiting_input":
-      baseState = t("common:task_notification.state_awaiting_input");
-      break;
-    case "completed":
-    default:
-      baseState = isWorkspace
-        ? t("common:task_notification.state_task_done")
-        : t("common:task_notification.state_reply_done");
-      break;
-  }
-
-  const durationLabel =
-    event.kind === "completed" || event.kind === "error"
-      ? formatTaskDurationLabel(event.durationMs)
-      : "";
-  const stateLabel = durationLabel ? `${baseState} · ${durationLabel}` : baseState;
-
-  const title =
-    event.title?.trim() ||
-    (isWorkspace
-      ? t("common:task_notification.untitled_task")
-      : t("common:task_notification.untitled_chat"));
-
-  let body = event.preview?.trim() || "";
-  if (event.kind === "awaiting_approval") {
-    if (body && event.toolName && !body.startsWith(event.toolName)) {
-      body = `${event.toolName}: ${body}`;
-    } else if (!body) {
-      body = event.toolName
-        ? t("common:task_notification.fallback_approval_tool", { tool: event.toolName })
-        : t("common:task_notification.fallback_approval");
-    }
-  } else if (event.kind === "awaiting_input") {
-    if (body && event.pluginName) {
-      body = `${event.pluginName} · ${body}`;
-    } else if (!body) {
-      body = event.pluginName
-        ? t("common:task_notification.fallback_input_plugin", { plugin: event.pluginName })
-        : t("common:task_notification.fallback_input");
-    }
-  } else if (!body) {
-    if (event.kind === "error") {
-      body = t("common:task_notification.fallback_error");
-    } else if (event.hasImageOutput) {
-      body = t("common:task_notification.fallback_image");
-    } else if (event.toolCallCount > 0 || isWorkspace) {
-      body = t("common:task_notification.fallback_task");
-    } else {
-      body = t("common:task_notification.fallback_reply");
-    }
-  }
-
-  return {
-    id: event.id,
-    conversationId: event.conversationId,
-    workspaceId: event.workspaceId,
-    isWorkspace,
-    kind: event.kind,
-    sourceLabel,
-    stateLabel,
-    title,
-    body,
-    closeLabel: t("common:task_notification.close"),
-  };
+  return buildTaskNotificationCardContent(event, t);
 }
 
 // ── 首页 "/" 新建会话首条消息在途登记（根除 POST /messages 返回前秒报错/秒回的假后台竞态）──
@@ -247,6 +158,7 @@ export async function registerPendingForegroundConversation(
 
 interface NotificationThemePayload {
   isDark: boolean;
+  reduceMotion: boolean;
   rootFontSize: string;
   surfaceBg: string;
   textPrimary: string;
@@ -338,6 +250,7 @@ function captureLiveNotificationTheme(): NotificationThemePayload | null {
 
   return {
     isDark: root.classList.contains("dark"),
+    reduceMotion: prefersReducedMotion(),
     rootFontSize: window.getComputedStyle(root).fontSize?.trim() || "16px",
     surfaceBg: resolveBg("var(--ds-menu-bg, var(--ds-surface-elevated, var(--card)))"),
     textPrimary: resolveColor("var(--ds-text-primary, var(--foreground))"),
@@ -602,7 +515,7 @@ export function TaskCompletionNotificationHost() {
     const observer = new MutationObserver(scheduleThemeSync);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "data-theme", "style"],
+      attributeFilter: ["class", "data-theme", "data-reduce-motion", "style"],
     });
     const fontEl = document.getElementById("rikkahub-font-faces");
     if (fontEl) {
@@ -669,7 +582,7 @@ export function TaskCompletionNotificationHost() {
       const viewModel = buildTaskNotificationCardViewModel(event);
       setWebQueue((prev) => {
         const next = prev.filter((entry) => entry.conversationId !== viewModel.conversationId);
-        if (next.length >= MAX_NOTIFICATION_QUEUE_ITEMS) {
+        if (next.length >= TASK_NOTIFICATION_MAX_QUEUE_ITEMS) {
           next.shift();
         }
         next.push(viewModel);
@@ -714,21 +627,27 @@ export function TaskCompletionNotificationHost() {
     };
   }, [openTargetConversation]);
 
-  const topWebItem = webQueue[webQueue.length - 1];
-  if (!topWebItem) return null;
+  const topWebItem = webQueue[webQueue.length - 1] ?? null;
+  const stableWebItem = useStableDialogData(topWebItem);
 
   return (
-    <div className="pointer-events-none fixed right-5 bottom-5 z-50 animate-in fade-in-0 slide-in-from-bottom-2 duration-(--ds-duration-fast) ease-(--ds-ease-soft)">
-      <TaskCompletionFloatingCard
-        item={topWebItem}
-        extraCount={Math.max(0, webQueue.length - 1)}
-        onActivate={() => {
-          const { conversationId, workspaceId } = topWebItem;
-          setWebQueue((prev) => prev.filter((entry) => entry.conversationId !== conversationId));
-          openTargetConversation(conversationId, workspaceId);
-        }}
-        onDismiss={() => setWebQueue([])}
-      />
-    </div>
+    <PresenceSurface
+      show={Boolean(topWebItem)}
+      preset="floating-pill"
+      className="pointer-events-none fixed right-5 bottom-5 z-50"
+    >
+      {stableWebItem ? (
+        <TaskCompletionFloatingCard
+          item={stableWebItem}
+          extraCount={Math.max(0, webQueue.length - 1)}
+          onActivate={() => {
+            const { conversationId, workspaceId } = stableWebItem;
+            setWebQueue((prev) => prev.filter((entry) => entry.conversationId !== conversationId));
+            openTargetConversation(conversationId, workspaceId);
+          }}
+          onDismiss={() => setWebQueue([])}
+        />
+      ) : null}
+    </PresenceSurface>
   );
 }

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Assistant, JsonValue, MessagePart, StoredFile, ToolOutputEntry } from "../foundation/types";
 import type { ToolResult } from "../inference-engine/events";
 import { extensionFromMime, getStringArray, isRecord } from "../foundation/utils";
+import { ensureModelImageFileReady, warmImageCachesAsync } from "../files/image-cache";
 import { filesDir } from "../foundation/paths";
 import { saveState, state } from "../persistence/json-store";
 import { addLog } from "../api/logs";
@@ -163,6 +164,10 @@ async function saveToolBinaryContent(data: string, mime: string, prefix: string)
   const fileEntry: StoredFile = { id: fileId, path: target, fileName, mime, size: statSync(target).size };
   state.files.push(fileEntry);
   saveState();
+  if (mime.toLowerCase().startsWith("image/")) {
+    warmImageCachesAsync(fileEntry);
+    await ensureModelImageFileReady(fileEntry.path, fileEntry.mime);
+  }
   return `/api/files/${fileId}/content`;
 }
 

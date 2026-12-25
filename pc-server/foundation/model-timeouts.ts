@@ -60,13 +60,15 @@ export async function normalizeModelFetchInput(
   };
 }
 
-/** 阶段 2：按需零缓冲透传包装 2xx 响应体流（highWaterMark: 0），每次拉取分片重新计时；0 表示关闭看门狗。 */
+const watchedResponses = new WeakSet<Response>();
+
+/** 阶段 2：按需零缓冲透传包装 2xx 响应体流（highWaterMark: 0），每次拉取分片重新计时；0 表示关闭看门狗，已包装响应幂等直通。 */
 export function wrapResponseBodyWithIdleTimeout(
   response: Response,
   idleTimeoutMs: number = MODEL_IDLE_TIMEOUT_MS,
   onIdleTimeout?: (error: Error) => void,
 ): Response {
-  if (!response.ok || !response.body || idleTimeoutMs <= 0) {
+  if (!response.ok || !response.body || idleTimeoutMs <= 0 || watchedResponses.has(response)) {
     return response;
   }
   const reader = response.body.getReader();
@@ -108,6 +110,7 @@ export function wrapResponseBodyWithIdleTimeout(
   if (response.url) {
     Object.defineProperty(wrapped, "url", { value: response.url, configurable: true });
   }
+  watchedResponses.add(wrapped);
   return wrapped;
 }
 

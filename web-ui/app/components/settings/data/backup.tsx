@@ -44,8 +44,8 @@ export function BackupSection({
   const chatUnsyncable = ANDROID_COMPAT_CARD_ENABLED && schemaStatus != null && !schemaStatus.hasAndroidSchema;
 
   // 导出前确认走全局 confirmDialog:它挂在 root、z 序在设置模态之上。此前手写的
-  // fixed 遮罩渲染在模态 DialogContent 内部,而 DialogContent 带 transform(成为 fixed 的
-  // 包含块)+ overflow-hidden——遮罩被困在面板里,且按 Esc 关掉的是整个设置模态。
+  // fixed 遮罩渲染在模态 DialogContent(overflow-hidden)内部——遮罩与焦点管理与设置模态冲突,
+  // 且按 Esc 关掉的是整个设置模态。
   const handleExportClick = async () => {
     // 描述里的对话数用这里取回的局部值:setSchemaStatus 是异步的,读 state 会拿到旧值。
     let status = schemaStatus;

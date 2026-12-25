@@ -20,7 +20,7 @@ import type { ProviderModel } from "~/types";
 
 // 模型菜单底部内联思考强度滑轨（Codex 风格饱满胶囊滑槽 + RikkaHub 菜单体系融合）：
 // 18px 厚胶囊内凹底槽 + 22px 立体纯白正圆球滑块（首尾完全包覆轨道半圆头零外溢，首尾刻度与轨道半圆心严格同心），
-// 槽内 4px 内嵌微刻度点，常规开启档清澈科技蓝填充 + 峰值「最大 (max)」档星云极光渐变与微星尘，
+// 槽内 4px 内嵌微刻度点，常规开启档随当前主题有彩种子色耦合填充 + 峰值「最大 (max)」档 OKLCH 同源动态星云极光与微星尘，
 // 右侧挡位读数色彩与轨道语义联动，拖拽 1:1 连续跟手、松手柔和磁吸、乐观提交零闪灰。
 
 type ReasoningLevel = "off" | "auto" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -329,7 +329,7 @@ export function ReasoningSubmenu({ disabled = false, open }: ReasoningSubmenuPro
               <ReasoningGaugeIcon
                 angle={gaugeAngle}
                 className={cn(
-                  "size-4 transition-[color,opacity] duration-150",
+                  "size-4 transition-[color,opacity] duration-(--ds-duration-fast)",
                   displayedPreset.key === "off"
                     ? "text-[var(--ds-icon)] opacity-65"
                     : "text-[var(--ds-icon)]",
@@ -350,7 +350,7 @@ export function ReasoningSubmenu({ disabled = false, open }: ReasoningSubmenuPro
             ))}
             <span
               className={cn(
-                "col-start-1 row-start-1 font-medium transition-[color,opacity] duration-150",
+                "col-start-1 row-start-1 font-medium transition-[color,opacity] duration-(--ds-duration-fast)",
                 resolveLevelTextColorClass(displayedPreset.key),
                 isHoverPreviewing && "opacity-75",
               )}
@@ -395,7 +395,7 @@ export function ReasoningSubmenu({ disabled = false, open }: ReasoningSubmenuPro
                 className={cn(
                   "relative h-full rounded-full bg-[image:var(--ds-reasoning-fill)]",
                   hasVisibleFill ? "opacity-100" : "opacity-0",
-                  !isDragging && "transition-[width,opacity] duration-150 ease-[var(--ds-ease-soft)]",
+                  !isDragging && "transition-[width,opacity] duration-(--ds-duration-fast) ease-[var(--ds-ease-soft)]",
                 )}
                 style={{ width: fillWidth }}
               >
@@ -403,7 +403,7 @@ export function ReasoningSubmenu({ disabled = false, open }: ReasoningSubmenuPro
                 {isPeakActive ? (
                   <div
                     aria-hidden="true"
-                    className="absolute inset-0 overflow-hidden rounded-full animate-in fade-in duration-200"
+                    className="absolute inset-0 overflow-hidden rounded-full animate-in fade-in duration-(--ds-duration-expand)"
                   >
                     <div className="rk-reasoning-peak-stream" />
                     <div className="rk-reasoning-peak-aurora" />
@@ -425,7 +425,7 @@ export function ReasoningSubmenu({ disabled = false, open }: ReasoningSubmenuPro
                   key={preset.key}
                   aria-hidden="true"
                   className={cn(
-                    "pointer-events-none absolute top-[10px] z-[1] size-1 -translate-x-1/2 rounded-full transition-[transform,opacity,background-color] duration-150",
+                    "pointer-events-none absolute top-[10px] z-[1] size-1 -translate-x-1/2 rounded-full transition-[transform,opacity,background-color] duration-(--ds-duration-fast)",
                     isUnderThumb || (isPeakActive && !isHoveredTick)
                       ? "scale-75 opacity-0"
                       : isPassed
@@ -450,8 +450,8 @@ export function ReasoningSubmenu({ disabled = false, open }: ReasoningSubmenuPro
               className={cn(
                 "pointer-events-none absolute top-[1px] z-[2] size-[22px] -translate-x-1/2 rounded-full bg-white shadow-[var(--ds-reasoning-thumb-shadow)]",
                 isDragging
-                  ? "scale-[1.08] transition-[transform,box-shadow] duration-100"
-                  : "transition-[left,transform,box-shadow] duration-150 ease-[var(--ds-ease-soft)] group-hover/reasoning-slider:scale-[1.04] group-focus-visible/reasoning-slider:ring-2 group-focus-visible/reasoning-slider:ring-[var(--ring)]",
+                  ? "scale-[1.08] transition-[transform,box-shadow] duration-(--ds-duration-micro)"
+                  : "transition-[left,transform,box-shadow] duration-(--ds-duration-fast) ease-[var(--ds-ease-soft)] group-hover/reasoning-slider:scale-[1.04] group-focus-visible/reasoning-slider:ring-2 group-focus-visible/reasoning-slider:ring-[var(--ring)]",
               )}
               style={{ left: thumbPercent }}
             />

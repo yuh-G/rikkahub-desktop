@@ -1,4 +1,5 @@
 import * as React from "react";
+import { FlipHorizontal2, Maximize2, RotateCcw, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 
 import type {
   PreviewDimensions,
@@ -7,7 +8,7 @@ import type {
 } from "~/hooks/use-image-preview-transform";
 import { cn } from "~/lib/utils";
 
-export const TRANSPARENT_CHECKERBOARD_STYLE: React.CSSProperties = {
+const TRANSPARENT_CHECKERBOARD_STYLE: React.CSSProperties = {
   backgroundImage:
     "linear-gradient(45deg, rgba(255,255,255,0.06) 25%, transparent 25%), linear-gradient(-45deg, rgba(255,255,255,0.06) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(255,255,255,0.06) 75%), linear-gradient(-45deg, transparent 75%, rgba(255,255,255,0.06) 75%)",
   backgroundSize: "20px 20px",
@@ -21,6 +22,180 @@ const useIsomorphicLayoutEffect =
 
 function isOverlayControlTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("[data-preview-overlay-control]"));
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+export interface UseImagePreviewHotkeysOptions {
+  enabled: boolean;
+  transform: Pick<
+    UseImagePreviewTransformResult,
+    "zoomIn" | "zoomOut" | "fitToWindow" | "zoomToActualSize"
+  >;
+  onPrev?: (() => void) | null;
+  onNext?: (() => void) | null;
+}
+
+/** 对话与画室灯箱同源共用的键盘导航与缩放快捷键（←/→ 切图、+/=/-/_ 缩放、0 适应窗口、1 原始比例）。 */
+export function useImagePreviewHotkeys({
+  enabled,
+  transform,
+  onPrev,
+  onNext,
+}: UseImagePreviewHotkeysOptions): void {
+  const handlersRef = React.useRef({ transform, onPrev, onNext });
+  handlersRef.current = { transform, onPrev, onNext };
+
+  React.useEffect(() => {
+    if (!enabled) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (isEditableKeyboardTarget(event.target)) return;
+      const current = handlersRef.current;
+
+      if (event.key === "ArrowLeft") {
+        if (current.onPrev) {
+          event.preventDefault();
+          current.onPrev();
+        }
+      } else if (event.key === "ArrowRight") {
+        if (current.onNext) {
+          event.preventDefault();
+          current.onNext();
+        }
+      } else if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        current.transform.zoomIn();
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        current.transform.zoomOut();
+      } else if (event.key === "0") {
+        event.preventDefault();
+        current.transform.fitToWindow();
+      } else if (event.key === "1") {
+        event.preventDefault();
+        current.transform.zoomToActualSize();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [enabled]);
+}
+
+export interface ImagePreviewControlLabels {
+  zoomOut: string;
+  zoomIn: string;
+  zoomFit: string;
+  zoomActual: string;
+  rotateLeft: string;
+  rotateRight: string;
+  flipHorizontal: string;
+}
+
+/** 对话与画室灯箱同源共用的画布几何控制坞（缩小 / 百分比归位 / 放大 / 1:1 / 适应重置 / ±90° 旋转 / 水平翻转）。 */
+export function ImagePreviewControlsDock({
+  transform,
+  labels,
+}: {
+  transform: UseImagePreviewTransformResult;
+  labels: ImagePreviewControlLabels;
+}) {
+  return (
+    <div className="flex items-center gap-0.5 rounded-[var(--ds-radius-md)] bg-white/10 p-1 backdrop-blur-md">
+      <button
+        type="button"
+        onClick={transform.zoomOut}
+        title={labels.zoomOut}
+        aria-label={labels.zoomOut}
+        className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors duration-(--ds-duration-micro) hover:bg-white/15 hover:text-white"
+      >
+        <ZoomOut className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={transform.fitToWindow}
+        title={labels.zoomFit}
+        className="min-w-13 rounded-[var(--ds-radius-sm)] px-2 py-1 text-center text-xs tabular-nums text-white/90 transition-colors duration-(--ds-duration-micro) hover:bg-white/15"
+      >
+        {transform.metrics.zoomPercent}%
+      </button>
+      <button
+        type="button"
+        onClick={transform.zoomIn}
+        title={labels.zoomIn}
+        aria-label={labels.zoomIn}
+        className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors duration-(--ds-duration-micro) hover:bg-white/15 hover:text-white"
+      >
+        <ZoomIn className="size-3.5" />
+      </button>
+
+      <div className="mx-0.5 h-3.5 w-px bg-white/15" />
+
+      <button
+        type="button"
+        onClick={transform.zoomToActualSize}
+        title={transform.metrics.isActualSize ? labels.zoomFit : labels.zoomActual}
+        aria-label={labels.zoomActual}
+        className={cn(
+          "flex h-7 items-center justify-center rounded-[var(--ds-radius-sm)] px-2 text-mini font-medium tabular-nums transition-colors duration-(--ds-duration-micro)",
+          transform.metrics.isActualSize && transform.manualScale !== null
+            ? "bg-white/25 text-white"
+            : "text-white/80 hover:bg-white/15 hover:text-white",
+        )}
+      >
+        1:1
+      </button>
+      <button
+        type="button"
+        onClick={transform.resetAll}
+        title={labels.zoomFit}
+        aria-label={labels.zoomFit}
+        className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors duration-(--ds-duration-micro) hover:bg-white/15 hover:text-white"
+      >
+        <Maximize2 className="size-3.5" />
+      </button>
+
+      <div className="mx-0.5 h-3.5 w-px bg-white/15" />
+
+      <button
+        type="button"
+        onClick={transform.rotateLeft}
+        title={labels.rotateLeft}
+        aria-label={labels.rotateLeft}
+        className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors duration-(--ds-duration-micro) hover:bg-white/15 hover:text-white"
+      >
+        <RotateCcw className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={transform.rotateRight}
+        title={labels.rotateRight}
+        aria-label={labels.rotateRight}
+        className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors duration-(--ds-duration-micro) hover:bg-white/15 hover:text-white"
+      >
+        <RotateCw className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={transform.toggleFlipX}
+        title={labels.flipHorizontal}
+        aria-label={labels.flipHorizontal}
+        className={cn(
+          "flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] transition-colors duration-(--ds-duration-micro)",
+          transform.flipX
+            ? "bg-white/25 text-white"
+            : "text-white/80 hover:bg-white/15 hover:text-white",
+        )}
+      >
+        <FlipHorizontal2 className="size-3.5" />
+      </button>
+    </div>
+  );
 }
 
 export interface ImagePreviewStageProps {

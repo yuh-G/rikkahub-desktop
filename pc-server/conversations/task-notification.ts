@@ -15,6 +15,12 @@
 import process from "node:process";
 
 import { broadcastTaskNotification, broadcastTaskNotificationClear } from "../api/sse";
+import {
+  buildTaskNotificationCardContent,
+  createStaticTaskNotificationTranslator,
+  sliceCodePoints,
+  type TaskNotificationCardViewModel,
+} from "../foundation/task-notification-format";
 import type {
   Assistant,
   Conversation,
@@ -65,8 +71,9 @@ export function stripMarkdownForNotificationPreview(
     .trim();
 
   if (!text || text === "(empty response)") return "";
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars).trimEnd()}…`;
+  const clipped = sliceCodePoints(text, maxChars);
+  if (clipped.length === text.length) return text;
+  return `${clipped.trimEnd()}…`;
 }
 
 /**
@@ -164,7 +171,9 @@ export function buildTaskCompletedEvent(params: {
 
   let hasImageOutput = false;
   let toolCallCount = 0;
+  let hasNonLoadingPart = false;
   for (const part of message.parts) {
+    if (part.type !== "loading") hasNonLoadingPart = true;
     if (part.type === "image") hasImageOutput = true;
     if (part.type === "tool") {
       toolCallCount += 1;
@@ -180,7 +189,7 @@ export function buildTaskCompletedEvent(params: {
     !textPreview &&
     !hasImageOutput &&
     toolCallCount === 0 &&
-    message.parts.length === 0
+    !hasNonLoadingPart
   ) {
     return null;
   }
@@ -317,162 +326,17 @@ export function buildChatPendingToolNotificationEvent(params: {
   };
 }
 
-export interface DesktopNotificationShellCardPayload {
-  readonly id: string;
-  readonly conversationId: string;
-  readonly workspaceId: string | null;
-  readonly isWorkspace: boolean;
-  readonly kind: TaskNotificationKindDto;
-  readonly sourceLabel: string;
-  readonly stateLabel: string;
-  readonly title: string;
-  readonly body: string;
-  readonly closeLabel: string;
-}
-
-function formatDurationShort(durationMs: number): string {
-  if (!Number.isFinite(durationMs) || durationMs < 3000) return "";
-  const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
-}
-
-interface NotificationStrings {
-  stateTaskDone: string;
-  stateReplyDone: string;
-  stateError: string;
-  stateAwaitingApproval: string;
-  stateAwaitingInput: string;
-  untitledTask: string;
-  untitledChat: string;
-  fallbackTask: string;
-  fallbackReply: string;
-  fallbackImage: string;
-  fallbackError: string;
-  fallbackApproval: (toolName?: string | null) => string;
-  fallbackInput: (pluginName?: string | null) => string;
-  close: string;
-}
-
-const ZH_STRINGS: NotificationStrings = {
-  stateTaskDone: "任务已完成",
-  stateReplyDone: "回复已完成",
-  stateError: "执行中断",
-  stateAwaitingApproval: "等待你审批",
-  stateAwaitingInput: "等待你回复",
-  untitledTask: "工作区任务",
-  untitledChat: "新对话",
-  fallbackTask: "任务已执行完成，点击查看结果。",
-  fallbackReply: "回复已生成完毕，点击查看详情。",
-  fallbackImage: "图像已生成完毕，点击查看作品。",
-  fallbackError: "后台执行遇到错误，点击查看详情。",
-  fallbackApproval: (tool) =>
-    tool ? `请求执行 ${tool}，点击返回确认权限。` : "有操作正在等待你的权限确认，点击返回处理。",
-  fallbackInput: (plugin) =>
-    plugin
-      ? `插件「${plugin}」正在等待你的选择或输入，点击返回作答。`
-      : "AI 提出了选项或问题，正在等待你的选择。",
-  close: "关闭提醒",
-};
-
-const EN_STRINGS: NotificationStrings = {
-  stateTaskDone: "Task completed",
-  stateReplyDone: "Reply ready",
-  stateError: "Interrupted",
-  stateAwaitingApproval: "Approval needed",
-  stateAwaitingInput: "Input needed",
-  untitledTask: "Workspace task",
-  untitledChat: "New chat",
-  fallbackTask: "Task finished running. Click to view results.",
-  fallbackReply: "Reply finished generating. Click to view.",
-  fallbackImage: "Image generation finished. Click to view.",
-  fallbackError: "Background run encountered an error. Click to inspect.",
-  fallbackApproval: (tool) =>
-    tool
-      ? `Permission requested for ${tool}. Click to review.`
-      : "An action is waiting for your approval. Click to review.",
-  fallbackInput: (plugin) =>
-    plugin
-      ? `Plugin "${plugin}" is waiting for your choice or input.`
-      : "The assistant is waiting for your selection or reply.",
-  close: "Dismiss notification",
-};
+export type DesktopNotificationShellCardPayload = TaskNotificationCardViewModel;
 
 /** 将提醒事件格式化为桌面无边框弹窗可直接渲染的本地化视图载荷（脱离主窗口 JS 亦可独立呈现）。 */
 export function formatDesktopNotificationShellCard(
   event: TaskNotificationEventDto,
   language = state.settings.displaySetting?.language ?? "zh-CN",
 ): DesktopNotificationShellCardPayload {
-  const s = String(language).toLowerCase().startsWith("en") ? EN_STRINGS : ZH_STRINGS;
-  const isWorkspace = Boolean(event.workspaceId);
-  const sourceLabel =
-    (isWorkspace ? event.workspaceName : event.assistantName)?.trim() || "RikkaHub";
-
-  let baseState: string;
-  switch (event.kind) {
-    case "error":
-      baseState = s.stateError;
-      break;
-    case "awaiting_approval":
-      baseState = s.stateAwaitingApproval;
-      break;
-    case "awaiting_input":
-      baseState = s.stateAwaitingInput;
-      break;
-    case "completed":
-    default:
-      baseState = isWorkspace ? s.stateTaskDone : s.stateReplyDone;
-      break;
-  }
-
-  const duration =
-    event.kind === "completed" || event.kind === "error"
-      ? formatDurationShort(event.durationMs)
-      : "";
-  const stateLabel = duration ? `${baseState} · ${duration}` : baseState;
-
-  const title =
-    event.title?.trim() || (isWorkspace ? s.untitledTask : s.untitledChat);
-
-  let body = event.preview?.trim() || "";
-  if (event.kind === "awaiting_approval") {
-    if (body && event.toolName && !body.startsWith(event.toolName)) {
-      body = `${event.toolName}: ${body}`;
-    } else if (!body) {
-      body = s.fallbackApproval(event.toolName);
-    }
-  } else if (event.kind === "awaiting_input") {
-    if (body && event.pluginName) {
-      body = `${event.pluginName} · ${body}`;
-    } else if (!body) {
-      body = s.fallbackInput(event.pluginName);
-    }
-  } else if (!body) {
-    if (event.kind === "error") {
-      body = s.fallbackError;
-    } else if (event.hasImageOutput) {
-      body = s.fallbackImage;
-    } else if (event.toolCallCount > 0 || isWorkspace) {
-      body = s.fallbackTask;
-    } else {
-      body = s.fallbackReply;
-    }
-  }
-
-  return {
-    id: event.id,
-    conversationId: event.conversationId,
-    workspaceId: event.workspaceId,
-    isWorkspace,
-    kind: event.kind,
-    sourceLabel,
-    stateLabel,
-    title,
-    body,
-    closeLabel: s.close,
-  };
+  return buildTaskNotificationCardContent(
+    event,
+    createStaticTaskNotificationTranslator(language),
+  );
 }
 
 /** 统一发射提醒事件：开关关闭时静默跳过；开启时同步写 SSE `/api/events` 与桌面壳直通 stdout 标记。 */

@@ -13,7 +13,6 @@ fn main() {
                 "is_tray_available",
                 "restart_app",
                 "sync_notification_context",
-                "show_task_notification",
                 "dismiss_task_notification",
                 "notification_window_ready",
                 "present_notification_window",

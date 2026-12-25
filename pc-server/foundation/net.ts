@@ -4,6 +4,7 @@
 import http from "node:http";
 
 import { reportError } from "../observability/app-errors";
+import { formatStreamIdleTimeoutMessage } from "./model-timeouts";
 import { isRecord } from "./utils";
 import { RUNNING_IN_CONTAINER } from "./platform";
 import { defaultPreferredPort } from "./port-binding";
@@ -564,7 +565,7 @@ export function readWithIdleTimeout<T>(read: () => Promise<T>, timeoutMs: number
     read(),
     new Promise<T>((_, reject) => {
       timer = setTimeout(
-        () => reject(new Error(errorMessage ?? `流空闲超时:${Math.round(timeoutMs / 1000)}s 未收到上游数据`)),
+        () => reject(new Error(errorMessage ?? formatStreamIdleTimeoutMessage(timeoutMs))),
         timeoutMs,
       );
     }),

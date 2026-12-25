@@ -1,24 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  calculateImageSampleSize,
   LOSSLESS_PASSTHROUGH_IMAGE_MIMES,
   normalizeImageForModelUpload,
 } from "~/lib/image-normalize";
-
-describe("calculateImageSampleSize", () => {
-  test("keeps long screenshots at original resolution when under pixel budget", () => {
-    expect(calculateImageSampleSize(1272, 2800, 10_000, 16_000_000)).toBe(1);
-  });
-
-  test("downsamples very large images by pixel budget", () => {
-    expect(calculateImageSampleSize(5000, 5000, 10_000, 16_000_000)).toBe(2);
-  });
-
-  test("downsamples extremely long images by max dimension", () => {
-    expect(calculateImageSampleSize(1200, 20_000, 10_000, 16_000_000)).toBe(2);
-  });
-});
 
 describe("normalizeImageForModelUpload 无损原图入库契约", () => {
   test("PNG / JPEG / WebP / GIF（含 8MB 4K 透明截图）100% 零拷贝原引用直通，不篡改字节、MIME 或文件名", async () => {

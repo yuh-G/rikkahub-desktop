@@ -277,4 +277,36 @@ describe("task-notification 统一桌面提醒域（终局 + 待用户审批/选
     expect(rustSrc).toContain(`strip_prefix("${DESKTOP_NOTIFY_STDOUT_PREFIX}")`);
     expect(rustSrc).toContain(`strip_prefix("${DESKTOP_NOTIFY_CLEAR_STDOUT_PREFIX}")`);
   });
+
+  test("UTF-16 代理对边界截断安全与 loading 占位空消息静默保护", () => {
+    // 恰好在第 5 个码点处放置双码元 Emoji(👋 = U+1F44B)，截断上限 5 不得产生孤立高代理项
+    const preview = stripMarkdownForNotificationPreview("你好世界👋后面还有很长一段话", 5);
+    expect(preview).toBe("你好世界👋…");
+    // JSON.stringify 不得出现孤立代理转义 \ud800-\udfff
+    expect(JSON.stringify({ preview })).not.toMatch(/\\ud[89ab][0-9a-f]{2}/i);
+
+    const conversation = {
+      id: "c-loading",
+      title: "测试",
+      messages: [],
+    } as unknown as Parameters<typeof buildTaskCompletedEvent>[0]["conversation"];
+    const assistant = { id: "a1", name: "助手" } as unknown as Parameters<
+      typeof buildTaskCompletedEvent
+    >[0]["assistant"];
+    const loadingOnlyMsg = {
+      id: "m-loading",
+      role: "ASSISTANT",
+      parts: [{ type: "loading" }],
+    } as unknown as Message;
+    expect(
+      buildTaskCompletedEvent({
+        conversation,
+        assistant,
+        message: loadingOnlyMsg,
+        status: "completed",
+        startedAt: 1000,
+        completedAt: 2000,
+      }),
+    ).toBeNull();
+  });
 });

@@ -110,14 +110,9 @@ export function SettingsDialog() {
         // - 默认窗口(1280×840)下约 1056×714，与原 1060×720 基准观感对齐；
         // - 窗口缩小时平滑同向收束并留足双侧毛玻璃呼吸边，且外层 5.5rem(= 2*--app-band-h + 1.5rem)
         //   垂直净空确保弹窗上沿在任何字号缩放比例下均与 z-[90] 顶带 Logo / [-口×] 保持安全间距；
-        // - 大屏最大化时平滑生长至 78rem×52rem(1248×832)封顶，兼顾双栏信息密度与单列阅读舒适度，不撑满全屏。
-        className="flex h-[min(clamp(30rem,10rem+66svh,52rem),calc(100svh-5.5rem))] w-[min(clamp(46rem,18rem+60vw,78rem),calc(100vw-4rem))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.97] sm:max-w-none"
-        style={{
-          // 居中基准 = 整视口(遮罩全屏覆盖后,面板不再从顶带下缘起算,回到标准视口居中)。
-          // 居中偏移交给基础类的 translate-x/y-[-50%](tailwind v4 是独立 translate 属性,
-          // 这里若再写 transform 会与之叠加成双重 -50%)。
-          top: "50%",
-        }}
+        // - 大屏最大化时平滑生长至 78rem×52rem(1248×832)封顶，兼顾双栏信息密度与单列阅读舒适度，不撑满全屏；
+        // - 居中由 DialogContent 基础类的 fixed inset-0 m-auto 布局级像素对齐承接，零 translate 亚像素偏移。
+        className="flex h-[min(clamp(30rem,10rem+66svh,52rem),calc(100svh-5.5rem))] w-[min(clamp(46rem,18rem+60vw,78rem),calc(100vw-4rem))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 sm:max-w-none"
       >
         <SettingsDialogBody />
       </DialogContent>

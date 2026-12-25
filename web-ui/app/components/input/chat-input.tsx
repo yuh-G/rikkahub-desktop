@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { File, FileDown, Image, LoaderCircle, Scissors, Square, Undo2, X } from "lucide-react";
+import { File, FileDown, Image, LoaderCircle, Scissors, Square, Undo2 } from "lucide-react";
 import { startMicCapture } from "~/lib/voice/mic-capture";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";

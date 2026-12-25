@@ -15,6 +15,7 @@ import { isPrivateOrReservedIp, normalizePublicFaviconDomain } from "../assets/f
 import { fetchAuxiliaryText, modelExists } from "../conversations/auxiliary";
 import { generatedImageFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
 import { warmImageCachesAsync } from "../files/image-cache";
+import { sniffImageHeader } from "../foundation/image-wire";
 import { fetchWithTimeout } from "../foundation/net";
 import { filesDir } from "../foundation/paths";
 import type {
@@ -127,108 +128,20 @@ function imageFormatToMime(format: string | undefined): string {
 }
 
 /**
- * 零依赖字节级图像尺寸与格式嗅探（PNG / WebP VP8·VP8L·VP8X / JPEG SOF / GIF）：
- * 生成图落盘前以 ~0.01ms 提取真实物理像素宽高，供画廊等比排版与详情检查器展示。
+ * 零依赖字节级图像尺寸与格式嗅探（单源委托 foundation/image-wire.sniffImageHeader）：
+ * 自动识别 PNG / GIF / 多分块 WebP / BMP / TIFF / JPEG SOF，并按 EXIF 5..8 摆正视觉宽高。
  */
 export function sniffImageDimensions(
   bytes: Uint8Array,
 ): { width: number; height: number; mime: string } | null {
-  if (bytes.byteLength < 10) return null;
-
-  // PNG: 89 50 4E 47 0D 0A 1A 0A + IHDR @ 16..24
-  if (
-    bytes.byteLength >= 24 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  ) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const width = view.getUint32(16, false);
-    const height = view.getUint32(20, false);
-    if (width > 0 && height > 0) return { width, height, mime: "image/png" };
-  }
-
-  // GIF: "GIF87a" / "GIF89a"
-  if (
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38
-  ) {
-    const width = bytes[6]! | (bytes[7]! << 8);
-    const height = bytes[8]! | (bytes[9]! << 8);
-    if (width > 0 && height > 0) return { width, height, mime: "image/gif" };
-  }
-
-  // WebP: "RIFF" .... "WEBP"
-  if (
-    bytes.byteLength >= 30 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    const chunk = String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
-    if (chunk === "VP8 " && bytes.byteLength >= 30) {
-      const width = (bytes[26]! | (bytes[27]! << 8)) & 0x3fff;
-      const height = (bytes[28]! | (bytes[29]! << 8)) & 0x3fff;
-      if (width > 0 && height > 0) return { width, height, mime: "image/webp" };
-    } else if (chunk === "VP8L" && bytes.byteLength >= 25) {
-      const b0 = bytes[21]!;
-      const b1 = bytes[22]!;
-      const b2 = bytes[23]!;
-      const b3 = bytes[24]!;
-      const width = 1 + (((b1 & 0x3f) << 8) | b0);
-      const height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
-      if (width > 0 && height > 0) return { width, height, mime: "image/webp" };
-    } else if (chunk === "VP8X" && bytes.byteLength >= 30) {
-      const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
-      const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
-      if (width > 0 && height > 0) return { width, height, mime: "image/webp" };
-    }
-  }
-
-  // JPEG: FF D8 ... SOF markers (C0..CF except C4, C8, CC)
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-    let offset = 2;
-    while (offset + 9 < bytes.byteLength) {
-      if (bytes[offset] !== 0xff) {
-        offset += 1;
-        continue;
-      }
-      const marker = bytes[offset + 1]!;
-      if (marker === 0xff) {
-        offset += 1;
-        continue;
-      }
-      if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
-        offset += 2;
-        continue;
-      }
-      const segLen = (bytes[offset + 2]! << 8) | bytes[offset + 3]!;
-      if (segLen < 2) break;
-      if (
-        marker >= 0xc0 &&
-        marker <= 0xcf &&
-        marker !== 0xc4 &&
-        marker !== 0xc8 &&
-        marker !== 0xcc &&
-        offset + 8 < bytes.byteLength
-      ) {
-        const height = (bytes[offset + 5]! << 8) | bytes[offset + 6]!;
-        const width = (bytes[offset + 7]! << 8) | bytes[offset + 8]!;
-        if (width > 0 && height > 0) return { width, height, mime: "image/jpeg" };
-      }
-      offset += 2 + segLen;
-    }
-  }
-
-  return null;
+  const sniffed = sniffImageHeader(bytes);
+  if (!sniffed) return null;
+  const swapped = sniffed.orientation >= 5 && sniffed.orientation <= 8;
+  return {
+    width: swapped ? sniffed.height : sniffed.width,
+    height: swapped ? sniffed.width : sniffed.height,
+    mime: sniffed.mime,
+  };
 }
 
 interface ParsedRawImage {

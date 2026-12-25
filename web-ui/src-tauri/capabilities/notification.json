@@ -7,7 +7,6 @@
     "urls": ["http://localhost:*/*", "http://127.0.0.1:*/*"]
   },
   "permissions": [
-    "core:event:default",
     "allow-notification-window-ready",
     "allow-present-notification-window",
     "allow-activate-task-notification",

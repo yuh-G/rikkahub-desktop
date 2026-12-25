@@ -8,6 +8,7 @@ import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
 import { useTimelineActive } from "~/contexts/timeline-activity-context";
 import { useElapsedSeconds } from "~/hooks/use-elapsed-since";
+import { prefersReducedMotion } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 
 interface PointerWave {
@@ -76,10 +77,7 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
     }
     if (!ctx) return;
 
-    const checkReducedMotion = () =>
-      document.documentElement.getAttribute("data-reduce-motion") === "true" ||
-      (typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const checkReducedMotion = prefersReducedMotion;
 
     let reducedMotion = checkReducedMotion();
     let isIntersecting = true;

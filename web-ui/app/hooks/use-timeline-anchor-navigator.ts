@@ -25,7 +25,7 @@ export const QUICK_JUMP_TOP_OFFSET_PX = 12;
 /** 视口阅读判定线距滚动容器顶沿的偏移（px）：高于 QUICK_JUMP_TOP_OFFSET_PX 且严格小于单行最短消息高度（~58px）。 */
 export const QUICK_JUMP_READING_LINE_PX = 40;
 /** 列表总高变化幅度不超过该值视为分数 DPI 下的亚像素舍入抖动，不触发静息贴底重对齐。 */
-export const TOTAL_HEIGHT_JITTER_PX = 2;
+const TOTAL_HEIGHT_JITTER_PX = 2;
 
 /** 跨屏滑入动画时长（ms）。 */
 const FAR_GLIDE_DURATION_MS = 380;

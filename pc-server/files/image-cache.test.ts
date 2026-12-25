@@ -105,11 +105,11 @@ describe("物理缩略图路由 (?thumb=1) 与 100% 无损原图隔离", () => {
       height: 128,
       orientation: 1,
     });
-    expect(existsSync(thumbnailCachePath(fileId))).toBe(true);
+    expect(existsSync(thumbnailCachePath(fileId, filePath))).toBe(true);
 
     // 3) 清理时物理缩略图同步移除
     purgeCachedImageArtifactsForFile(fileId, filePath);
-    expect(existsSync(thumbnailCachePath(fileId))).toBe(false);
+    expect(existsSync(thumbnailCachePath(fileId, filePath))).toBe(false);
   }, 30_000);
 });
 

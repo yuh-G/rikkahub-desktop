@@ -458,15 +458,20 @@ fn spawn_sidecar(
                     if let Ok(text) = String::from_utf8(line) {
                         let trimmed = text.trim_end();
                         if let Some(rest) = trimmed.strip_prefix("RIKKAHUB_DESKTOP_NOTIFY:") {
-                            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(rest.trim()) {
-                                let conv_id = payload
-                                    .get("conversationId")
-                                    .and_then(|v| v.as_str());
-                                if should_present_desktop_notification(&app_for_stdout, conv_id) {
-                                    let app_clone = app_for_stdout.clone();
-                                    tauri::async_runtime::spawn(async move {
-                                        let _ = present_or_create_notification_window(app_clone, payload).await;
-                                    });
+                            match serde_json::from_str::<serde_json::Value>(rest.trim()) {
+                                Ok(payload) => {
+                                    let conv_id = payload
+                                        .get("conversationId")
+                                        .and_then(|v| v.as_str());
+                                    if should_present_desktop_notification(&app_for_stdout, conv_id) {
+                                        let app_clone = app_for_stdout.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            let _ = present_or_create_notification_window(app_clone, payload).await;
+                                        });
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("[sidecar] failed to parse desktop notification payload: {err}");
                                 }
                             }
                             continue;
@@ -963,10 +968,8 @@ fn build_top_notification_payload(
     let extra_count = items.len().saturating_sub(1);
     if let Some(obj) = top.as_object_mut() {
         obj.insert("extraCount".to_string(), serde_json::json!(extra_count));
-        if obj.get("theme").map_or(true, serde_json::Value::is_null) {
-            if let Some(theme) = cached_theme {
-                obj.insert("theme".to_string(), theme);
-            }
+        if let Some(theme) = cached_theme {
+            obj.insert("theme".to_string(), theme);
         }
     }
     Some(top)
@@ -1068,20 +1071,12 @@ fn dismiss_viewed_notifications_if_main_focused(app: &AppHandle) {
 /// 严禁在同步 #[tauri::command] 主 UI 线程回调内调用 WebviewWindowBuilder::build()(Windows WebView2 wry#583 重入死锁)。
 async fn present_or_create_notification_window(
     app: AppHandle,
-    mut payload: serde_json::Value,
+    payload: serde_json::Value,
 ) -> Result<(), String> {
     let Some(notif_state) = app.try_state::<NotificationWindowState>() else {
         return Err("NotificationWindowState unavailable".to_string());
     };
     let _guard = notif_state.build_lock.lock().await;
-
-    if payload.get("theme").map_or(true, serde_json::Value::is_null) {
-        if let Some(cached_theme) = notif_state.view_context.lock().unwrap().theme.clone() {
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("theme".to_string(), cached_theme);
-            }
-        }
-    }
 
     {
         let mut items = notif_state.items.lock().unwrap();
@@ -1171,11 +1166,6 @@ fn sync_notification_context(
         }
     }
     dismiss_viewed_notifications_if_main_focused(&app);
-}
-
-#[tauri::command]
-async fn show_task_notification(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
-    present_or_create_notification_window(app, payload).await
 }
 
 #[tauri::command]
@@ -1359,7 +1349,6 @@ pub fn run() {
             is_tray_available,
             restart_app,
             sync_notification_context,
-            show_task_notification,
             dismiss_task_notification,
             notification_window_ready,
             present_notification_window,

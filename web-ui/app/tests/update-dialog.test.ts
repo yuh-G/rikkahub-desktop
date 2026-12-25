@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
   extractFileName,
@@ -119,5 +121,39 @@ describe("UpdateDialog pure helpers & stage machine", () => {
         errorMessage: "Launch failed",
       }),
     ).toBe("error");
+  });
+
+  test("Dialog centering & UpdateDialog release notes enforce subpixel-free crisp rendering invariants", () => {
+    const appRoot = join(import.meta.dir, "..");
+    const dialogSrc = readFileSync(join(appRoot, "components", "ui", "dialog.tsx"), "utf8");
+    const settingsDialogSrc = readFileSync(
+      join(appRoot, "components", "settings", "settings-dialog.tsx"),
+      "utf8",
+    );
+    const cssSrc = readFileSync(join(appRoot, "app.css"), "utf8");
+
+    // 1. DialogContent 走 CSS Positioned Layout 盒级居中(fixed inset-0 m-auto h-fit)，禁用百分比 translate(-50%,-50%)
+    expect(dialogSrc).toContain("inset-0");
+    expect(dialogSrc).toContain("m-auto");
+    expect(dialogSrc).toContain("h-fit");
+    expect(dialogSrc).not.toContain("translate-x-[-50%]");
+    expect(dialogSrc).not.toContain("translate-y-[-50%]");
+    expect(dialogSrc).not.toContain("-translate-x-1/2");
+    expect(dialogSrc).not.toContain("-translate-y-1/2");
+    expect(settingsDialogSrc).not.toContain('top: "50%"');
+
+    // 2. .markdown.rk-update-notes 采用不透明高对比 color-mix 墨色、14px/22px 整数节律与 < 600 防伪粗体字重
+    const notesStart = cssSrc.indexOf(".markdown.rk-update-notes {");
+    expect(notesStart).toBeGreaterThan(-1);
+    const notesBlock = cssSrc.slice(notesStart, notesStart + 1800);
+    expect(notesBlock).toContain(
+      "color: color-mix(in srgb, var(--ds-text-primary) 88%, var(--ds-surface-100));",
+    );
+    expect(notesBlock).toContain("font-size: 0.875rem;");
+    expect(notesBlock).toContain("line-height: 1.375rem;");
+    expect(notesBlock).not.toContain("font-weight: 600;");
+    expect(notesBlock).not.toContain("0.78125rem");
+    expect(notesBlock).not.toContain("0.90625rem");
+    expect(notesBlock).not.toContain("0.84375rem");
   });
 });

@@ -220,12 +220,12 @@ describe("统一桌面提醒弹窗（终局完成/异常 + 待审批/待回复�
     expect(popupHtml).toContain("present_notification_window");
     expect(popupHtml).toContain("__rkResetNotification");
 
-    // 3. Rust 壳必须采用 async fn show_task_notification + 异步单飞锁 + 动态高度与主窗聚焦自动消隐，严禁同步 command 内建窗触发 wry#583 主线程死锁
+    // 3. Rust 壳统一由 sidecar stdout 直通 present_or_create_notification_window（异步单飞锁 + 动态高度与主窗聚焦自动消隐），无废弃主窗直调 command
     const rustSrc = readFileSync(
       join(import.meta.dir, "..", "..", "src-tauri", "src", "lib.rs"),
       "utf8",
     );
-    expect(rustSrc).toContain("async fn show_task_notification");
+    expect(rustSrc).not.toContain("show_task_notification");
     expect(rustSrc).toContain("async fn present_or_create_notification_window");
     expect(rustSrc).toContain("build_lock: tauri::async_runtime::Mutex<()>");
     expect(rustSrc).toContain("WindowEvent::Focused(true)");

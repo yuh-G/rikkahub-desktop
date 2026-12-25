@@ -277,7 +277,7 @@ describe("前端约定门禁", () => {
     ).toEqual([]);
   });
 
-  test("一次性进场动画用 backwards 填充,播完即释放合成层(both/forwards 仅限退场动画)", () => {
+  test("一次性进场动画用 backwards 填充,播完即释放合成层(both/forwards 仅限退场动画,含独立桌面提醒小窗)", () => {
     const violations: string[] = [];
     for (const file of CSS_SOURCES) {
       const css = stripCssComments(readFileSync(file, "utf8"));
@@ -289,10 +289,37 @@ describe("前端约定门禁", () => {
         }
       }
     }
+    const notifHtmlPath = join(APP_ROOT, "..", "public", "desktop-notification.html");
+    const notifHtml = stripCssComments(readFileSync(notifHtmlPath, "utf8"));
+    for (const match of notifHtml.matchAll(/animation\s*:\s*([^;]+);/g)) {
+      const value = match[1]!;
+      if (/\binfinite\b/.test(value) || !/\b(both|forwards)\b/.test(value)) continue;
+      if (!/^\s*[\w-]*exit[\w-]*\s/.test(value)) {
+        violations.push(`public/desktop-notification.html: animation: ${value.trim()}`);
+      }
+    }
     expect(
       violations,
       "both/forwards 会让 transform/filter 终态长期占用 GPU 合成层;进场动画终态即元素自然样式,用 backwards。",
     ).toEqual([]);
+  });
+
+  test("跨端任务提醒卡片文案单源与 zh-CN / en-US locales 完全对齐", async () => {
+    const { TASK_NOTIFICATION_EN_STRINGS, TASK_NOTIFICATION_ZH_STRINGS } = await import(
+      "@server/foundation/task-notification-format"
+    );
+    const zhCommon = JSON.parse(
+      readFileSync(join(APP_ROOT, "locales", "zh-CN", "common.json"), "utf8"),
+    ) as { task_notification: Record<string, string> };
+    const enCommon = JSON.parse(
+      readFileSync(join(APP_ROOT, "locales", "en-US", "common.json"), "utf8"),
+    ) as { task_notification: Record<string, string> };
+    expect(TASK_NOTIFICATION_ZH_STRINGS).toEqual(
+      zhCommon.task_notification as unknown as typeof TASK_NOTIFICATION_ZH_STRINGS,
+    );
+    expect(TASK_NOTIFICATION_EN_STRINGS).toEqual(
+      enCommon.task_notification as unknown as typeof TASK_NOTIFICATION_EN_STRINGS,
+    );
   });
 
   test("弹窗遮罩走 --ds-overlay 令牌(禁止写死遮罩色,backdrop-blur 仅限设置模态顶带替身方案);UI 原语不常驻 will-change", () => {

@@ -115,6 +115,33 @@ export function isWireSafeImageMime(mime: string): mime is WireSafeImageMime {
   return WIRE_PASSTHROUGH_MIMES.has(mime.toLowerCase());
 }
 
+/**
+ * 统一构造超限极长图重叠切片的模型提示语：
+ * 根据原始视觉宽高自动区分纵向切片（top-to-bottom）与横向切片（left-to-right）。
+ */
+export function formatLongImageSliceNote(
+  sliceCount: number,
+  options?: {
+    originalWidth?: number;
+    originalHeight?: number;
+    overlapPx?: number;
+    variant?: "chat" | "ocr" | "read";
+  },
+): string {
+  const w = options?.originalWidth ?? 0;
+  const h = options?.originalHeight ?? 0;
+  const direction = w > 0 && h > 0 && w > h ? "left-to-right" : "top-to-bottom";
+  const overlap = options?.overlapPx ?? SLICE_SEAM_OVERLAP;
+  if (options?.variant === "ocr") {
+    return `(Note: This long image has been split ${direction} into ${sliceCount} overlapping slices. Transcribe all slices in order without duplicating overlapped seam lines.)`;
+  }
+  if (options?.variant === "read") {
+    const dimLabel = w > 0 && h > 0 ? ` (${w}x${h})` : "";
+    return `[Long image${dimLabel} split ${direction} into ${sliceCount} overlapping slices with ${overlap}px seam overlap.]`;
+  }
+  return `[Long image split ${direction} into ${sliceCount} overlapping slices (${overlap}px seam overlap):]`;
+}
+
 // ── Photon WASM 单例加载器（兼容源码运行与 bun build --compile 单文件二进制） ──
 
 let photonModuleCache: PhotonModule | null = null;
@@ -133,7 +160,7 @@ function installEmbeddedPhotonWasmHook(): () => void {
 
   const hookedReadFileSync: ReadFileSyncFn = ((...args: Parameters<ReadFileSyncFn>) => {
     const resolved = resolvePathDescriptor(args[0]);
-    if (resolved && (resolved.endsWith("photon_rs_bg.wasm") || resolved.endsWith("/photon_rs_bg.wasm") || resolved.endsWith("\\photon_rs_bg.wasm"))) {
+    if (resolved && resolved.endsWith("photon_rs_bg.wasm")) {
       try {
         return args[1] === undefined
           ? originalReadFileSync(photonWasmPath)

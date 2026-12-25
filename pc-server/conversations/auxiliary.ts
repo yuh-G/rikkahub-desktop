@@ -17,12 +17,13 @@ import {
   isSamplingAllowedForSpec,
   resolveModelSpec,
 } from "../model-providers/model-spec";
+import { formatLongImageSliceNote } from "../foundation/image-wire";
 import {
   auxiliaryReasoningPayloadForProvider,
-  dataUrlsForMessageUrl,
   ensureMessageImageUrlReady,
   hostOfProvider,
   isModelAllowTemperature,
+  preparedImagesForMessageUrl,
   responseApiReasoningForProvider,
   supportsInputModality,
 } from "../inference-engine/message-builder";
@@ -363,12 +364,17 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
   const selectedModel = modelItem.modelId === "auto" ? "gpt-4o-mini" : modelItem.modelId;
   const basePrompt = state.settings.ocrPrompt || DEFAULT_OCR_PROMPT;
   await ensureMessageImageUrlReady(imageUrl, signal);
-  const dataUrls = dataUrlsForMessageUrl(imageUrl).filter(Boolean);
+  const prepared = preparedImagesForMessageUrl(imageUrl);
+  const dataUrls = prepared.urls.filter(Boolean);
   if (dataUrls.length === 0) {
     throw new Error("无法读取待识别的图片数据");
   }
   const prompt = dataUrls.length > 1
-    ? `${basePrompt}\n(Note: This long image has been split top-to-bottom into ${dataUrls.length} overlapping slices. Transcribe all slices in order without duplicating overlapped seam lines.)`
+    ? `${basePrompt}\n${formatLongImageSliceNote(dataUrls.length, {
+        originalWidth: prepared.originalWidth,
+        originalHeight: prepared.originalHeight,
+        variant: "ocr",
+      })}`
     : basePrompt;
   const ocrCap = internalOutputCap(modelsDevCache, providerItem, modelItem.modelId, OCR_OUTPUT_TOKENS);
   const streamingOnly = Boolean(

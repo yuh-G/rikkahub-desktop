@@ -126,13 +126,3 @@ export function resolveChatColumnBoxWidthPx(
   const wideMaxPx = Math.max(baseMaxPx, containerWidthPx - 2 * sideMarginPx);
   return Math.min(containerWidthPx, wideMaxPx);
 }
-
-/** 计算给定容器像素宽度下主列单侧剩余外边距(供右侧快速跳转轨安全让位判定)。 */
-export function resolveChatColumnOuterGutterPx(
-  containerWidthPx: number,
-  options?: ChatColumnWidthOptions,
-): number {
-  if (!(containerWidthPx > 0)) return 0;
-  const boxWidth = resolveChatColumnBoxWidthPx(containerWidthPx, options);
-  return Math.max(0, (containerWidthPx - boxWidth) / 2);
-}

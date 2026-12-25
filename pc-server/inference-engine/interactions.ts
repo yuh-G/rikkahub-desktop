@@ -42,8 +42,7 @@ import {
   resolveModelSpec,
   withReasoningParamFallback,
 } from "../model-providers/model-spec";
-import { MODEL_IDLE_TIMEOUT_MS } from "../foundation/model-timeouts";
-import { readWithIdleTimeout } from "../foundation/net";
+import { MODEL_IDLE_TIMEOUT_MS, wrapResponseBodyWithIdleTimeout } from "../foundation/model-timeouts";
 import { STREAM_IDLE_TIMEOUT_MS, runStreamingToolLoop, type ProviderRoundAdapter } from "./tool-loop";
 import { textBody } from "../model-providers";
 
@@ -520,13 +519,14 @@ export async function streamInteractionsChatWithTools(
         return { text: result.textOut, usage: result.usage, toolCalls, replay: result };
       }
 
-      const reader = response.body?.getReader();
+      const watched = wrapResponseBodyWithIdleTimeout(response, STREAM_IDLE_TIMEOUT_MS);
+      const reader = watched.body?.getReader();
       if (!reader) return { text: result.textOut, usage: result.usage, toolCalls: [], replay: result };
       const textDecoder = new TextDecoder();
       let buffer = "";
       for (;;) {
         if (sig?.aborted) throw new DOMException("Generation stopped", "AbortError");
-        const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
+        const { done, value } = await reader.read();
         if (done) break;
         const chunk = textDecoder.decode(value, { stream: true });
         result.raw += chunk;

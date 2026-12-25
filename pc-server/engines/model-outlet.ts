@@ -13,8 +13,8 @@
 
 import {
   MODEL_IDLE_TIMEOUT_MS,
+  fetchWithModelWatchdog,
   normalizeModelFetchInput,
-  wrapResponseBodyWithIdleTimeout,
 } from "../foundation/model-timeouts";
 import { stripRejectedReasoningParamsFromBody } from "../model-providers/model-spec/fallback-fetch";
 import type { ModelRequestRecord } from "./contract";
@@ -132,9 +132,10 @@ export function createModelOutlet(
   identity: ModelOutletIdentity,
   log: ModelRequestLog,
   purpose?: ModelRequestRecord["purpose"],
-  options?: { streamIdleTimeoutMs?: number },
+  options?: { streamIdleTimeoutMs?: number; headerTimeoutMs?: number },
 ): typeof fetch {
   const streamIdleTimeoutMs = options?.streamIdleTimeoutMs ?? MODEL_IDLE_TIMEOUT_MS;
+  const headerTimeoutMs = options?.headerTimeoutMs ?? streamIdleTimeoutMs;
   return async function modelOutlet(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
     const started = Date.now();
     const request = await normalizeRequest(input, init);
@@ -159,12 +160,18 @@ export function createModelOutlet(
       return doSend(stripped);
     };
 
+    const sendWatched = (reqInit: RequestInit) =>
+      fetchWithModelWatchdog(globalThis.fetch, request.url, reqInit, {
+        headerTimeoutMs,
+        streamIdleTimeoutMs,
+      });
+
     let promise: Promise<Response>;
     if (negotiable && negotiatedBearerKeys.has(negotiable.cacheKey)) {
       headers.delete("x-api-key");
       headers.set("Authorization", `Bearer ${negotiable.apiKey}`);
       promise = sendWith400Fallback((overrideBody) =>
-        globalThis.fetch(request.url, {
+        sendWatched({
           ...request.init,
           headers,
           ...(overrideBody !== undefined ? { body: overrideBody } : {}),
@@ -177,7 +184,7 @@ export function createModelOutlet(
           headers,
           ...(overrideBody !== undefined ? { body: overrideBody } : {}),
         };
-        const first = await globalThis.fetch(request.url, initWithBody);
+        const first = await sendWatched(initWithBody);
         if (first.status !== 401 && first.status !== 403) return first;
         first.body?.cancel().catch(() => {
           // 已关闭的响应体 cancel 可能抛错，安全忽略。
@@ -185,7 +192,7 @@ export function createModelOutlet(
         const bearerHeaders = new Headers(headers);
         bearerHeaders.delete("x-api-key");
         bearerHeaders.set("Authorization", `Bearer ${negotiable.apiKey}`);
-        const second = await globalThis.fetch(request.url, {
+        const second = await sendWatched({
           ...initWithBody,
           headers: bearerHeaders,
         });
@@ -194,7 +201,7 @@ export function createModelOutlet(
       });
     } else {
       promise = sendWith400Fallback((overrideBody) =>
-        globalThis.fetch(request.url, {
+        sendWatched({
           ...request.init,
           headers,
           ...(overrideBody !== undefined ? { body: overrideBody } : {}),
@@ -214,6 +221,6 @@ export function createModelOutlet(
       promise,
       log,
     );
-    return promise.then((response) => wrapResponseBodyWithIdleTimeout(response, streamIdleTimeoutMs));
+    return promise;
   } as typeof fetch;
 }

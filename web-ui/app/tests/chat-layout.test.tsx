@@ -6,7 +6,6 @@ import "~/i18n";
 import {
   resolveChatColumnBoxWidthPx,
   resolveChatColumnCssMaxWidth,
-  resolveChatColumnOuterGutterPx,
 } from "@server/foundation/chat-layout";
 import { ConversationQuickJump } from "~/components/conversation-quick-jump";
 import { AppSection } from "~/components/settings/general";
@@ -112,7 +111,6 @@ describe("宽布局模式前端样式对齐、高度缓存分桶与设置项位�
       }),
     );
     expect(normalHtml).toContain("max-w-[var(--rk-chat-max-width,48rem)]");
-    expect(resolveChatColumnOuterGutterPx(2000, { wideLayout: true, wideLayoutMargin: "8%" })).toBe(160);
     expect(resolveChatColumnCssMaxWidth(true, "8%")).toBe("max(48rem, calc(100% - 16%))");
     expect(resolveChatColumnBoxWidthPx(2000, { wideLayout: true, wideLayoutMargin: "8%" })).toBe(1680);
 

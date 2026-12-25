@@ -5,11 +5,12 @@ import { FoldVertical, Loader2, Puzzle, ShieldAlert, TriangleAlert } from "lucid
 import { usePluginName } from "~/components/message/parts/plugin-attribution";
 import { IconSwap } from "~/components/ui/motion";
 import { useTimelineActive } from "~/contexts/timeline-activity-context";
+import { serverNow } from "~/lib/utils";
 import { useConversationEngineStatus } from "~/stores/conversation-store";
 import { useCompressStore, useConversationCompressing } from "~/stores/compress-store";
 
-/** 每秒重渲染的已过秒数(startedAt 无值时返回 null,不显示耗时)。 */
-function useElapsedSeconds(startedAt: number | undefined): number | null {
+/** 每秒重渲染的已过秒数(startedAt 无值时返回 null,不显示耗时;对齐服务端校准时钟 serverNow)。 */
+function useElapsedStatusSeconds(startedAt: number | undefined): number | null {
   const timelineActive = useTimelineActive();
   const [, forceTick] = React.useReducer((n: number) => n + 1, 0);
   React.useEffect(() => {
@@ -18,7 +19,7 @@ function useElapsedSeconds(startedAt: number | undefined): number | null {
     return () => clearInterval(timer);
   }, [startedAt, timelineActive]);
   if (startedAt === undefined) return null;
-  return Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  return Math.max(0, Math.floor((serverNow() - startedAt) / 1000));
 }
 
 // 会话瞬态状态条:压缩中/自动重试中。数据源是会话 SSE 的 engine-status 帧——
@@ -30,7 +31,7 @@ export function EngineStatusBar({ conversationId }: { conversationId: string | n
   const status = useConversationEngineStatus(conversationId);
   // 耗时计时的生效相:压缩(长任务)+ 域4-1 审批等待(用户离席回来要看等了多久)。
   // 重试相是短暂交替态,计时无意义。hook 须在条件返回之前调用。
-  const elapsed = useElapsedSeconds(
+  const elapsed = useElapsedStatusSeconds(
     status?.phase === "compacting" || status?.phase === "awaiting_approval"
       ? status.startedAt
       : undefined,

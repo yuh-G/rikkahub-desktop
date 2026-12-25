@@ -41,14 +41,6 @@ function AfdianIcon({ className }: { className?: string }) {
 const STATIC_ROW = "flex w-full items-center px-3 py-3.5";
 const LINK_ROW = `${STATIC_ROW} rounded-[var(--ds-radius-md)] text-left transition-colors hover:bg-[var(--ds-on-surface)]`;
 
-// 赞助者数据结构(预留)。赞助用户列表上线后由 /api/sponsors 返回此结构;
-// 接入方案见后端该接口注释。
-interface Sponsor {
-  userName: string;
-  avatar: string;
-  amount?: string;
-}
-
 export function DonateSection() {
   const { t } = useTranslation();
   return (

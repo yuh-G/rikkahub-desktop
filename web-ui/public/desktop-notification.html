@@ -102,16 +102,15 @@
     cursor: pointer;
     overflow: hidden;
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
     transform-origin: bottom right;
     transition:
-      opacity 135ms cubic-bezier(0.32, 0, 0.67, 0),
-      transform 135ms cubic-bezier(0.32, 0, 0.67, 0),
-      background-color 140ms ease;
+      opacity 120ms cubic-bezier(0.32, 0, 0.67, 0),
+      transform 120ms cubic-bezier(0.32, 0, 0.67, 0),
+      background-color 120ms cubic-bezier(0.33, 1, 0.68, 1);
   }
 
   .card.is-animating-in {
-    animation: rk-notif-enter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: rk-notif-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 
   .card.is-leaving {
@@ -274,7 +273,9 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: background-color 120ms ease, color 120ms ease;
+    transition:
+      background-color 120ms cubic-bezier(0.33, 1, 0.68, 1),
+      color 120ms cubic-bezier(0.33, 1, 0.68, 1);
   }
 
   .close-btn:hover {
@@ -283,12 +284,27 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .card,
+    .close-btn {
+      transition: none !important;
+    }
     .card.is-animating-in {
-      animation: none;
+      animation: none !important;
     }
     .card.is-leaving {
-      transform: none;
+      transform: none !important;
     }
+  }
+
+  [data-reduce-motion="true"] .card,
+  [data-reduce-motion="true"] .close-btn {
+    transition: none !important;
+  }
+  [data-reduce-motion="true"] .card.is-animating-in {
+    animation: none !important;
+  }
+  [data-reduce-motion="true"] .card.is-leaving {
+    transform: none !important;
   }
 </style>
 <style id="rk-dynamic-fonts"></style>
@@ -369,11 +385,22 @@
     return Promise.resolve(null);
   }
 
+  function isReducedMotionActive() {
+    if (document.documentElement.getAttribute("data-reduce-motion") === "true") {
+      return true;
+    }
+    return Boolean(
+      window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
   function applyTheme(theme) {
     var root = document.documentElement;
     if (!theme) return;
     if (theme.isDark) root.classList.add("dark");
     else root.classList.remove("dark");
+    if (theme.reduceMotion) root.setAttribute("data-reduce-motion", "true");
+    else root.removeAttribute("data-reduce-motion");
 
     var map = [
       ["--notif-root-size", theme.rootFontSize],
@@ -431,6 +458,11 @@
     clearLeaveTimer();
     isVisible = false;
     card.classList.remove("is-animating-in");
+    if (isReducedMotionActive()) {
+      resetNotificationState();
+      void invoke("dismiss_task_notification", {});
+      return;
+    }
     card.classList.add("is-leaving");
     leaveTimer = setTimeout(function () {
       leaveTimer = null;
@@ -438,7 +470,7 @@
         resetNotificationState();
         void invoke("dismiss_task_notification", {});
       }
-    }, 135);
+    }, 120);
   }
 
   function renderNotification(payload, playEntrance) {
@@ -499,7 +531,7 @@
     previewEl.textContent = payload.body || "";
 
     card.classList.remove("is-leaving");
-    if (playEntrance) {
+    if (playEntrance && !isReducedMotionActive()) {
       card.classList.remove("is-animating-in");
       void card.offsetWidth;
       card.classList.add("is-animating-in");
@@ -507,6 +539,10 @@
 
     isVisible = true;
   }
+
+  card.addEventListener("animationend", function () {
+    card.classList.remove("is-animating-in");
+  });
 
   window.__rkReceiveNotification = function (payload) {
     var shouldAnimate = !isVisible;

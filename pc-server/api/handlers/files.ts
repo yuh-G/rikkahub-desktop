@@ -129,7 +129,7 @@ export async function handleFileRoutes(request: Request, url: URL, path: string)
         headers: {
           "Content-Type": thumb.mime,
           "Cache-Control": "public, max-age=31536000, immutable",
-          "ETag": `"${entry.id}:thumb"`,
+          "ETag": `"${thumb.cacheTag}"`,
         },
       });
     }

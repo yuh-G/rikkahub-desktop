@@ -8,15 +8,9 @@ import {
   ChevronRight,
   Copy,
   Download,
-  FlipHorizontal2,
   LoaderCircle,
-  Maximize2,
-  RotateCcw,
-  RotateCw,
   WandSparkles,
   X,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useInRouterContext, useNavigate } from "react-router";
@@ -26,7 +20,11 @@ import { copyArtworkToClipboard, downloadArtworkBlob } from "~/components/image-
 import { Button } from "~/components/ui/button";
 import { COPY_FEEDBACK_MS } from "~/components/ui/copy-button";
 import { Dialog, DialogContent, DialogTitle } from "~/components/ui/dialog";
-import { ImagePreviewStage } from "~/components/ui/image-preview-stage";
+import {
+  ImagePreviewControlsDock,
+  ImagePreviewStage,
+  useImagePreviewHotkeys,
+} from "~/components/ui/image-preview-stage";
 import {
   useImagePreviewTransform,
   type PreviewDimensions,
@@ -36,13 +34,6 @@ import { resolveFileUrl } from "~/lib/files";
 import { useStableDialogData } from "~/lib/motion";
 import { cn } from "~/lib/utils";
 import { useImageStudioStore } from "~/stores/image-studio-store";
-
-function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-}
 
 export function downloadChatImage(rawUrl: string, errorFallback: string) {
   void downloadArtworkBlob(rawUrl).catch((err) => toast.error(extractErrorMessage(err, errorFallback)));
@@ -228,39 +219,18 @@ export function ChatImagePreviewDialog({
   const previewActionsRef = React.useRef(preview);
   previewActionsRef.current = preview;
 
-  React.useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (isEditableKeyboardTarget(event.target)) return;
-
-      if (event.key === "ArrowLeft") {
-        if (groupCount > 1 && clampedIndex > 0 && onActiveIndexChange) {
-          event.preventDefault();
-          onActiveIndexChange(clampedIndex - 1);
-        }
-      } else if (event.key === "ArrowRight") {
-        if (groupCount > 1 && clampedIndex < groupCount - 1 && onActiveIndexChange) {
-          event.preventDefault();
-          onActiveIndexChange(clampedIndex + 1);
-        }
-      } else if (event.key === "+" || event.key === "=") {
-        event.preventDefault();
-        previewActionsRef.current.zoomIn();
-      } else if (event.key === "-" || event.key === "_") {
-        event.preventDefault();
-        previewActionsRef.current.zoomOut();
-      } else if (event.key === "0") {
-        event.preventDefault();
-        previewActionsRef.current.fitToWindow();
-      } else if (event.key === "1") {
-        event.preventDefault();
-        previewActionsRef.current.zoomToActualSize();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [clampedIndex, groupCount, onActiveIndexChange, open]);
+  useImagePreviewHotkeys({
+    enabled: open,
+    transform: preview,
+    onPrev:
+      groupCount > 1 && clampedIndex > 0 && onActiveIndexChange
+        ? () => onActiveIndexChange(clampedIndex - 1)
+        : null,
+    onNext:
+      groupCount > 1 && clampedIndex < groupCount - 1 && onActiveIndexChange
+        ? () => onActiveIndexChange(clampedIndex + 1)
+        : null,
+  });
 
   const handleCopyImage = async () => {
     if (!effectiveUrl) return;
@@ -285,7 +255,7 @@ export function ChatImagePreviewDialog({
     <Dialog open={open && Boolean(currentItem?.rawUrl)} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="dark flex h-[90vh] max-h-[90vh] w-[94vw] max-w-[1360px] flex-col gap-0 overflow-hidden rounded-[var(--ds-radius-lg)] border border-white/10 bg-[#121417]/96 p-0 text-white shadow-2xl backdrop-blur-xl sm:max-w-[1360px]"
+        className="rk-dark-chrome dark flex h-[90vh] max-h-[90vh] w-[94vw] max-w-[1360px] flex-col gap-0 overflow-hidden rounded-[var(--ds-radius-lg)] border border-white/10 bg-[var(--ds-lightbox-bg)] p-0 text-white shadow-2xl backdrop-blur-xl sm:max-w-[1360px]"
       >
         <DialogTitle className="sr-only">{t("tool_part.image_preview_title")}</DialogTitle>
 
@@ -311,100 +281,18 @@ export function ChatImagePreviewDialog({
 
           {effectiveUrl ? (
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {/* 画布几何控制坞 */}
-              <div className="flex items-center gap-0.5 rounded-[var(--ds-radius-md)] bg-white/10 p-1 backdrop-blur-md">
-                <button
-                  type="button"
-                  onClick={preview.zoomOut}
-                  title={t("tool_part.image_zoom_out")}
-                  aria-label={t("tool_part.image_zoom_out")}
-                  className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                >
-                  <ZoomOut className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={preview.fitToWindow}
-                  title={t("tool_part.image_zoom_fit")}
-                  className="min-w-13 rounded-[var(--ds-radius-sm)] px-2 py-1 text-center text-xs tabular-nums text-white/90 transition-colors hover:bg-white/15"
-                >
-                  {preview.metrics.zoomPercent}%
-                </button>
-                <button
-                  type="button"
-                  onClick={preview.zoomIn}
-                  title={t("tool_part.image_zoom_in")}
-                  aria-label={t("tool_part.image_zoom_in")}
-                  className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                >
-                  <ZoomIn className="size-3.5" />
-                </button>
-
-                <div className="mx-0.5 h-3.5 w-px bg-white/15" />
-
-                <button
-                  type="button"
-                  onClick={preview.zoomToActualSize}
-                  title={
-                    preview.metrics.isActualSize
-                      ? t("tool_part.image_zoom_fit")
-                      : t("tool_part.image_zoom_actual")
-                  }
-                  aria-label={t("tool_part.image_zoom_actual")}
-                  className={cn(
-                    "flex h-7 items-center justify-center rounded-[var(--ds-radius-sm)] px-2 text-mini font-medium tabular-nums transition-colors",
-                    preview.metrics.isActualSize && preview.manualScale !== null
-                      ? "bg-white/25 text-white"
-                      : "text-white/80 hover:bg-white/15 hover:text-white",
-                  )}
-                >
-                  1:1
-                </button>
-                <button
-                  type="button"
-                  onClick={preview.resetAll}
-                  title={t("tool_part.image_zoom_fit")}
-                  aria-label={t("tool_part.image_zoom_fit")}
-                  className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                >
-                  <Maximize2 className="size-3.5" />
-                </button>
-
-                <div className="mx-0.5 h-3.5 w-px bg-white/15" />
-
-                <button
-                  type="button"
-                  onClick={preview.rotateLeft}
-                  title={t("tool_part.image_rotate_left")}
-                  aria-label={t("tool_part.image_rotate_left")}
-                  className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                >
-                  <RotateCcw className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={preview.rotateRight}
-                  title={t("tool_part.image_rotate_right")}
-                  aria-label={t("tool_part.image_rotate_right")}
-                  className="flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] text-white/80 transition-colors hover:bg-white/15 hover:text-white"
-                >
-                  <RotateCw className="size-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={preview.toggleFlipX}
-                  title={t("tool_part.image_flip_horizontal")}
-                  aria-label={t("tool_part.image_flip_horizontal")}
-                  className={cn(
-                    "flex size-7 items-center justify-center rounded-[var(--ds-radius-sm)] transition-colors",
-                    preview.flipX
-                      ? "bg-white/25 text-white"
-                      : "text-white/80 hover:bg-white/15 hover:text-white",
-                  )}
-                >
-                  <FlipHorizontal2 className="size-3.5" />
-                </button>
-              </div>
+              <ImagePreviewControlsDock
+                transform={preview}
+                labels={{
+                  zoomOut: t("tool_part.image_zoom_out"),
+                  zoomIn: t("tool_part.image_zoom_in"),
+                  zoomFit: t("tool_part.image_zoom_fit"),
+                  zoomActual: t("tool_part.image_zoom_actual"),
+                  rotateLeft: t("tool_part.image_rotate_left"),
+                  rotateRight: t("tool_part.image_rotate_right"),
+                  flipHorizontal: t("tool_part.image_flip_horizontal"),
+                }}
+              />
 
               {/* 业务动作组 */}
               <div className="flex items-center gap-1">

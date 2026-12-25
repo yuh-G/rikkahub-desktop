@@ -529,7 +529,7 @@ export function ReasoningGaugeIcon({
         strokeLinecap="round"
       />
       <g
-        className="transition-transform duration-200 ease-[var(--ds-ease-soft)] motion-reduce:transition-none"
+        className="transition-transform duration-(--ds-duration-expand) ease-[var(--ds-ease-soft)] motion-reduce:transition-none"
         style={{
           transformOrigin: "12px 13.6px",
           transform: `rotate(${angle}deg)`,

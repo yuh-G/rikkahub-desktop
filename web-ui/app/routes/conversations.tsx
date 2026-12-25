@@ -3203,7 +3203,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         </DialogContent>
       </Dialog>
       <Dialog open={systemPromptDialogOpen} onOpenChange={setSystemPromptDialogOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-h-[calc(100svh-2rem)] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t("conversations.custom_prompt.dialog_title")}</DialogTitle>
             <DialogDescription>
@@ -3213,7 +3213,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           <Textarea
             value={systemPromptDraft}
             onChange={(event) => setSystemPromptDraft(event.target.value)}
-            className="min-h-72 font-mono text-xs leading-relaxed"
+            className="max-h-[55svh] min-h-72 font-mono text-xs leading-relaxed"
             placeholder={t("conversations.custom_prompt.dialog_placeholder")}
           />
           <DialogFooter>

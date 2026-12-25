@@ -39,7 +39,6 @@ import {
   SignOutPortalIcon,
   SunMicroRayIcon,
 } from "~/components/ui/app-icons";
-import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -101,7 +100,6 @@ import { confirmDialog } from "~/stores/confirm-store";
 import { useConversationEngineStatus } from "~/stores/conversation-store";
 import { warmConversationStream } from "~/stores/conversation-stream";
 import { useImageStudioStore } from "~/stores/image-studio-store";
-import api from "~/services/api";
 import type { AssistantAvatar, AssistantProfile, AssistantTag, ConversationListDto } from "~/types";
 
 type ConversationListItem =

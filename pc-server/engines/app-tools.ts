@@ -23,6 +23,7 @@
 //   content 即全部信息,不带 display(避免大文本在引擎记忆里双写)。
 
 import type { AppToolResult, AppToolSpec, PermissionCheck, PermissionGrant } from "./contract";
+import { sliceCodePoints } from "../foundation/task-notification-format";
 import type { Assistant, Conversation, JsonValue, Model, ToolOutputEntry } from "../foundation/types";
 import type { GenerationEventSink, GenerationTarget } from "../inference-engine/events";
 import { gateToolApproval } from "../inference-engine/approval-flow";
@@ -95,13 +96,14 @@ function generalResult(entries: ToolOutputEntry[]): AppToolResult {
 
 /** 审批通知/状态摘要(域4-1):取审批对象本体,截断防爆通知体。 */
 function summaryOf(value: JsonValue | undefined): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim().slice(0, 120) : undefined;
+  return typeof value === "string" && value.trim() ? sliceCodePoints(value.trim(), 120) : undefined;
 }
 
 async function callAskUser(ctx: AppToolsContext, call: AppToolInvocation): Promise<AppToolResult> {
   const normalized = normalizeAskUserQuestions(call.args.questions);
   if ("error" in normalized) throw new Error(normalized.error);
-  const summary = normalized.questions[0]?.question.trim().slice(0, 120);
+  const rawQuestion = normalized.questions[0]?.question.trim();
+  const summary = rawQuestion ? sliceCodePoints(rawQuestion, 120) : undefined;
   const resolution = await gateAskUser({
     conversationId: ctx.conversation.id,
     toolCallId: call.toolCallId,

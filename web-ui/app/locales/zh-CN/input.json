@@ -34,41 +34,28 @@
   },
   "reasoning": {
     "title": "推理",
-    "description": "配置当前助手的推理强度和预算",
     "update_failed": "更新推理预算失败",
-    "custom_budget": "自定义推理预算",
-    "custom_budget_placeholder": "输入预算 token 数",
-    "invalid_integer": "请输入有效的整数",
-    "apply": "应用",
-    "examples": "示例：0（关闭）、-1（自动）、1024、16000、32000",
     "presets": {
       "off": {
-        "label": "关闭",
-        "description": "关闭推理功能，模型将直接回答问题。"
+        "label": "关闭"
       },
       "auto": {
-        "label": "自动",
-        "description": "让模型自动决定推理级别。"
+        "label": "自动"
       },
       "low": {
-        "label": "轻度",
-        "description": "模型将使用少量推理来回答问题。"
+        "label": "轻度"
       },
       "medium": {
-        "label": "均衡",
-        "description": "模型将使用均衡的推理预算来回答问题。"
+        "label": "均衡"
       },
       "high": {
-        "label": "高",
-        "description": "模型将使用大量推理来回答问题。"
+        "label": "高"
       },
       "xhigh": {
-        "label": "超高",
-        "description": "模型将使用超高推理预算来回答问题。"
+        "label": "超高"
       },
       "max": {
-        "label": "最大",
-        "description": "模型将使用最大推理预算来回答问题。"
+        "label": "最大"
       }
     }
   },

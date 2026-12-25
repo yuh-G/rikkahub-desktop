@@ -6,8 +6,7 @@ import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "n
 import type { Assistant, JsonValue, Message, Provider, ApiMessage, ClaudeStreamRoundResult, GoogleStreamRoundResult, ToolPart } from "../foundation/types";
 import { id, isRecord, reasoningFromParts, safeJsonParse, visibleReasoningFromMessage, visibleTextFromMessage } from "../foundation/utils";
 import { MODELS_DEV_CACHE_PATH } from "../foundation/paths";
-import { MODEL_IDLE_TIMEOUT_MS, fetchWithModelWatchdog } from "../foundation/model-timeouts";
-import { readWithIdleTimeout } from "../foundation/net";
+import { MODEL_IDLE_TIMEOUT_MS, fetchWithModelWatchdog, wrapResponseBodyWithIdleTimeout } from "../foundation/model-timeouts";
 import { decideAppToolPermission } from "../tools/approval";
 import { toolArgumentsJson, toolExecutionErrorPayload, toolResultTextForApi } from "../tools/format";
 import {
@@ -312,7 +311,8 @@ export async function readClaudeStreamingRound(
   assistant: Assistant,
   signal?: AbortSignal,
 ): Promise<ClaudeStreamRoundResult> {
-  const reader = response.body?.getReader();
+  const watched = wrapResponseBodyWithIdleTimeout(response, STREAM_IDLE_TIMEOUT_MS);
+  const reader = watched.body?.getReader();
   if (!reader) {
     return { blocks: [], textOut: "", thinkingOut: "", stopReason: null, usage: undefined, raw: "" };
   }
@@ -453,8 +453,7 @@ export async function readClaudeStreamingRound(
   };
   for (;;) {
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-    // R3-1:空闲看门狗(此前仅 OpenAI 有),防上游黑洞导致 reader.read() 永久悬挂。
-    const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
+    const { done, value } = await reader.read();
     if (done) break;
     const chunk = decoder.decode(value, { stream: true });
     raw += chunk;
@@ -932,7 +931,8 @@ export async function readGoogleStreamingRound(
   assistant: Assistant,
   signal?: AbortSignal,
 ): Promise<GoogleStreamRoundResult> {
-  const reader = response.body?.getReader();
+  const watched = wrapResponseBodyWithIdleTimeout(response, STREAM_IDLE_TIMEOUT_MS);
+  const reader = watched.body?.getReader();
   const result: GoogleStreamRoundResult = {
     textOut: "",
     thinkingOut: "",
@@ -949,8 +949,7 @@ export async function readGoogleStreamingRound(
 
   for (;;) {
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-    // R3-1:空闲看门狗(此前仅 OpenAI 有),防上游黑洞导致 reader.read() 永久悬挂。
-    const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
+    const { done, value } = await reader.read();
     if (done) break;
     const chunk = decoder.decode(value, { stream: true });
     result.raw += chunk;
@@ -1418,15 +1417,15 @@ export async function readOpenAiStream(
   onDelta: (delta: any, raw?: any) => { content?: string } | void,
   signal?: AbortSignal,
 ) {
-  const reader = response.body?.getReader();
+  const watched = wrapResponseBodyWithIdleTimeout(response, STREAM_IDLE_TIMEOUT_MS);
+  const reader = watched.body?.getReader();
   if (!reader) return "";
   const decoder = new TextDecoder();
   let buffer = "";
   let full = "";
   for (;;) {
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-    // R3-1/R3-5:空闲看门狗改用统一 helper(三家一致);原文案写死"10min"与实际 120s 自相矛盾。
-    const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
+    const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     // 内测反馈(Kimi 流式卡顿排查):事件分隔统一认 CRLF——HTTP/SSE 规范允许 \r\n,上游或
@@ -1663,14 +1662,15 @@ export function claudeEventText(raw: any) {
 }
 
 export async function readClaudeStream(response: Response, onDelta: (text: string, raw?: any) => void, signal?: AbortSignal) {
-  const reader = response.body?.getReader();
+  const watched = wrapResponseBodyWithIdleTimeout(response, STREAM_IDLE_TIMEOUT_MS);
+  const reader = watched.body?.getReader();
   if (!reader) return "";
   const decoder = new TextDecoder();
   let buffer = "";
   let full = "";
   for (;;) {
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-    const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
+    const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     // 事件分隔认 CRLF,理由见 readOpenAiStream 同位置注释。

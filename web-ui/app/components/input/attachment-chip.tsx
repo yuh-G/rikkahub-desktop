@@ -145,7 +145,7 @@ export function AttachmentTileIcon({ part }: { part: UIMessagePart }) {
   return <File className="size-4 text-[var(--ds-icon)]" strokeWidth={1.75} />;
 }
 
-export function ProgressRing({
+function ProgressRing({
   percent,
   className,
 }: {
