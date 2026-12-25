@@ -15,16 +15,41 @@ function Card({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
+function containsCardAction(node: React.ReactNode): boolean {
+  let found = false
+  React.Children.forEach(node, (child) => {
+    if (found || !React.isValidElement(child)) return
+    const childProps = child.props as { "data-slot"?: string; children?: React.ReactNode }
+    if (child.type === CardAction || childProps["data-slot"] === "card-action") {
+      found = true
+      return
+    }
+    if (child.type === React.Fragment && childProps.children) {
+      found = containsCardAction(childProps.children)
+    }
+  })
+  return found
+}
+
+function CardHeader({
+  className,
+  hasAction,
+  children,
+  ...props
+}: React.ComponentProps<"div"> & { hasAction?: boolean }) {
+  const resolvedHasAction = hasAction ?? containsCardAction(children)
   return (
     <div
       data-slot="card-header"
+      data-has-action={resolvedHasAction ? "true" : undefined}
       className={cn(
-        "@container/card-header grid auto-rows-min grid-rows-[auto_auto] items-start gap-2 px-6 has-data-[slot=card-action]:grid-cols-[1fr_auto] [.border-b]:pb-6",
+        "@container/card-header grid auto-rows-min grid-rows-[auto_auto] items-start gap-2 px-6 data-[has-action=true]:grid-cols-[1fr_auto] [.border-b]:pb-6",
         className
       )}
       {...props}
-    />
+    >
+      {children}
+    </div>
   )
 }
 

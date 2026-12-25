@@ -26,6 +26,13 @@ import { Input } from "~/components/ui/input";
 import { SegmentedControl, type SegmentedItem } from "~/components/ui/segmented-tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/components/ui/select";
 import { Slider } from "~/components/ui/slider";
+import {
+  SEND_SHORTCUT_MODES,
+  formatSendShortcutLabel,
+  resolveSendShortcutMode,
+  toSendShortcutDisplayPatch,
+  type SendShortcutMode,
+} from "~/lib/send-shortcut";
 import { cn } from "~/lib/utils";
 import { patchDisplay, patchSettingsLocal, saveDisplayPatch } from "~/lib/settings-patch";
 import api from "~/services/api";
@@ -57,6 +64,7 @@ const DISPLAY_TOGGLES = [
   ["showAssistantBubble", "settings:general.opt.show_assistant_bubble"],
   ["showTokenUsage", "settings:general.opt.show_token_usage"],
   ["enableAutoScroll", "settings:general.opt.auto_scroll"],
+  ["notifyOnTaskComplete", "settings:general.opt.notify_on_task_complete"],
 ] as const;
 
 const FONT_PREVIEW_FALLBACK = '"Noto Sans SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif';
@@ -258,6 +266,11 @@ export function AppSection({ settings }: PageProps) {
 
       <SettingsGroup title={t("settings:general.display_title")}>
         <SettingsRows>
+          <SettingsSwitchRow
+            label={t("settings:general.opt.wide_layout")}
+            checked={display.wideLayout === true}
+            onCheckedChange={(checked) => patchDisplay({ wideLayout: checked })}
+          />
           {DISPLAY_TOGGLES.map(([key, labelKey]) => (
             <SettingsSwitchRow
               key={key}
@@ -660,17 +673,39 @@ export function AppearanceSection({ settings }: PageProps) {
   );
 }
 
-/** 个性化 › 快捷键:Enter 发送 + 快捷键表。 */
+/** 个性化 › 快捷键:发送快捷键 + 快捷键表。 */
 export function ShortcutsSection({ settings }: PageProps) {
   const { t } = useTranslation();
+  const currentSendMode = resolveSendShortcutMode(settings.displaySetting);
   return (
     <KeybindingSettings
       leading={
-        <SettingsSwitchRow
+        <SettingsRow
           label={t("settings:general.opt.send_on_enter")}
-          description={t("settings:hotkeys.send_on_enter_desc")}
-          checked={settings.displaySetting.sendOnEnter !== false}
-          onCheckedChange={(checked) => patchDisplay({ sendOnEnter: checked })}
+          description={t("settings:hotkeys.send_on_enter_desc", {
+            mod: formatSendShortcutLabel("mod_enter"),
+          })}
+          htmlFor="send-shortcut-mode"
+          control={
+            <Select
+              value={currentSendMode}
+              onValueChange={(value) => {
+                if (!SEND_SHORTCUT_MODES.includes(value as SendShortcutMode)) return;
+                patchDisplay(toSendShortcutDisplayPatch(value as SendShortcutMode));
+              }}
+            >
+              <SelectTrigger id="send-shortcut-mode" className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SEND_SHORTCUT_MODES.map((mode) => (
+                  <SelectItem key={mode} value={mode}>
+                    {formatSendShortcutLabel(mode)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          }
         />
       }
     />

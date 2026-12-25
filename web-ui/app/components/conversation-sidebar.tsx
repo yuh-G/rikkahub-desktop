@@ -256,6 +256,7 @@ const ConversationListRow = React.memo(
     const actionRef = React.useRef<HTMLButtonElement>(null);
     const [pendingAction, setPendingAction] = React.useState<string | null>(null);
     const [renameOpen, setRenameOpen] = React.useState(false);
+    const [renameEverOpened, setRenameEverOpened] = React.useState(false);
     // 域4-1(交互审查 2A):生成中绿点升级为双态——琥珀=有工具审批在等待用户裁决,
     // 仍归"生成中"语义(approval 等待期间 isGenerating 保持 true),故琥珀取代而非并列。
     // 窄选择器订阅本行会话的瞬态状态,压缩/重试/审批帧跳变才重渲染本行。
@@ -308,7 +309,7 @@ const ConversationListRow = React.memo(
     const [moveDrilled, setMoveDrilled] = React.useState(false);
 
     return (
-      <SidebarMenuItem>
+      <SidebarMenuItem hasAction={hasMenuAction && !selectionMode}>
         <DropdownMenu
           open={menuOpen}
           onOpenChange={(open) => {
@@ -504,6 +505,7 @@ const ConversationListRow = React.memo(
                     onSelect={(event) => {
                       event.preventDefault();
                       setMenuOpen(false);
+                      setRenameEverOpened(true);
                       setRenameOpen(true);
                     }}
                   >
@@ -598,7 +600,7 @@ const ConversationListRow = React.memo(
             </>
           )}
         </DropdownMenu>
-        {onUpdateTitle ? (
+        {onUpdateTitle && (renameOpen || renameEverOpened) ? (
           <RenameConversationDialog
             open={renameOpen}
             onOpenChange={setRenameOpen}

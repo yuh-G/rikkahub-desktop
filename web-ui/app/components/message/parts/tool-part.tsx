@@ -691,7 +691,13 @@ function AskUserToolStep({
                   }
                   className="text-sm"
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && anyAnswered) {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.altKey &&
+                      !e.nativeEvent.isComposing &&
+                      anyAnswered
+                    ) {
                       e.preventDefault();
                       handleSubmit();
                     }

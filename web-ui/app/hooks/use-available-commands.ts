@@ -29,13 +29,18 @@ export function commandsQuery(conversationId: string | null, draft: DraftCommand
 
 export function useAvailableCommands(conversationId: string | null, draft: DraftCommandScope): SlashCommandDto[] {
   const [commands, setCommands] = React.useState<SlashCommandDto[]>(EMPTY);
-  // 装/卸/开关插件、换助手(新对话按当前助手的默认插件)后插件指令会变,借它们当重取信号。设置快照每次推送都是新对象,
-  // 所以折成字符串比较,别的设置变化不触发重取。
-  const pluginsKey = useSettingsStore((state) => {
+  // 装/卸/开关插件、换助手(新对话按当前助手的默认插件)后插件指令会变,按对象引用惰性派生序列化键,
+  // 避免在选择器或每次组件重渲染中无条件执行大对象 JSON.stringify。
+  const enginePlugins = useSettingsStore((state) => state.settings?.enginePlugins);
+  const assistantId = useSettingsStore((state) => state.settings?.assistantId ?? null);
+  const assistantPluginIds = useSettingsStore((state) => {
     const settings = state.settings;
-    const assistant = settings?.assistants.find((item) => item.id === settings.assistantId);
-    return JSON.stringify([settings?.enginePlugins ?? [], settings?.assistantId ?? null, assistant?.enginePluginIds ?? []]);
+    return settings?.assistants.find((item) => item.id === settings.assistantId)?.enginePluginIds;
   });
+  const pluginsKey = React.useMemo(
+    () => JSON.stringify([enginePlugins ?? [], assistantId, assistantPluginIds ?? []]),
+    [assistantId, assistantPluginIds, enginePlugins],
+  );
   const query = commandsQuery(conversationId, draft);
 
   React.useEffect(() => {

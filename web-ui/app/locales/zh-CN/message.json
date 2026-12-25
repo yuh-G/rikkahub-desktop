@@ -162,9 +162,25 @@
     "image_copy_prompt": "复制提示词",
     "image_prompt_copied": "已复制提示词",
     "image_download": "下载图片",
+    "image_copy": "复制图片",
+    "image_copied": "图片已复制到剪贴板",
+    "image_copy_failed": "复制图片失败",
+    "image_zoom_in": "放大",
+    "image_zoom_out": "缩小",
+    "image_zoom_fit": "适应窗口",
+    "image_zoom_actual": "1:1 原始尺寸",
+    "image_rotate_left": "逆时针旋转 90°",
+    "image_rotate_right": "顺时针旋转 90°",
+    "image_flip_horizontal": "水平镜像",
     "image_preview_title": "生成图像预览",
+    "image_preview_prev": "上一张",
+    "image_preview_next": "下一张",
     "image_preview_close": "关闭预览",
     "image_retry_after_reply": "回复完成后即可重试"
+  },
+  "user_attachments": {
+    "pasted_text_hint": "长文本",
+    "pasted_text_preview_title": "查看粘贴长文本"
   },
   "media_part": {
     "video_load_failed": "加载视频失败：{{url}}",

@@ -162,9 +162,25 @@
     "image_copy_prompt": "Copy prompt",
     "image_prompt_copied": "Prompt copied",
     "image_download": "Download image",
+    "image_copy": "Copy image",
+    "image_copied": "Image copied to clipboard",
+    "image_copy_failed": "Failed to copy image",
+    "image_zoom_in": "Zoom in",
+    "image_zoom_out": "Zoom out",
+    "image_zoom_fit": "Fit to view",
+    "image_zoom_actual": "1:1 Actual size",
+    "image_rotate_left": "Rotate 90° counter-clockwise",
+    "image_rotate_right": "Rotate 90° clockwise",
+    "image_flip_horizontal": "Flip horizontal",
     "image_preview_title": "Generated image preview",
+    "image_preview_prev": "Previous image",
+    "image_preview_next": "Next image",
     "image_preview_close": "Close preview",
     "image_retry_after_reply": "Available once the reply finishes"
+  },
+  "user_attachments": {
+    "pasted_text_hint": "Pasted text",
+    "pasted_text_preview_title": "Pasted text"
   },
   "media_part": {
     "video_load_failed": "Failed to load video: {{url}}",

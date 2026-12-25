@@ -15,6 +15,8 @@
 // 结果的结构化细节打成 {workspace:{tool,details}} 标记,事件桥还原成工具卡(与应用工具时期的形状相同,
 // 老会话照常渲染);bash 终局补 exitCode(工具卡据此判定完成与成败),write 补写入字节数(工具卡的字节徽标)。
 
+import { constants } from "node:fs";
+import { access as fsAccess, readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import type { ToolDefinition } from "../../pi/packages/coding-agent/src/core/extensions/types.ts";
 import {
   allToolNames,
@@ -28,8 +30,14 @@ import {
   type BashOperations,
   type ToolDef,
 } from "../../pi/packages/coding-agent/src/core/tools/index.ts";
-import { resolveToCwd } from "../../pi/packages/coding-agent/src/core/tools/path-utils.ts";
+import { resolveReadPathAsync, resolveToCwd } from "../../pi/packages/coding-agent/src/core/tools/path-utils.ts";
 import type { PermissionCheck, PermissionGrant } from "../engines/contract";
+import {
+  MODEL_WIRE_MIN_DIMENSION,
+  SLICE_SEAM_OVERLAP,
+  inspectImageHeaderFromFile,
+  prepareImageForModelWire,
+} from "../foundation/image-wire";
 import type { JsonValue } from "../foundation/types";
 import { jsonSafeDetails } from "../tools/format";
 import type { PermissionTarget, ToolCategory } from "../tools/permission";
@@ -213,12 +221,132 @@ function findDefinition(cwd: string, root: string): ToolDef {
   });
 }
 
+const MAX_WORKSPACE_IMAGE_READ_BYTES = 100 * 1024 * 1024;
+
+/**
+ * 工作区 read 工具的单源图像线规包装器：
+ *   - 文本文件 100% 委托 pi 原生流式分页与 512KB 文本读闸门；
+ *   - 本地图像文件（PNG/JPEG/WebP/GIF/BMP/TIFF，上限 100MB 覆盖 5K 裸 BMP）直接复用
+ *     foundation/image-wire 的三阶无损保字算法（含超限极长图 120px 重叠切片与坐标映射倍率提示）；
+ *   - 产物一次性落入 SQLite tool.output，后续轮次由 context-encoder 原样逐字节重放，100% 保住 Prompt Cache。
+ */
+function createWireSafeReadToolDefinition(cwd: string): ToolDef {
+  const baseRead = createReadToolDefinition(cwd, {
+    operations: createWideReadOperations(),
+    autoResizeImages: false,
+  }) as ToolDef;
+
+  return {
+    ...baseRead,
+    async execute(toolCallId, params, signal, onUpdate, ctx) {
+      if (signal?.aborted) throw new Error("Operation aborted");
+      const rawArgs = (params ?? {}) as { path?: string; offset?: number; limit?: number };
+      const requestedPath = typeof rawArgs.path === "string" ? rawArgs.path : "";
+      if (requestedPath) {
+        const effectiveCwd = (ctx as { cwd?: string } | undefined)?.cwd || cwd;
+        const absolutePath = await resolveReadPathAsync(requestedPath, effectiveCwd);
+        let fileSize = -1;
+        let isRegularFile = false;
+        try {
+          await fsAccess(absolutePath, constants.R_OK);
+          const st = await fsStat(absolutePath);
+          isRegularFile = st.isFile();
+          fileSize = st.size;
+        } catch {
+          /* 不存在或不可读：交回 baseRead 抛出标准错误 */
+        }
+
+        if (isRegularFile) {
+          const inspected = inspectImageHeaderFromFile(absolutePath);
+          if (inspected) {
+            if (signal?.aborted) throw new Error("Operation aborted");
+            if (fileSize > MAX_WORKSPACE_IMAGE_READ_BYTES) {
+              const mb = (fileSize / (1024 * 1024)).toFixed(1);
+              const note = `Read image file [${inspected.mime}]\n[Image omitted: file size ${mb}MB exceeds 100MB safety limit.]`;
+              return {
+                content: [{ type: "text", text: note }],
+                details: undefined,
+                structuredContent: note,
+              } as unknown as PiToolResult;
+            }
+
+            const ctxModel = (
+              ctx as
+                | {
+                    model?: {
+                      id?: string;
+                      provider?: string;
+                      baseUrl?: string;
+                      input?: readonly string[];
+                    };
+                  }
+                | undefined
+            )?.model;
+            if (ctxModel && Array.isArray(ctxModel.input) && !ctxModel.input.includes("image")) {
+              const note = `Read image file [${inspected.mime}] (${inspected.width}x${inspected.height})\n[Current model does not support images. The image will be omitted from this request.]`;
+              return {
+                content: [{ type: "text", text: note }],
+                details: undefined,
+                structuredContent: note,
+              } as unknown as PiToolResult;
+            }
+
+            const fileBytes = await fsReadFile(absolutePath);
+            if (signal?.aborted) throw new Error("Operation aborted");
+            // 代码仓库中常含 1×1 / 8×8 透明精灵图或单测夹具：非火山方舟/豆包模型保持 minDimension=1 逐字节原样直通，
+            // 仅在目标模型为火山方舟/豆包（硬拒 <=14px 极小图）时启用 15px 白底补齐。
+            const needsMin15Padding = Boolean(
+              ctxModel &&
+                /(?:volces\.com|volcengine|doubao)/i.test(
+                  `${ctxModel.id ?? ""} ${ctxModel.provider ?? ""} ${ctxModel.baseUrl ?? ""}`,
+                ),
+            );
+            const prepared = await prepareImageForModelWire(fileBytes, inspected.mime, {
+              minDimension: needsMin15Padding ? MODEL_WIRE_MIN_DIMENSION : 1,
+            });
+            const firstSlice = prepared.slices[0]!;
+            let textNote = `Read image file [${firstSlice.mime}]`;
+            if (prepared.slices.length > 1) {
+              textNote += `\n[Long image (${prepared.originalWidth}x${prepared.originalHeight}) split top-to-bottom into ${prepared.slices.length} overlapping slices with ${SLICE_SEAM_OVERLAP}px seam overlap.]`;
+            } else if (prepared.wasResized) {
+              const scale = (
+                (prepared.originalWidth / Math.max(1, firstSlice.width) +
+                  prepared.originalHeight / Math.max(1, firstSlice.height)) /
+                2
+              ).toFixed(2);
+              textNote += `\n[Image: original ${prepared.originalWidth}x${prepared.originalHeight}, displayed at ${firstSlice.width}x${firstSlice.height}. Multiply coordinates by ${scale} to map to original image.]`;
+            }
+
+            const imageBlocks = prepared.slices.map((s) => ({
+              type: "image" as const,
+              data: Buffer.from(s.bytes).toString("base64"),
+              mimeType: s.mime,
+            }));
+            const content = [{ type: "text" as const, text: textNote }, ...imageBlocks];
+            const firstImg = imageBlocks[0]!;
+            return {
+              content,
+              details: undefined,
+              structuredContent: {
+                type: "image" as const,
+                data: firstImg.data,
+                mimeType: firstImg.mimeType,
+                note: textNote,
+              },
+            } as unknown as PiToolResult;
+          }
+        }
+      }
+      return baseRead.execute(toolCallId, params, signal, onUpdate, ctx);
+    },
+  };
+}
+
 function variantsFor(name: string, options: PiBuiltinToolsOptions): Variants {
   const { cwd, root, shell } = options;
   switch (name) {
     case "read":
-      // 图片原样交给模型(不缩放,与用户发图同一口径,方案 D4)。
-      return { default: createReadToolDefinition(cwd, { operations: createWideReadOperations(), autoResizeImages: false }) };
+      return { default: createWireSafeReadToolDefinition(cwd) };
     case "write":
       return {
         default: createWriteToolDefinition(cwd, { operations: createBoundedWriteOperations(root) }),

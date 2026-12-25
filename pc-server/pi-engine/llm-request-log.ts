@@ -16,6 +16,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Api } from "../../pi/packages/ai/src/types.ts";
 import { recordModelResponse, type ModelOutletIdentity, type ModelRequestLog } from "../engines/model-outlet";
+import { fetchWithModelWatchdog, normalizeModelFetchInput } from "../foundation/model-timeouts";
 import { piApiRejectsCustomFetch } from "./model-bridge";
 
 export interface GoogleRequestLogContext {
@@ -64,18 +65,23 @@ export function installGoogleRequestLogShell(): void {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input instanceof Request ? input.url : "";
     if (!url.startsWith(ctx.origin)) return inner(input, init);
     const started = Date.now();
-    const promise = inner(input, init);
-    recordModelResponse(
-      {
-        identity: ctx.identity,
-        url,
-        method: init?.method ?? (input instanceof Request ? input.method : "GET"),
-        requestBody: typeof init?.body === "string" ? init.body : undefined,
-        started,
-      },
-      promise,
-      ctx.log,
-    );
-    return promise;
+    // @google/genai 适配器拒收自定义 fetch 且其自身 timeout 为整包总限时(会误杀长流):
+    // 在此统一拆成字符串 URL + init(确保命中 net.ts 拦截器)并挂上模型两阶段空闲看门狗。
+    return (async () => {
+      const req = await normalizeModelFetchInput(input, init);
+      const promise = fetchWithModelWatchdog(inner, req.url, req.init);
+      recordModelResponse(
+        {
+          identity: ctx.identity,
+          url: req.url,
+          method: req.init.method ?? "GET",
+          requestBody: typeof req.init.body === "string" ? req.init.body : undefined,
+          started,
+        },
+        promise,
+        ctx.log,
+      );
+      return promise;
+    })();
   } as typeof fetch;
 }

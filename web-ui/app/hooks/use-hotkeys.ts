@@ -115,20 +115,65 @@ export function useHotkeys(): void {
       // zoomInOut 无 keys,keydown 永远匹配不到;缩放在 onWheel 里处理。
     };
 
+    let wheelAttached = false;
+    const attachWheel = () => {
+      if (wheelAttached) return;
+      wheelAttached = true;
+      window.addEventListener("wheel", onWheel, { passive: false });
+    };
+    const detachWheel = () => {
+      if (!wheelAttached) return;
+      wheelAttached = false;
+      window.removeEventListener("wheel", onWheel);
+    };
+
     const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) {
+        detachWheel();
+        return;
+      }
       if (areHotkeysPaused()) return;
-      if (!event.ctrlKey) return;
       const bindings = resolveBindings();
       if (!bindings.zoomInOut?.enabled) return;
       event.preventDefault();
       adjustFontScale(event.deltaY < 0 ? 1 : -1);
     };
 
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("wheel", onWheel, { passive: false });
+    const onCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Control" || event.ctrlKey) {
+        attachWheel();
+      }
+      onKeyDown(event);
+    };
+
+    const onCaptureKeyUp = (event: KeyboardEvent) => {
+      if (!event.ctrlKey) {
+        detachWheel();
+      }
+    };
+
+    const onMouseEnter = (event: MouseEvent) => {
+      if (event.ctrlKey) attachWheel();
+      else detachWheel();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") detachWheel();
+    };
+
+    const rootEl = document.documentElement;
+    window.addEventListener("keydown", onCaptureKeyDown, true);
+    window.addEventListener("keyup", onCaptureKeyUp, true);
+    window.addEventListener("blur", detachWheel);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    rootEl.addEventListener("mouseenter", onMouseEnter);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onCaptureKeyDown, true);
+      window.removeEventListener("keyup", onCaptureKeyUp, true);
+      window.removeEventListener("blur", detachWheel);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      rootEl.removeEventListener("mouseenter", onMouseEnter);
+      detachWheel();
     };
   }, [resolveBindings, adjustFontScale]);
 }

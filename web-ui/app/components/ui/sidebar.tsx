@@ -137,7 +137,7 @@ function SidebarProvider({
           } as React.CSSProperties
         }
         className={cn(
-          "group/sidebar-wrapper has-data-[variant=inset]:bg-sidebar flex min-h-svh w-full",
+          "group/sidebar-wrapper flex min-h-svh w-full",
           className
         )}
         {...props}
@@ -487,20 +487,48 @@ function SidebarMenu({ className, ...props }: React.ComponentProps<"ul">) {
   )
 }
 
-function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
+function containsSidebarMenuAction(node: React.ReactNode): boolean {
+  let found = false
+  React.Children.forEach(node, (child) => {
+    if (found || !React.isValidElement(child)) return
+    const childProps = child.props as { "data-sidebar"?: string; children?: React.ReactNode }
+    if (
+      child.type === SidebarMenuAction ||
+      childProps["data-sidebar"] === "menu-action"
+    ) {
+      found = true
+      return
+    }
+    if (childProps.children) {
+      found = containsSidebarMenuAction(childProps.children)
+    }
+  })
+  return found
+}
+
+function SidebarMenuItem({
+  className,
+  hasAction,
+  children,
+  ...props
+}: React.ComponentProps<"li"> & { hasAction?: boolean }) {
+  const resolvedHasAction = hasAction ?? containsSidebarMenuAction(children)
   return (
     <li
       data-slot="sidebar-menu-item"
       data-sidebar="menu-item"
+      data-has-action={resolvedHasAction ? "true" : undefined}
       className={cn("group/menu-item relative", className)}
       {...props}
-    />
+    >
+      {children}
+    </li>
   )
 }
 
 const sidebarMenuButtonVariants = cva(
   // 侧栏导航项:hover 走 on-surface,激活态=抬升表面(surface-elevated)+elevation-100,明暗双向自然浮起
-  "peer/menu-button relative flex w-full items-center gap-2 overflow-hidden rounded-[var(--ds-radius-md)] p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-[background-color,color,box-shadow] hover:bg-[var(--ds-on-surface)] focus-visible:ring-2 active:bg-[var(--ds-on-surface-active)] active:duration-0 disabled:pointer-events-none disabled:opacity-50 group-has-data-[sidebar=menu-action]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-[var(--ds-surface-elevated)] data-[active=true]:font-medium data-[active=true]:shadow-[var(--ds-elevation-100)] data-[state=open]:hover:bg-[var(--ds-on-surface)] group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
+  "peer/menu-button relative flex w-full items-center gap-2 overflow-hidden rounded-[var(--ds-radius-md)] p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-[background-color,color,box-shadow] hover:bg-[var(--ds-on-surface)] focus-visible:ring-2 active:bg-[var(--ds-on-surface-active)] active:duration-0 disabled:pointer-events-none disabled:opacity-50 group-data-[has-action=true]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-[var(--ds-surface-elevated)] data-[active=true]:font-medium data-[active=true]:shadow-[var(--ds-elevation-100)] data-[state=open]:hover:bg-[var(--ds-on-surface)] group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
   {
     variants: {
       variant: {

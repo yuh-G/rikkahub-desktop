@@ -51,20 +51,20 @@
         "description": "Let the model decide the reasoning level automatically."
       },
       "low": {
-        "label": "Light",
+        "label": "Low",
         "description": "Use a small amount of reasoning to answer."
       },
       "medium": {
         "label": "Medium",
-        "description": "Use more reasoning to answer."
+        "description": "Use a balanced amount of reasoning to answer."
       },
       "high": {
-        "label": "Heavy",
+        "label": "High",
         "description": "Use extensive reasoning to answer."
       },
       "xhigh": {
-        "label": "Ultra",
-        "description": "Use ultra-high reasoning budget to answer."
+        "label": "xHigh",
+        "description": "Use extra-high reasoning budget to answer."
       },
       "max": {
         "label": "Max",
@@ -127,6 +127,7 @@
     "placeholder_not_ready": "Please select a conversation first",
     "send_hint_enter": "Press Enter to send, Shift + Enter for newline",
     "send_hint_newline": "Press Shift + Enter to send, Enter for newline",
+    "send_hint_mod": "Press {{mod}} + Enter to send, Enter for newline",
     "long_text_as_file": "Long text converted to file attachment",
     "pasted_text_edit_hint": "Pasted text · Click to edit",
     "pasted_text_dialog_title": "Edit pasted text",

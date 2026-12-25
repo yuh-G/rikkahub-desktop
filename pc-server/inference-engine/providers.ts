@@ -6,7 +6,8 @@ import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "n
 import type { Assistant, JsonValue, Message, Provider, ApiMessage, ClaudeStreamRoundResult, GoogleStreamRoundResult, ToolPart } from "../foundation/types";
 import { id, isRecord, reasoningFromParts, safeJsonParse, visibleReasoningFromMessage, visibleTextFromMessage } from "../foundation/utils";
 import { MODELS_DEV_CACHE_PATH } from "../foundation/paths";
-import { fetchWithTimeout, readWithIdleTimeout } from "../foundation/net";
+import { MODEL_IDLE_TIMEOUT_MS, fetchWithModelWatchdog } from "../foundation/model-timeouts";
+import { readWithIdleTimeout } from "../foundation/net";
 import { decideAppToolPermission } from "../tools/approval";
 import { toolArgumentsJson, toolExecutionErrorPayload, toolResultTextForApi } from "../tools/format";
 import {
@@ -27,9 +28,8 @@ import {
 import { fetchClaudeMessagesWithBearerFallback } from "../model-providers/claude-auth";
 
 const llmFetch = withReasoningParamFallback();
-const llmFetchWithTimeout = withReasoningParamFallback((input, init) =>
-  fetchWithTimeout(String(input), init as Parameters<typeof fetchWithTimeout>[1]),
-) as unknown as typeof fetchWithTimeout;
+const llmFetchWithWatchdog = (url: string, init?: RequestInit): Promise<Response> =>
+  fetchWithModelWatchdog(llmFetch, url, init);
 import { capturePassiveProviderUsageHeaders } from "../model-providers/usage/passive-headers";
 import { addLog } from "../api/logs";
 import { touchStream } from "../api/sse";
@@ -67,9 +67,6 @@ const MODELS_DEV_URL = "https://models.dev/api.json";
 const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000; // 1 天
 // 离线/无代理拉取失败后的冷却窗口:不再把 `{}` 永久锁死在内存,冷却后或用户切代理/强刷可重试。
 const MODELS_DEV_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
-// 6-2:辅助流(标题/翻译/建议/压缩)总时长硬上限。任务输出可长(压缩长会话分钟级),
-// 给 10 分钟余量——目的只是防上游黑洞导致 promise 永挂,不是节奏控制。
-const AUX_STREAM_TIMEOUT_MS = 600_000;
 export let modelsDevCache: Record<string, any> | null = null;
 let modelsDevLoading: Promise<void> | null = null;
 let modelsDevLastFailedAt = 0;
@@ -237,9 +234,9 @@ export async function fetchText(
   const { response, usedHeaders } =
     providerItem.type === "claude"
       ? await fetchClaudeMessagesWithBearerFallback(providerItem, headers, (effectiveHeaders) =>
-          llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+          llmFetchWithWatchdog(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
         )
-      : { response: await llmFetch(url, { method: "POST", headers, body: requestText, signal }), usedHeaders: headers };
+      : { response: await llmFetchWithWatchdog(url, { method: "POST", headers, body: requestText, signal }), usedHeaders: headers };
   const rawText = await response.text();
   let raw: any = {};
   try {
@@ -594,9 +591,9 @@ export async function streamClaudeChatWithTools(
             // 的调用统一注入 timeout:0(禁用 Bun 300s socket 空闲定时器),计时权归 headerTimeoutMs。
           }),
       ).then((outcome) => outcome.response),
-    // R3-1:头超时统一 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式——
+    // R3-1:头超时默认 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式——
     // 非流式响应头要等全文生成完,长思考模型 5 分钟以上很常见,300s 会误杀)。
-    headerTimeoutMs: () => 600_000,
+    headerTimeoutMs: () => MODEL_IDLE_TIMEOUT_MS,
     makeNonStreamBody: (requestBody) => ({ ...requestBody, stream: false }),
     async readRound(response, sig, nonStream) {
       const round = nonStream
@@ -710,7 +707,7 @@ export async function fetchClaudeTextWithTools(
     const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
       providerItem,
       headers,
-      (effectiveHeaders) => llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+      (effectiveHeaders) => llmFetchWithWatchdog(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
     );
     const rawText = await response.text();
     let raw: any = {};
@@ -1019,9 +1016,9 @@ export async function streamGoogleChatWithTools(
       signal: sig,
       // Bun timeout 由 net.ts fetch 拦截器统一注入 timeout:0(见 Claude 适配器处注释)。
     }),
-    // R3-1:头超时统一 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式,
+    // R3-1:头超时默认 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式,
     // 理由同 Claude/OpenAI 适配器处注释)。
-    headerTimeoutMs: () => 600_000,
+    headerTimeoutMs: () => MODEL_IDLE_TIMEOUT_MS,
     makeNonStreamBody: (requestBody) => requestBody,
     async readRound(response, sig, nonStream) {
       const round = nonStream
@@ -1100,7 +1097,7 @@ export async function fetchOpenAiText(
     const { response, usedHeaders } = await fetchClaudeMessagesWithBearerFallback(
       providerItem,
       headers,
-      (effectiveHeaders) => llmFetch(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
+      (effectiveHeaders) => llmFetchWithWatchdog(url, { method: "POST", headers: effectiveHeaders, body: requestText, signal }),
     );
     const rawText = await response.text();
     let raw: any = {};
@@ -1560,7 +1557,7 @@ export async function fetchOpenAiAuxiliaryStream(
 ) {
   const started = Date.now();
   const requestText = JSON.stringify(body);
-  const response = await llmFetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
+  const response = await llmFetchWithWatchdog(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, signal });
   let text = "";
   if (response.ok) {
     text = await readOpenAiStream(response, (delta) => {
@@ -1604,11 +1601,10 @@ export async function fetchClaudeAuxiliaryStream(
     providerItem,
     { ...headers, Accept: "text/event-stream" },
     (effectiveHeaders) =>
-      llmFetchWithTimeout(url, {
+      llmFetchWithWatchdog(url, {
         method: "POST",
         headers: effectiveHeaders,
         body: requestText,
-        timeoutMs: AUX_STREAM_TIMEOUT_MS,
         signal,
       }),
   );
@@ -1674,7 +1670,7 @@ export async function readClaudeStream(response: Response, onDelta: (text: strin
   let full = "";
   for (;;) {
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-    const { done, value } = await reader.read();
+    const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     // 事件分隔认 CRLF,理由见 readOpenAiStream 同位置注释。
@@ -1718,7 +1714,7 @@ export async function fetchGoogleAuxiliaryStream(
 ) {
   const started = Date.now();
   const requestText = JSON.stringify(body);
-  const response = await llmFetchWithTimeout(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, timeoutMs: AUX_STREAM_TIMEOUT_MS, signal });
+  const response = await llmFetchWithWatchdog(url, { method: "POST", headers: { ...headers, Accept: "text/event-stream" }, body: requestText, signal });
   const rawText = await response.text();
   addLog({
     providerId: providerItem.id,
@@ -1984,9 +1980,9 @@ export async function fetchOpenAiTextStreaming(
       signal: sig,
       // Bun timeout 由 net.ts fetch 拦截器统一注入 timeout:0(见 Claude 适配器处注释)。
     }),
-    // R3-1:头超时统一 600s(原 OpenAI 自建包装,现下沉为骨架能力;用户需求 2026-08-01:
+    // R3-1:头超时默认 600s(原 OpenAI 自建包装,现下沉为骨架能力;用户需求 2026-08-01:
     // 非流式从 300s 对齐流式 600s——非流式响应头要等全文生成完,长思考模型误杀风险更高)。
-    headerTimeoutMs: () => 600_000,
+    headerTimeoutMs: () => MODEL_IDLE_TIMEOUT_MS,
     async readRound(response, sig) {
       capturePassiveProviderUsageHeaders(providerItem, response.headers);
       const r = await readOpenAiResponseIntoMessage(response, hooks, sig, assistant);

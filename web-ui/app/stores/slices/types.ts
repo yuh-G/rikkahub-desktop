@@ -45,4 +45,6 @@ export interface ClockSlice {
   setClockOffset: (serverTime: number) => void;
 }
 
-export type AppStoreState = SettingsSlice & ChatInputSlice & ClockSlice;
+export type AppCoreStoreState = SettingsSlice & ClockSlice;
+
+export type AppStoreState = AppCoreStoreState;

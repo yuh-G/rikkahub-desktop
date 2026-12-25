@@ -11,6 +11,11 @@
 // 代理 / UA / 空闲定时器仍归 foundation/net.ts 的全局壳。本模块不读应用状态、不 import 应用模块,
 // 随引擎一起搬进子进程。
 
+import {
+  MODEL_IDLE_TIMEOUT_MS,
+  normalizeModelFetchInput,
+  wrapResponseBodyWithIdleTimeout,
+} from "../foundation/model-timeouts";
 import { stripRejectedReasoningParamsFromBody } from "../model-providers/model-spec/fallback-fetch";
 import type { ModelRequestRecord } from "./contract";
 
@@ -121,28 +126,15 @@ export function recordModelResponse(start: ModelRequestStart, promise: Promise<R
 }
 
 /** init 的字段优先,缺省取自 Request(与 fetch 的覆盖语义一致)。 */
-async function normalizeRequest(
-  input: Parameters<typeof fetch>[0],
-  init: RequestInit | undefined,
-): Promise<{ url: string; init: RequestInit }> {
-  if (!(input instanceof Request)) {
-    const url = typeof input === "string" ? input : input.href;
-    return { url, init: { ...init, headers: new Headers(init?.headers) } };
-  }
-  const body = init?.body ?? (input.body !== null ? await input.clone().text() : undefined);
-  return {
-    url: input.url,
-    init: {
-      method: input.method,
-      signal: input.signal,
-      ...init,
-      headers: new Headers(init?.headers ?? input.headers),
-      ...(body !== undefined ? { body } : {}),
-    },
-  };
-}
+const normalizeRequest = normalizeModelFetchInput;
 
-export function createModelOutlet(identity: ModelOutletIdentity, log: ModelRequestLog, purpose?: ModelRequestRecord["purpose"]): typeof fetch {
+export function createModelOutlet(
+  identity: ModelOutletIdentity,
+  log: ModelRequestLog,
+  purpose?: ModelRequestRecord["purpose"],
+  options?: { streamIdleTimeoutMs?: number },
+): typeof fetch {
+  const streamIdleTimeoutMs = options?.streamIdleTimeoutMs ?? MODEL_IDLE_TIMEOUT_MS;
   return async function modelOutlet(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
     const started = Date.now();
     const request = await normalizeRequest(input, init);
@@ -222,6 +214,6 @@ export function createModelOutlet(identity: ModelOutletIdentity, log: ModelReque
       promise,
       log,
     );
-    return promise;
+    return promise.then((response) => wrapResponseBodyWithIdleTimeout(response, streamIdleTimeoutMs));
   } as typeof fetch;
 }

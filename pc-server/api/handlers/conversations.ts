@@ -38,6 +38,7 @@ import { DEFAULT_TRANSLATION_PROMPT } from "../../app-config/prompts";
 import { compressConversation, conversationModelIdFor, englishLanguageName, fetchAuxiliaryText, generateTitleForConversation, isQwenMtModel, modelExists, resolveFastModelId } from "../../conversations/auxiliary";
 import { compactEngineConversation, dispatchMessageQueue, generateAnswer, resolveEngineForConversation } from "../../conversations/orchestrator";
 import { deleteConversationsById, ensureConversation, findAssistant, finishInterruptedPendingToolsInConversation, hasPendingToolApproval } from "../../conversations/helpers";
+import { emitTaskNotificationClear } from "../../conversations/task-notification";
 import { collectMessagePartFileIds, releaseFilesOfRemovedMessages, releaseUnreferencedFileIds } from "../../files/live-refs";
 import { forkConversationTitle } from "../../conversations/fork-title";
 import { editQueuedMessage, enqueueMessage, holdMessageQueue, pauseMessageQueue, peekQueuedMessageParts, releaseMessageQueueHold, removeQueuedMessage, resumeMessageQueue, waitForQueuedReply } from "../../conversations/message-queue";
@@ -295,6 +296,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       // and broadcast immediately — the UI shouldn't have to wait for the next streaming chunk.
       // 意图 interrupted:generateAnswer 的中止分支按它冻结队列。
       abortGeneration(conversation.id, "interrupted");
+      emitTaskNotificationClear(conversation.id);
       generating.delete(conversation.id);
       // 终局三态之 Interrupted(用户问题①,对齐 Codex):停止意图支配队列——正在排队的
       // 消息不接棒点火(否则「打断一条又开始下一条」违背停止的本意),冻结保留等用户
@@ -785,6 +787,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
         }
       }
       if (!changed) return error("Tool call not found", 404);
+      emitTaskNotificationClear(conversation.id);
       conversation.updateAt = Date.now();
       persistConversation(conversation);
       broadcastConversation(conversation);
@@ -837,6 +840,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
         decision = engineDialogDecision({ cancelled: false, value: value as string | boolean });
       }
       resolveToolApproval(conversation.id, requestId, decision);
+      emitTaskNotificationClear(conversation.id);
       return json({ status: "accepted" }, { status: 202 });
     }
     if (sub === "tool-generate-image" && request.method === "POST") {

@@ -288,6 +288,44 @@ export type ConversationListInvalidateEventDto = {
   timestamp: number;
 };
 
+/** 桌面提醒事件类别:
+ *  - completed: 对话回复完成 / 工作区任务执行完毕
+ *  - error: 执行异常中断
+ *  - awaiting_approval: 工具/命令执行需要用户批准权限
+ *  - awaiting_input: ask_user 选择题/提问或插件交互对话框需要用户选择/作答
+ *  注: save_memory 静默进入待确认记忆队列、不阻塞当前对话推进,按安静原则绝不产生提醒事件。 */
+export type TaskNotificationKindDto =
+  | "completed"
+  | "error"
+  | "awaiting_approval"
+  | "awaiting_input";
+
+/** 全局 /api/events SSE 与桌面壳直通管道共用的任务/待反馈提醒事件。 */
+export type TaskNotificationEventDto = {
+  type: "task_notification";
+  id: string;
+  kind: TaskNotificationKindDto;
+  conversationId: string;
+  messageId: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  title: string;
+  assistantName: string;
+  preview: string;
+  hasImageOutput: boolean;
+  toolCallCount: number;
+  toolName?: string | null;
+  pluginName?: string | null;
+  durationMs: number;
+  timestamp: number;
+};
+
+/** 全局 /api/events SSE:目标会话的待反馈/完成提醒已被消费、中止或失效,通知前端与桌面小窗立即收起。 */
+export type TaskNotificationClearEventDto = {
+  type: "task_notification_clear";
+  conversationId: string;
+};
+
 /** 会话详情 SSE:全量快照事件。 */
 export type ConversationSnapshotEventDto = {
   type: "snapshot";

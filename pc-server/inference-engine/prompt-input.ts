@@ -11,7 +11,7 @@
 import type { PromptInput } from "../engines/contract";
 import type { Message, MessagePart, Model } from "../foundation/types";
 import { parseDataUrl } from "../foundation/utils";
-import { contentPartsForApi } from "./message-builder";
+import { contentPartsForApi, selectHistoryMessagesWithinImageBudget } from "./message-builder";
 
 /** 用户消息的 parts → 引擎输入。text 为空串且无图片表示无可发送内容(调用方拒发)。 */
 export function promptInputFromParts(parts: MessagePart[], model: Model): PromptInput {
@@ -38,8 +38,9 @@ export function promptInputFromParts(parts: MessagePart[], model: Model): Prompt
 
 /** 一段历史里 USER 行的模型可见输入,按消息 id。没有可发送内容的行不登记。 */
 export function userInputsFor(messages: Message[], model: Model): Record<string, PromptInput> {
+  const budgeted = selectHistoryMessagesWithinImageBudget(messages, model);
   const inputs: Record<string, PromptInput> = {};
-  for (const message of messages) {
+  for (const message of budgeted) {
     if (message.role !== "USER") continue;
     const input = promptInputFromParts(message.parts, model);
     if (input.text || input.images.length) inputs[message.id] = input;

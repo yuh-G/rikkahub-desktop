@@ -1,6 +1,6 @@
 [package]
 name = "rikkahub"
-version = "2.0.0-preview-v8"
+version = "2.0.0-preview-v9"
 description = "Rikkahub — a native desktop LLM chat & agent client."
 authors = ["yuh-G"]
 edition = "2021"
@@ -23,8 +23,6 @@ tauri-plugin-os = "2"
 tauri-plugin-single-instance = "2"
 # 专题8:窗口尺寸/位置/最大化状态的记忆(官方插件,自动多屏/DPI 处理)。
 tauri-plugin-window-state = "2"
-# 域4-1(专题-交互审查 2A):审批等待桌面通知——AI 等审批而窗口失焦时提醒用户回来决策。
-tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Lightweight locale detection (~3 KB) — used to render the tray menu in the
@@ -40,6 +38,7 @@ windows = { version = "0.62", features = [
   "Win32_Security",
   "Win32_System_JobObjects",
   "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

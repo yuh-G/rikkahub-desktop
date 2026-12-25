@@ -62,7 +62,9 @@
       "user_agent": "UA,浏览器标识",
       "lorebook": "知识库,设定集,world info",
       "font_size": "缩放,放大,缩小,字体大小,zoom",
-      "send_on_enter": "回车发送,换行",
+      "send_on_enter": "回车发送,发送快捷键,换行,Ctrl+Enter,Shift+Enter,Enter 发送",
+      "wide_layout": "宽屏,全宽,页面宽度,对话宽度,左右边距,舒适阅读,wide,margin",
+      "task_notify": "桌面通知,消息提醒,后台完成,弹窗通知,notification,toast",
       "link_icon": "favicon,url,网址,外链,超链接,域名",
       "tts_test": "试听",
       "import_backup": "恢复,迁移,APP端备份,手机备份",
@@ -229,6 +231,7 @@
     "shell_recheck": "重新检测",
     "shell_recheck_ok": "检测成功,bash 已可用",
     "opt": {
+      "wide_layout": "宽布局模式",
       "show_user_avatar": "显示用户头像",
       "show_assistant_bubble": "显示助手气泡",
       "show_model_icon": "显示模型图标",
@@ -238,8 +241,9 @@
       "link_icon_preview_prefix": "查看 ",
       "link_icon_preview_middle": " 和 ",
       "link_icon_preview_suffix": " 了解更多。",
-      "send_on_enter": "Enter 发送",
-      "auto_scroll": "自动滚动"
+      "send_on_enter": "发送消息",
+      "auto_scroll": "自动滚动",
+      "notify_on_task_complete": "任务完成后弹窗提醒"
     },
     "font_title": "字体字号",
     "theme_title": "主题与配色",
@@ -1257,9 +1261,9 @@
       "openImageGeneration": "图像生成",
       "zoomInOut": "放大 / 缩小界面"
     },
-    "send_on_enter_desc": "开启：Enter 发送、Shift+Enter 换行；关闭则相反。",
+    "send_on_enter_desc": "{{mod}} 在所有模式下均可直接发送；选为 {{mod}} 时 Enter 与 Shift + Enter 均用于换行。",
     "reset_all_confirm_title": "恢复全部快捷键默认设置？",
-    "reset_all_confirm_desc": "所有快捷键与 Enter 发送将恢复为默认值。"
+    "reset_all_confirm_desc": "所有快捷键都将恢复为默认值。"
   },
   "app_errors": {
     "severity_error": "错误",

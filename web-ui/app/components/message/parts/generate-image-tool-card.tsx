@@ -36,7 +36,12 @@ import { useImageStudioStore } from "~/stores/image-studio-store";
 import { openSettingsDialog } from "~/stores/settings-dialog-store";
 import type { Settings, ToolPart as UIToolPart } from "~/types";
 
-import { ChatImagePreviewDialog, downloadChatImage, OpenInStudioButton } from "./chat-image-viewer";
+import {
+  ChatImagePreviewDialog,
+  downloadChatImage,
+  OpenInStudioButton,
+  type ChatImagePreviewItem,
+} from "./chat-image-viewer";
 
 interface ImageModelOption {
   id: string;
@@ -406,9 +411,29 @@ function SucceededArtwork({
   const { copied, copy } = useCopyPrompt(prompt);
   const [loaded, setLoaded] = React.useState<Record<string, boolean>>({});
   const [broken, setBroken] = React.useState<Record<string, boolean>>({});
-  const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const [previewIndex, setPreviewIndex] = React.useState<number | null>(null);
   const alt = prompt || t("tool_part.generate_image_title");
   const ratioNum = aspectRatioNumericValue(aspectRatio);
+
+  const previewItems = React.useMemo<ChatImagePreviewItem[]>(() => {
+    const sharedMeta = (
+      <>
+        <AIIcon name={modelName} role="model" size={15} />
+        <span className="truncate font-medium text-[var(--ds-text-primary)]">{modelName}</span>
+        <span aria-hidden="true" className="text-[var(--ds-text-tertiary)]">
+          ·
+        </span>
+        <span className="tabular-nums">{aspectRatio}</span>
+      </>
+    );
+    return urls.map((url) => ({
+      rawUrl: url,
+      alt,
+      prompt,
+      aspectRatio,
+      meta: sharedMeta,
+    }));
+  }, [alt, aspectRatio, modelName, prompt, urls]);
 
   return (
     <>
@@ -446,7 +471,7 @@ function SucceededArtwork({
                 ) : null}
                 <button
                   type="button"
-                  onClick={() => setPreviewUrl(url)}
+                  onClick={() => setPreviewIndex(index)}
                   aria-label={t("tool_part.image_preview_title")}
                     className={cn(
                       "block w-fit max-w-full cursor-zoom-in overflow-hidden rounded-[var(--ds-radius-lg)] text-left transition-[opacity,filter] duration-150 hover:brightness-[0.98]",
@@ -523,22 +548,17 @@ function SucceededArtwork({
       </div>
 
       <ChatImagePreviewDialog
-        rawUrl={previewUrl}
-        open={previewUrl !== null}
-        onOpenChange={(open) => !open && setPreviewUrl(null)}
+        rawUrl={previewIndex !== null ? (urls[previewIndex] ?? null) : null}
+        open={previewIndex !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreviewIndex(null);
+        }}
         alt={alt}
         prompt={prompt}
         aspectRatio={aspectRatio}
-        meta={
-          <>
-            <AIIcon name={modelName} role="model" size={15} />
-            <span className="truncate font-medium text-[var(--ds-text-primary)]">{modelName}</span>
-            <span aria-hidden="true" className="text-[var(--ds-text-tertiary)]">
-              ·
-            </span>
-            <span className="tabular-nums">{aspectRatio}</span>
-          </>
-        }
+        items={previewItems}
+        activeIndex={previewIndex ?? 0}
+        onActiveIndexChange={setPreviewIndex}
       />
     </>
   );

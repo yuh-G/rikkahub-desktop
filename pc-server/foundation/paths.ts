@@ -59,6 +59,12 @@ export function resolveDefaultDataDir(
 export const dataDir = resolveDefaultDataDir();
 
 export const filesDir = join(dataDir, "files");
+// 纯衍生图像缓存目录（与 files/ 平级隔离，不进任何备份包）：
+// - thumbs/：附件胶囊使用的 128×128 物理微缩略图；
+// - model-images/：超限大图发往上游模型的视觉线规衍生缓存（256 MB LRU 自动淘汰）。
+export const cacheDir = join(dataDir, "cache");
+export const thumbsCacheDir = join(cacheDir, "thumbs");
+export const modelImagesCacheDir = join(cacheDir, "model-images");
 export const skillsDir = join(dataDir, "skills");
 // 工作区宿主目录(agent 模式)。managed 型工作区在 workspaces/<id>/{files/, tmp/} 下托管:
 // files/ 是模型可见的边界根,tmp/ 放超长 shell 输出落盘等 PC 侧杂物;folder 型工作区

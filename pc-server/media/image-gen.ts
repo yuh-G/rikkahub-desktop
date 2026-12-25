@@ -14,6 +14,7 @@ import { addLog } from "../api/logs";
 import { isPrivateOrReservedIp, normalizePublicFaviconDomain } from "../assets/favicons";
 import { fetchAuxiliaryText, modelExists } from "../conversations/auxiliary";
 import { generatedImageFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
+import { warmImageCachesAsync } from "../files/image-cache";
 import { fetchWithTimeout } from "../foundation/net";
 import { filesDir } from "../foundation/paths";
 import type {
@@ -441,6 +442,7 @@ export async function saveGeneratedImageBytes(
     size: statSync(target).size,
   };
   state.files.push(fileEntry);
+  warmImageCachesAsync(fileEntry);
 
   const generated: GeneratedImage = {
     id: String(state.nextGeneratedImageId++),
@@ -1892,6 +1894,7 @@ export async function writeOwnedImageFile(
   await Bun.write(target, bytes);
   const file: StoredFile = { id: fileId, path: target, fileName, mime, size: statSync(target).size };
   state.files.push(file);
+  warmImageCachesAsync(file);
   saveState();
   return { file, ...(sniffed ? { width: sniffed.width, height: sniffed.height } : {}) };
 }
@@ -2023,6 +2026,7 @@ export async function importReferenceImageFromUrl(
     size: statSync(target).size,
   };
   state.files.push(stored);
+  warmImageCachesAsync(stored);
   saveState();
   return stored;
 }

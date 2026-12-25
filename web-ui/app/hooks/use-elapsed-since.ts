@@ -7,6 +7,7 @@
 // 写一次,工具卡/思维链/消息统计行全部经由这里,新显示点不再自带口径。
 import * as React from "react";
 
+import { useTimelineActive } from "~/contexts/timeline-activity-context";
 import { serverNow } from "~/lib/utils";
 
 /** 纯函数裁决:毫秒进、秒出。
@@ -26,13 +27,14 @@ export function resolveElapsedSeconds(startMs: number, finishMs: number | null, 
  *  调用方传的就是真·活动状态)零改动;历史回放一律显式传 live。
  *  createdAt 缺失或解析失败 → null。 */
 export function useElapsedSeconds(startIso: string | undefined, finishIso?: string | null, live = true): number | null {
+  const timelineActive = useTimelineActive();
   const finished = Boolean(finishIso);
   const [, forceTick] = React.useReducer((n: number) => n + 1, 0);
   React.useEffect(() => {
-    if (!startIso || finished || !live) return;
+    if (!startIso || finished || !live || !timelineActive) return;
     const timer = setInterval(forceTick, 1000);
     return () => clearInterval(timer);
-  }, [startIso, finished, live]);
+  }, [startIso, finished, live, timelineActive]);
   if (!startIso) return null;
   const start = Date.parse(startIso);
   if (Number.isNaN(start)) return null;

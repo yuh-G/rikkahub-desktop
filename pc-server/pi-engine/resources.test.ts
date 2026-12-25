@@ -133,6 +133,8 @@ describe("P4 资源装配", () => {
     // 第二参显式传 undefined:不让测试机的 PI_TELEMETRY 环境变量左右断言。
     expect(isInstallTelemetryEnabled(settingsManager, undefined)).toBe(false);
     expect(settingsManager.getImageAutoResize()).toBe(false);
+    // 模型请求超时对齐全应用 600s 基线(不再遗留 pi 默认的 300s 短板)。
+    expect(settingsManager.getHttpIdleTimeoutMs()).toBe(600_000);
   });
 
   test("appendSystemPrompt 冻结:时间模板变量同会话字节稳定;人设原文变更立即生效", async () => {

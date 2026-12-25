@@ -300,7 +300,7 @@ export function installProxyFetchInterceptor(getProxyConfig: () => ProxyConfig):
     // ── 统一禁用 Bun 300s socket 空闲定时器(所有引擎的 LLM fetch 自动继承)─────────
     // Bun fetch 每个 socket 默认带 BUN_CONFIG_HTTP_IDLE_TIMEOUT=300s 空闲定时器,触发即
     // TimeoutError。思考型模型闷头想 >300s 且零字节(等响应头、无 keepalive)会被它抢先
-    // 杀掉,我们应用层看门狗(600s headerTimeoutMs / 120s STREAM_IDLE / AbortSignal.timeout)
+    // 杀掉,我们应用层看门狗(MODEL_IDLE_TIMEOUT_MS / AbortSignal.timeout)
     // 来不及救——经 scripts/fetch-idle-timeout-smoke.ts 本地决定性实验实锤(裸 fetch 在
     // 300032ms 被杀、timeout:0 撑过 305s)。
     //
@@ -558,6 +558,7 @@ export function fetchWithTimeout(url: string | URL, init: FetchWithTimeoutInit =
  *  原为 inference-engine/tool-loop 的 R3-1 能力,专题7 下沉到此供全库复用
  *  (LLM 流式读取、供应商测试流、更新包下载流)。 */
 export function readWithIdleTimeout<T>(read: () => Promise<T>, timeoutMs: number, errorMessage?: string): Promise<T> {
+  if (timeoutMs <= 0) return read();
   let timer: ReturnType<typeof setTimeout> | null = null;
   return Promise.race([
     read(),

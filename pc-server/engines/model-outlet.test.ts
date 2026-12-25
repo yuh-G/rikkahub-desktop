@@ -25,6 +25,15 @@ beforeAll(() => {
       received.push({ url: req.url, method: req.method, headers: req.headers, body: await req.text() });
       const path = new URL(req.url).pathname;
       if (path === "/fail") return new Response('{"error":{"message":"quota exceeded"}}', { status: 429 });
+      if (path === "/stalled-stream") {
+        const encoder = new TextEncoder();
+        const stalled = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode("data: partial\n\n"));
+          },
+        });
+        return new Response(stalled, { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
       if (path === "/bearer-only") {
         if (!req.headers.get("authorization")?.startsWith("Bearer sk-relay-outlet") || req.headers.has("x-api-key")) {
           return new Response('{"error":{"message":"未提供令牌"}}', { status: 401 });
@@ -191,6 +200,21 @@ describe("A 行为:模型出口", () => {
     await cacheWarm(`${server.url}warm`, { method: "POST", body: "{}" });
     await flushLogs();
     expect(records[0]).toMatchObject({ method: "POST", ok: true, purpose: "cache_warm" });
+  });
+
+  test("响应头到达后的流式断流黑洞由出口空闲看门狗兜底中断", async () => {
+    const records: ModelRequestRecord[] = [];
+    const outlet = createModelOutlet(identity, (record) => void records.push(record), undefined, {
+      streamIdleTimeoutMs: 35,
+    });
+    const response = await outlet(`${server.url}stalled-stream`, { method: "POST", body: "{}" });
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toBe("data: partial\n\n");
+    await expect(reader.read()).rejects.toThrow(/流空闲超时/);
+    await flushLogs();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ ok: true, status: 200 });
   });
 });
 

@@ -6,7 +6,17 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { useExtensionSelection } from "~/hooks/use-extension-selection";
-import { AttachmentChip, getPartFileId, UploadingAttachmentChip } from "~/components/input/attachment-chip";
+import {
+  AttachmentChip,
+  formatAttachmentBytes,
+  getPartFileId,
+  resolveAttachmentTitle,
+  UploadingAttachmentChip,
+} from "~/components/input/attachment-chip";
+import {
+  ChatImagePreviewDialog,
+  type ChatImagePreviewItem,
+} from "~/components/message/parts/chat-image-viewer";
 import { ConversationContextPill } from "~/components/input/conversation-context-pill";
 import { ModelList } from "~/components/input/model-list";
 import { SearchPickerButton } from "~/components/input/search-picker";
@@ -32,6 +42,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { IconSwap, PresenceSurface } from "~/components/ui/motion";
 import { Textarea } from "~/components/ui/textarea";
 import { useStableDialogData } from "~/lib/motion";
+import {
+  getPlatformModKeyLabel,
+  isImeComposingEvent,
+  isSendShortcutEvent,
+  useSendShortcutMode,
+} from "~/lib/send-shortcut";
 import { persistDisplayPatchSilent } from "~/lib/settings-patch";
 import { DOCUMENT_UPLOAD_ACCEPT, uploadFilesToDraft } from "~/lib/upload";
 import { cn } from "~/lib/utils";
@@ -93,6 +109,37 @@ export interface ChatInputProps {
 
 const IMAGE_UPLOAD_ACCEPT = "image/*";
 
+const HiddenFileUploadInputs = React.memo(function HiddenFileUploadInputs({
+  fileInputRef,
+  imageInputRef,
+  onChange,
+}: {
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  imageInputRef: React.RefObject<HTMLInputElement | null>;
+  onChange: React.ChangeEventHandler<HTMLInputElement>;
+}) {
+  return (
+    <>
+      <input
+        ref={fileInputRef}
+        accept={DOCUMENT_UPLOAD_ACCEPT}
+        className="hidden"
+        multiple
+        onChange={onChange}
+        type="file"
+      />
+      <input
+        ref={imageInputRef}
+        accept={IMAGE_UPLOAD_ACCEPT}
+        className="hidden"
+        multiple
+        onChange={onChange}
+        type="file"
+      />
+    </>
+  );
+});
+
 const SLASH_MENU_ID = "chat-slash-command-menu";
 const EMPTY_SLASH_COMMANDS: SlashCommandDto[] = [];
 
@@ -122,6 +169,47 @@ function partLabel(part: UIMessagePart, t: (key: string) => string): string {
 // 会随备份导入被安卓的值覆盖(安卓默认关);PC 行为不受安卓备份影响。两个字段
 // 仍照常存储并随备份透传,安卓端自用。
 const PASTE_LONG_TEXT_THRESHOLD = 5000;
+
+export type ClipboardPasteDecision =
+  | { kind: "native-text" }
+  | { kind: "long-text-file"; text: string }
+  | { kind: "upload-files"; files: globalThis.File[] };
+
+export function resolveClipboardPasteDecision({
+  text,
+  types,
+  files,
+  isEditing,
+  longTextThreshold = PASTE_LONG_TEXT_THRESHOLD,
+}: {
+  text: string;
+  types: readonly string[];
+  files: globalThis.File[];
+  isEditing: boolean;
+  longTextThreshold?: number;
+}): ClipboardPasteDecision {
+  // Word / Excel / WPS 等富文本复制文字或表格时，剪贴板常同时写入 text/html(或 text/rtf)
+  // 与一张伴生位图快照(image/*)。存在非空白纯文本且文件全是富文本伴生位图时按文本处理；
+  // 文件管理器复制真实文件(Windows / macOS Finder / Linux Nautilus，无 text/html·text/rtf)
+  // 以及截图/右键复制图片(无非空白纯文本)仍走文件上传，编辑态与发送态手感完全一致。
+  const isRichTextBitmapCopy =
+    text.trim().length > 0 &&
+    files.length > 0 &&
+    (types.includes("text/html") || types.includes("text/rtf")) &&
+    files.every((file) => file.type.startsWith("image/"));
+
+  const effectiveFiles = isRichTextBitmapCopy ? [] : files;
+  if (effectiveFiles.length > 0) {
+    return { kind: "upload-files", files: effectiveFiles };
+  }
+
+  // 编辑历史消息时保留粘贴长文本在框内原位替换，不拦截转为 pasted_text.txt 附件。
+  if (!isEditing && text.length > longTextThreshold) {
+    return { kind: "long-text-file", text };
+  }
+
+  return { kind: "native-text" };
+}
 
 function ChatInputInner({
   value,
@@ -153,9 +241,7 @@ function ChatInputInner({
   className,
 }: ChatInputProps) {
   const { t } = useTranslation("input");
-  const sendOnEnter = useSettingsStore(
-    (state) => state.settings?.displaySetting.sendOnEnter ?? true,
-  );
+  const sendShortcutMode = useSendShortcutMode();
   const extensions = useExtensionSelection(conversationId, draftKey);
   const settings = extensions.settings;
   const quickMessageIds = extensions.selection.quickMessageIds;
@@ -669,7 +755,7 @@ function ChatInputInner({
       // 菜单);IME 组合输入中(isComposing)不响应,避免中/日文输入法取词 Esc 误退编辑。
       // 生成中按 Esc = 停止(输入框里有草稿时主按钮是「排队发送」,这是唯一不用先删草稿的停止入口)。
       if (event.key === "Escape") {
-        if (event.nativeEvent.isComposing) return;
+        if (isImeComposingEvent(event)) return;
         if (isEditing) {
           event.preventDefault();
           onCancelEdit?.();
@@ -690,14 +776,7 @@ function ChatInputInner({
         return;
       }
 
-      if (event.key !== "Enter") return;
-      if (event.nativeEvent.isComposing) return;
-
-      // 镜像逻辑：
-      // sendOnEnter = true: Enter 发送，Shift+Enter 换行
-      // sendOnEnter = false: Shift+Enter 发送，Enter 换行
-      const shouldSend = sendOnEnter ? !event.shiftKey : event.shiftKey;
-      if (!shouldSend) return; // 换行角色的组合始终放行(域9-1:解析中也不动换行)
+      if (!isSendShortcutEvent(event, sendShortcutMode)) return;
 
       // 域9-1:发送角色的组合在附件解析中短路(不换行、不发送、不 preventDefault);
       // 按钮侧已由 actionDisabled 置灰。toast 提示避免"按了没反应"的困惑。
@@ -709,7 +788,7 @@ function ChatInputInner({
       event.preventDefault();
       void handlePrimaryAction();
     },
-    [canStop, escStopArmed, handlePrimaryAction, hasParsingAttachments, isEditing, isGenerating, onCancelEdit, onStop, sendOnEnter, slash.handleMenuKeyDown, t],
+    [canStop, escStopArmed, handlePrimaryAction, hasParsingAttachments, isEditing, isGenerating, onCancelEdit, onStop, sendShortcutMode, slash.handleMenuKeyDown, t],
   );
 
   const handleUploadInputChange = React.useCallback(
@@ -728,43 +807,91 @@ function ChatInputInner({
     async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
       if (!canUpload) return;
 
-      // 粘贴长文本自动转换为文件(专题4:PC 端固定开启,阈值 5000 字,见常量注释)
-      {
-        const text = event.clipboardData.getData("text/plain");
-        if (text.length > PASTE_LONG_TEXT_THRESHOLD) {
-          event.preventDefault();
-          const file = new globalThis.File([text], "pasted_text.txt", {
-            type: "text/plain",
-          });
-          toast.info(t("chat.long_text_as_file"));
-          const result = await uploadFilesToDraft([file], onAddParts, { isPastedText: true });
-          if (result.error) setError(result.error);
-          return;
-        }
-      }
-
+      const text = event.clipboardData.getData("text/plain");
+      const types = Array.from(event.clipboardData.types ?? []);
       const files = Array.from(event.clipboardData.items)
         .filter((item) => item.kind === "file")
         .map((item) => item.getAsFile())
         .filter((file): file is globalThis.File => file !== null);
 
-      if (files.length === 0) {
+      const decision = resolveClipboardPasteDecision({
+        text,
+        types,
+        files,
+        isEditing,
+      });
+
+      if (decision.kind === "native-text") {
         return;
       }
 
       event.preventDefault();
-      const result = await uploadFilesToDraft(files, onAddParts);
+      if (decision.kind === "long-text-file") {
+        const file = new globalThis.File([decision.text], "pasted_text.txt", {
+          type: "text/plain",
+        });
+        toast.info(t("chat.long_text_as_file"));
+        const result = await uploadFilesToDraft([file], onAddParts, { isPastedText: true });
+        if (result.error) setError(result.error);
+        return;
+      }
+
+      const result = await uploadFilesToDraft(decision.files, onAddParts);
       if (result.error) setError(result.error);
     },
-    [canUpload, onAddParts, t],
+    [canUpload, isEditing, onAddParts, t],
   );
 
-  const sendHint = sendOnEnter ? t("chat.send_hint_enter") : t("chat.send_hint_newline");
+  const sendHint =
+    sendShortcutMode === "mod_enter"
+      ? t("chat.send_hint_mod", { mod: getPlatformModKeyLabel() })
+      : sendShortcutMode === "enter"
+        ? t("chat.send_hint_enter")
+        : t("chat.send_hint_newline");
   const placeholder = ready ? t("chat.placeholder_ready") : t("chat.placeholder_not_ready");
+
+  const [draftPreviewIndex, setDraftPreviewIndex] = React.useState<number | null>(null);
+  const { draftImagePreviewItems, draftImageIndexByPartIndex } = React.useMemo(() => {
+    const items: ChatImagePreviewItem[] = [];
+    const indexMap = new Map<number, number>();
+    attachments.forEach((part, partIdx) => {
+      if (part.type !== "image" || !part.url.trim()) return;
+      const imageIdx = items.length;
+      indexMap.set(partIdx, imageIdx);
+      const title = resolveAttachmentTitle(part, partLabel(part, t));
+      const sizeLabel = formatAttachmentBytes(
+        typeof part.metadata?.fileSize === "number" ? part.metadata.fileSize : null,
+      );
+      items.push({
+        rawUrl: part.url,
+        alt: title,
+        meta: (
+          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+            <span className="truncate font-medium text-[var(--ds-text-primary)]">{title}</span>
+            {sizeLabel ? (
+              <span className="shrink-0 tabular-nums text-[var(--ds-text-tertiary)]">
+                · {sizeLabel}
+              </span>
+            ) : null}
+          </span>
+        ),
+      });
+    });
+    return { draftImagePreviewItems: items, draftImageIndexByPartIndex: indexMap };
+  }, [attachments, t]);
+
+  React.useEffect(() => {
+    if (draftPreviewIndex === null) return;
+    if (draftImagePreviewItems.length === 0) {
+      setDraftPreviewIndex(null);
+    } else if (draftPreviewIndex >= draftImagePreviewItems.length) {
+      setDraftPreviewIndex(draftImagePreviewItems.length - 1);
+    }
+  }, [draftImagePreviewItems.length, draftPreviewIndex]);
 
   return (
     <div className={className}>
-      <div className="mx-auto w-full max-w-3xl px-4 py-4">
+      <div className="rk-chat-column px-4 py-4">
         {/* 可拖拽的上沿手柄：常态隐形保持输入卡上沿纯净，仅悬停顶边或拖拽中轻柔浮现。 */}
         <div
           className="group/resize flex h-2.5 cursor-ns-resize touch-none items-center justify-center"
@@ -850,12 +977,18 @@ function ChatInputInner({
                 const fileId = getPartFileId(part);
                 const url = "url" in part && typeof part.url === "string" ? part.url : "";
                 const key = fileId != null ? `file-${fileId}` : url ? `url-${url}` : `${part.type}-${index}`;
+                const draftImageIdx = draftImageIndexByPartIndex.get(index);
                 return (
                   <AttachmentChip
                     key={key}
                     part={part}
                     fallbackLabel={partLabel(part, t)}
                     canEditPasted={canUpload}
+                    onPreviewImage={
+                      draftImageIdx !== undefined
+                        ? () => setDraftPreviewIndex(draftImageIdx)
+                        : undefined
+                    }
                     onReplacePastedText={
                       onReplacePart
                         ? async (nextPart) => {
@@ -938,21 +1071,10 @@ function ChatInputInner({
           <div className="flex items-center justify-between gap-1">
             <div className="flex min-w-0 shrink items-center gap-1">
               <DropdownMenu open={uploadMenuOpen} onOpenChange={setUploadMenuOpen}>
-                <input
-                  ref={fileInputRef}
-                  accept={DOCUMENT_UPLOAD_ACCEPT}
-                  className="hidden"
-                  multiple
+                <HiddenFileUploadInputs
+                  fileInputRef={fileInputRef}
+                  imageInputRef={imageInputRef}
                   onChange={handleUploadInputChange}
-                  type="file"
-                />
-                <input
-                  ref={imageInputRef}
-                  accept={IMAGE_UPLOAD_ACCEPT}
-                  className="hidden"
-                  multiple
-                  onChange={handleUploadInputChange}
-                  type="file"
                 />
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -1226,6 +1348,28 @@ function ChatInputInner({
         <p className="mt-1.5 select-none text-center text-mini text-[var(--ds-composer-hint-text)] [text-shadow:var(--ds-composer-hint-shadow)]">{sendHint}</p>
         {error ? <p className="rikkahub-animate-fade-in mt-1 text-center text-xs text-destructive">{error}</p> : null}
       </div>
+
+      {draftImagePreviewItems.length > 0 ? (
+        <ChatImagePreviewDialog
+          rawUrl={
+            draftPreviewIndex !== null
+              ? (draftImagePreviewItems[draftPreviewIndex]?.rawUrl ?? null)
+              : null
+          }
+          open={draftPreviewIndex !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setDraftPreviewIndex(null);
+          }}
+          alt={
+            (draftPreviewIndex !== null
+              ? draftImagePreviewItems[draftPreviewIndex]?.alt
+              : undefined) ?? t("chat.attachment_image")
+          }
+          items={draftImagePreviewItems}
+          activeIndex={draftPreviewIndex ?? 0}
+          onActiveIndexChange={setDraftPreviewIndex}
+        />
+      ) : null}
     </div>
   );
 }

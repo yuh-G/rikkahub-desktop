@@ -180,18 +180,18 @@ describe("表格覆盖(issue #58 治本)", () => {
 });
 
 describe("思维链重型块视口窗口化与跨步流式预览门控", () => {
-  test("外层流式进行中（documentStreaming=true）已封口超长代码块自动收敛至 36 行视口窗口并启用 contain:strict，流结束后全量恢复", () => {
+  test("已封口且未点击激活滚动的超长代码块在流式中与静息态均收敛至 36 行视口窗口并启用 contain:strict，正在生长中的尾块保持全文渲染", () => {
     const eightyLines = Array.from({ length: 80 }, (_, i) => `const line_${i + 1} = ${i + 1};`).join(
       "\n",
     );
-    const doc = `\`\`\`ts\n${eightyLines}\n\`\`\`\n\n继续输出后续正常推理内容……`;
+    const closedBlockDoc = `\`\`\`ts\n${eightyLines}\n\`\`\`\n\n继续输出后续正常推理内容……`;
 
     const midStreamHtml = renderToStaticMarkup(
       React.createElement(
         TooltipProvider,
         null,
         React.createElement(Markdown, {
-          content: doc,
+          content: closedBlockDoc,
           isAnimating: true,
           documentStreaming: true,
         }),
@@ -202,19 +202,34 @@ describe("思维链重型块视口窗口化与跨步流式预览门控", () => {
     expect((midStreamHtml.match(/class="rk-code-line\b/g) ?? []).length).toBe(36);
     expect(midStreamHtml).toContain("line_1");
 
-    const finishedHtml = renderToStaticMarkup(
+    const finishedUnactivatedHtml = renderToStaticMarkup(
       React.createElement(
         TooltipProvider,
         null,
         React.createElement(Markdown, {
-          content: doc,
+          content: closedBlockDoc,
           isAnimating: false,
           documentStreaming: false,
         }),
       ),
     );
-    expect((finishedHtml.match(/class="rk-code-line\b/g) ?? []).length).toBe(80);
-    expect(finishedHtml).toContain("line_80");
+    expect(finishedUnactivatedHtml).toContain("overflow-hidden");
+    expect((finishedUnactivatedHtml.match(/class="rk-code-line\b/g) ?? []).length).toBe(36);
+    expect(finishedUnactivatedHtml).toContain("line_1");
+
+    const growingTailBlockHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, {
+          content: `\`\`\`ts\n${eightyLines}`,
+          isAnimating: true,
+          documentStreaming: true,
+        }),
+      ),
+    );
+    expect((growingTailBlockHtml.match(/class="rk-code-line\b/g) ?? []).length).toBe(80);
+    expect(growingTailBlockHtml).toContain("line_80");
   });
 
   test("多步思维链中单步已结束（isAnimating=false）但整条消息仍在生成（documentStreaming=true）时，草稿 HTML 块不抢跑孵化 iframe", () => {

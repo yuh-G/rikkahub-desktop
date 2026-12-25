@@ -23,6 +23,7 @@ import {
 import { MermaidDiagram } from "./mermaid-diagram";
 import { Button } from "~/components/ui/button";
 import { Collapse } from "~/components/ui/collapse";
+import { useTimelineActive } from "~/contexts/timeline-activity-context";
 import { useClickActivatedScroll } from "~/hooks/use-click-activated-scroll";
 import { useSmoothContainerFollow } from "~/hooks/use-smooth-container-follow";
 import { copyTextToClipboard } from "~/lib/clipboard";
@@ -134,7 +135,6 @@ const tokensCache = new Map<string, TokenizedCode>();
  */
 const hotStreamingSessions = new Map<object, HotStreamingSession>();
 const HOT_STREAMING_LIMIT = 16;
-const subscribers = new Map<string, Set<(result: TokenizedCode) => void>>();
 /** 每次共享底座动态装载新语言后递增：使持有旧 GrammarState（如 md/mdx embeddedLangsLazy）的增量器无感刷新。 */
 let shikiGrammarEpoch = 0;
 
@@ -285,9 +285,10 @@ function drainOneHighlightJob(): void {
 
 function scheduleHighlightDrain(): void {
   if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
-    window.requestIdleCallback(drainOneHighlightJob, { timeout: 200 });
+    // 温和空闲超时(1500ms):空闲时 1~16ms 即刻执行,繁忙输入/滚动期绝不每 200ms 强行抢占主线程。
+    window.requestIdleCallback(drainOneHighlightJob, { timeout: 1500 });
   } else {
-    globalThis.setTimeout(drainOneHighlightJob, 16);
+    globalThis.setTimeout(drainOneHighlightJob, 32);
   }
 }
 
@@ -421,96 +422,6 @@ function isBold(fontStyle: number | undefined): boolean {
 
 function isUnderline(fontStyle: number | undefined): boolean {
   return UNDERLINE_STYLES.has(fontStyle ?? 0);
-}
-
-function highlightCode(
-  code: string,
-  language: BundledLanguage,
-  callback?: (result: TokenizedCode) => void,
-): TokenizedCode | null {
-  const tokensCacheKey = getTokensCacheKey(code, language);
-  const cached = readTokensFromCache(tokensCacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  // Synchronous path: if the highlighter is already loaded, highlight immediately
-  const resolved = resolvedHighlighters.get(language);
-  if (resolved) {
-    const tokenResult = resolved.codeToTokens(code, {
-      lang: language,
-      themes: {
-        light: SHIKI_THEME_LIGHT,
-        dark: SHIKI_THEME_DARK,
-      },
-    });
-
-    const tokenized: TokenizedCode = {
-      bg: tokenResult.bg ?? "transparent",
-      fg: tokenResult.fg ?? "inherit",
-      tokens: tokenResult.tokens,
-    };
-
-    writeTokensToCache(tokensCacheKey, tokenized);
-    return tokenized;
-  }
-
-  // Async path: first time loading this language's highlighter
-  if (callback) {
-    if (!subscribers.has(tokensCacheKey)) {
-      subscribers.set(tokensCacheKey, new Set());
-    }
-    subscribers.get(tokensCacheKey)?.add(callback);
-  }
-
-  void getHighlighter(language)
-    .then((highlighter) => {
-      resolvedHighlighters.set(language, highlighter);
-
-      // 装载完成后的分词同样进空闲队列:多个代码块等同一高亮器时,promise 回调
-      // 会在同一次微任务清空里连续执行,等于把 N 次分词又串成一个长任务。
-      // 空闲片内先查缓存(同内容多次订阅只分词一次)。
-      scheduleIdleHighlight(() => {
-        const tokenized =
-          readTokensFromCache(tokensCacheKey) ??
-          (() => {
-            const tokenResult = highlighter.codeToTokens(code, {
-              lang: language,
-              themes: {
-                light: SHIKI_THEME_LIGHT,
-                dark: SHIKI_THEME_DARK,
-              },
-            });
-            const fresh: TokenizedCode = {
-              bg: tokenResult.bg ?? "transparent",
-              fg: tokenResult.fg ?? "inherit",
-              tokens: tokenResult.tokens,
-            };
-            writeTokensToCache(tokensCacheKey, fresh);
-            return fresh;
-          })();
-        const subs = subscribers.get(tokensCacheKey);
-        if (subs) {
-          for (const sub of subs) {
-            sub(tokenized);
-          }
-          subscribers.delete(tokensCacheKey);
-        }
-      });
-    })
-    .catch(() => {
-      const fallback = createRawTokens(code);
-      writeTokensToCache(tokensCacheKey, fallback);
-      const subs = subscribers.get(tokensCacheKey);
-      if (subs) {
-        for (const sub of subs) {
-          sub(fallback);
-        }
-        subscribers.delete(tokensCacheKey);
-      }
-    });
-
-  return null;
 }
 
 const LINE_NUMBER_CLASSES = cn(
@@ -657,6 +568,33 @@ const CodeBlockContainer = React.forwardRef<
 // 非分层 CSS,preClassName 覆盖字号/内边距必须带 ! 前缀才压得过。
 type CodeBlockStreamWindowMode = "none" | "tail" | "head";
 
+/** O(windowLines) 截取前 maxLines 行源码前缀（保留末尾换行边界供增量分词器复栈）。 */
+function sliceHeadLines(code: string, maxLines: number): { slice: string; complete: boolean } {
+  let newlines = 0;
+  let idx = code.indexOf("\n");
+  while (idx !== -1) {
+    newlines += 1;
+    if (newlines >= maxLines) {
+      return { slice: code.slice(0, idx + 1), complete: false };
+    }
+    idx = code.indexOf("\n", idx + 1);
+  }
+  return { slice: code, complete: true };
+}
+
+function stripTrailingEmptyLine(tokenized: TokenizedCode, sliceEndsWithNewline: boolean): TokenizedCode {
+  if (!sliceEndsWithNewline || tokenized.tokens.length === 0) return tokenized;
+  const lastLine = tokenized.tokens[tokenized.tokens.length - 1];
+  if (lastLine && lastLine.length === 0) {
+    return {
+      bg: tokenized.bg,
+      fg: tokenized.fg,
+      tokens: tokenized.tokens.slice(0, -1),
+    };
+  }
+  return tokenized;
+}
+
 function CodeBlockContent({
   code,
   language,
@@ -682,8 +620,11 @@ function CodeBlockContent({
   className?: string;
   preClassName?: string;
 }) {
+  const timelineActive = useTimelineActive();
   const shouldHighlight = Boolean(language) && code.length <= MAX_SHIKI_CODE_LENGTH;
   const cacheKey = shouldHighlight && language ? getTokensCacheKey(code, language) : null;
+  const windowModeRef = React.useRef(windowMode);
+  windowModeRef.current = windowMode;
 
   // H-a(专题2):行级增量分词器,组件实例级。流式中的代码块每帧增长,全文缓存键
   // (lang+全文)永不命中,旧路径等于每帧全量重分词(12KB tsx 实测 ~40ms,单高亮一项
@@ -767,14 +708,16 @@ function CodeBlockContent({
   // 单次提交同步路径：
   // 1. 命中全文缓存或同帧 lastResultRef（StrictMode 双调 O(1)）；
   // 2. 流式态（isAnimating=true）仅在换行处增量分词已完成行，尾行 O(1) 直出（零未闭合引号/标签变色闪烁）；
-  // 3. 块封口（isAnimating: true→false）当帧立即补算最后一行并固化进全文缓存，收官 0 退灰闪烁；
-  // 4. 历史静态块未命中缓存（含抽屉切换无关大文件）保持 null，走空闲分片调度，不阻塞主线程。
+  // 3. 块封口（isAnimating: true→false）当帧立即从热池接力补算最后一行并固化进全文缓存，收官 0 退灰闪烁；
+  // 4. 历史静态长块（windowMode="head"）未命中全文缓存但语法已就绪时，同步仅分词前 36 行可视前缀（~0.25ms），
+  //    首帧即 100% 全彩呈现 420px 视口，剩余全文由后台纯内存静默预热入 tokensCache（零中间 React 重渲染）。
   const isStreamingContinuation =
     tokenizerRef.current !== null &&
     tokenizerRef.current.fromStreaming &&
     tokenizerRef.current.language === language &&
     code.startsWith(tokenizerRef.current.lastCode);
   let syncTokenized: TokenizedCode | null = null;
+  let syncHeadPreview: TokenizedCode | null = null;
   if (cacheKey && language) {
     if (
       lastResultRef.current?.cacheKey === cacheKey &&
@@ -796,6 +739,17 @@ function CodeBlockContent({
         );
       } else if (!isAnimating && resolvedHighlighters.has(language)) {
         syncTokenized = claimHotStreamingTokens(code, language, cacheKey);
+        if (syncTokenized === null && windowMode === "head") {
+          const head = sliceHeadLines(code, windowLines);
+          if (head.complete) {
+            syncTokenized = highlightSync(code, language);
+          } else {
+            const headSync = highlightSync(head.slice, language);
+            if (headSync) {
+              syncHeadPreview = stripTrailingEmptyLine(headSync, head.slice.endsWith("\n"));
+            }
+          }
+        }
       }
     }
     if (!isAnimating && syncTokenized !== null && !tokensCache.has(cacheKey)) {
@@ -803,15 +757,19 @@ function CodeBlockContent({
     }
   }
 
-  // bug3 根修之二:原文渲染路径(超长代码保险丝、高亮器装载期、渐进高亮的未上色尾部)
-  // 的行数组按内容复用上一帧引用。当上方已同步拿到高亮结果时完全跳过 code.split("\n") 分配。
+  // 原文兜底路径：当上方已拿到全文或首屏窗口同步高亮结果时完全跳过全文 split("\n") 分配；
+  // 语法尚未装载的首帧在 head 窗口模式下也仅切分前 windowLines 行，杜绝数千行临时数组分配。
   const rawLinesRef = React.useRef<{ source: string[]; lines: ThemedToken[][] }>({
     source: [],
     lines: [],
   });
   const rawTokens = React.useMemo<TokenizedCode | null>(() => {
-    if (syncTokenized !== null) return null;
-    const source = code.split("\n");
+    if (syncTokenized !== null || syncHeadPreview !== null) return null;
+    const rawTarget = windowMode === "head" ? sliceHeadLines(code, windowLines).slice : code;
+    const source = rawTarget.split("\n");
+    if (windowMode === "head" && rawTarget.endsWith("\n") && source[source.length - 1] === "") {
+      source.pop();
+    }
     const previous = rawLinesRef.current;
     const lines = source.map((text, index) =>
       previous.source[index] === text
@@ -822,12 +780,15 @@ function CodeBlockContent({
     );
     rawLinesRef.current = { source, lines };
     return { bg: "transparent", fg: "inherit", tokens: lines };
-  }, [code, syncTokenized]);
+  }, [code, syncHeadPreview, syncTokenized, windowLines, windowMode]);
 
   const [asyncTokenized, setAsyncTokenized] = React.useState<{
     cacheKey: string | null;
     result: TokenizedCode;
+    isPartialHead?: boolean;
   } | null>(null);
+  const hasSyncHeadRef = React.useRef(false);
+  hasSyncHeadRef.current = syncHeadPreview !== null;
 
   React.useEffect(() => {
     if (!shouldHighlight || !language || !cacheKey) {
@@ -837,47 +798,61 @@ function CodeBlockContent({
     if (syncTokenized !== null) {
       return;
     }
+    // 后台隐藏保活时间线暂停全文静默分词预热，切回前台或命中缓存时再按需推进
+    if (!timelineActive) {
+      return;
+    }
 
-    // 若非流式前缀延续（如静态抽屉切到另一份无关大文件），重置旧分词器让新文件走下方空闲分片调度
+    // 若非流式前缀延续且并非刚由同语言 head 预热好的前缀栈，重置旧分词器
     if (
       tokenizerRef.current &&
-      (!tokenizerRef.current.fromStreaming ||
-        tokenizerRef.current.language !== language ||
-        !code.startsWith(tokenizerRef.current.lastCode))
+      (tokenizerRef.current.language !== language || !code.startsWith(tokenizerRef.current.lastCode))
     ) {
       tokenizerRef.current = null;
       lastResultRef.current = null;
     }
 
-    // cache miss:分词推迟到空闲期,且大代码分片渐进——每个空闲片只喂一段前缀
-    // (行边界对齐,~8KB)给增量分词器,已上色行立即可见、未处理尾部保持原文行。
-    // 主线程不再出现整块分词长任务,任意长度代码都能最终全彩(取代旧的 12K 一刀
-    // 切放弃高亮,也消灭了流式中途"彩色突然消失"的降级闪烁)。
-    // 语言高亮器尚未装载时立即触发一次共享底座语法加载（内部幂等去重），
-    // 不让首次语法加载被流式逐帧取消的 requestIdleCallback 闭包饿死。
+    // 语言高亮器尚未装载时立即触发一次共享底座语法加载（内部幂等去重）
     if (!resolvedHighlighters.has(language)) {
       void getHighlighter(language).catch(() => {});
     }
 
     let cancelled = false;
     let cancelIdleJob: (() => void) | undefined;
-    const onHighlighted = (result: TokenizedCode) => {
-      if (!cancelled) {
-        setAsyncTokenized({ cacheKey, result });
-      }
-    };
+    let committedInitialViewport = hasSyncHeadRef.current;
 
     const feedChunk = (from: number) => {
       cancelIdleJob = scheduleIdleHighlight(() => {
         if (cancelled) return;
         if (!resolvedHighlighters.get(language)) {
-          // 高亮器未装载:走装载+订阅路径(装载完成后的分词依旧在空闲片里执行)。
-          const nextTokenized = highlightCode(code, language, onHighlighted);
-          if (nextTokenized) {
-            setAsyncTokenized({ cacheKey, result: nextTokenized });
-          }
+          void getHighlighter(language)
+            .then(() => {
+              if (!cancelled) feedChunk(from);
+            })
+            .catch(() => {});
           return;
         }
+
+        // 第一阶段：若可视首屏尚未着色，优先做一次最小可视窗口或首片着色，确保用户眼前的代码即刻上色
+        if (!committedInitialViewport) {
+          committedInitialViewport = true;
+          if (windowModeRef.current === "head") {
+            const head = sliceHeadLines(code, windowLines);
+            if (!head.complete) {
+              const headSync = highlightSync(head.slice, language);
+              if (headSync) {
+                setAsyncTokenized({
+                  cacheKey,
+                  result: stripTrailingEmptyLine(headSync, head.slice.endsWith("\n")),
+                  isPartialHead: true,
+                });
+                feedChunk(head.slice.length);
+                return;
+              }
+            }
+          }
+        }
+
         let end = code.length;
         if (from + HIGHLIGHT_CHUNK_CHARS < code.length) {
           const newline = code.indexOf("\n", from + HIGHLIGHT_CHUNK_CHARS);
@@ -885,43 +860,68 @@ function CodeBlockContent({
         }
         const sync = highlightSync(code.slice(0, end), language);
         if (!sync) return;
+
         if (end >= code.length) {
-          setAsyncTokenized({ cacheKey, result: sync });
+          writeTokensToCache(cacheKey, sync);
+          // 若当前仍处于未点击激活的 head 36 行裁切态且首屏已着色，仅静默入库 tokensCache，零 React 重渲染！
+          // 用户随后点击代码块切到 windowMode="none" 时，同步路径 readTokensFromCache 将 0ms 瞬时命中完整高亮。
+          if (windowModeRef.current !== "head" || !hasSyncHeadRef.current) {
+            setAsyncTokenized({ cacheKey, result: sync, isPartialHead: false });
+          }
           return;
         }
-        // 前缀以 \n 结尾:sync.tokens 的最后一项是空的"未完成行",丢弃它,
-        // 用原文行补齐尾部,得到"上半彩色、下半原文"的渐进帧。
-        const doneLines = sync.tokens.length - 1;
-        const fallbackLines = rawTokens?.tokens ?? createRawTokens(code).tokens;
-        setAsyncTokenized({
-          cacheKey,
-          result: {
-            bg: sync.bg,
-            fg: sync.fg,
-            tokens: [...sync.tokens.slice(0, doneLines), ...fallbackLines.slice(doneLines)],
-          },
-        });
+
+        // 非窗口全展开模式(如工作台大文件抽屉)仅在第一片(0 → 8KB)提交一次首屏可见彩色，
+        // 后续中间分片纯内存静默推进增量器，彻底根除每 8KB 重渲染整棵数千行 React 树的风暴！
+        if (from === 0 && windowModeRef.current === "none") {
+          const doneLines = Math.max(0, sync.tokens.length - 1);
+          const fallbackLines = createRawTokens(code).tokens;
+          setAsyncTokenized({
+            cacheKey,
+            result: {
+              bg: sync.bg,
+              fg: sync.fg,
+              tokens: [...sync.tokens.slice(0, doneLines), ...fallbackLines.slice(doneLines)],
+            },
+          });
+        }
         feedChunk(end);
       });
     };
-    feedChunk(0);
+
+    const resumeOffset =
+      tokenizerRef.current &&
+      tokenizerRef.current.language === language &&
+      code.startsWith(tokenizerRef.current.lastCode)
+        ? tokenizerRef.current.lastCode.length
+        : 0;
+    feedChunk(resumeOffset);
 
     return () => {
       cancelled = true;
       cancelIdleJob?.();
-      const subs = subscribers.get(cacheKey);
-      subs?.delete(onHighlighted);
-      if (subs && subs.size === 0) {
-        subscribers.delete(cacheKey);
-      }
     };
-  }, [cacheKey, code, highlightSync, language, rawTokens, shouldHighlight, syncTokenized]);
+  }, [
+    cacheKey,
+    code,
+    highlightSync,
+    language,
+    shouldHighlight,
+    syncTokenized,
+    timelineActive,
+    windowLines,
+  ]);
 
-  // 卸载时把最终 token 写回全文缓存并回收热槽:Virtuoso 滚动或完成态合块零成本恢复高亮。
+  // 卸载时仅将完整全文分词结果回写缓存并回收热槽（防止 36 行局部 head 切片误以全文 cacheKey 写入缓存）。
   React.useEffect(
     () => () => {
       const last = lastResultRef.current;
-      if (last && !last.deferred && tokenizerRef.current) {
+      if (
+        last &&
+        !last.deferred &&
+        tokenizerRef.current &&
+        last.cacheKey === getTokensCacheKey(tokenizerRef.current.lastCode, tokenizerRef.current.language)
+      ) {
         writeTokensToCache(last.cacheKey, last.result);
       }
       hotStreamingSessions.delete(hotSlotRef.current);
@@ -929,9 +929,17 @@ function CodeBlockContent({
     [],
   );
 
+  const usableAsync =
+    asyncTokenized &&
+    asyncTokenized.cacheKey === cacheKey &&
+    (!asyncTokenized.isPartialHead || windowMode === "head")
+      ? asyncTokenized.result
+      : null;
+
   const displayedTokenized =
     syncTokenized ??
-    (asyncTokenized && asyncTokenized.cacheKey === cacheKey ? asyncTokenized.result : null) ??
+    usableAsync ??
+    (windowMode === "head" ? syncHeadPreview : null) ??
     rawTokens ??
     createRawTokens(code);
 
@@ -1385,6 +1393,9 @@ export const CodeBlock = React.memo(function CodeBlock({
   if (isAnimating) {
     sawStreamingRef.current = true;
     hadManualScrollActivationRef.current = false;
+  } else if (collapsed) {
+    sawStreamingRef.current = false;
+    hadManualScrollActivationRef.current = false;
   } else if (scrollActive) {
     hadManualScrollActivationRef.current = true;
   }
@@ -1393,10 +1404,11 @@ export const CodeBlock = React.memo(function CodeBlock({
     !showPreview && hasMoreThanLines(code, CODE_BLOCK_STRICT_HEIGHT_LINES);
   const isWindowableSourceBlock =
     isTallSourceBlock && hasMoreThanLines(code, CODE_BLOCK_STREAM_WINDOW_LINES);
+  // 所有未点击激活内部滚动的长源码块(外层锁定 h-[420px] [contain:strict] overflow-hidden)统一启用 36 行视口窗口：
+  // 第 37 行之后物理上 100% 被裁切不可见且不可滚动；用户点击块内激活滚动(scrollActive=true)当帧无缝展开全文。
   const streamWindowMode: CodeBlockStreamWindowMode =
     isWindowableSourceBlock &&
     !isAnimating &&
-    effectiveDeferPreview &&
     !scrollActive &&
     !hadManualScrollActivationRef.current
       ? sawStreamingRef.current
@@ -1495,8 +1507,9 @@ export const CodeBlock = React.memo(function CodeBlock({
             ) : null}
           </div>
         </div>
-        {/* 折叠走高度过渡;内容常驻(keepMounted),滚动位置与高亮结果不丢。 */}
-        <Collapse open={!collapsed} keepMounted>
+        {/* 折叠走 1fr↔0fr 高度过渡：动画全程保持内容可见(零闪白)，落至 0px 后自动卸载 DOM 与预览 iframe；
+            重新展开时从 tokensCache / Mermaid svgCache 同步 0ms 恢复并平滑展开。 */}
+        <Collapse open={!collapsed}>
           <div
             ref={enableInnerFollow || isTallSourceBlock ? attachBodyRef : undefined}
             {...bodyActivateProps}

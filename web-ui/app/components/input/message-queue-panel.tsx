@@ -23,6 +23,7 @@ import { CornerDownRight, Pause, Pencil, Play, Trash2, TriangleAlert } from "luc
 import { toast } from "sonner";
 
 import api from "~/services/api";
+import { isImeComposingEvent, isSendShortcutEvent, useSendShortcutMode } from "~/lib/send-shortcut";
 import { cn } from "~/lib/utils";
 import type { MessageQueueSnapshotDto } from "~/types/dto";
 import { Button } from "~/components/ui/button";
@@ -39,6 +40,7 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
   queue,
 }: MessageQueuePanelProps) {
   const { t } = useTranslation("input");
+  const sendShortcutMode = useSendShortcutMode();
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -163,10 +165,10 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      if (isSendShortcutEvent(e, sendShortcutMode)) {
                         e.preventDefault();
                         commitEdit();
-                      } else if (e.key === "Escape") {
+                      } else if (e.key === "Escape" && !isImeComposingEvent(e)) {
                         e.preventDefault();
                         cancelEdit();
                       }

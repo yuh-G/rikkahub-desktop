@@ -33,6 +33,7 @@ import { DefaultResourceLoader } from "../../pi/packages/coding-agent/src/core/r
 import type { LoadExtensionsResult } from "../../pi/packages/coding-agent/src/core/extensions/types.ts";
 import { SettingsManager } from "../../pi/packages/coding-agent/src/core/settings-manager.ts";
 import type { EngineErrorReport, EngineInstructions, EnginePlugin } from "../engines/contract";
+import { MODEL_IDLE_TIMEOUT_MS } from "../foundation/model-timeouts";
 import { piAgentDir } from "../foundation/paths";
 import { PI_THINKING_BUDGETS } from "./model-bridge";
 import {
@@ -120,6 +121,7 @@ export async function createPiSessionResources(options: {
         enabled: true,
         ...(compactionKeepRecentTokens != null ? { keepRecentTokens: compactionKeepRecentTokens } : {}),
       },
+      httpIdleTimeoutMs: MODEL_IDLE_TIMEOUT_MS,
       thinkingBudgets: { ...PI_THINKING_BUDGETS },
       images: { autoResize: false },
       cacheWarming: cacheWarming ? "streaming" : "off",

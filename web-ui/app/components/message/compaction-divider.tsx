@@ -6,7 +6,7 @@ export function CompactionDivider() {
   const { t } = useTranslation("page");
   return (
     <div
-      className="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 py-3 text-muted-foreground text-xs"
+      className="rk-chat-column flex items-center gap-3 px-4 py-3 text-muted-foreground text-xs"
       role="separator"
       aria-label={t("conversations.compaction_divider")}
     >

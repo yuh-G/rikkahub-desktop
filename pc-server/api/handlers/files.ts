@@ -12,6 +12,11 @@ import { extractedTextPath, isExtractableDocument } from "../../files/index";
 import { collectLiveReferencedFileIds } from "../../files/live-refs";
 import { ensureExtractedTextAsync, getExtractionStatus } from "../../files/extraction";
 import {
+  getOrCreateThumbnailFile,
+  purgeCachedImageArtifactsForFile,
+  warmImageCachesAsync,
+} from "../../files/image-cache";
+import {
   purgeWallpapersExcept,
   resolveWallpapersDir,
   WALLPAPER_FILE_RE,
@@ -32,7 +37,7 @@ function resolveSafeImageExt(file: File): string | null {
   return null;
 }
 
-export async function handleFileRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
+export async function handleFileRoutes(request: Request, url: URL, path: string): Promise<Response | null> {
   // 桌面端独立背景壁纸资源通道(与聊天附件账本 state.files 完全隔离,不污染 APP 端备份):
   // 上传时保存离线预烘焙的 sharp 高清图 + 960p 预模糊底图,自动回收旧壁纸文件零磁盘泄漏。
   if (path === "wallpapers" && request.method === "POST") {
@@ -98,6 +103,7 @@ export async function handleFileRoutes(request: Request, _url: URL, path: string
         // 提取未完的走既有 fallbackDocumentText 降级(3-4 机制,行为不变)。
         const extractable = isExtractableDocument(entry);
         if (extractable) ensureExtractedTextAsync(entry);
+        if (entry.mime.toLowerCase().startsWith("image/")) warmImageCachesAsync(entry);
         console.log(`[upload] ${entry.fileName} (${(file.size / 1024).toFixed(1)} KB) stored, extraction=${extractable ? "pending" : "none"}`);
         return {
           id: fileId,
@@ -117,6 +123,16 @@ export async function handleFileRoutes(request: Request, _url: URL, path: string
   if (fileContent) {
     const entry = state.files.find((item) => item.id === Number(fileContent[1]));
     if (!entry || !existsSync(entry.path)) return error("File not found", 404);
+    if (url.searchParams.get("thumb") === "1" && entry.mime.toLowerCase().startsWith("image/")) {
+      const thumb = await getOrCreateThumbnailFile(entry);
+      return new Response(Bun.file(thumb.path), {
+        headers: {
+          "Content-Type": thumb.mime,
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "ETag": `"${entry.id}:thumb"`,
+        },
+      });
+    }
     // File IDs are integer primary keys assigned at upload time; content for a given id
     // never changes (upload is write-once). The `immutable` directive tells the browser
     // never to revalidate this URL, so switching back to a previously-viewed conversation
@@ -167,8 +183,10 @@ export async function handleFileRoutes(request: Request, _url: URL, path: string
     const target = state.files.find((item) => item.id === deleteId);
     state.files = state.files.filter((item) => item.id !== deleteId);
     // 5-7:此前只删账本条目,物理字节永久残留(导出会跳过孤儿,纯磁盘泄漏)。
-    // 历史去重条目可能共享同一路径,仅当无其余条目引用时才删字节;抽取旁车一并清。
-    if (target?.path && !state.files.some((item) => item.path === target.path)) {
+    // 历史去重条目可能共享同一路径,仅当无其余条目引用时才删字节;抽取旁车与图像衍生缓存一并清。
+    const exclusivePath = target?.path && !state.files.some((item) => item.path === target.path);
+    purgeCachedImageArtifactsForFile(deleteId, exclusivePath ? target?.path : null);
+    if (exclusivePath && target?.path) {
       try { unlinkSync(target.path); } catch { /* 不存在/被锁,忽略 */ }
     }
     try { unlinkSync(extractedTextPath(deleteId)); } catch { /* 无旁车 */ }

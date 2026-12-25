@@ -337,7 +337,7 @@ export function ModelListImpl({ disabled = false, className, onChanged, openRequ
         align="end"
         sideOffset={8}
         className={cn(
-          "min-w-[224px]",
+          "min-w-[236px]",
           !isDesktop && "w-[min(calc(100vw-1rem),300px)]",
         )}
       >

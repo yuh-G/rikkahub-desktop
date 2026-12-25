@@ -74,6 +74,48 @@ describe("子进程角色(实跑,数据目录锁被占着)", () => {
     expect(await child.exited).toBe(1);
   }, 30_000);
 
+  test("图像处理:spawnSelf 起来、生成 128×128 缩略图与模型衍生旁车、以 0 退出;不碰锁,也不留启动黑匣子", async () => {
+    const dataDir = lockedDataDir("image-worker");
+    const { loadPhoton } = await import("./image-wire");
+    const photon = await loadPhoton();
+    const rgba = new Uint8Array(400 * 300 * 4).fill(180);
+    const img = new photon.PhotonImage(rgba, 400, 300);
+    const srcPng = img.get_bytes();
+    img.free();
+
+    const source = join(scratch, "sample-400x300.png");
+    const thumbOut = join(dataDir, "cache", "thumbs", "99.bin");
+    const wireDir = join(dataDir, "cache", "model-images");
+    const wireKey = "0123456789abcdef0123456789abcdef";
+    writeFileSync(source, srcPng);
+
+    const child = spawnSelf("image-worker", {
+      env: {
+        ...process.env,
+        RIKKAHUB_PC_DATA_DIR: dataDir,
+        RIKKAHUB_IMAGE_TASK_KIND: "both",
+        RIKKAHUB_IMAGE_SRC_PATH: source,
+        RIKKAHUB_IMAGE_SRC_MIME: "image/png",
+        RIKKAHUB_IMAGE_THUMB_OUT: thumbOut,
+        RIKKAHUB_IMAGE_WIRE_DIR: wireDir,
+        RIKKAHUB_IMAGE_WIRE_KEY: wireKey,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(code, stderr).toBe(0);
+    expect(stdout).toContain("IMAGE_WORKER_OK");
+    expect(existsSync(thumbOut)).toBe(true);
+    expect(existsSync(join(wireDir, `${wireKey}.json`))).toBe(true);
+    expect(JSON.parse(readFileSync(join(dataDir, "pc-server.lock"), "utf8")).pid).toBe(process.pid);
+    expect(existsSync(join(dataDir, "logs"))).toBe(false);
+  }, 30_000);
+
   test("引擎宿主:spawnSelf 起来、经专用通道完成握手(stdout 不承载协议);关掉通道即以 0 退出,不碰锁", async () => {
     const dataDir = lockedDataDir("host");
     const proc = await launchEngineHost({
@@ -130,7 +172,13 @@ describe("源码扫描", () => {
     expect(staticRuntimeSpecifiers(entrySource)).toEqual(["./foundation/process-roles"]);
     expect(staticRuntimeSpecifiers(readFileSync(join(import.meta.dir, "process-roles.ts"), "utf8"))).toEqual([]);
     const dynamic = [...entrySource.matchAll(/\bimport\s*\(\s*["'](\.{1,2}\/[^"']+)["']/g)].map((m) => m[1]);
-    expect(dynamic.sort()).toEqual(["./files/extraction", "./observability/app-errors", "./pi-engine/host-process", "./server-main"]);
+    expect(dynamic.sort()).toEqual([
+      "./files/extraction",
+      "./files/image-worker",
+      "./observability/app-errors",
+      "./pi-engine/host-process",
+      "./server-main",
+    ]);
   });
 
   test("Windows 编译带 --splitting:不分块时全部代码打成一块,子进程起步也要解析整个程序", () => {
@@ -138,12 +186,14 @@ describe("源码扫描", () => {
     expect(scripts.compile).toMatch(/bun build --compile --splitting --target=bun-windows-x64 server\.ts/);
   });
 
-  test("子角色的导入闭包不含应用状态(persistence / conversations / api)与主程序;文档提取也不含 pi", () => {
+  test("子角色的导入闭包不含应用状态(persistence / conversations / api)与主程序;文档提取与图像处理也不含 pi", () => {
     const appState = ["persistence", "conversations", "api"].map((dir) => join(serverRoot, dir));
     const serverMain = join(serverRoot, "server-main.ts");
     const piRoots = [join(serverRoot, "pi-engine"), resolve(serverRoot, "..", "pi")];
     const extract = runtimeImportClosure([join(serverRoot, "files", "extraction.ts"), join(serverRoot, "observability", "app-errors.ts")]);
     expect(closureHitsUnder(extract, [...appState, serverMain, ...piRoots], serverRoot)).toEqual([]);
+    const imageWorker = runtimeImportClosure([join(serverRoot, "files", "image-worker.ts"), join(serverRoot, "observability", "app-errors.ts")]);
+    expect(closureHitsUnder(imageWorker, [...appState, serverMain, ...piRoots], serverRoot)).toEqual([]);
     const host = runtimeImportClosure([join(serverRoot, "pi-engine", "host-process.ts")], [resolve(serverRoot, "..", "pi")]);
     expect(closureHitsUnder(host, [...appState, serverMain], serverRoot)).toEqual([]);
   });

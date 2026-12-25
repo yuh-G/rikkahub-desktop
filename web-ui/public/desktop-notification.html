@@ -1,0 +1,563 @@
+<!doctype html>
+<!--
+  RikkaHub 桌面端自定义无边框任务/待反馈常驻提醒弹窗(由 src-tauri/src/lib.rs 异步单飞创建,
+  SW_SHOWNOACTIVATE 置顶浮现、不抢键盘焦点)。
+  核心设计契约:
+  1. 视觉与主窗口实时同源:仅注入浏览器已求值的 --ds-* 表面/文字/语义色值、展开后的字体族栈与纯 @font-face
+     规则(绝不引入主站 Tailwind 全量样式表避免 Preflight/根字号污染)。
+  2. 常驻不自动超时消失:用户离开屏幕或专注其他窗口期间提醒一直保留,直至用户点击卡片跳转、点击 × 关闭、
+     切回主窗口查看该会话,或该会话待处理状态被消解。
+  3. 高度按实际行数(1~3 行)自适应紧贴:卡片采用 height: auto 对称内边距,同步测量布局高度回传主进程定位,
+     彻底杜绝底部空洞留白,且在隐藏态下零依赖动画帧回调握手。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RikkaHub</title>
+<style>
+  :root {
+    --notif-bg: #ffffff;
+    --notif-fg: #181b19;
+    --notif-fg-2: rgba(24, 27, 25, 0.68);
+    --notif-fg-3: rgba(24, 27, 25, 0.5);
+    --notif-brand: #2d4739;
+    --notif-on-surface: rgba(45, 71, 57, 0.06);
+    --notif-on-surface-hover: rgba(45, 71, 57, 0.1);
+    --notif-success: #287d46;
+    --notif-warning: #b87400;
+    --notif-danger: #c44332;
+    --notif-shadow:
+      inset 0 0 0.5px 0.5px rgba(255, 255, 255, 0.86),
+      0 0 0 0.5px rgba(45, 71, 57, 0.12),
+      0px 4px 10px 0px rgba(32, 34, 33, 0.08),
+      0px 12px 20px 0px rgba(32, 34, 33, 0.08);
+    --notif-font: "Inter Variable", "Inter", "Noto Sans SC Variable", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+
+  .dark {
+    --notif-bg: #272b29;
+    --notif-fg: #ebedea;
+    --notif-fg-2: rgba(235, 237, 234, 0.68);
+    --notif-fg-3: rgba(235, 237, 234, 0.5);
+    --notif-brand: #78ba98;
+    --notif-on-surface: rgba(168, 184, 176, 0.09);
+    --notif-on-surface-hover: rgba(168, 184, 176, 0.14);
+    --notif-success: #58c984;
+    --notif-warning: #e0a830;
+    --notif-danger: #e56b5d;
+    --notif-shadow:
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.12),
+      0 0 0 0.5px rgba(0, 0, 0, 0.48),
+      0px 6px 12px 0px rgba(0, 0, 0, 0.34),
+      0px 12px 22px 0px rgba(0, 0, 0, 0.36);
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: var(--notif-font);
+    font-size: var(--notif-root-size, 16px);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    user-select: none;
+  }
+
+  .stage {
+    width: 100%;
+    padding: 12px 18px 18px 14px;
+  }
+
+  @keyframes rk-notif-enter {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 8px, 0) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  .card {
+    position: relative;
+    width: 100%;
+    height: auto;
+    border-radius: 18px;
+    background: var(--notif-bg);
+    color: var(--notif-fg);
+    box-shadow: var(--notif-shadow);
+    padding: 16px 18px 16px 16px;
+    display: flex;
+    align-items: flex-start;
+    gap: 13px;
+    cursor: pointer;
+    overflow: hidden;
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    transform-origin: bottom right;
+    transition:
+      opacity 135ms cubic-bezier(0.32, 0, 0.67, 0),
+      transform 135ms cubic-bezier(0.32, 0, 0.67, 0),
+      background-color 140ms ease;
+  }
+
+  .card.is-animating-in {
+    animation: rk-notif-enter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .card.is-leaving {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.985);
+    pointer-events: none;
+  }
+
+  .ambient {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(
+      195px circle at 32px 30px,
+      color-mix(in srgb, var(--notif-accent, var(--notif-success)) 14%, transparent),
+      transparent 76%
+    );
+  }
+
+  .emblem-wrap {
+    position: relative;
+    z-index: 1;
+    width: 42px;
+    height: 42px;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .brand-svg {
+    width: 40px;
+    height: 40px;
+    display: block;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.12));
+  }
+
+  .status-badge {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 18px;
+    height: 18px;
+    border-radius: 9999px;
+    background: var(--notif-accent, var(--notif-success));
+    color: #ffffff;
+    box-shadow: 0 0 0 2px var(--notif-bg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .content {
+    position: relative;
+    z-index: 1;
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 5.5px;
+    font-size: 0.78125rem;
+    line-height: 1.35;
+    color: var(--notif-fg-3);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+    padding-right: 26px;
+  }
+
+  .eyebrow-source {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 184px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--notif-fg-2);
+    font-weight: 500;
+  }
+
+  .eyebrow-sep {
+    opacity: 0.55;
+    flex-shrink: 0;
+  }
+
+  .eyebrow-state {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .eyebrow-state.is-attention {
+    color: var(--notif-accent, var(--notif-warning));
+    font-weight: 500;
+  }
+
+  .queue-pill {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 0 6px;
+    height: 18px;
+    border-radius: 9999px;
+    background: var(--notif-on-surface);
+    color: var(--notif-fg-2);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+
+  .queue-pill.is-visible {
+    display: inline-flex;
+  }
+
+  .title {
+    font-size: 0.9375rem;
+    line-height: 1.38;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    color: var(--notif-fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-right: 20px;
+  }
+
+  .preview {
+    margin: 0;
+    font-size: 0.84375rem;
+    line-height: 1.54;
+    color: var(--notif-fg-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+
+  .preview:empty {
+    display: none;
+  }
+
+  .close-btn {
+    position: absolute;
+    top: 11px;
+    right: 11px;
+    z-index: 2;
+    width: 26px;
+    height: 26px;
+    border: 0;
+    padding: 0;
+    border-radius: 9999px;
+    background: transparent;
+    color: var(--notif-fg-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .close-btn:hover {
+    background: var(--notif-on-surface-hover);
+    color: var(--notif-fg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .card.is-animating-in {
+      animation: none;
+    }
+    .card.is-leaving {
+      transform: none;
+    }
+  }
+</style>
+<style id="rk-dynamic-fonts"></style>
+</head>
+<body>
+<div id="notif-stage" class="stage">
+  <div id="notif-card" class="card" role="alert" aria-live="polite">
+    <div class="ambient" aria-hidden="true"></div>
+
+    <button id="close-btn" type="button" class="close-btn" aria-label="Close">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 6 6 18" />
+        <path d="m6 6 12 12" />
+      </svg>
+    </button>
+
+    <div class="emblem-wrap" aria-hidden="true">
+      <svg class="brand-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+        <defs>
+          <linearGradient id="rkn2-notif-bg" x1="100" y1="28" x2="412" y2="484" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#212725" />
+            <stop offset="1" stop-color="#101312" />
+          </linearGradient>
+        </defs>
+        <path d="M 196.48 28 L 315.52 28 C 375.73 28, 405.83 28, 428.66 40.09 C 447.09 49.84, 462.16 64.91, 471.91 83.34 C 484 106.17, 484 136.27, 484 196.48 L 484 315.52 C 484 375.73, 484 405.83, 471.91 428.66 C 462.16 447.09, 447.09 462.16, 428.66 471.91 C 405.83 484, 375.73 484, 315.52 484 L 196.48 484 C 136.27 484, 106.17 484, 83.34 471.91 C 64.91 462.16, 49.84 447.09, 40.09 428.66 C 28 405.83, 28 375.73, 28 315.52 L 28 196.48 C 28 136.27, 28 106.17, 40.09 83.34 C 49.84 64.91, 64.91 49.84, 83.34 40.09 C 106.17 28, 136.27 28, 196.48 28 Z" fill="url(#rkn2-notif-bg)" />
+        <path d="M 144 418 C 162 356, 200 302, 246 254 C 266 232, 270 210, 252 184 C 222 142, 184 108, 152 90 C 142 84, 148 70, 164 74 C 214 88, 270 132, 304 188 C 320 214, 314 246, 286 276 C 240 324, 202 368, 178 418 Z" fill="#D97757" />
+        <path d="M 102 122 C 94 106, 108 92, 128 98 C 188 118, 252 166, 298 216 C 354 220, 400 248, 410 288 C 418 322, 392 350, 346 352 C 326 353, 322 362, 332 384 C 338 398, 342 410, 338 418 L 302 418 C 296 386, 288 352, 298 332 C 306 316, 326 314, 348 312 C 368 310, 376 298, 370 282 C 360 258, 324 242, 274 240 C 216 198, 146 156, 102 122 Z" fill="#FFFDF9" />
+      </svg>
+      <span id="status-badge" class="status-badge"></span>
+    </div>
+
+    <div class="content">
+      <div class="eyebrow">
+        <span id="eyebrow-source" class="eyebrow-source"></span>
+        <span class="eyebrow-sep">·</span>
+        <span id="eyebrow-state" class="eyebrow-state"></span>
+        <span id="queue-pill" class="queue-pill"></span>
+      </div>
+      <div id="notif-title" class="title"></div>
+      <p id="notif-preview" class="preview"></p>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var stageEl = document.getElementById("notif-stage");
+  var card = document.getElementById("notif-card");
+  var closeBtn = document.getElementById("close-btn");
+  var statusBadge = document.getElementById("status-badge");
+  var eyebrowSource = document.getElementById("eyebrow-source");
+  var eyebrowState = document.getElementById("eyebrow-state");
+  var queuePill = document.getElementById("queue-pill");
+  var titleEl = document.getElementById("notif-title");
+  var previewEl = document.getElementById("notif-preview");
+  var dynamicFontsEl = document.getElementById("rk-dynamic-fonts");
+
+  var currentPayload = null;
+  var isVisible = false;
+  var leaveTimer = null;
+  var lastReportedHeight = 0;
+
+  var CHECK_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+  var ALERT_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5"/><path d="M12 16.5h.01"/></svg>';
+  var SHIELD_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>';
+  var QUESTION_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>';
+  var FOLDER_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+
+  function invoke(cmd, args) {
+    var t = window.__TAURI__;
+    if (t && t.core && typeof t.core.invoke === "function") {
+      return t.core.invoke(cmd, args || {});
+    }
+    var internals = window.__TAURI_INTERNALS__;
+    if (internals && typeof internals.invoke === "function") {
+      return internals.invoke(cmd, args || {});
+    }
+    return Promise.resolve(null);
+  }
+
+  function applyTheme(theme) {
+    var root = document.documentElement;
+    if (!theme) return;
+    if (theme.isDark) root.classList.add("dark");
+    else root.classList.remove("dark");
+
+    var map = [
+      ["--notif-root-size", theme.rootFontSize],
+      ["--notif-bg", theme.surfaceBg],
+      ["--notif-fg", theme.textPrimary],
+      ["--notif-fg-2", theme.textSecondary],
+      ["--notif-fg-3", theme.textTertiary],
+      ["--notif-brand", theme.brandPrimary],
+      ["--notif-on-surface", theme.onSurface],
+      ["--notif-on-surface-hover", theme.onSurfaceHover],
+      ["--notif-success", theme.successColor],
+      ["--notif-warning", theme.warningColor],
+      ["--notif-danger", theme.dangerColor],
+      ["--notif-shadow", theme.elevationShadow],
+      ["--notif-font", theme.uiFont],
+    ];
+    for (var i = 0; i < map.length; i++) {
+      var k = map[i][0], v = map[i][1];
+      if (typeof v === "string" && v.trim() && v.indexOf("var(") === -1) {
+        root.style.setProperty(k, v.trim());
+      }
+    }
+
+    if (typeof theme.fontFacesCss === "string" && dynamicFontsEl.textContent !== theme.fontFacesCss) {
+      dynamicFontsEl.textContent = theme.fontFacesCss;
+    }
+  }
+
+  function clearLeaveTimer() {
+    if (leaveTimer) {
+      clearTimeout(leaveTimer);
+      leaveTimer = null;
+    }
+  }
+
+  function resetNotificationState() {
+    clearLeaveTimer();
+    currentPayload = null;
+    isVisible = false;
+    lastReportedHeight = 0;
+    card.classList.remove("is-leaving", "is-animating-in");
+  }
+
+  // 使用不受 CSS transform(scale/translate3d 入场动画)干扰的 offsetHeight 读取精确布局高度
+  function presentWithMeasuredHeight(forcePresent) {
+    if (!isVisible || !stageEl) return;
+    var measured = stageEl.offsetHeight;
+    if (measured <= 0) return;
+    if (!forcePresent && measured === lastReportedHeight) return;
+    lastReportedHeight = measured;
+    void invoke("present_notification_window", { contentHeight: measured });
+  }
+
+  function dismissPopup() {
+    clearLeaveTimer();
+    isVisible = false;
+    card.classList.remove("is-animating-in");
+    card.classList.add("is-leaving");
+    leaveTimer = setTimeout(function () {
+      leaveTimer = null;
+      if (!isVisible) {
+        resetNotificationState();
+        void invoke("dismiss_task_notification", {});
+      }
+    }, 135);
+  }
+
+  function renderNotification(payload, playEntrance) {
+    if (!payload) return;
+    clearLeaveTimer();
+    currentPayload = payload;
+    applyTheme(payload.theme);
+
+    var kind = payload.kind || payload.status || "completed";
+    var isAttention = kind === "awaiting_approval" || kind === "awaiting_input";
+    var accentVar =
+      kind === "error"
+        ? "var(--notif-danger)"
+        : isAttention
+          ? "var(--notif-warning)"
+          : "var(--notif-success)";
+    document.documentElement.style.setProperty("--notif-accent", accentVar);
+
+    if (kind === "error") {
+      statusBadge.innerHTML = ALERT_SVG;
+    } else if (kind === "awaiting_approval") {
+      statusBadge.innerHTML = SHIELD_SVG;
+    } else if (kind === "awaiting_input") {
+      statusBadge.innerHTML = QUESTION_SVG;
+    } else {
+      statusBadge.innerHTML = CHECK_SVG;
+    }
+
+    eyebrowSource.textContent = "";
+    if (payload.isWorkspace) {
+      var iconSpan = document.createElement("span");
+      iconSpan.innerHTML = FOLDER_SVG;
+      iconSpan.style.display = "inline-flex";
+      eyebrowSource.appendChild(iconSpan);
+    }
+    var srcText = document.createElement("span");
+    srcText.style.overflow = "hidden";
+    srcText.style.textOverflow = "ellipsis";
+    srcText.textContent = payload.sourceLabel || "RikkaHub";
+    eyebrowSource.appendChild(srcText);
+
+    eyebrowState.textContent = payload.stateLabel || "";
+    if (isAttention) eyebrowState.classList.add("is-attention");
+    else eyebrowState.classList.remove("is-attention");
+
+    closeBtn.setAttribute("aria-label", payload.closeLabel || "Close");
+
+    var extraCount = typeof payload.extraCount === "number" ? payload.extraCount : 0;
+    if (extraCount > 0) {
+      queuePill.textContent = "+" + extraCount;
+      queuePill.classList.add("is-visible");
+    } else {
+      queuePill.textContent = "";
+      queuePill.classList.remove("is-visible");
+    }
+
+    titleEl.textContent = payload.title || "RikkaHub";
+    previewEl.textContent = payload.body || "";
+
+    card.classList.remove("is-leaving");
+    if (playEntrance) {
+      card.classList.remove("is-animating-in");
+      void card.offsetWidth;
+      card.classList.add("is-animating-in");
+    }
+
+    isVisible = true;
+  }
+
+  window.__rkReceiveNotification = function (payload) {
+    var shouldAnimate = !isVisible;
+    renderNotification(payload, shouldAnimate);
+    presentWithMeasuredHeight(true);
+  };
+
+  window.__rkApplyTheme = function (theme) {
+    applyTheme(theme);
+    if (isVisible) {
+      presentWithMeasuredHeight(false);
+    }
+  };
+
+  window.__rkResetNotification = resetNotificationState;
+
+  // 若异步 @font-face 字体加载完成后引发折行变化,在可见态下自动微调窗口高度以保持零底部空隙
+  if (typeof ResizeObserver !== "undefined" && stageEl) {
+    var ro = new ResizeObserver(function () {
+      if (isVisible) {
+        presentWithMeasuredHeight(false);
+      }
+    });
+    ro.observe(stageEl);
+  }
+
+  closeBtn.addEventListener("click", function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+    dismissPopup();
+  });
+
+  card.addEventListener("click", function (event) {
+    if (event.target && event.target.closest && event.target.closest("#close-btn")) return;
+    if (!currentPayload || !currentPayload.conversationId) return;
+    var targetConvId = currentPayload.conversationId;
+    var targetWsId = currentPayload.workspaceId || null;
+    void invoke("activate_task_notification", {
+      conversationId: targetConvId,
+      workspaceId: targetWsId,
+    });
+  });
+
+  // 零隐藏态动画帧死锁握手:同步完成 DOM 文本与色值灌注、读取精确布局高度后立即通知主进程按实测高度 ShowWindow。
+  invoke("notification_window_ready", {}).then(function (initial) {
+    if (initial) {
+      renderNotification(initial, true);
+      presentWithMeasuredHeight(true);
+    }
+  });
+})();
+</script>
+</body>
+</html>

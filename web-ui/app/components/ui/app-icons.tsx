@@ -514,3 +514,35 @@ export function SendArrowUpIcon(props: AppIconProps) {
     </BaseIcon>
   );
 }
+
+/** 推理强度仪表：252° 留白几何弧盘 + 随挡位平滑偏转的 1.5px 圆端指针。 */
+export function ReasoningGaugeIcon({
+  angle = 0,
+  ...props
+}: AppIconProps & { angle?: number }) {
+  return (
+    <BaseIcon {...props}>
+      <path
+        d="M5.04 18.65A8.6 8.6 0 1 1 18.96 18.65"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+      <g
+        className="transition-transform duration-200 ease-[var(--ds-ease-soft)] motion-reduce:transition-none"
+        style={{
+          transformOrigin: "12px 13.6px",
+          transform: `rotate(${angle}deg)`,
+        }}
+      >
+        <path
+          d="M12 13.6V7.8"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </g>
+      <circle cx="12" cy="13.6" r="1.4" fill="currentColor" />
+    </BaseIcon>
+  );
+}

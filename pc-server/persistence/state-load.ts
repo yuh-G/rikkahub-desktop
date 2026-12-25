@@ -4,6 +4,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { AssistantMemoryFile, Conversation, GlobalMemoryFile, JsonValue, Provider, State, StoredFile, WriteStrategy } from "../foundation/types";
+import { normalizeWideLayoutMarginOrDefault } from "../foundation/chat-layout";
 import { getStringArray, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
 import { normalizeDeletedPositions } from "../foundation/list-insert";
 import { assistantMemoryPath, dataDir, filesDir, globalMemoryPath, pendingMemoryPath, skillsDir, statePath } from "../foundation/paths";
@@ -260,6 +261,16 @@ export function normalizeState(input: Partial<State>): State {
     }
   }
   normalized.settings.displaySetting = { ...defaults.displaySetting, ...(normalized.settings.displaySetting ?? {}) };
+  normalized.settings.displaySetting.wideLayout = normalized.settings.displaySetting.wideLayout === true;
+  normalized.settings.displaySetting.wideLayoutMargin = normalizeWideLayoutMarginOrDefault(
+    normalized.settings.displaySetting.wideLayoutMargin,
+  );
+  normalized.settings.displaySetting.notifyOnTaskComplete =
+    normalized.settings.displaySetting.notifyOnTaskComplete !== false;
+  normalized.settings.displaySetting.sendOnEnter =
+    normalized.settings.displaySetting.sendOnEnter !== false;
+  normalized.settings.displaySetting.modifierOnlySend =
+    normalized.settings.displaySetting.modifierOnlySend === true;
   // Backfill keybindings:以默认表为基底,逐 action 用用户保存的条目覆盖。保证新增 action 自动补
   // 默认、过滤未知 action、且每条 entry 字段完整(即使用户手改 state.json 造成残缺,默认值兜底)。
   const keybindingDefaults = defaults.keybindings as Record<string, JsonValue>;

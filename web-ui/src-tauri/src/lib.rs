@@ -89,6 +89,39 @@ struct SidecarState {
     /// Actual sidecar HTTP port once known (0 = not started yet). Needed by the
     /// graceful-shutdown path so we can POST /api/app/shutdown before killing.
     port: AtomicU16,
+    /// Canonical UI origin reported by sidecar (e.g. `http://localhost:17455`).
+    ui_origin: Mutex<Option<String>>,
+}
+
+const NOTIF_WINDOW_LABEL: &str = "desktop-notification";
+const NOTIF_WIN_WIDTH_LOGICAL: f64 = 460.0;
+const NOTIF_WIN_DEFAULT_HEIGHT_LOGICAL: f64 = 172.0;
+const NOTIF_WIN_MIN_HEIGHT_LOGICAL: f64 = 96.0;
+const NOTIF_WIN_MAX_HEIGHT_LOGICAL: f64 = 260.0;
+const NOTIF_MARGIN_LOGICAL: f64 = 6.0;
+const NOTIF_MAX_QUEUE_ITEMS: usize = 32;
+
+#[derive(Default, Clone)]
+struct MainViewContext {
+    /// True when Settings modal, /images, or /settings obscures the chat panes.
+    obscured: bool,
+    /// Conversation IDs currently visible in active panes (including in-flight new-chat submits).
+    visible_conversation_ids: Vec<String>,
+    /// Live resolved theme tokens & pure @font-face CSS pushed from the main window.
+    theme: Option<serde_json::Value>,
+}
+
+#[derive(Default)]
+struct NotificationWindowState {
+    /// Single-flight async lock preventing concurrent WebviewWindowBuilder races.
+    build_lock: tauri::async_runtime::Mutex<()>,
+    ready: AtomicBool,
+    /// Unread persistent notifications ordered oldest -> newest, deduplicated by `conversationId`.
+    /// `items.last()` is always the active top card displayed to the user.
+    items: Mutex<Vec<serde_json::Value>>,
+    /// Last measured logical height reported by `desktop-notification.html` (`stageEl.offsetHeight`).
+    last_height_logical: Mutex<Option<f64>>,
+    view_context: Mutex<MainViewContext>,
 }
 
 /// 全面审查 8-2:壳退出前先请求 sidecar 优雅停机。服务端把 state.json、活库脏行、
@@ -415,6 +448,7 @@ fn spawn_sidecar(
 
     // Pipe sidecar stdout/stderr to the host stdout so `cargo tauri dev` users see logs.
     // In release this is silent because of the `windows_subsystem = "windows"` attribute.
+    let app_for_stdout = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut ui_origin: Option<String> = None;
         let mut ui_entry: Option<String> = None;
@@ -423,6 +457,27 @@ fn spawn_sidecar(
                 CommandEvent::Stdout(line) => {
                     if let Ok(text) = String::from_utf8(line) {
                         let trimmed = text.trim_end();
+                        if let Some(rest) = trimmed.strip_prefix("RIKKAHUB_DESKTOP_NOTIFY:") {
+                            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(rest.trim()) {
+                                let conv_id = payload
+                                    .get("conversationId")
+                                    .and_then(|v| v.as_str());
+                                if should_present_desktop_notification(&app_for_stdout, conv_id) {
+                                    let app_clone = app_for_stdout.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        let _ = present_or_create_notification_window(app_clone, payload).await;
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+                        if let Some(rest) = trimmed.strip_prefix("RIKKAHUB_DESKTOP_NOTIFY_CLEAR:") {
+                            let conv_id = rest.trim();
+                            if !conv_id.is_empty() {
+                                dismiss_notification_if_matches(&app_for_stdout, Some(conv_id));
+                            }
+                            continue;
+                        }
                         eprintln!("[sidecar] {}", trimmed);
                         // Only the first hit matters; the channel is consumed once by the
                         // setup wait.
@@ -599,11 +654,35 @@ fn minimize_to_tray_enabled(app: &AppHandle) -> bool {
     load_user_config(app).minimize_to_tray.unwrap_or(true)
 }
 
+/// Hide the main window to the system tray while explicitly synchronizing the
+/// inner WebView2 controller's visibility (`ICoreWebView2Controller::SetIsVisible(FALSE)`).
+/// `WebviewWindow::hide()` only hides the outer Win32 HWND; syncing `Webview::hide()`
+/// transitions `document.visibilityState` to `"hidden"`, pauses internal animations,
+/// and releases background DirectComposition resources across overnight standby.
+fn hide_main_window_to_tray(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let webview: &tauri::Webview = window.as_ref();
+        let _ = webview.hide();
+    }
+    let _ = window.hide();
+}
+
 fn present_main_window(window: &tauri::WebviewWindow, focus: bool) {
     let _ = window.unminimize();
     let _ = window.show();
+    #[cfg(windows)]
+    {
+        let webview: &tauri::Webview = window.as_ref();
+        let _ = webview.show();
+    }
     if focus {
         let _ = window.set_focus();
+        #[cfg(windows)]
+        {
+            let webview: &tauri::Webview = window.as_ref();
+            let _ = webview.set_focus();
+        }
     }
     #[cfg(target_os = "linux")]
     linux_desktop::nudge_window(window);
@@ -774,6 +853,386 @@ fn set_minimize_to_tray(app: AppHandle, enabled: bool) -> Result<(), String> {
     save_user_config(&app, &cfg)
 }
 
+/// Position the borderless notification window at the bottom-right corner of the monitor's
+/// work area (above the taskbar) sized snugly to `logical_height`, and show it WITHOUT stealing
+/// keyboard focus from whatever application the user is currently typing in.
+fn present_notification_window_noactivate(
+    app: &AppHandle,
+    notif_win: &tauri::WebviewWindow,
+    logical_height: f64,
+) {
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .or_else(|| app.available_monitors().ok().and_then(|mut list| list.drain(..).next()));
+
+    let clamped_height = if logical_height.is_finite() && logical_height > 0.0 {
+        logical_height.clamp(NOTIF_WIN_MIN_HEIGHT_LOGICAL, NOTIF_WIN_MAX_HEIGHT_LOGICAL)
+    } else {
+        NOTIF_WIN_DEFAULT_HEIGHT_LOGICAL
+    };
+    let scale = monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
+    let w_phys = (NOTIF_WIN_WIDTH_LOGICAL * scale).round() as i32;
+    let h_phys = (clamped_height * scale).round() as i32;
+    let margin_phys = (NOTIF_MARGIN_LOGICAL * scale).round() as i32;
+    let (x, y) = if let Some(m) = monitor {
+        let area = m.work_area();
+        (
+            area.position.x + (area.size.width as i32) - w_phys - margin_phys,
+            area.position.y + (area.size.height as i32) - h_phys - margin_phys,
+        )
+    } else {
+        (40, 40)
+    };
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+            SW_SHOWNOACTIVATE,
+        };
+        let webview: &tauri::Webview = notif_win.as_ref();
+        let _ = webview.show();
+        if let Ok(raw_hwnd) = notif_win.hwnd() {
+            let hwnd = HWND(raw_hwnd.0);
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w_phys,
+                    h_phys,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = notif_win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+            w_phys.max(1) as u32,
+            h_phys.max(1) as u32,
+        )));
+        let _ = notif_win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+        let _ = notif_win.set_always_on_top(true);
+        let _ = notif_win.show();
+    }
+}
+
+fn is_main_window_actively_focused(app: &AppHandle) -> bool {
+    let Some(main_win) = app.get_webview_window("main") else {
+        return false;
+    };
+    let visible = main_win.is_visible().unwrap_or(false);
+    let minimized = main_win.is_minimized().unwrap_or(false);
+    let focused = main_win.is_focused().unwrap_or(false);
+    visible && !minimized && focused
+}
+
+/// 主进程权威免打扰门控:
+/// 1. 主窗口不可见 / 已最小化 / 未获焦点 -> 一律弹出提醒;
+/// 2. 主窗口处于前台聚焦 -> 仅当主对话区被设置弹窗/图像页遮挡,或目标会话不在当前任何可见窗格内时才弹出。
+fn should_present_desktop_notification(app: &AppHandle, conversation_id: Option<&str>) -> bool {
+    let Some(conv_id) = conversation_id.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if !is_main_window_actively_focused(app) {
+        return true;
+    }
+    let Some(notif_state) = app.try_state::<NotificationWindowState>() else {
+        return false;
+    };
+    let ctx = notif_state.view_context.lock().unwrap();
+    if ctx.obscured {
+        return true;
+    }
+    !ctx.visible_conversation_ids.iter().any(|id| id == conv_id)
+}
+
+fn build_top_notification_payload(
+    notif_state: &NotificationWindowState,
+) -> Option<serde_json::Value> {
+    let cached_theme = notif_state.view_context.lock().unwrap().theme.clone();
+    let items = notif_state.items.lock().unwrap();
+    let mut top = items.last()?.clone();
+    let extra_count = items.len().saturating_sub(1);
+    if let Some(obj) = top.as_object_mut() {
+        obj.insert("extraCount".to_string(), serde_json::json!(extra_count));
+        if obj.get("theme").map_or(true, serde_json::Value::is_null) {
+            if let Some(theme) = cached_theme {
+                obj.insert("theme".to_string(), theme);
+            }
+        }
+    }
+    Some(top)
+}
+
+fn push_top_payload_to_ready_window(app: &AppHandle, top_payload: &serde_json::Value) {
+    let Some(notif_win) = app.get_webview_window(NOTIF_WINDOW_LABEL) else {
+        return;
+    };
+    // 先唤醒可能因隐藏满 5 分钟而被 WebView2 节流的控制器(此时 HWND 仍隐藏,不会抢先闪屏),
+    // 确保 eval 同步完成 DOM 更新、实测 offsetHeight 并回调 present_notification_window。
+    #[cfg(windows)]
+    {
+        let webview: &tauri::Webview = notif_win.as_ref();
+        let _ = webview.show();
+    }
+    let serialized = serde_json::to_string(top_payload).unwrap_or_else(|_| "null".into());
+    let notify_script = format!(
+        "window.__rkReceiveNotification && window.__rkReceiveNotification({serialized});"
+    );
+    let _ = notif_win.eval(&notify_script);
+}
+
+fn hide_notification_window(app: &AppHandle) {
+    if let Some(state) = app.try_state::<NotificationWindowState>() {
+        state.items.lock().unwrap().clear();
+    }
+    if let Some(notif_win) = app.get_webview_window(NOTIF_WINDOW_LABEL) {
+        let _ = notif_win.eval("window.__rkResetNotification && window.__rkResetNotification();");
+        #[cfg(windows)]
+        {
+            let webview: &tauri::Webview = notif_win.as_ref();
+            let _ = webview.hide();
+        }
+        let _ = notif_win.hide();
+    }
+}
+
+fn remove_conversations_from_notifications(app: &AppHandle, target_ids: &[&str]) {
+    if target_ids.is_empty() {
+        return;
+    }
+    let Some(notif_state) = app.try_state::<NotificationWindowState>() else {
+        return;
+    };
+    let (became_empty, changed) = {
+        let mut items = notif_state.items.lock().unwrap();
+        let prev_len = items.len();
+        if prev_len == 0 {
+            return;
+        }
+        items.retain(|entry| {
+            let cid = entry
+                .get("conversationId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            !target_ids.contains(&cid)
+        });
+        (items.is_empty(), items.len() != prev_len)
+    };
+    if !changed {
+        return;
+    }
+    if became_empty {
+        hide_notification_window(app);
+    } else if notif_state.ready.load(Ordering::Acquire) {
+        if let Some(next_top) = build_top_notification_payload(&notif_state) {
+            push_top_payload_to_ready_window(app, &next_top);
+        }
+    }
+}
+
+fn dismiss_notification_if_matches(app: &AppHandle, conversation_id: Option<&str>) {
+    match conversation_id.filter(|s| !s.is_empty()) {
+        Some(target_id) => remove_conversations_from_notifications(app, &[target_id]),
+        None => hide_notification_window(app),
+    }
+}
+
+fn dismiss_viewed_notifications_if_main_focused(app: &AppHandle) {
+    if !is_main_window_actively_focused(app) {
+        return;
+    }
+    let Some(notif_state) = app.try_state::<NotificationWindowState>() else {
+        return;
+    };
+    let visible_ids = {
+        let ctx = notif_state.view_context.lock().unwrap();
+        if ctx.obscured || ctx.visible_conversation_ids.is_empty() {
+            return;
+        }
+        ctx.visible_conversation_ids.clone()
+    };
+    let refs: Vec<&str> = visible_ids.iter().map(String::as_str).collect();
+    remove_conversations_from_notifications(app, &refs);
+}
+
+/// 异步单飞创建或复用无边框常驻提醒小窗:
+/// 严禁在同步 #[tauri::command] 主 UI 线程回调内调用 WebviewWindowBuilder::build()(Windows WebView2 wry#583 重入死锁)。
+async fn present_or_create_notification_window(
+    app: AppHandle,
+    mut payload: serde_json::Value,
+) -> Result<(), String> {
+    let Some(notif_state) = app.try_state::<NotificationWindowState>() else {
+        return Err("NotificationWindowState unavailable".to_string());
+    };
+    let _guard = notif_state.build_lock.lock().await;
+
+    if payload.get("theme").map_or(true, serde_json::Value::is_null) {
+        if let Some(cached_theme) = notif_state.view_context.lock().unwrap().theme.clone() {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("theme".to_string(), cached_theme);
+            }
+        }
+    }
+
+    {
+        let mut items = notif_state.items.lock().unwrap();
+        if let Some(conv_id) = payload.get("conversationId").and_then(|v| v.as_str()) {
+            items.retain(|it| it.get("conversationId").and_then(|v| v.as_str()) != Some(conv_id));
+        }
+        if items.len() >= NOTIF_MAX_QUEUE_ITEMS {
+            items.remove(0);
+        }
+        items.push(payload);
+    }
+
+    if app.get_webview_window(NOTIF_WINDOW_LABEL).is_some() {
+        if notif_state.ready.load(Ordering::Acquire) {
+            if let Some(top_payload) = build_top_notification_payload(&notif_state) {
+                push_top_payload_to_ready_window(&app, &top_payload);
+            }
+        }
+        return Ok(());
+    }
+
+    notif_state.ready.store(false, Ordering::Release);
+
+    let origin = app
+        .try_state::<SidecarState>()
+        .and_then(|s| {
+            s.ui_origin
+                .lock()
+                .unwrap()
+                .clone()
+                .or_else(|| {
+                    let p = s.port.load(Ordering::Relaxed);
+                    (p != 0).then(|| UiStartup::fallback(p).ui_origin)
+                })
+        })
+        .ok_or_else(|| "Sidecar UI origin not ready".to_string())?;
+
+    let url: tauri::Url = format!("{}/desktop-notification.html", origin.trim_end_matches('/'))
+        .parse()
+        .map_err(|e| format!("Invalid notification URL: {e}"))?;
+
+    tauri::WebviewWindowBuilder::new(&app, NOTIF_WINDOW_LABEL, tauri::WebviewUrl::External(url))
+        .title("RikkaHub")
+        .inner_size(NOTIF_WIN_WIDTH_LOGICAL, NOTIF_WIN_DEFAULT_HEIGHT_LOGICAL)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("Failed to create notification window: {e}"))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+fn sync_notification_context(
+    app: AppHandle,
+    obscured: bool,
+    visible_conversation_ids: Vec<String>,
+    theme: Option<serde_json::Value>,
+) {
+    if let Some(notif_state) = app.try_state::<NotificationWindowState>() {
+        {
+            let mut ctx = notif_state.view_context.lock().unwrap();
+            ctx.obscured = obscured;
+            ctx.visible_conversation_ids = visible_conversation_ids;
+            if theme.is_some() {
+                ctx.theme = theme.clone();
+            }
+        }
+        if let Some(theme_val) = theme {
+            if notif_state.ready.load(Ordering::Acquire) {
+                if let Some(notif_win) = app.get_webview_window(NOTIF_WINDOW_LABEL) {
+                    let serialized = serde_json::to_string(&theme_val).unwrap_or_else(|_| "null".into());
+                    let theme_script = format!(
+                        "window.__rkApplyTheme && window.__rkApplyTheme({serialized});"
+                    );
+                    let _ = notif_win.eval(&theme_script);
+                }
+            }
+        }
+    }
+    dismiss_viewed_notifications_if_main_focused(&app);
+}
+
+#[tauri::command]
+async fn show_task_notification(app: AppHandle, payload: serde_json::Value) -> Result<(), String> {
+    present_or_create_notification_window(app, payload).await
+}
+
+#[tauri::command]
+fn notification_window_ready(app: AppHandle) -> Option<serde_json::Value> {
+    let notif_state = app.try_state::<NotificationWindowState>()?;
+    notif_state.ready.store(true, Ordering::Release);
+    build_top_notification_payload(&notif_state)
+}
+
+#[tauri::command]
+fn present_notification_window(app: AppHandle, content_height: Option<f64>) {
+    let Some(notif_state) = app.try_state::<NotificationWindowState>() else {
+        return;
+    };
+    let has_active = !notif_state.items.lock().unwrap().is_empty();
+    if !has_active {
+        return;
+    }
+    let resolved_height = {
+        let mut guard = notif_state.last_height_logical.lock().unwrap();
+        if let Some(h) = content_height.filter(|v| v.is_finite() && *v > 0.0) {
+            let clamped = h.clamp(NOTIF_WIN_MIN_HEIGHT_LOGICAL, NOTIF_WIN_MAX_HEIGHT_LOGICAL);
+            *guard = Some(clamped);
+            clamped
+        } else {
+            guard.unwrap_or(NOTIF_WIN_DEFAULT_HEIGHT_LOGICAL)
+        }
+    };
+    if let Some(notif_win) = app.get_webview_window(NOTIF_WINDOW_LABEL) {
+        present_notification_window_noactivate(&app, &notif_win, resolved_height);
+    }
+}
+
+#[tauri::command]
+fn dismiss_task_notification(app: AppHandle, conversation_id: Option<String>) {
+    dismiss_notification_if_matches(&app, conversation_id.as_deref());
+}
+
+#[tauri::command]
+fn activate_task_notification(
+    app: AppHandle,
+    conversation_id: String,
+    workspace_id: Option<String>,
+) {
+    remove_conversations_from_notifications(&app, &[conversation_id.as_str()]);
+    show_main_window(&app);
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit(
+            "task-notification://open",
+            serde_json::json!({
+                "conversationId": conversation_id,
+                "workspaceId": workspace_id,
+            }),
+        );
+    }
+}
+
 /// Launches an installer .exe as a detached process so our shell exiting doesn't take it
 /// down. Used by the in-app update flow: backend downloads the new installer to %TEMP%,
 /// frontend calls this to launch it, then the user is prompted to close Rikkahub so the
@@ -872,8 +1331,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_os::init())
-        // 域4-1(专题-交互审查 2A):审批等待桌面通知——AI 等审批而窗口失焦时提醒。
-        .plugin(tauri_plugin_notification::init())
         // 专题8:记忆窗口尺寸/位置/最大化状态,退出时保存、启动时恢复。
         // D12(复查):排除 VISIBLE——可见性由应用自己管(就绪后 show、托盘 hide),
         // 插件若恢复"上次退出时隐藏在托盘"的不可见态,下次启动窗口不出现;若过早
@@ -883,6 +1340,7 @@ pub fn run() {
         // 导致升级后"缩小/放大/关闭"行整个消失。
         .plugin(
             tauri_plugin_window_state::Builder::default()
+                .with_denylist(&[NOTIF_WINDOW_LABEL])
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::all()
                         & !tauri_plugin_window_state::StateFlags::VISIBLE
@@ -891,6 +1349,7 @@ pub fn run() {
                 .build(),
         )
         .manage(SidecarState::default())
+        .manage(NotificationWindowState::default())
         .invoke_handler(tauri::generate_handler![
             get_data_dir,
             set_data_dir,
@@ -899,6 +1358,12 @@ pub fn run() {
             set_minimize_to_tray,
             is_tray_available,
             restart_app,
+            sync_notification_context,
+            show_task_notification,
+            dismiss_task_notification,
+            notification_window_ready,
+            present_notification_window,
+            activate_task_notification,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -952,6 +1417,7 @@ pub fn run() {
 
                 if let Some(state) = wait_handle.try_state::<SidecarState>() {
                     state.port.store(startup.port, Ordering::Relaxed);
+                    *state.ui_origin.lock().unwrap() = Some(startup.ui_origin.clone());
                 }
 
                 wait_handle.emit("sidecar://ready", true).ok();
@@ -990,8 +1456,21 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
+            WindowEvent::Focused(true) => {
+                if window.label() == "main" {
+                    dismiss_viewed_notifications_if_main_focused(window.app_handle());
+                }
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 let app = window.app_handle();
+                if window.label() == NOTIF_WINDOW_LABEL {
+                    api.prevent_close();
+                    hide_notification_window(app);
+                    return;
+                }
+                if window.label() != "main" {
+                    return;
+                }
                 // 仅在用户开启「最小化到托盘」且当前桌面会话确实成功挂载了托盘图标时才隐藏窗口;
                 // 若 Linux 系统未安装 AppIndicator 导致无托盘运行,则自动退化为直接关停退出,避免无处找回。
                 if minimize_to_tray_enabled(app) && TRAY_AVAILABLE.load(Ordering::Relaxed) {
@@ -1000,11 +1479,14 @@ pub fn run() {
                     // tray "Quit" entry → app.exit(0) → ExitRequested below.
                     api.prevent_close();
                     if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.hide();
+                        hide_main_window_to_tray(&win);
                     }
                 } else {
-                    // User opted out of tray: tear down the sidecar so the Bun process
-                    // doesn't linger in the background.
+                    // User opted out of tray: tear down the sidecar and destroy any hidden
+                    // singleton popup window so the Tauri event loop exits cleanly.
+                    if let Some(notif) = app.get_webview_window(NOTIF_WINDOW_LABEL) {
+                        let _ = notif.destroy();
+                    }
                     if let Some(state) = app.try_state::<SidecarState>() {
                         shutdown_sidecar(&state);
                     }
@@ -1016,6 +1498,9 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app_handle, event| {
             if let RunEvent::ExitRequested { .. } = event {
+                if let Some(notif) = app_handle.get_webview_window(NOTIF_WINDOW_LABEL) {
+                    let _ = notif.destroy();
+                }
                 if let Some(state) = app_handle.try_state::<SidecarState>() {
                     shutdown_sidecar(&state);
                 }

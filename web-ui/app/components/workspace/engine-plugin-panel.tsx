@@ -27,7 +27,7 @@ export function EnginePluginPanel({ conversationId }: { conversationId: string |
   const [dialog, ...queued] = ui.dialogs;
   const hasInfo = ui.statuses.length > 0 || ui.widgets.length > 0 || ui.working !== null;
   return (
-    <div className="mx-auto mb-2 flex w-full max-w-3xl flex-col gap-2 px-4">
+    <div className="rk-chat-column mb-2 flex flex-col gap-2 px-4">
       {hasInfo ? <PluginInfo ui={ui} /> : null}
       {dialog ? (
         <PluginDialogCard key={dialog.requestId} conversationId={conversationId} dialog={dialog} queued={queued.length} />

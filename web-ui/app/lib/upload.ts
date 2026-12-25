@@ -11,7 +11,7 @@ import i18n from "~/i18n";
 import { normalizeImageForModelUpload } from "~/lib/image-normalize";
 import { detectUploadFile } from "~/lib/upload-detect";
 import api from "~/services/api";
-import { useAppStore } from "~/stores";
+import { useChatInputStore } from "~/stores";
 import type { UIMessagePart, UploadFilesResponseDto } from "~/types";
 
 // 专题4:只列真的有后端解析器的格式。老 Office(.doc/.xls/.ppt)与 .xlsx 此前也在
@@ -107,7 +107,7 @@ export async function uploadFilesToDraft(
   // 并发防御:两个入口(输入框按钮/粘贴 + 全窗口投放)各自在上游用 canUpload / canAccept
   // 守过了 uploading,这里再兜一道,确保任何调用路径都不会在上传未结束时重叠发起第二次
   // ——否则先结束的那次会把 uploading 提前清零,让另一边的 UI 误以为已结束。
-  const { uploading: alreadyUploading, setUploading } = useAppStore.getState();
+  const { uploading: alreadyUploading, setUploading } = useChatInputStore.getState();
   if (alreadyUploading) return { error: null };
   // Set the busy state up front so the user gets immediate feedback even during the
   // (potentially slow) detection + image-normalization phases. Previously these ran
@@ -163,11 +163,11 @@ export async function uploadFilesToDraft(
     // 百分比写进全局 store,驱动输入框上传 chip 的确定性进度圆圈。服务端自本次起
     // "字节落盘即返回",全文提取转后台子进程——响应到达即上传阶段完成,附件 chip
     // 随后自行轮询提取进度(ExtractionBadge)。
-    useAppStore.getState().setUploadProgress(0);
+    useChatInputStore.getState().setUploadProgress(0);
     const response = await api.postMultipartWithProgress<UploadFilesResponseDto>(
       "files/upload",
       formData,
-      (percent) => useAppStore.getState().setUploadProgress(percent),
+      (percent) => useChatInputStore.getState().setUploadProgress(percent),
     );
     const parts = response.files.map((uploaded, idx) =>
       toMessagePart(uploaded, safeFiles[idx]?.size, extraMetadata),
@@ -180,6 +180,6 @@ export async function uploadFilesToDraft(
     return { error: message };
   } finally {
     setUploading(false);
-    useAppStore.getState().setUploadProgress(null);
+    useChatInputStore.getState().setUploadProgress(null);
   }
 }

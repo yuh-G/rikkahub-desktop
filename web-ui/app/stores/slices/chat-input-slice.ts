@@ -1,6 +1,6 @@
 import type { StateCreator } from "zustand";
 
-import type { AppStoreState, ChatInputSlice, Draft } from "~/stores/slices/types";
+import type { ChatInputSlice, Draft } from "~/stores/slices/types";
 import type { UIMessagePart } from "~/types";
 
 const EMPTY_DRAFT: Draft = {
@@ -12,7 +12,7 @@ function getDraft(drafts: Record<string, Draft>, conversationId: string): Draft 
   return drafts[conversationId] ?? EMPTY_DRAFT;
 }
 
-export const createChatInputSlice: StateCreator<AppStoreState, [], [], ChatInputSlice> = (
+export const createChatInputSlice: StateCreator<ChatInputSlice, [], [], ChatInputSlice> = (
   set,
   get,
 ) => ({

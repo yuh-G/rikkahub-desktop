@@ -26,7 +26,8 @@ import {
   recordMeasuredTimelineHeight,
 } from "~/lib/timeline-height-estimates";
 import api from "~/services/api";
-import { useSettingsStore } from "~/stores";
+import { StreamFadeController } from "~/lib/stream-logarithmic-fade";
+import { useChatInputStore, useSettingsStore } from "~/stores";
 import { useChainExpandStore } from "~/stores/chain-expand-store";
 
 // bun test 没有 vite-plugin-svgr:`*.svg?react` 在测试里替换为普通组件,再动态引入依赖它的模块。
@@ -340,5 +341,147 @@ describe("Issue #81 & #82 行为回归", () => {
     expect(readMeasuredTimelineHeight(widthBucket, "a1")).toBeUndefined();
     recordMeasuredTimelineHeight(widthBucket, "a1", 2800.6);
     expect(readMeasuredTimelineHeight(widthBucket, "a1")).toBe(2801);
+  });
+
+  test("v9 根因修复:useChatInputStore 与 useSettingsStore 物理隔离,打字 setText 零唤醒全局设置订阅者", () => {
+    let settingsNotifyCount = 0;
+    const unsubscribe = useSettingsStore.subscribe(() => {
+      settingsNotifyCount += 1;
+    });
+    try {
+      useChatInputStore.getState().setText("conv-perf-isolation", "测试逐字输入");
+      useChatInputStore.getState().setText("conv-perf-isolation", "测试逐字输入隔离");
+      useChatInputStore.getState().clearDraft("conv-perf-isolation");
+      expect(settingsNotifyCount).toBe(0);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test("v9 根因修复:未点击激活的长源码代码块默认启用 36 行视口窗口,消除 420px 裁切区外不可见 DOM 膨胀", () => {
+    const code120Lines = Array.from({ length: 120 }, (_, i) => `const line_${i + 1} = ${i + 1};`).join("\n");
+    const html = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(Markdown, {
+          content: `\`\`\`ts\n${code120Lines}\n\`\`\``,
+          isAnimating: false,
+        }),
+      ),
+    );
+    const renderedLineCount = (html.match(/class="rk-code-line\b/g) ?? []).length;
+    expect(renderedLineCount).toBe(36);
+    expect(html).toContain("line_1");
+    expect(html).toContain("line_36");
+    expect(html).not.toContain("line_37");
+  });
+
+  test("v9 根因修复:estimateTimelineMessageHeight 精准识别展开态重度思维链,消除 44px 低估导致的 ↓ 回底半途卡死", () => {
+    const { effectiveColWidth } = quantizeTimelineColumnWidth(1516);
+    const longReasoning = Array.from(
+      { length: 30 },
+      (_, i) => `思考步骤 ${i + 1}：${"详细推导虚拟列表几何收敛与滚动补偿不变量。".repeat(3)}`,
+    ).join("\n\n");
+    const msg = {
+      id: "msg-heavy-think",
+      role: "ASSISTANT",
+      parts: [
+        {
+          type: "reasoning",
+          reasoning: longReasoning,
+          createdAt: "2026-12-23T00:00:00.000Z",
+          finishedAt: "2026-12-23T00:00:08.000Z",
+        },
+        { type: "text", text: "最终结论简要总结。" },
+      ],
+    } as Parameters<typeof estimateTimelineMessageHeight>[0];
+
+    const collapsedEst = estimateTimelineMessageHeight(msg, effectiveColWidth, {
+      autoCloseThinking: true,
+    });
+    const expandedBySettingEst = estimateTimelineMessageHeight(msg, effectiveColWidth, {
+      autoCloseThinking: false,
+    });
+    const expandedByManualKeyEst = estimateTimelineMessageHeight(msg, effectiveColWidth, {
+      autoCloseThinking: true,
+      expandedByKey: {
+        "msg-heavy-think:reasoning-2026-12-23T00:00:00.000Z:reasoning-0": true,
+      },
+    });
+
+    expect(collapsedEst).toBeLessThan(260);
+    expect(expandedBySettingEst).toBeGreaterThan(1200);
+    expect(expandedByManualKeyEst).toBe(expandedBySettingEst);
+  });
+
+  test("v9 根因修复:StreamFadeController 在窗口隐藏态(托盘/后台)结束流式时立即彻底销毁并清空 32 组 CSS.highlights", () => {
+    const registry = new Map<string, Set<unknown>>();
+    class MockHighlight extends Set<unknown> {}
+    class MockMutationObserver {
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+
+    let visibility: "visible" | "hidden" = "hidden";
+    const fakeDoc: Record<string, unknown> = {
+      get visibilityState() {
+        return visibility;
+      },
+      documentElement: { classList: { contains: () => false }, dataset: {} },
+      body: {},
+      defaultView: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      createRange: () => ({
+        startContainer: null,
+        endContainer: null,
+        startOffset: 0,
+        endOffset: 0,
+        setStart() {},
+        setEnd() {},
+      }),
+    };
+    const fakeWin = {
+      document: fakeDoc,
+      Highlight: MockHighlight,
+      CSS: { highlights: registry, supports: () => true },
+      MutationObserver: MockMutationObserver,
+      performance: { now: () => 1000 },
+      getComputedStyle: () => ({ color: "rgb(20, 20, 19)" }),
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    };
+    fakeDoc.defaultView = fakeWin;
+    const fakeRoot = {
+      ownerDocument: fakeDoc,
+      isConnected: true,
+      firstChild: null,
+      textContent: "后台生成文本",
+      classList: { add() {}, remove() {} },
+      style: { setProperty() {}, removeProperty() {} },
+      contains: () => true,
+    } as unknown as HTMLElement;
+
+    let idleDisposed = false;
+    const controller = StreamFadeController.create(fakeRoot, () => {
+      idleDisposed = true;
+    });
+    expect(controller).not.toBeNull();
+    expect(registry.size).toBe(32);
+
+    // 窗口仍在托盘隐藏态(visibility="hidden")时流式结束(active -> false)：必须立即销毁并清空全局 CSS.highlights
+    controller!.update(true, false, 100);
+    expect(idleDisposed).toBe(true);
+    expect(registry.size).toBe(0);
+    visibility = "visible";
   });
 });

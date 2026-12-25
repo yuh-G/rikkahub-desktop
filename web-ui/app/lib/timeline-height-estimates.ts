@@ -8,18 +8,35 @@
  * 3. 冷启动估算严格遵循代码块/HTML 预览/Markdown 表格的 `420px` 主体封顶约束，单遍零分配扫描。
  */
 
+import {
+  CHAT_COLUMN_INLINE_PADDING_PX,
+  DEFAULT_CHAT_COLUMN_MAX_REM,
+  resolveChatColumnBoxWidthPx,
+  type ChatColumnWidthOptions,
+} from "@server/foundation/chat-layout";
 import type { MessageDto } from "~/types";
+import { groupMessageParts, thinkingBlockKey } from "./message-grouping";
 
 const MAX_MEASURED_TIMELINE_HEIGHTS = 2048;
 const measuredTimelineHeightCache = new Map<string, number>();
 
-export function quantizeTimelineColumnWidth(scrollerWidthPx: number): {
+export function quantizeTimelineColumnWidth(
+  scrollerWidthPx: number,
+  options?: ChatColumnWidthOptions,
+): {
   effectiveColWidth: number;
   widthBucket: number;
 } {
-  // MessageRow 样式为 w-full max-w-3xl(768px) px-4(左右共 32px)，正文有效列宽上限为 736px
-  const effectiveColWidth =
-    scrollerWidthPx > 0 ? Math.min(736, Math.max(240, scrollerWidthPx - 32)) : 736;
+  const rootFontPx =
+    options?.rootFontSizePx && Number.isFinite(options.rootFontSizePx) && options.rootFontSizePx > 0
+      ? options.rootFontSizePx
+      : 16;
+  // MessageRow 样式为 .rk-chat-column px-4(左右共 32px)：默认上限 768-32=736px，宽布局按单侧边距动态伸展
+  const boxWidth =
+    scrollerWidthPx > 0
+      ? resolveChatColumnBoxWidthPx(scrollerWidthPx, options)
+      : DEFAULT_CHAT_COLUMN_MAX_REM * rootFontPx;
+  const effectiveColWidth = Math.max(240, Math.round(boxWidth - CHAT_COLUMN_INLINE_PADDING_PX));
   return {
     effectiveColWidth,
     widthBucket: Math.round(effectiveColWidth / 32),
@@ -153,21 +170,54 @@ export function estimateMarkdownBlockHeight(text: string, effectiveColWidth: num
   return totalPx;
 }
 
+export interface TimelineMessageHeightEstimateOptions {
+  /** 是否在回复完成后自动折叠思维链（默认 true）。为 false 时历史思维链按展开态真实高度估算。 */
+  autoCloseThinking?: boolean;
+  /** 用户显式展开/折叠过的思维链键表（来自 useChainExpandStore）。 */
+  expandedByKey?: Record<string, boolean>;
+}
+
 export function estimateTimelineMessageHeight(
   message: MessageDto,
   effectiveColWidth: number,
+  options?: TimelineMessageHeightEstimateOptions,
 ): number {
   if (message.role === "USER") {
     const bubbleColWidth = Math.max(200, Math.floor(effectiveColWidth * 0.76));
-    let height = 56;
+    const attachMaxWidth = Math.max(180, Math.floor(effectiveColWidth * 0.85));
+    let height = 36;
+    let chipCount = 0;
+    let textHeight = 0;
+    let hasText = false;
+    let mediaHeight = 0;
+
     for (const part of message.parts) {
-      if (part.type === "text") {
-        height += Math.max(24, estimateMarkdownBlockHeight(part.text, bubbleColWidth));
+      if (part.type === "text" && /\S/.test(part.text)) {
+        hasText = true;
+        textHeight += Math.max(24, estimateMarkdownBlockHeight(part.text, bubbleColWidth));
       } else if (part.type === "image") {
-        height += 208;
-      } else if (part.type === "document" || part.type === "audio" || part.type === "video") {
-        height += 52;
+        if (/\S/.test(part.url)) chipCount += 1;
+      } else if (part.type === "document") {
+        if (/\S/.test(part.url) || /\S/.test(part.fileName)) chipCount += 1;
+      } else if (part.type === "video") {
+        if (/\S/.test(part.url)) mediaHeight += 220;
+      } else if (part.type === "audio") {
+        if (/\S/.test(part.url)) mediaHeight += 84;
       }
+    }
+
+    if (chipCount > 0) {
+      const chipsPerRow = Math.max(1, Math.floor(attachMaxWidth / 176));
+      const rows = Math.ceil(chipCount / chipsPerRow);
+      height += rows * 44 + (rows - 1) * 6;
+    }
+    if (mediaHeight > 0) {
+      if (chipCount > 0) height += 8;
+      height += mediaHeight;
+    }
+    if (hasText) {
+      if (chipCount > 0 || mediaHeight > 0) height += 8;
+      height += 20 + textHeight;
     }
     return Math.min(2400, Math.max(72, Math.round(height)));
   }
@@ -180,12 +230,42 @@ export function estimateTimelineMessageHeight(
       break;
     }
   }
-  for (const part of message.parts) {
+
+  const autoCloseThinking = options?.autoCloseThinking !== false;
+  const expandedByKey = options?.expandedByKey;
+  let expandedReasoningIndices: Set<number> | null = null;
+  if (!autoCloseThinking || (expandedByKey && Object.keys(expandedByKey).length > 0)) {
+    const grouped = groupMessageParts(message.parts);
+    const msgPrefix = message.id || "msg";
+    for (const block of grouped) {
+      if (block.type !== "thinking") continue;
+      const blockKey = thinkingBlockKey(block);
+      for (const step of block.steps) {
+        if (step.type !== "reasoning") continue;
+        const expandKey = `${msgPrefix}:${blockKey}:reasoning-${step.partIndex}`;
+        const persisted = expandedByKey?.[expandKey];
+        const isExpanded = persisted !== undefined ? persisted : !autoCloseThinking;
+        if (isExpanded) {
+          expandedReasoningIndices ??= new Set<number>();
+          expandedReasoningIndices.add(step.partIndex);
+        }
+      }
+    }
+  }
+
+  for (let idx = 0; idx < message.parts.length; idx += 1) {
+    const part = message.parts[idx]!;
     if (part.type === "text") {
       height += estimateMarkdownBlockHeight(part.text, effectiveColWidth);
     } else if (part.type === "reasoning") {
-      // 已完结回复中的思维链默认折叠为单行摘要卡；仅思考中且尚无正文时按展开预览窗高度估算
-      height += hasFinalContent ? 44 : 148;
+      if (expandedReasoningIndices?.has(idx)) {
+        // 展开态思维链使用 text-xs 紧凑排版（行高约为正文的 0.78 倍），外加步骤头部 44px
+        const reasoningColWidth = Math.max(240, effectiveColWidth - 36);
+        height += 44 + Math.round(estimateMarkdownBlockHeight(part.reasoning, reasoningColWidth) * 0.78);
+      } else {
+        // 已完结回复中的折叠态思维链为单行摘要卡；仅思考中且尚无正文时按展开预览窗高度估算
+        height += hasFinalContent ? 44 : 148;
+      }
     } else if (part.type === "tool") {
       height += part.toolName === "generate_image" ? 380 : 48;
     } else if (part.type === "image") {

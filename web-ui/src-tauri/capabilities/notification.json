@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "notification-capability",
+  "description": "Least-privilege capabilities for the borderless desktop task & feedback notification popup.",
+  "windows": ["desktop-notification"],
+  "remote": {
+    "urls": ["http://localhost:*/*", "http://127.0.0.1:*/*"]
+  },
+  "permissions": [
+    "core:event:default",
+    "allow-notification-window-ready",
+    "allow-present-notification-window",
+    "allow-activate-task-notification",
+    "allow-dismiss-task-notification"
+  ]
+}

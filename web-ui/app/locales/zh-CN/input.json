@@ -55,11 +55,11 @@
         "description": "模型将使用少量推理来回答问题。"
       },
       "medium": {
-        "label": "中度",
-        "description": "模型将使用更多推理来回答问题。"
+        "label": "均衡",
+        "description": "模型将使用均衡的推理预算来回答问题。"
       },
       "high": {
-        "label": "重度",
+        "label": "高",
         "description": "模型将使用大量推理来回答问题。"
       },
       "xhigh": {
@@ -127,6 +127,7 @@
     "placeholder_not_ready": "请先选择会话",
     "send_hint_enter": "按 Enter 发送，Shift + Enter 换行",
     "send_hint_newline": "按 Shift + Enter 发送，Enter 换行",
+    "send_hint_mod": "按 {{mod}} + Enter 发送，Enter 换行",
     "long_text_as_file": "长文本已转为文件附件",
     "pasted_text_edit_hint": "长文本 · 点击编辑",
     "pasted_text_dialog_title": "编辑粘贴长文本",

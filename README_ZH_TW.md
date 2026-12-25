@@ -375,6 +375,7 @@ server {
 | `--password <pw>` | `RIKKAHUB_PASSWORD` | 無 | 網頁介面與 API 的存取密碼。 |
 | `--no-open` | | 自動開啟瀏覽器 | 啟動時不開啟瀏覽器。 |
 | | `RIKKAHUB_PC_DATA_DIR` | 程式旁的 `pc-data/` | 資料目錄。 |
+| | `RIKKAHUB_MODEL_IDLE_TIMEOUT_MS` | `600000` | 模型回應標頭與串流分片閒置逾時（毫秒，`5000`–`2147483647`；設為 `0` 或 `disabled` 關閉）。 |
 | | `RIKKAHUB_ANALYTICS` | 發布版開啟 | 設為 `0` 關閉匿名使用統計。 |
 
 <div align="right">

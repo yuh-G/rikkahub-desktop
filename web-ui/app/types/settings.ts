@@ -41,6 +41,10 @@ export type {
 export interface DisplaySetting {
   userNickname: string;
   userAvatar?: AssistantAvatar;
+  /** PC-only:对话界面宽布局模式开关(默认 false=48rem 舒适阅读宽度)。已在 pcOnlyDisplayFields 清单剥离。 */
+  wideLayout?: boolean;
+  /** PC-only:宽布局模式单侧左右边距(如 "8%" 或 "96px",供后端开发接口调参)。已在 pcOnlyDisplayFields 清单剥离。 */
+  wideLayoutMargin?: string;
   showUserAvatar: boolean;
   showAssistantBubble?: boolean;
   showModelIcon?: boolean;
@@ -54,7 +58,11 @@ export interface DisplaySetting {
   codeBlockAutoCollapse: boolean;
   showLineNumbers: boolean;
   sendOnEnter: boolean;
+  /** PC-only:仅按修饰键(Ctrl+Enter / ⌘+Enter)发送，Enter 与 Shift+Enter 均换行。已在 pcOnlyDisplayFields 清单剥离。 */
+  modifierOnlySend?: boolean;
   enableAutoScroll: boolean;
+  /** PC-only:对话或工作区任务完成后桌面自定义提醒弹窗开关(默认 true)。已在 pcOnlyDisplayFields 清单剥离。 */
+  notifyOnTaskComplete?: boolean;
   fontSizeRatio: number;
   /**
    * 界面字号缩放比例(作用于 <html> 根字号,所有 rem 等比变化)。PC-only。

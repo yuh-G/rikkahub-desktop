@@ -4,17 +4,19 @@ import { FoldVertical, Loader2, Puzzle, ShieldAlert, TriangleAlert } from "lucid
 
 import { usePluginName } from "~/components/message/parts/plugin-attribution";
 import { IconSwap } from "~/components/ui/motion";
+import { useTimelineActive } from "~/contexts/timeline-activity-context";
 import { useConversationEngineStatus } from "~/stores/conversation-store";
 import { useCompressStore, useConversationCompressing } from "~/stores/compress-store";
 
 /** 每秒重渲染的已过秒数(startedAt 无值时返回 null,不显示耗时)。 */
 function useElapsedSeconds(startedAt: number | undefined): number | null {
+  const timelineActive = useTimelineActive();
   const [, forceTick] = React.useReducer((n: number) => n + 1, 0);
   React.useEffect(() => {
-    if (startedAt === undefined) return;
+    if (startedAt === undefined || !timelineActive) return;
     const timer = setInterval(forceTick, 1000);
     return () => clearInterval(timer);
-  }, [startedAt]);
+  }, [startedAt, timelineActive]);
   if (startedAt === undefined) return null;
   return Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
 }
@@ -98,7 +100,7 @@ export function EngineStatusBar({ conversationId }: { conversationId: string | n
   // 压缩相用折叠图标,重试相保留 spinner(旋转更贴"重试中"语义)。文字静止,阶段一换就地淡入;
   // "无响应"是警告,靠颜色和图标表达,不闪。
   return (
-    <div className="rikkahub-animate-fade-in mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 px-4 text-muted-foreground text-xs">
+    <div className="rikkahub-animate-fade-in rk-chat-column mb-2 flex items-center gap-2 px-4 text-muted-foreground text-xs">
       <IconSwap activeKey={`${status.phase}-${Boolean(dialog)}`}>
         {status.phase === "unresponsive" ? (
           <TriangleAlert className="size-3.5 shrink-0 text-warning" />

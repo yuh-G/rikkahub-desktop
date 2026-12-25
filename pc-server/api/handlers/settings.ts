@@ -6,6 +6,15 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Assistant, JsonValue, Provider, ProxyConfig, SearchService } from "../../foundation/types";
 import type { Settings } from "../../foundation/types/settings";
+import {
+  DEFAULT_CHAT_COLUMN_MAX_REM,
+  DEFAULT_WIDE_LAYOUT_MARGIN,
+  MAX_WIDE_LAYOUT_MARGIN_PERCENT,
+  MAX_WIDE_LAYOUT_MARGIN_PX,
+  normalizeWideLayoutMarginOrDefault,
+  parseWideLayoutMargin,
+  resolveChatColumnCssMaxWidth,
+} from "../../foundation/chat-layout";
 import { getStringArray, id, isRecord } from "../../foundation/utils";
 import { RUNNING_IN_CONTAINER } from "../../foundation/platform";
 import { searchSelectionAfterDelete } from "../../foundation/search-selection";
@@ -123,8 +132,136 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
   // settings 快照推送已并入 /api/events 通道(settings 事件)。
   if (path === "settings/display" && request.method === "POST") {
     const body = await readJson<Record<string, JsonValue>>(request);
-    updateSettings({ ...state.settings, displaySetting: { ...state.settings.displaySetting, ...body } });
+    const patch: Record<string, JsonValue> = { ...body };
+    if ("wideLayout" in patch && typeof patch.wideLayout !== "boolean") {
+      return error("wideLayout must be a boolean", 400);
+    }
+    if ("notifyOnTaskComplete" in patch && typeof patch.notifyOnTaskComplete !== "boolean") {
+      return error("notifyOnTaskComplete must be a boolean", 400);
+    }
+    if ("sendOnEnter" in patch && typeof patch.sendOnEnter !== "boolean") {
+      return error("sendOnEnter must be a boolean", 400);
+    }
+    if ("modifierOnlySend" in patch && typeof patch.modifierOnlySend !== "boolean") {
+      return error("modifierOnlySend must be a boolean", 400);
+    }
+    if ("wideLayoutMargin" in patch) {
+      const raw = patch.wideLayoutMargin;
+      if (raw === null || raw === "") {
+        patch.wideLayoutMargin = DEFAULT_WIDE_LAYOUT_MARGIN;
+      } else {
+        const parsed = parseWideLayoutMargin(raw);
+        if (!parsed) {
+          return error(
+            `Invalid wideLayoutMargin: expected 0..${MAX_WIDE_LAYOUT_MARGIN_PX}px or "0%".."${MAX_WIDE_LAYOUT_MARGIN_PERCENT}%"`,
+            400,
+          );
+        }
+        patch.wideLayoutMargin = parsed.css;
+      }
+    }
+    updateSettings({ ...state.settings, displaySetting: { ...state.settings.displaySetting, ...patch } });
     return json({ status: "ok" });
+  }
+  // 开发调参专用接口:查询或实时调节对话界面宽布局左右单侧边距(写入 displaySetting 并经 SSE 即时推送前端热更新;
+  // 用户侧设置界面仅呈现「宽布局模式」开/关两档)。
+  if (path === "settings/chat-layout") {
+    if (request.method === "GET") {
+      const wideLayout = state.settings.displaySetting.wideLayout === true;
+      const wideLayoutMargin = normalizeWideLayoutMarginOrDefault(
+        state.settings.displaySetting.wideLayoutMargin,
+      );
+      return json({
+        wideLayout,
+        wideLayoutMargin,
+        defaultWideLayoutMargin: DEFAULT_WIDE_LAYOUT_MARGIN,
+        defaultMaxWidthRem: DEFAULT_CHAT_COLUMN_MAX_REM,
+        cssMaxWidth: resolveChatColumnCssMaxWidth(wideLayout, wideLayoutMargin),
+      });
+    }
+    if (request.method === "POST" || request.method === "PATCH" || request.method === "PUT") {
+      const body = await readJson<{
+        wideLayout?: unknown;
+        margin?: unknown;
+        wideLayoutMargin?: unknown;
+        marginPx?: unknown;
+        marginPercent?: unknown;
+        reset?: unknown;
+      }>(request);
+      if (!isRecord(body)) return error("Invalid JSON object", 400);
+      if (body.reset !== undefined && typeof body.reset !== "boolean") {
+        return error("reset must be a boolean", 400);
+      }
+      if (body.wideLayout !== undefined && typeof body.wideLayout !== "boolean") {
+        return error("wideLayout must be a boolean", 400);
+      }
+
+      let nextWideLayout =
+        body.reset === true
+          ? false
+          : state.settings.displaySetting.wideLayout === true;
+      if (typeof body.wideLayout === "boolean") {
+        nextWideLayout = body.wideLayout;
+      }
+
+      let nextMargin =
+        body.reset === true
+          ? DEFAULT_WIDE_LAYOUT_MARGIN
+          : normalizeWideLayoutMarginOrDefault(state.settings.displaySetting.wideLayoutMargin);
+
+      const hasMarginInput =
+        body.margin !== undefined ||
+        body.wideLayoutMargin !== undefined ||
+        body.marginPx !== undefined ||
+        body.marginPercent !== undefined;
+
+      if (hasMarginInput) {
+        let candidate: unknown;
+        if (body.marginPx !== undefined) {
+          if (typeof body.marginPx !== "number") {
+            return error(`marginPx must be a number between 0 and ${MAX_WIDE_LAYOUT_MARGIN_PX}`, 400);
+          }
+          candidate = body.marginPx;
+        } else if (body.marginPercent !== undefined) {
+          if (typeof body.marginPercent !== "number" || !Number.isFinite(body.marginPercent)) {
+            return error(`marginPercent must be a number between 0 and ${MAX_WIDE_LAYOUT_MARGIN_PERCENT}`, 400);
+          }
+          candidate = `${body.marginPercent}%`;
+        } else {
+          candidate = body.margin !== undefined ? body.margin : body.wideLayoutMargin;
+        }
+
+        if (candidate === null || candidate === "") {
+          nextMargin = DEFAULT_WIDE_LAYOUT_MARGIN;
+        } else {
+          const parsed = parseWideLayoutMargin(candidate);
+          if (!parsed) {
+            return error(
+              `Invalid horizontal margin: expected 0..${MAX_WIDE_LAYOUT_MARGIN_PX} (px) or "0%".."${MAX_WIDE_LAYOUT_MARGIN_PERCENT}%"`,
+              400,
+            );
+          }
+          nextMargin = parsed.css;
+        }
+      }
+
+      updateSettings({
+        ...state.settings,
+        displaySetting: {
+          ...state.settings.displaySetting,
+          wideLayout: nextWideLayout,
+          wideLayoutMargin: nextMargin,
+        },
+      });
+      return json({
+        status: "ok",
+        wideLayout: nextWideLayout,
+        wideLayoutMargin: nextMargin,
+        defaultWideLayoutMargin: DEFAULT_WIDE_LAYOUT_MARGIN,
+        defaultMaxWidthRem: DEFAULT_CHAT_COLUMN_MAX_REM,
+        cssMaxWidth: resolveChatColumnCssMaxWidth(nextWideLayout, nextMargin),
+      });
+    }
   }
   // 更新单个 action 的快捷键(keys 录制结果)或 enabled 开关。仅接受默认 action 列表内的条目。
   if (path === "settings/keybindings" && request.method === "POST") {
@@ -152,7 +289,11 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
     updateSettings({
       ...state.settings,
       keybindings: defaults.keybindings,
-      displaySetting: { ...state.settings.displaySetting, sendOnEnter: defaults.displaySetting.sendOnEnter },
+      displaySetting: {
+        ...state.settings.displaySetting,
+        sendOnEnter: defaults.displaySetting.sendOnEnter,
+        modifierOnlySend: defaults.displaySetting.modifierOnlySend,
+      },
     });
     return json({ status: "ok" });
   }

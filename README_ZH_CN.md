@@ -375,6 +375,7 @@ server {
 | `--password <pw>` | `RIKKAHUB_PASSWORD` | 无 | 网页界面与 API 的访问密码。 |
 | `--no-open` | | 自动打开浏览器 | 启动时不打开浏览器。 |
 | | `RIKKAHUB_PC_DATA_DIR` | 程序旁的 `pc-data/` | 数据目录。 |
+| | `RIKKAHUB_MODEL_IDLE_TIMEOUT_MS` | `600000` | 模型响应头与流式分片空闲超时（毫秒，`5000`–`2147483647`；设为 `0` 或 `disabled` 关闭）。 |
 | | `RIKKAHUB_ANALYTICS` | 发布版开启 | 设为 `0` 关闭匿名使用统计。 |
 
 <div align="right">

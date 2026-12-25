@@ -24,6 +24,7 @@ import {
 import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip";
 import { resolveFileUrl } from "~/lib/files";
+import { useThumbnailImageSrc } from "~/lib/thumbnail-cache";
 import { uploadFilesToDraft } from "~/lib/upload";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
@@ -49,6 +50,31 @@ export function isPastedTextAttachment(part: UIMessagePart): boolean {
   return part.type === "document" && part.fileName === "pasted_text.txt";
 }
 
+const NON_FILE_BASENAMES = new Set(["content", "download", "raw", "blob", "image", "file"]);
+
+export function extractFilenameFromUrl(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return null;
+  const withoutHash = trimmed.split("#")[0] ?? "";
+  const withoutQuery = withoutHash.split("?")[0] ?? "";
+  const lastSlash = withoutQuery.lastIndexOf("/");
+  const rawBase = lastSlash >= 0 ? withoutQuery.slice(lastSlash + 1) : withoutQuery;
+  if (!rawBase) return null;
+  let decoded = rawBase;
+  try {
+    decoded = decodeURIComponent(rawBase);
+  } catch {
+    decoded = rawBase;
+  }
+  const dotIdx = decoded.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx >= decoded.length - 1) return null;
+  const stem = decoded.slice(0, dotIdx).toLowerCase();
+  const ext = decoded.slice(dotIdx + 1);
+  if (NON_FILE_BASENAMES.has(stem) && !/^[a-z0-9]{2,6}$/i.test(ext)) return null;
+  if (!/^[a-z0-9]{1,8}$/i.test(ext)) return null;
+  return decoded;
+}
+
 export function resolveAttachmentTitle(
   part: UIMessagePart,
   fallbackLabel: string,
@@ -60,19 +86,35 @@ export function resolveAttachmentTitle(
   if (typeof metaName === "string" && metaName.trim()) {
     return metaName.trim();
   }
+  if ("url" in part && typeof part.url === "string") {
+    const fromUrl = extractFilenameFromUrl(part.url);
+    if (fromUrl) return fromUrl;
+  }
   return fallbackLabel;
 }
 
 export function resolveAttachmentExtLabel(part: UIMessagePart): string {
+  const urlName =
+    "url" in part && typeof part.url === "string" ? (extractFilenameFromUrl(part.url) ?? "") : "";
   const name =
     part.type === "document"
       ? part.fileName
-      : typeof part.metadata?.fileName === "string"
+      : typeof part.metadata?.fileName === "string" && part.metadata.fileName.trim()
         ? part.metadata.fileName
-        : "";
+        : urlName;
   const dotIdx = name.lastIndexOf(".");
   if (dotIdx > -1 && dotIdx < name.length - 1) {
     return name.slice(dotIdx + 1).toUpperCase().slice(0, 6);
+  }
+  if ("url" in part && typeof part.url === "string" && part.url.startsWith("data:")) {
+    const mimeMatch = /^data:[a-z0-9.+-]+\/([a-z0-9.+-]+)[;,]/i.exec(part.url);
+    if (mimeMatch?.[1]) {
+      const sub = mimeMatch[1].toLowerCase();
+      if (sub === "jpeg") return "JPG";
+      if (sub === "svg+xml") return "SVG";
+      if (sub === "plain") return "TXT";
+      return sub.toUpperCase().slice(0, 6);
+    }
   }
   switch (part.type) {
     case "image":
@@ -86,7 +128,7 @@ export function resolveAttachmentExtLabel(part: UIMessagePart): string {
   }
 }
 
-function AttachmentTileIcon({ part }: { part: UIMessagePart }) {
+export function AttachmentTileIcon({ part }: { part: UIMessagePart }) {
   const ext = resolveAttachmentExtLabel(part).toLowerCase();
   if (part.type === "video") return <Video className="size-4 text-[var(--ds-icon)]" strokeWidth={1.75} />;
   if (part.type === "audio") return <Mic className="size-4 text-[var(--ds-icon)]" strokeWidth={1.75} />;
@@ -193,12 +235,18 @@ export function UploadingAttachmentChip({ percent }: { percent: number | null })
   );
 }
 
+function AttachmentImageThumb({ url, alt }: { url: string; alt: string }) {
+  const thumbSrc = useThumbnailImageSrc(url);
+  return <img alt={alt} decoding="async" className="size-full object-cover" src={thumbSrc} />;
+}
+
 export interface AttachmentChipProps {
   part: UIMessagePart;
   fallbackLabel: string;
   canEditPasted?: boolean;
   onRemove: () => Promise<void> | void;
   onReplacePastedText?: (nextPart: UIMessagePart) => Promise<void> | void;
+  onPreviewImage?: () => void;
 }
 
 export const AttachmentChip = React.memo(function AttachmentChip({
@@ -207,6 +255,7 @@ export const AttachmentChip = React.memo(function AttachmentChip({
   canEditPasted = true,
   onRemove,
   onReplacePastedText,
+  onPreviewImage,
 }: AttachmentChipProps) {
   const { t } = useTranslation("input");
   const fileId = getPartFileId(part);
@@ -309,19 +358,27 @@ export const AttachmentChip = React.memo(function AttachmentChip({
     );
   };
 
+  const canPreviewImage = part.type === "image" && Boolean(onPreviewImage);
+  const handleChipActivate = isPasted
+    ? () => void openEditor()
+    : canPreviewImage
+      ? () => onPreviewImage?.()
+      : undefined;
+
   return (
     <>
       <div
         data-testid="attachment-chip"
-        role={isPasted ? "button" : undefined}
-        tabIndex={isPasted ? 0 : undefined}
-        onClick={isPasted ? () => void openEditor() : undefined}
+        role={handleChipActivate ? "button" : undefined}
+        tabIndex={handleChipActivate ? 0 : undefined}
+        onClick={handleChipActivate}
         onKeyDown={
-          isPasted
+          handleChipActivate
             ? (event) => {
+                if (event.target !== event.currentTarget) return;
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  void openEditor();
+                  handleChipActivate();
                 }
               }
             : undefined
@@ -329,15 +386,12 @@ export const AttachmentChip = React.memo(function AttachmentChip({
         className={cn(
           "group/chip relative flex w-[164px] shrink-0 items-center gap-2 rounded-[var(--ds-radius-md)] bg-[var(--ds-surface-300)] p-1.5 pr-2 shadow-[var(--ds-tool-card-shadow)] transition-[background-color,opacity,scale] duration-(--ds-duration-fast) ease-(--ds-ease-soft) starting:scale-[0.96] starting:opacity-0",
           isPasted && "cursor-pointer hover:bg-[var(--ds-surface-400)]",
+          canPreviewImage && "cursor-zoom-in hover:bg-[var(--ds-surface-400)]",
         )}
       >
         <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[var(--ds-radius-sm)] bg-[var(--ds-surface-elevated)] shadow-[var(--ds-elevation-100)]">
           {part.type === "image" ? (
-            <img
-              alt={title}
-              className="size-full object-cover"
-              src={resolveFileUrl(part.url)}
-            />
+            <AttachmentImageThumb url={part.url} alt={title} />
           ) : (
             <AttachmentTileIcon part={part} />
           )}

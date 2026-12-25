@@ -11,6 +11,7 @@ import {
   resolveAttachmentExtLabel,
   resolveAttachmentTitle,
 } from "~/components/input/attachment-chip";
+import { resolveClipboardPasteDecision } from "~/components/input/chat-input";
 import {
   extractLatestContextUsage,
   formatTokenCount,
@@ -232,5 +233,105 @@ describe("专题六 Composer 工具栏、双行附件卡与上下文水位环契
     expect(CONTEXT_PILL_SRC).not.toContain("text-mini");
     expect(CONTEXT_PILL_SRC).not.toContain("tabular-nums");
     expect(CONTEXT_PILL_SRC).toContain("context_pill.unknown_limit_hint");
+  });
+
+  test("剪贴板粘贴路由：编辑态保留长文本原位粘贴，同时兼容跨平台真实文件粘贴与富文本伴生位图", () => {
+    const longText = "a".repeat(5001);
+    const shortText = "hello\tworld";
+    const pngFile = new globalThis.File([new Uint8Array([137, 80, 78, 71])], "image.png", {
+      type: "image/png",
+    });
+    const pdfFile = new globalThis.File(["%PDF-1.4"], "spec.pdf", {
+      type: "application/pdf",
+    });
+
+    // 1. 新消息长文本 -> 转 pasted_text.txt 附件；编辑态长文本 -> 原生原位粘贴替换
+    expect(
+      resolveClipboardPasteDecision({
+        text: longText,
+        types: ["text/plain"],
+        files: [],
+        isEditing: false,
+      }),
+    ).toEqual({ kind: "long-text-file", text: longText });
+
+    expect(
+      resolveClipboardPasteDecision({
+        text: longText,
+        types: ["text/plain"],
+        files: [],
+        isEditing: true,
+      }),
+    ).toEqual({ kind: "native-text" });
+
+    // 2. 纯截图 / 右键复制图片(text/plain 为空或仅含富文本段落空白) -> 两种状态均走文件上传
+    for (const isEditing of [false, true]) {
+      expect(
+        resolveClipboardPasteDecision({
+          text: "",
+          types: ["Files"],
+          files: [pngFile],
+          isEditing,
+        }),
+      ).toEqual({ kind: "upload-files", files: [pngFile] });
+
+      expect(
+        resolveClipboardPasteDecision({
+          text: "\r\n ",
+          types: ["text/plain", "text/html", "Files"],
+          files: [pngFile],
+          isEditing,
+        }),
+      ).toEqual({ kind: "upload-files", files: [pngFile] });
+    }
+
+    // 3. Linux Nautilus / macOS Finder 复制真实文件(text/plain 含文件名或路径，但无 text/html·text/rtf) -> 两种状态均正常上传文件
+    for (const isEditing of [false, true]) {
+      expect(
+        resolveClipboardPasteDecision({
+          text: "/home/user/image.png",
+          types: ["text/plain", "text/uri-list", "Files"],
+          files: [pngFile],
+          isEditing,
+        }),
+      ).toEqual({ kind: "upload-files", files: [pngFile] });
+
+      expect(
+        resolveClipboardPasteDecision({
+          text: "spec.pdf",
+          types: ["text/plain", "Files"],
+          files: [pdfFile],
+          isEditing,
+        }),
+      ).toEqual({ kind: "upload-files", files: [pdfFile] });
+    }
+
+    // 4. Word / Excel / WPS 复制文字或表格(同时含 text/plain + text/html + 伴生位图) -> 两种状态统一按文本处理
+    expect(
+      resolveClipboardPasteDecision({
+        text: shortText,
+        types: ["text/plain", "text/html", "Files"],
+        files: [pngFile],
+        isEditing: false,
+      }),
+    ).toEqual({ kind: "native-text" });
+
+    expect(
+      resolveClipboardPasteDecision({
+        text: longText,
+        types: ["text/plain", "text/html", "Files"],
+        files: [pngFile],
+        isEditing: false,
+      }),
+    ).toEqual({ kind: "long-text-file", text: longText });
+
+    expect(
+      resolveClipboardPasteDecision({
+        text: longText,
+        types: ["text/plain", "text/html", "Files"],
+        files: [pngFile],
+        isEditing: true,
+      }),
+    ).toEqual({ kind: "native-text" });
   });
 });

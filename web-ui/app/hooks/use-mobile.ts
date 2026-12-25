@@ -20,15 +20,48 @@ export function useIsMobile() {
   return !!isMobile;
 }
 
+// 模块级共享单例 MediaQueryList + 订阅集合:避免侧栏数百个会话行各自创建独立的 matchMedia 实例与原生监听器。
+let sharedDesktopMql: MediaQueryList | null = null;
+let sharedDesktopWindow: Window | null = null;
+const desktopSubscribers = new Set<() => void>();
+
+function notifyDesktopSubscribers() {
+  for (const listener of desktopSubscribers) {
+    listener();
+  }
+}
+
+function getSharedDesktopMql(): MediaQueryList | null {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return null;
+  }
+  if (sharedDesktopWindow !== window || sharedDesktopMql === null) {
+    sharedDesktopWindow = window;
+    sharedDesktopMql = window.matchMedia(DESKTOP_QUERY);
+  }
+  return sharedDesktopMql;
+}
+
 /** 非 React 场景(点击处理器、全局快捷键)的即时判定。 */
 export function isDesktopViewport(): boolean {
-  return typeof window === "undefined" || window.matchMedia(DESKTOP_QUERY).matches;
+  const mql = getSharedDesktopMql();
+  return mql ? mql.matches : true;
 }
 
 function subscribeDesktop(onChange: () => void) {
-  const mql = window.matchMedia(DESKTOP_QUERY);
-  mql.addEventListener("change", onChange);
-  return () => mql.removeEventListener("change", onChange);
+  const mql = getSharedDesktopMql();
+  if (!mql) return () => {};
+  const wasEmpty = desktopSubscribers.size === 0;
+  desktopSubscribers.add(onChange);
+  if (wasEmpty && typeof mql.addEventListener === "function") {
+    mql.addEventListener("change", notifyDesktopSubscribers);
+  }
+  return () => {
+    desktopSubscribers.delete(onChange);
+    if (desktopSubscribers.size === 0 && typeof mql.removeEventListener === "function") {
+      mql.removeEventListener("change", notifyDesktopSubscribers);
+    }
+  };
 }
 
 /**

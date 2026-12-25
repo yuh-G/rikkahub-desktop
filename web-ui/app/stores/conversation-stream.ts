@@ -475,6 +475,7 @@ function closeStream(id: string, record: StreamRecord): void {
   }
   setConversationEngineStatus(id, { busy: false }); // 无订阅即无来源,不留残影
   setConversationEngineUi(id, null);
+  setConversationSubscribing(id, false);
   releaseConversationEntry(id);
 }
 

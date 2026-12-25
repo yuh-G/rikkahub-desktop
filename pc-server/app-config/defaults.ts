@@ -3,6 +3,7 @@
 
 import type { State } from "../foundation/types";
 import type { Settings } from "../foundation/types/settings";
+import { DEFAULT_WIDE_LAYOUT_MARGIN } from "../foundation/chat-layout";
 import { id } from "../foundation/utils";
 import { RUNNING_IN_CONTAINER } from "../foundation/platform";
 import { DEFAULT_AUTO_MODEL_ID, defaultProviders } from "../model-providers";
@@ -64,6 +65,9 @@ export function defaultSettings(): Settings {
     displaySetting: {
       userAvatar: { type: "dummy" },
       userNickname: "",
+      // PC-only:宽布局模式开关与开发级单侧水平边距(默认关闭=48rem 舒适阅读列;导出安卓备份时经 pcOnlyDisplayFields 剥离)。
+      wideLayout: false,
+      wideLayoutMargin: DEFAULT_WIDE_LAYOUT_MARGIN,
       showUserAvatar: true,
       showAssistantBubble: false,
       showModelIcon: true,
@@ -84,7 +88,11 @@ export function defaultSettings(): Settings {
       // { ...defaults, ...persisted } 合并——存量用户显式保存过的 false 原样保留,
       // 本默认值只影响新装机与缺省字段回填。前端 chat-input 的 ?? true 兜底同向。
       sendOnEnter: true,
+      // PC-only:仅按修饰键(Ctrl+Enter / ⌘+Enter)发送，Enter 与 Shift+Enter 均换行；导出 APP 端备份时剥离。
+      modifierOnlySend: false,
       enableAutoScroll: true,
+      // PC-only:对话或工作区任务完成后桌面自定义提醒弹窗开关(默认开启;导出安卓备份时经 pcOnlyDisplayFields 剥离)。
+      notifyOnTaskComplete: true,
       fontSizeRatio: 1,
       // 界面字号缩放(建议 0.85–1.20)。null = 不缩放,根字号保持浏览器默认 16px。PC-only,
       // 已在 pcOnlyDisplayFields 清单里,导出备份时剥离,Android 不可见。

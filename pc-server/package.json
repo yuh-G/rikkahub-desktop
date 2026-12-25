@@ -13,6 +13,7 @@
     "smoke:engine-contract": "bun run scripts/engine-contract-smoke.ts",
     "smoke:pi-plugins": "bun run scripts/pi-plugin-smoke.ts",
     "smoke:upgrade": "bun run scripts/upgrade-smoke.ts",
+    "smoke:ui-perf": "bun run scripts/ui-perf-smoke.ts",
     "typecheck": "bun run scripts/typecheck.ts",
     "version:bump": "bun run scripts/bump-version.ts",
     "build:bash-bundle": "bun run scripts/build-bash-bundle.ts",
@@ -25,6 +26,7 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
+    "@silvia-odwyer/photon-node": "0.3.4",
     "diff": "8.0.4",
     "mupdf": "^1.27.0"
   }

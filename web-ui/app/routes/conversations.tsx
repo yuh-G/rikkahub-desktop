@@ -47,29 +47,33 @@ import { useAvailableCommands } from "~/hooks/use-available-commands";
 import { useConversationList } from "~/hooks/use-conversation-list";
 import { emitHotkeyAction, onHotkeyAction, type HotkeyBusAction } from "~/lib/hotkey-events";
 import { useCurrentAssistant } from "~/hooks/use-current-assistant";
-import { USER_GESTURE_WINDOW_MS } from "~/hooks/use-smooth-container-follow";
 import { useSmoothVirtuosoFollow } from "~/hooks/use-smooth-virtuoso-follow";
+import { useTimelineAnchorNavigator } from "~/hooks/use-timeline-anchor-navigator";
 import { createClientCommandExecutors, type SlashCommandComposer, type SlashCommandExecutor } from "~/lib/client-commands";
 import { extractErrorMessage } from "~/lib/error";
 import type { SlashCommandDto } from "~/lib/slash-commands";
 import { openSettings } from "~/components/settings/settings-link";
+import { registerPendingForegroundConversation } from "~/components/task-completion-notification";
 import {
   convertConversationToMarkdown,
   safeMarkdownFilename,
 } from "~/lib/export-markdown";
 import { exportTextFile } from "~/lib/export-file";
 import { refreshSettingsStore } from "~/lib/settings-sync";
+import { CHAT_COLUMN_INLINE_PADDING_PX } from "@server/foundation/chat-layout";
 import {
   estimateTimelineMessageHeight,
   quantizeTimelineColumnWidth,
   readMeasuredTimelineHeight,
   recordMeasuredTimelineHeight,
 } from "~/lib/timeline-height-estimates";
-import { cn, scrollBehavior } from "~/lib/utils";
+import { cn } from "~/lib/utils";
 import { conversationTitleOrEmpty } from "~/lib/display";
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
 import api, { ApiError } from "~/services/api";
+import { TimelineActivityProvider } from "~/contexts/timeline-activity-context";
 import { useChatInputStore } from "~/stores";
+import { useChainExpandStore } from "~/stores/chain-expand-store";
 import {
   evictConversations,
   useConversationEngineStatus,
@@ -176,17 +180,9 @@ const VirtuosoListFooter = ({ context }: { context?: TimelineVirtuosoContext }) 
 );
 const VIRTUOSO_COMPONENTS = { Header: VirtuosoListHeader, Footer: VirtuosoListFooter };
 const computeTimelineItemKey = (_: number, item: SelectedNodeMessage) => item.message.id;
-// 列表总高变化幅度不超过该值视为分数 DPI 下的亚像素舍入抖动,不触发贴底对齐。
-const TOTAL_HEIGHT_JITTER_PX = 2;
-// 中短会话（<= 20 条消息且估算总高 <= 24000px，覆盖 95%+ 日常对话）在首帧瞬时上屏后于二阶段保持全量驻留：
-// 既保留首帧 increaseViewportBy=0 的零空白秒开，又在用户开始滚动前一次性完成全部条目的真实高度测量（paddingTop/Bottom=0），
-// 彻底杜绝中短对话上下滚动时在 scroll 回调内 flushSync 同步挂载/卸载重型 Markdown 引发的 175ms 底部夹紧闪跳与滚动条抽搐。
-// 超长对话（> 20 条或 > 24000px 或分页窗口 nodesOffset > 0）自动无缝回退至 800px 标准虚拟化缓冲区。
-const SHORT_TIMELINE_MAX_ITEMS = 20;
-const SHORT_TIMELINE_HYSTERESIS_MAX_ITEMS = 24;
-const SHORT_TIMELINE_MAX_ESTIMATED_HEIGHT_PX = 24_000;
-const SHORT_TIMELINE_FULL_MOUNT_OVERSCAN_PX = 32_000;
-const STANDARD_TIMELINE_OVERSCAN_PX = 800;
+// 两阶段虚拟化预渲染缓冲区:首帧 0px 秒开视口内消息,下一帧展开至上 1200px / 下 800px 标准虚拟窗口,
+// 既保证向上回看预留充足缓冲跑道,又将单会话常驻 DOM 严格收敛在视口邻域 4~6 条消息以内。
+const STANDARD_TIMELINE_OVERSCAN = { top: 1200, bottom: 800 } as const;
 const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
 // 工作台面板两段式渐进宽度(占横向组宽的百分比):
 //   compact(25%):仅浏览文件树时保持紧凑窄栏,把宽敞空间留给主对话;
@@ -518,11 +514,17 @@ function useDraftInputController({
     // 左下角在发出前改过的拓展选择一并带上,作这个会话的初值(D19)。
     const extensionSelection = useChatInputStore.getState().extensionDrafts[draftKey];
     const sentDraft = useChatInputStore.getState().drafts[draftKey];
-    await api.post<{ status: string }>(`conversations/${conversationId}/messages`, {
-      parts,
-      ...(container !== CHAT_CONTAINER ? { workspaceId: container } : {}),
-      ...(extensionSelection ? { extensionSelection } : {}),
-    });
+    const releasePendingForeground = await registerPendingForegroundConversation(conversationId);
+    try {
+      await api.post<{ status: string }>(`conversations/${conversationId}/messages`, {
+        parts,
+        ...(container !== CHAT_CONTAINER ? { workspaceId: container } : {}),
+        ...(extensionSelection ? { extensionSelection } : {}),
+      });
+    } catch (err) {
+      releasePendingForeground();
+      throw err;
+    }
     void recordPromptSent();
     // 换新草稿键放在请求成功之后:失败时(网络断开、工作区已删)输入框里的内容还在原地。
     // 请求途中接着打的字不跟着发出去的那份一起清掉,带到新会话的输入框里。
@@ -542,6 +544,7 @@ function useDraftInputController({
 
     setActiveId(conversationId);
     navigate(`/c/${conversationId}`);
+    window.setTimeout(releasePendingForeground, 300);
     refreshList();
   }, [
     activeId,
@@ -712,68 +715,87 @@ const ChatInputArea = React.memo(function ChatInputArea({
   );
 });
 
-interface QuickJumpRangeHandle {
-  setRange: (start: number, end: number) => void;
+interface QuickJumpActiveHandle {
+  setActiveIndex: (index: number) => void;
 }
 
-// 滚动范围状态的唯一消费者是快速跳转条,收进独立小组件:Virtuoso 的 rangeChanged
-// 高频回调经命令式 ref 只重渲染本组件,巨型 ConversationTimeline(含 Virtuoso)完全
-// 不在传播路径上。这不仅是滚动性能优化,更是白屏 bug 的根治:此前 rangeChanged →
-// setState 重渲染整个 Timeline,Virtuoso 全套函数 props 换新引用,特定会话上范围
-// 计算被扰动回摆,"rangeChanged→重渲染→范围又变"正反馈同步嵌套,直至击穿 React
-// 50 层更新深度上限(#185),被 root ErrorBoundary 接住即 "Oops!" 白屏(桌面端快速
-// 切换会话高发)。
+// 活跃轮次状态的唯一消费者是快速跳转条,收进独立小组件:滚动与 rangeChanged 的高频
+// 阅读线探测经命令式 ref 只重渲染本组件,巨型 ConversationTimeline(含 Virtuoso)完全
+// 不在传播路径上(彻底隔绝 #185 rangeChanged→重渲染正反馈白屏)。
 const QuickJumpOverlay = React.forwardRef<
-  QuickJumpRangeHandle,
+  QuickJumpActiveHandle,
   {
     seedKey: string;
     initialIndex: number;
-    itemCount: number;
-    isAtBottom: boolean;
-    isAtTop: boolean;
+    indexOffset: number;
+    totalCount: number;
     items: ConversationQuickJumpItem[];
     onItemClick: (index: number) => void;
+    onLoadOlderAndJumpFirst?: () => void;
   }
 >(function QuickJumpOverlay(
-  { seedKey, initialIndex, itemCount, isAtBottom, isAtTop, items, onItemClick },
+  {
+    seedKey,
+    initialIndex,
+    indexOffset,
+    totalCount,
+    items,
+    onItemClick,
+    onLoadOlderAndJumpFirst,
+  },
   ref,
 ) {
-  const [range, setRange] = React.useState({ start: initialIndex, end: initialIndex });
-  // C 族闪动修复(播种逻辑随状态一起搬入):切换会话/详情迟到时在 render 期重置,
-  // 避免挂载稳定期 rangeChanged 尚未回调时指示器闪指第 1 轮。
+  const [activeIndex, setActiveIndexState] = React.useState(initialIndex);
+  // 切换会话/详情迟到时在 render 期重置初始激活项;分页窗口 prepend 补页(indexOffset 减小)时
+  // 同帧原子平移本地下标,杜绝补页瞬间计数器闪跳。
   const seedRef = React.useRef<string | null>(null);
+  const prevOffsetRef = React.useRef(indexOffset);
   if (seedRef.current !== seedKey) {
     seedRef.current = seedKey;
-    setRange({ start: initialIndex, end: initialIndex });
+    prevOffsetRef.current = indexOffset;
+    setActiveIndexState(initialIndex);
+  } else if (prevOffsetRef.current !== indexOffset) {
+    const delta = prevOffsetRef.current - indexOffset;
+    prevOffsetRef.current = indexOffset;
+    setActiveIndexState((prev) => Math.max(0, prev + delta));
   }
   React.useImperativeHandle(
     ref,
     () => ({
-      setRange: (start, end) =>
-        setRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end })),
+      setActiveIndex: (next) =>
+        setActiveIndexState((prev) => (prev === next ? prev : next)),
     }),
     [],
   );
-  const activeIndex = isAtBottom
-    ? itemCount - 1
-    : isAtTop
-      ? 0
-      : Math.round((range.start + range.end) / 2);
   return (
-    <ConversationQuickJump items={items} activeIndex={activeIndex} onItemClick={onItemClick} />
+    <ConversationQuickJump
+      items={items}
+      activeIndex={activeIndex}
+      indexOffset={indexOffset}
+      totalCount={totalCount}
+      onItemClick={onItemClick}
+      onLoadOlderAndJumpFirst={onLoadOlderAndJumpFirst}
+    />
   );
 });
 
 /** 消息行的入场:挂载那一刻决定播不播,之后记为已知(滚出视口被回收、再滚回来不重播)。
  *  新的一轮从下方浮上来;同一节点换了内容(切分支、重新生成)只就地淡入——那是横向换版本,
  *  不是新消息从底部来。 */
+type TimelineRowMeasureRegistrar = (
+  el: HTMLDivElement | null,
+  prevEl: HTMLDivElement | null,
+  messageId: string,
+  freezeMeasurement: boolean,
+) => void;
+
 function MessageRow({
   messageId,
   nodeId,
   role,
   knownIds,
-  widthBucket,
   freezeMeasurement,
+  onRegisterMeasure,
   className,
   children,
   id,
@@ -782,15 +804,15 @@ function MessageRow({
   nodeId: string;
   role: string;
   knownIds: Set<string>;
-  widthBucket: number;
   freezeMeasurement: boolean;
+  onRegisterMeasure: TimelineRowMeasureRegistrar;
   className?: string;
   children: React.ReactNode;
   id: string;
 }) {
   const rowRef = React.useRef<HTMLDivElement | null>(null);
-  const latestMeasureMetaRef = React.useRef({ messageId, widthBucket, freezeMeasurement });
-  latestMeasureMetaRef.current = { messageId, widthBucket, freezeMeasurement };
+  const measureMetaRef = React.useRef({ messageId, freezeMeasurement, onRegisterMeasure });
+  measureMetaRef.current = { messageId, freezeMeasurement, onRegisterMeasure };
 
   const [enter] = React.useState<"user" | "assistant" | "fade" | null>(() =>
     knownIds.has(messageId)
@@ -806,23 +828,27 @@ function MessageRow({
     knownIds.add(nodeId);
   }, [knownIds, messageId, nodeId]);
 
-  React.useLayoutEffect(() => {
+  // 绝不在 React commit / unmount 阶段调用 .offsetHeight 同步强制布局（否则会在虚拟列表摘除上方旧节点、
+  // 尚未更新 paddingTop 的半提交态触发 Blink ClampScrollOffsetAfterOverflowChange 反向夹紧回跳！）。
+  // 统一注册到时间线级共享 ResizeObserver，在浏览器排版完成后异步记录 borderBoxSize，卸载期 0 DOM 读取。
+  const attachRowRef = React.useCallback((node: HTMLDivElement | null) => {
+    const prev = rowRef.current;
+    if (prev === node) return;
+    rowRef.current = node;
+    const meta = measureMetaRef.current;
+    meta.onRegisterMeasure(node, prev, meta.messageId, meta.freezeMeasurement);
+  }, []);
+
+  React.useEffect(() => {
     const el = rowRef.current;
-    if (el && !freezeMeasurement && el.offsetHeight > 0) {
-      recordMeasuredTimelineHeight(widthBucket, messageId, el.offsetHeight);
+    if (el) {
+      onRegisterMeasure(el, null, messageId, freezeMeasurement);
     }
-    return () => {
-      const currentEl = rowRef.current;
-      const meta = latestMeasureMetaRef.current;
-      if (currentEl && !meta.freezeMeasurement && currentEl.offsetHeight > 0) {
-        recordMeasuredTimelineHeight(meta.widthBucket, meta.messageId, currentEl.offsetHeight);
-      }
-    };
-  }, [freezeMeasurement, messageId, widthBucket]);
+  }, [freezeMeasurement, messageId, onRegisterMeasure]);
 
   return (
     <div
-      ref={rowRef}
+      ref={attachRowRef}
       id={id}
       className={cn(
         className,
@@ -1120,6 +1146,8 @@ const ConversationTimeline = React.memo(
     // 渲染视口内(overscan=0),首次内容绘制后的浏览器空闲期再扩回 800px 滚动预渲染
     // 缓冲——首开耗时与缓冲大小解耦,滚动体验不变。切换会话时重置。
     const [overscanExpanded, setOverscanExpanded] = React.useState(false);
+    const overscanExpandedRef = React.useRef(false);
+    overscanExpandedRef.current = overscanExpanded;
     React.useEffect(() => {
       setOverscanExpanded(false);
     }, [activeId]);
@@ -1138,7 +1166,7 @@ const ConversationTimeline = React.memo(
       };
     }, [overscanExpanded, hasRenderedContent]);
     const [isAtTop, setIsAtTop] = React.useState(false);
-    const quickJumpRangeRef = React.useRef<QuickJumpRangeHandle | null>(null);
+    const quickJumpRef = React.useRef<QuickJumpActiveHandle | null>(null);
     const didInitialScrollRef = React.useRef<string | null>(null);
     const ensureFullForFocusRef = React.useRef<string | null>(null);
 
@@ -1243,6 +1271,10 @@ const ConversationTimeline = React.memo(
       lastUserEscapeAtRef,
       handleVirtuosoAtBottomStateChange,
       repinBottom,
+      escapeBottom,
+      beginBottomSeek,
+      cancelBottomSeek,
+      bottomSeekUntilRef,
       syncPinFromGeometry,
     } = useSmoothVirtuosoFollow({
       scrollerEl,
@@ -1255,209 +1287,6 @@ const ConversationTimeline = React.memo(
     });
     isSmoothFollowingRef.current = isSmoothFollowing;
 
-    const autoScrollEnabledRef = React.useRef(autoScrollEnabled);
-    autoScrollEnabledRef.current = autoScrollEnabled;
-
-    // 列表总高变化后的唯一静息校准点(同帧多次变化合并为一次,同步锁存合并窗起点 baseline 与贴底态 wasPinned):
-    // 1. 静息贴底锚定定律:只要变化前处于贴底态(wasPinned)且近期无任何用户上翻逃逸,无论是首屏二阶段全量驻留、
-    //    慢速核显下数秒后异步落定的 Mermaid 图表撑高,还是折叠思维链/代码块缩高(1.5.0 bug1 幽灵空白自愈),
-    //    均自动对齐到底部;一旦用户上翻离底(wasPinned=false 或处于逃逸窗口),绝不触发任何抢底跳转。
-    // 2. 非贴底态下的高度变化仅按真实几何同步图钉状态。
-    const heightSyncFrameRef = React.useRef<number | null>(null);
-    const heightSyncBaselineRef = React.useRef<number | null>(null);
-    const heightSyncWasPinnedRef = React.useRef(false);
-    const handleTotalListHeightChanged = React.useCallback(
-      (height: number) => {
-        if (heightSyncBaselineRef.current === null) {
-          heightSyncBaselineRef.current = totalListHeightRef.current;
-          heightSyncWasPinnedRef.current = isAtBottomRef.current;
-        }
-        totalListHeightRef.current = height;
-        if (!activeStateRef.current.active || heightSyncFrameRef.current !== null) return;
-        heightSyncFrameRef.current = requestAnimationFrame(() => {
-          heightSyncFrameRef.current = null;
-          const baseline = heightSyncBaselineRef.current ?? 0;
-          const wasPinned = heightSyncWasPinnedRef.current;
-          heightSyncBaselineRef.current = null;
-          if (!activeStateRef.current.active || isSmoothFollowingRef.current) return;
-
-          const now = typeof performance !== "undefined" ? performance.now() : 0;
-          const heightChanged =
-            baseline === 0 ||
-            Math.abs(totalListHeightRef.current - baseline) > TOTAL_HEIGHT_JITTER_PX;
-          const escapedRecently =
-            now - lastUserEscapeAtRef.current <= USER_GESTURE_WINDOW_MS;
-
-          if (
-            heightChanged &&
-            wasPinned &&
-            !escapedRecently &&
-            autoScrollEnabledRef.current
-          ) {
-            const el = scrollerElRef.current;
-            const needsBottomAlign =
-              !(el instanceof HTMLElement) ||
-              el.clientHeight <= 0 ||
-              el.scrollHeight - el.scrollTop - el.clientHeight > TOTAL_HEIGHT_JITTER_PX;
-            if (needsBottomAlign) {
-              repinBottom();
-              virtuosoRef.current?.scrollToIndex({
-                index: "LAST",
-                align: "end",
-                behavior: "auto",
-              });
-            }
-            return;
-          }
-          syncPinFromGeometry();
-        });
-      },
-      [lastUserEscapeAtRef, repinBottom, syncPinFromGeometry],
-    );
-    React.useEffect(
-      () => () => {
-        if (heightSyncFrameRef.current !== null) cancelAnimationFrame(heightSyncFrameRef.current);
-      },
-      [],
-    );
-
-    // 静息态尾部追加跟底：Virtuoso followOutput 已永久设为 false，流式期由 useSmoothContainerFollow 丝滑推进；
-    // 非流式静息期若贴底状态下尾部追加了新节点（以 nodesOffset + length 严格递增判别，天然排除顶部 prepend 翻页），单次瞬时对齐新尾项。
-    const tailAppendSeedRef = React.useRef<{
-      activeId: string | null;
-      tailEndIndex: number;
-    }>({
-      activeId,
-      tailEndIndex: nodesOffset + selectedNodeMessages.length,
-    });
-    React.useEffect(() => {
-      const nextTailEnd = nodesOffset + selectedNodeMessages.length;
-      if (tailAppendSeedRef.current.activeId !== activeId) {
-        tailAppendSeedRef.current = { activeId, tailEndIndex: nextTailEnd };
-        return;
-      }
-      const appendedAtTail = nextTailEnd > tailAppendSeedRef.current.tailEndIndex;
-      tailAppendSeedRef.current = { activeId, tailEndIndex: nextTailEnd };
-      if (
-        appendedAtTail &&
-        active &&
-        autoScrollEnabled &&
-        isAtBottomRef.current &&
-        !isGenerating &&
-        !isSmoothFollowingRef.current &&
-        selectedNodeMessages.length > 0
-      ) {
-        const targetIndex = selectedNodeMessages.length - 1;
-        const frame = window.requestAnimationFrame(() => {
-          virtuosoRef.current?.scrollToIndex({
-            index: targetIndex,
-            behavior: "auto",
-            align: "end",
-          });
-        });
-        return () => window.cancelAnimationFrame(frame);
-      }
-    }, [active, activeId, autoScrollEnabled, isGenerating, nodesOffset, selectedNodeMessages.length]);
-
-    // 用户发出新消息时（即使与助手占位消息同批抵达）自动清冷却并重钉底部；距底超 2 屏时直达末轮
-    const lastUserMessageIdRef = React.useRef<string | null>(null);
-    const lastUserSeedConvRef = React.useRef<string | null>(null);
-    React.useEffect(() => {
-      let latestUserId: string | null = null;
-      for (let i = selectedNodeMessages.length - 1; i >= 0; i -= 1) {
-        const msg = selectedNodeMessages[i]!.message;
-        if (msg.role === "USER") {
-          latestUserId = msg.id;
-          break;
-        }
-      }
-      if (lastUserSeedConvRef.current !== activeId) {
-        lastUserSeedConvRef.current = activeId;
-        lastUserMessageIdRef.current = latestUserId;
-        return;
-      }
-      if (latestUserId && latestUserId !== lastUserMessageIdRef.current && autoScrollEnabled) {
-        repinBottom();
-        const el = scrollerElRef.current;
-        if (
-          el instanceof HTMLElement &&
-          el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 2
-        ) {
-          virtuosoRef.current?.scrollToIndex({
-            index: selectedNodeMessages.length - 1,
-            behavior: "auto",
-            align: "end",
-          });
-        }
-      }
-      lastUserMessageIdRef.current = latestUserId;
-    }, [activeId, selectedNodeMessages, autoScrollEnabled, repinBottom]);
-
-    // 加载指示延迟出现:本地请求通常几十 ms 内返回,"加载中"只闪一帧反而像故障。
-    // 250ms 内完成则全程只见空白→内容;真慢(远端大会话)才浮现文案。
-    const [showLoadingHint, setShowLoadingHint] = React.useState(false);
-    React.useEffect(() => {
-      if (!detailLoading) {
-        setShowLoadingHint(false);
-        return;
-      }
-      const timer = window.setTimeout(() => setShowLoadingHint(true), 250);
-      return () => window.clearTimeout(timer);
-    }, [detailLoading]);
-
-    React.useEffect(() => {
-      if (!active || !activeId || detailLoading || detailError || selectedNodeMessages.length === 0) {
-        return;
-      }
-      if (!focusMessageId) {
-        // 无聚焦消息:进入/切换会话时滚底部一次。流式新消息的跟底统一交给 useSmoothVirtuosoFollow。
-        const bottomKey = `${activeId}:bottom`;
-        if (didInitialScrollRef.current === bottomKey) return;
-        didInitialScrollRef.current = bottomKey;
-        const lastIndex = selectedNodeMessages.length - 1;
-        const frame = window.requestAnimationFrame(() => {
-          virtuosoRef.current?.scrollToIndex({ index: lastIndex, behavior: "auto", align: "end" });
-        });
-        return () => window.cancelAnimationFrame(frame);
-      }
-      // 有聚焦消息(搜索命中):定位到它所在 node。后端 search 索引每个 node 的全部分支,命中可能
-      // 是 selectIndex 之外的消息;只看渲染链会找不到,所以遍历所有分支定位到该消息所在轮次(对齐安卓)。
-      // 配合下方 followOutput 读 focusMessageId:定位期间(URL 带 msg)不自动跟底,避免 Virtuoso 首次
-      // data 填充时被 followOutput 拉到底部、覆盖 scrollToIndex 的居中定位。
-      const nodeIdx = selectedNodeMessages.findIndex((item) =>
-        item.node.messages.some((m) => m.id === focusMessageId),
-      );
-      if (nodeIdx < 0) {
-        // I-2:命中的可能是窗口之外的老消息——按需拉全量,detail 更新后本 effect 重跑定位。
-        // 每个 focusMessageId 只拉一次,拉不到(已删)则维持现状不空转。
-        if (nodesOffset > 0 && activeId && ensureFullForFocusRef.current !== focusMessageId) {
-          ensureFullForFocusRef.current = focusMessageId;
-          void ensureFullConversationDetail(activeId);
-        }
-        return;
-      }
-      const focusKey = `${activeId}:focus:${focusMessageId}`;
-      if (didInitialScrollRef.current === focusKey) return;
-      didInitialScrollRef.current = focusKey;
-      // Virtuoso 刚 mount / 数据刚填充时高度未稳定,立即 scrollToIndex 会被后续布局调整覆盖
-      // (实测 rAF 连调多次无效,但布局稳定后手动调用有效)。改用递增延迟重试,跨过稳定窗口。
-      let cancelled = false;
-      const timers = [100, 300, 600].map((d) =>
-        window.setTimeout(() => {
-          if (cancelled) return;
-          virtuosoRef.current?.scrollToIndex({ index: nodeIdx, behavior: "auto", align: "start" });
-        }, d),
-      );
-      return () => {
-        cancelled = true;
-        timers.forEach((t) => window.clearTimeout(t));
-      };
-    }, [activeId, detailError, detailLoading, focusMessageId, nodesOffset, selectedNodeMessages]);
-
-    // 首帧定位:Virtuoso 缺省从 index 0 开始渲染,挂载后再 scrollToIndex 会先画出
-    // 列表中部、布局稳定后又跳一次(用户看到"中间→闪→末尾")。initialTopMostItemIndex
-    // 让首帧就渲染在目标处,不产生滚动动作;上面的 scrollToIndex effect 保留,作为
-    // 图片/代码块异步撑高后的兜底修正(同位置重滚不可见)。
     // 首帧定位:按 (activeId, focusMessageId, 是否已有非空消息) 播种一次稳定对象引用，
     // 避免流式期间每次 selectedNodeMessages 数组换新都在 Virtuoso props 上制造无意义的新对象。
     const initialLocationSeedRef = React.useRef<{
@@ -1489,19 +1318,283 @@ const ConversationTimeline = React.memo(
     }
     const initialLocation = initialLocationSeedRef.current.value;
 
+    const getLatestSelectedItems = React.useCallback(
+      () => timelineSnapshotRef.current.selectedNodeMessages,
+      [],
+    );
+    const getLatestNodesOffset = React.useCallback(
+      () => timelineSnapshotRef.current.nodesOffset,
+      [],
+    );
+    const handleActiveLocalIndexChange = React.useCallback((localIndex: number) => {
+      quickJumpRef.current?.setActiveIndex(localIndex);
+    }, []);
+
+    // 单一权威纵向滚动状态机：统管 pinned_bottom / seeking_bottom / seeking_anchor / anchored_hold / free_scroll，
+    // 彻底废除跨 Hook 顺序耦合的 BridgeRef 与固定毫秒超时启发式。
+    const {
+      jumpToLocalIndex: handleQuickJumpItemClick,
+      scrollToBottomDeterministically,
+      abortAnchorNavigation,
+      handleTotalListHeightChanged,
+      handleRangeChanged,
+    } = useTimelineAnchorNavigator({
+      active,
+      activeId,
+      isGenerating,
+      hasFocusTarget: Boolean(focusMessageId),
+      autoScrollEnabled,
+      scrollerEl,
+      scrollerElRef,
+      virtuosoRef,
+      getItems: getLatestSelectedItems,
+      getNodesOffset: getLatestNodesOffset,
+      totalListHeightRef,
+      isAtBottomRef,
+      isSmoothFollowingRef,
+      lastUserEscapeAtRef,
+      bottomSeekUntilRef,
+      overscanExpandedRef,
+      overscanConfig: STANDARD_TIMELINE_OVERSCAN,
+      initialLocalIndex: initialLocation.index,
+      repinBottom,
+      escapeBottom,
+      beginBottomSeek,
+      cancelBottomSeek,
+      syncPinFromGeometry,
+      onActiveLocalIndexChange: handleActiveLocalIndexChange,
+    });
+
+    // 静息态尾部追加跟底：Virtuoso followOutput 已永久设为 false，流式期由 useSmoothContainerFollow 丝滑推进；
+    // 非流式静息期若贴底状态下尾部追加了新节点（以 nodesOffset + length 严格递增判别，天然排除顶部 prepend 翻页），单次瞬时对齐新尾项。
+    const tailAppendSeedRef = React.useRef<{
+      activeId: string | null;
+      tailEndIndex: number;
+    }>({
+      activeId,
+      tailEndIndex: nodesOffset + selectedNodeMessages.length,
+    });
+    React.useEffect(() => {
+      const nextTailEnd = nodesOffset + selectedNodeMessages.length;
+      if (tailAppendSeedRef.current.activeId !== activeId) {
+        tailAppendSeedRef.current = { activeId, tailEndIndex: nextTailEnd };
+        return;
+      }
+      const appendedAtTail = nextTailEnd > tailAppendSeedRef.current.tailEndIndex;
+      tailAppendSeedRef.current = { activeId, tailEndIndex: nextTailEnd };
+      if (
+        appendedAtTail &&
+        active &&
+        autoScrollEnabled &&
+        isAtBottomRef.current &&
+        !isGenerating &&
+        !isSmoothFollowingRef.current &&
+        selectedNodeMessages.length > 0
+      ) {
+        abortAnchorNavigation(true);
+        const targetIndex = selectedNodeMessages.length - 1;
+        const frame = window.requestAnimationFrame(() => {
+          virtuosoRef.current?.scrollToIndex({
+            index: targetIndex,
+            behavior: "auto",
+            align: "end",
+          });
+        });
+        return () => window.cancelAnimationFrame(frame);
+      }
+    }, [
+      abortAnchorNavigation,
+      active,
+      activeId,
+      autoScrollEnabled,
+      isGenerating,
+      nodesOffset,
+      selectedNodeMessages.length,
+    ]);
+
+    // 用户发出新消息时（即使与助手占位消息同批抵达）自动清冷却并重钉底部；距底超 2 屏时直达末轮
+    const lastUserMessageIdRef = React.useRef<string | null>(null);
+    const lastUserSeedConvRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+      let latestUserId: string | null = null;
+      for (let i = selectedNodeMessages.length - 1; i >= 0; i -= 1) {
+        const msg = selectedNodeMessages[i]!.message;
+        if (msg.role === "USER") {
+          latestUserId = msg.id;
+          break;
+        }
+      }
+      if (lastUserSeedConvRef.current !== activeId) {
+        lastUserSeedConvRef.current = activeId;
+        lastUserMessageIdRef.current = latestUserId;
+        return;
+      }
+      if (latestUserId && latestUserId !== lastUserMessageIdRef.current && autoScrollEnabled) {
+        abortAnchorNavigation(true);
+        repinBottom();
+        const el = scrollerElRef.current;
+        if (
+          el instanceof HTMLElement &&
+          el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 2
+        ) {
+          virtuosoRef.current?.scrollToIndex({
+            index: selectedNodeMessages.length - 1,
+            behavior: "auto",
+            align: "end",
+          });
+        }
+      }
+      lastUserMessageIdRef.current = latestUserId;
+    }, [abortAnchorNavigation, activeId, selectedNodeMessages, autoScrollEnabled, repinBottom]);
+
+    // 加载指示延迟出现:本地请求通常几十 ms 内返回,"加载中"只闪一帧反而像故障。
+    // 250ms 内完成则全程只见空白→内容;真慢(远端大会话)才浮现文案。
+    const [showLoadingHint, setShowLoadingHint] = React.useState(false);
+    React.useEffect(() => {
+      if (!detailLoading) {
+        setShowLoadingHint(false);
+        return;
+      }
+      const timer = window.setTimeout(() => setShowLoadingHint(true), 250);
+      return () => window.clearTimeout(timer);
+    }, [detailLoading]);
+
+    React.useEffect(() => {
+      if (!active || !activeId || detailLoading || detailError || selectedNodeMessages.length === 0) {
+        return;
+      }
+      if (!focusMessageId) {
+        // 无聚焦消息:进入/切换会话时滚底部一次。流式新消息的跟底统一交给 useSmoothVirtuosoFollow。
+        const bottomKey = `${activeId}:bottom`;
+        if (didInitialScrollRef.current === bottomKey) return;
+        didInitialScrollRef.current = bottomKey;
+        const lastIndex = selectedNodeMessages.length - 1;
+        const frame = window.requestAnimationFrame(() => {
+          virtuosoRef.current?.scrollToIndex({ index: lastIndex, behavior: "auto", align: "end" });
+        });
+        return () => window.cancelAnimationFrame(frame);
+      }
+      // 有聚焦消息(搜索命中):定位到它所在 node。后端 search 索引每个 node 的全部分支,命中可能
+      // 是 selectIndex 之外的消息;只看渲染链会找不到,所以遍历所有分支定位到该消息所在轮次(对齐安卓)。
+      const nodeIdx = selectedNodeMessages.findIndex((item) =>
+        item.node.messages.some((m) => m.id === focusMessageId),
+      );
+      if (nodeIdx < 0) {
+        // I-2:命中的可能是窗口之外的老消息——按需拉全量,detail 更新后本 effect 重跑定位。
+        // 每个 focusMessageId 只拉一次,拉不到(已删)则维持现状不空转。
+        if (nodesOffset > 0 && activeId && ensureFullForFocusRef.current !== focusMessageId) {
+          ensureFullForFocusRef.current = focusMessageId;
+          void ensureFullConversationDetail(activeId);
+        }
+        return;
+      }
+      const focusKey = `${activeId}:focus:${focusMessageId}`;
+      if (didInitialScrollRef.current === focusKey) return;
+      didInitialScrollRef.current = focusKey;
+      // 复用单一权威消息锚定状态机(多跳收敛 + 无超时纯几何上方保持锁),彻底取代旧版固定 100/300/600ms 盲试定时器
+      const frame = window.requestAnimationFrame(() => {
+        handleQuickJumpItemClick(nodeIdx, { instant: true });
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }, [
+      active,
+      activeId,
+      detailError,
+      detailLoading,
+      focusMessageId,
+      handleQuickJumpItemClick,
+      nodesOffset,
+      selectedNodeMessages,
+    ]);
+
     // 按消息实测缓存 + 结构化估算播种 Virtuoso 初始尺寸树（同 initialLocationSeedRef，每个挂载周期仅生成一次稳定引用，流式 0Hz 开销）。
     // 注意：切勿同时传 defaultItemHeight，react-virtuoso 属性应用顺序中 defaultItemHeight 先填非空 sizeTree 会使 heightEstimates 被静默忽略。
+    const uiScaleRaw = Number(settings?.displaySetting.uiFontSize);
+    const rootFontSizePx =
+      Number.isFinite(uiScaleRaw) && uiScaleRaw > 0 ? 16 * uiScaleRaw : 16;
     const { effectiveColWidth, widthBucket: timelineWidthBucket } = quantizeTimelineColumnWidth(
       scrollerEl?.clientWidth ||
         lastScrollerWidthRef.current ||
         (typeof window !== "undefined" ? window.innerWidth : 1024),
+      {
+        wideLayout: settings?.displaySetting.wideLayout === true,
+        wideLayoutMargin: settings?.displaySetting.wideLayoutMargin,
+        rootFontSizePx,
+      },
     );
+    const latestWidthBucketRef = React.useRef(timelineWidthBucket);
+    latestWidthBucketRef.current = timelineWidthBucket;
+
+    // 时间线级单一共享 ResizeObserver：在浏览器完成排版后纯异步读取 borderBoxSize 写入高度缓存，
+    // 后台隐藏态(!active)或流式活跃尾行(freezeMeasurement)严格跳过，组件卸载期 0 DOM 访问、0 同步重排。
+    const measuredElementsRef = React.useRef<
+      Map<Element, { messageId: string; freezeMeasurement: boolean }>
+    >(new Map());
+    const rowResizeObserverRef = React.useRef<ResizeObserver | null>(null);
+    React.useEffect(() => {
+      if (typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver((entries) => {
+        if (!activeStateRef.current.active) return;
+        const fallbackBucket = latestWidthBucketRef.current;
+        for (const entry of entries) {
+          const meta = measuredElementsRef.current.get(entry.target);
+          if (!meta || meta.freezeMeasurement) continue;
+          const borderBox = entry.borderBoxSize?.[0];
+          const height =
+            borderBox && typeof borderBox.blockSize === "number"
+              ? borderBox.blockSize
+              : entry.contentRect.height;
+          const inlineSize =
+            borderBox && typeof borderBox.inlineSize === "number" && borderBox.inlineSize > 0
+              ? borderBox.inlineSize
+              : entry.contentRect.width > 0
+                ? entry.contentRect.width + CHAT_COLUMN_INLINE_PADDING_PX
+                : 0;
+          const bucket =
+            inlineSize > 0
+              ? Math.round(Math.max(240, inlineSize - CHAT_COLUMN_INLINE_PADDING_PX) / 32)
+              : fallbackBucket;
+          if (height > 0) {
+            recordMeasuredTimelineHeight(bucket, meta.messageId, height);
+          }
+        }
+      });
+      rowResizeObserverRef.current = ro;
+      for (const el of measuredElementsRef.current.keys()) {
+        ro.observe(el);
+      }
+      return () => {
+        ro.disconnect();
+        rowResizeObserverRef.current = null;
+      };
+    }, []);
+
+    const handleRegisterRowMeasure = React.useCallback<TimelineRowMeasureRegistrar>(
+      (el, prevEl, messageId, freezeMeasurement) => {
+        const ro = rowResizeObserverRef.current;
+        if (prevEl && prevEl !== el) {
+          measuredElementsRef.current.delete(prevEl);
+          ro?.unobserve(prevEl);
+        }
+        if (el) {
+          const prevMeta = measuredElementsRef.current.get(el);
+          measuredElementsRef.current.set(el, { messageId, freezeMeasurement });
+          if (!prevMeta) {
+            ro?.observe(el);
+          } else if (prevMeta.freezeMeasurement && !freezeMeasurement) {
+            // 流式刚收尾解冻时若尾帧高度未再跳变，主动重注册一次触发异步 ResizeObserver 记录终局高度
+            ro?.unobserve(el);
+            ro?.observe(el);
+          }
+        }
+      },
+      [],
+    );
+
     const heightEstimatesSeedRef = React.useRef<{
       key: string;
       wasEmpty: boolean;
       value: number[];
-      totalHeight: number;
-      keepShortMounted: boolean;
     } | null>(null);
     const estimatesSeedKey = `${activeId ?? "home"}:${listRemountEpoch}`;
     if (
@@ -1509,49 +1602,33 @@ const ConversationTimeline = React.memo(
       heightEstimatesSeedRef.current.key !== estimatesSeedKey ||
       (heightEstimatesSeedRef.current.wasEmpty && selectedNodeMessages.length > 0)
     ) {
+      const estimateOptions = {
+        autoCloseThinking: settings?.displaySetting.autoCloseThinking !== false,
+        expandedByKey: useChainExpandStore.getState().expandedByKey,
+      };
       const estimates = selectedNodeMessages.map(
         ({ message }) =>
           readMeasuredTimelineHeight(timelineWidthBucket, message.id) ??
-          estimateTimelineMessageHeight(message, effectiveColWidth),
+          estimateTimelineMessageHeight(message, effectiveColWidth, estimateOptions),
       );
-      let totalHeight = 0;
-      for (let i = 0; i < estimates.length; i += 1) {
-        totalHeight += estimates[i]!;
-      }
       heightEstimatesSeedRef.current = {
         key: estimatesSeedKey,
         wasEmpty: selectedNodeMessages.length === 0,
         value: estimates,
-        totalHeight,
-        keepShortMounted:
-          nodesOffset === 0 &&
-          selectedNodeMessages.length <= SHORT_TIMELINE_MAX_ITEMS &&
-          totalHeight <= SHORT_TIMELINE_MAX_ESTIMATED_HEIGHT_PX,
       };
     }
     const initialHeightEstimates = heightEstimatesSeedRef.current.value;
-    const keepShortTimelineMounted =
-      heightEstimatesSeedRef.current.keepShortMounted &&
-      nodesOffset === 0 &&
-      selectedNodeMessages.length <= SHORT_TIMELINE_HYSTERESIS_MAX_ITEMS;
 
-    // I-2:firstItemIndex 使回调下标携带全局偏移,轮次条用已加载数组的本地坐标。只走命令式通道更新快速跳转条,
-    // 绝不 setState 重渲染本组件(根治 #185 白屏正反馈,见 QuickJumpOverlay 注释);引用稳定,不在每次渲染给 Virtuoso 换新回调。
-    const handleRangeChanged = React.useCallback(
-      ({ startIndex, endIndex }: { startIndex: number; endIndex: number }) => {
-        const offset = timelineSnapshotRef.current.nodesOffset;
-        quickJumpRangeRef.current?.setRange(startIndex - offset, endIndex - offset);
-      },
-      [],
-    );
+    const handleLoadOlderAndJumpFirst = React.useCallback(async () => {
+      if (!activeId) return;
+      const full = await ensureFullConversationDetail(activeId);
+      if (!full) return;
+      window.requestAnimationFrame(() => {
+        handleQuickJumpItemClick(0);
+      });
+    }, [activeId, handleQuickJumpItemClick]);
 
     // C 族闪动修复:滚动指示状态随会话切换在 render 阶段播种(与上方 knownIdsRef 同模式)。
-    // Virtuoso 以 key=activeId 重挂载并按 initialTopMostItemIndex 定位首帧,但这几个状态
-    // 属于本组件、不随之重置:挂载稳定期 rangeChanged/atBottomStateChange 尚未回调时,
-    // 旧值/初值(0)会让轮次条瞬间指向第 1 轮、"回到底部"按钮闪现 —— 即用户报告的
-    // "轮次条刚进来指第一轮,闪动后跳末轮"。播种值与 initialLocation 同源:无聚焦消息
-    // = 末条+贴底;有聚焦消息 = 该条+非贴底。详情延迟到达(切换时列表为空、快照后才有
-    // 消息)的场景在消息首次出现时补播种一次(wasEmpty 分支,同 knownIdsRef 第三条件)。
     const scrollSeedRef = React.useRef<{ activeId: string | null; wasEmpty: boolean } | null>(null);
     if (
       scrollSeedRef.current === null ||
@@ -1564,10 +1641,6 @@ const ConversationTimeline = React.memo(
       setIsAtTop(selectedNodeMessages.length <= 2);
     }
 
-    // 轮次条条目身份保持(D 族支柱③):以消息对象为键的 WeakMap 缓存 ——
-    // applyNodeUpdate 保持未变节点的引用稳定,流式期间只有正在打字那条未命中、
-    // 重算 preview 并重建条目;其余条目引用原样复用,行级 memo 得以生效,
-    // 也免掉了每 chunk 对全量消息重跑 preview 提取。语言切换(t 变)整表作废重建。
     // 轮次条条目与数组双重身份保持(D 族支柱③):
     // 1. WeakMap<MessageDto, Item> 让全部历史未变消息 O(1) 原样命中;
     // 2. Map<messageId, Item> 让正在流式增长的末条消息在首 48 字预览定型后复用同一 Item 引用;
@@ -1622,13 +1695,83 @@ const ConversationTimeline = React.memo(
       return nextItems;
     }, [quickJumpCacheState, selectedNodeMessages, t]);
 
-    const handleQuickJumpItemClick = React.useCallback((index: number) => {
-      virtuosoRef.current?.scrollToIndex({
-        index,
-        behavior: scrollBehavior(),
-        align: "start",
-      });
-    }, []);
+    const hasActiveWallpaper = Boolean(settings?.displaySetting.wallpaper?.enabled);
+    const fadeTopVisible = !isAtTop;
+    const fadeBottomVisible = !isAtBottom && !isSmoothFollowing;
+    const loadedMessageCount = selectedNodeMessages.length;
+
+    const renderTimelineItem = React.useCallback(
+      (index: number, { node, message }: SelectedNodeMessage) => {
+        const model = message.modelId
+          ? (modelById.get(message.modelId) ?? fallbackModel)
+          : fallbackModel;
+        // I-2:index 携带 firstItemIndex 全局偏移,换算回已加载数组的本地下标
+        const localIndex = index - nodesOffset;
+        const isLastLoaded = localIndex === loadedMessageCount - 1;
+        // 压缩发生点分割线:压缩完成时服务端在"当时的最新消息"上落
+        // compaction_boundary 注解,线画在该消息下方(两模式统一)。
+        const dividerBelow = isCompactionBoundaryMessage(message);
+        return (
+          <MessageRow
+            id={getConversationMessageAnchorId(message.id)}
+            messageId={message.id}
+            nodeId={node.id}
+            role={message.role}
+            knownIds={knownMessageIds}
+            freezeMeasurement={isGenerating && isLastLoaded}
+            onRegisterMeasure={handleRegisterRowMeasure}
+            className={cn("rk-chat-column px-4 py-2", contentClassName)}
+          >
+            <ChatMessage
+              conversationId={activeId ?? undefined}
+              node={node}
+              message={message}
+              loading={isGenerating && isLastLoaded}
+              awaitingApproval={awaitingApproval}
+              isLastMessage={isLastLoaded}
+              assistant={assistant}
+              model={model}
+              onEdit={onEdit}
+              onDelete={onDelete}
+              onFork={onFork}
+              onRegenerate={onRegenerate}
+              onSelectBranch={onSelectBranch}
+              onTranslate={onTranslate}
+              onToolApproval={onToolApproval}
+              selecting={shareSelecting}
+              selected={shareSelectedIds.has(message.id)}
+              onToggleSelect={handleToggleSelect}
+              onShare={handleShare}
+            />
+            {dividerBelow ? <CompactionDivider /> : null}
+          </MessageRow>
+        );
+      },
+      [
+        activeId,
+        assistant,
+        awaitingApproval,
+        contentClassName,
+        fallbackModel,
+        handleRegisterRowMeasure,
+        handleShare,
+        handleToggleSelect,
+        isGenerating,
+        knownMessageIds,
+        loadedMessageCount,
+        modelById,
+        nodesOffset,
+        onDelete,
+        onEdit,
+        onFork,
+        onRegenerate,
+        onSelectBranch,
+        onToolApproval,
+        onTranslate,
+        shareSelectedIds,
+        shareSelecting,
+      ],
+    );
 
     return (
       // @container/timeline:消息区自身作为容器基准。分栏时窗格窄,右侧轮次跳转轨需要
@@ -1668,11 +1811,19 @@ const ConversationTimeline = React.memo(
         ) : (
           <div
             className="rk-scroll-fade-host relative h-full w-full"
-            data-fade-top={!isAtTop ? "true" : "false"}
-            data-fade-bottom={!isAtBottom && !isSmoothFollowing ? "true" : "false"}
+            data-fade-top={hasActiveWallpaper ? (fadeTopVisible ? "true" : "false") : undefined}
+            data-fade-bottom={hasActiveWallpaper ? (fadeBottomVisible ? "true" : "false") : undefined}
           >
-            <div aria-hidden="true" className="rk-scroll-edge-fade-top" />
-            <div aria-hidden="true" className="rk-scroll-edge-fade-bottom" />
+            <div
+              aria-hidden="true"
+              className="rk-scroll-edge-fade-top"
+              data-visible={fadeTopVisible ? "true" : "false"}
+            />
+            <div
+              aria-hidden="true"
+              className="rk-scroll-edge-fade-bottom"
+              data-visible={fadeBottomVisible ? "true" : "false"}
+            />
             <Virtuoso
               key={`${activeId ?? "home"}:${listRemountEpoch}`}
               ref={virtuosoRef}
@@ -1700,61 +1851,11 @@ const ConversationTimeline = React.memo(
               atTopStateChange={setIsAtTop}
               totalListHeightChanged={handleTotalListHeightChanged}
               rangeChanged={handleRangeChanged}
-              increaseViewportBy={
-                active && overscanExpanded
-                  ? keepShortTimelineMounted
-                    ? SHORT_TIMELINE_FULL_MOUNT_OVERSCAN_PX
-                    : STANDARD_TIMELINE_OVERSCAN_PX
-                  : 0
-              }
+              // 切入后台保活态时不将 overscan 砍回 0（避免后台卸载重排改变 scrollTop），交由外层 content-visibility:hidden 原地冻结
+              increaseViewportBy={overscanExpanded ? STANDARD_TIMELINE_OVERSCAN : 0}
               components={VIRTUOSO_COMPONENTS}
               context={virtuosoContext}
-              itemContent={(index, { node, message }) => {
-                const model = message.modelId
-                  ? (modelById.get(message.modelId) ?? fallbackModel)
-                  : fallbackModel;
-                // I-2:index 携带 firstItemIndex 全局偏移,换算回已加载数组的本地下标
-                const localIndex = index - nodesOffset;
-                const isLastLoaded = localIndex === selectedNodeMessages.length - 1;
-                // 压缩发生点分割线:压缩完成时服务端在"当时的最新消息"上落
-                // compaction_boundary 注解,线画在该消息下方(两模式统一)。
-                const dividerBelow = isCompactionBoundaryMessage(message);
-                return (
-                  <MessageRow
-                    id={getConversationMessageAnchorId(message.id)}
-                    messageId={message.id}
-                    nodeId={node.id}
-                    role={message.role}
-                    knownIds={knownMessageIds}
-                    widthBucket={timelineWidthBucket}
-                    freezeMeasurement={isGenerating && isLastLoaded}
-                    className={cn("mx-auto w-full max-w-3xl px-4 py-2 scroll-mt-24", contentClassName)}
-                  >
-                    <ChatMessage
-                      conversationId={activeId ?? undefined}
-                      node={node}
-                      message={message}
-                      loading={isGenerating && isLastLoaded}
-                      awaitingApproval={awaitingApproval}
-                      isLastMessage={isLastLoaded}
-                      assistant={assistant}
-                      model={model}
-                      onEdit={onEdit}
-                      onDelete={onDelete}
-                      onFork={onFork}
-                      onRegenerate={onRegenerate}
-                      onSelectBranch={onSelectBranch}
-                      onTranslate={onTranslate}
-                      onToolApproval={onToolApproval}
-                      selecting={shareSelecting}
-                      selected={shareSelectedIds.has(message.id)}
-                      onToggleSelect={handleToggleSelect}
-                      onShare={handleShare}
-                    />
-                    {dividerBelow ? <CompactionDivider /> : null}
-                  </MessageRow>
-                );
-              }}
+              itemContent={renderTimelineItem}
             />
           </div>
         )}
@@ -1807,19 +1908,7 @@ const ConversationTimeline = React.memo(
                   ? "translate-y-0 scale-100 opacity-100 duration-(--ds-duration-fast)"
                   : "pointer-events-none translate-y-2 scale-90 opacity-0 duration-(--ds-duration-micro)",
               )}
-              onClick={() => {
-                // 显式回底立刻清冷却并重钉底部；距离超过 3 屏改瞬时防 Virtuoso 未测量条目卡死
-                repinBottom();
-                const el = scrollerElRef.current;
-                const far =
-                  el instanceof HTMLElement &&
-                  el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight * 3;
-                virtuosoRef.current?.scrollToIndex({
-                  index: selectedNodeMessages.length - 1,
-                  behavior: far ? "auto" : scrollBehavior(),
-                  align: "end",
-                });
-              }}
+              onClick={scrollToBottomDeterministically}
               size="icon"
               type="button"
               variant="outline"
@@ -1828,14 +1917,17 @@ const ConversationTimeline = React.memo(
             </Button>
             {canQuickJump ? (
               <QuickJumpOverlay
-                ref={quickJumpRangeRef}
+                ref={quickJumpRef}
                 seedKey={`${activeId ?? "home"}:${selectedNodeMessages.length === 0}`}
                 initialIndex={initialLocation.index}
-                itemCount={selectedNodeMessages.length}
-                isAtBottom={isAtBottom}
-                isAtTop={isAtTop}
+                indexOffset={nodesOffset}
+                totalCount={Math.max(
+                  nodesOffset + selectedNodeMessages.length,
+                  detail?.nodeStamps?.length ?? 0,
+                )}
                 items={quickJumpItems}
                 onItemClick={handleQuickJumpItemClick}
+                onLoadOlderAndJumpFirst={nodesOffset > 0 ? handleLoadOlderAndJumpFirst : undefined}
               />
             ) : null}
           </>
@@ -1896,115 +1988,33 @@ function RetainedTimelines({
     recentRef.current = [activeId, ...recentRef.current.filter((id) => id !== activeId && slots.includes(id))];
   }
   const shownId = hidden ? null : activeId;
-  // 目标会话是否已具备可绘制内容(detail 或 error):未就绪前不在空壳上空转入场动画,
-  // 同时让上一会话短暂柔和退让并交叉淡出,彻底消除切会话时的空屏闪白与突兀跳入。
-  const targetReady = useConversationStore((state) => {
-    if (!shownId) return true;
-    const entry = state.entries[shownId];
-    return Boolean(entry && (entry.detail !== null || entry.error !== null));
-  });
 
-  const [, bumpTransition] = React.useReducer((n: number) => n + 1, 0);
-  const transitionRef = React.useRef<{
-    activeShownId: string | null;
-    outgoingId: string | null;
-    holdExpired: boolean;
-  }>({
-    activeShownId: shownId,
-    outgoingId: null,
-    holdExpired: false,
-  });
-
-  if (transitionRef.current.activeShownId !== shownId) {
-    const prev = transitionRef.current.activeShownId;
-    const prevHadContent =
-      prev !== null && Boolean(useConversationStore.getState().entries[prev]?.detail);
-    const allowCrossfade = !hidden && shownId !== null && !prefersReducedMotion();
-    const canCrossfade =
-      allowCrossfade && prev !== null && prevHadContent && slotsRef.current.includes(prev);
-    const fallbackOutgoing =
-      allowCrossfade &&
-      transitionRef.current.outgoingId &&
-      transitionRef.current.outgoingId !== shownId &&
-      slotsRef.current.includes(transitionRef.current.outgoingId)
-        ? transitionRef.current.outgoingId
-        : null;
-    transitionRef.current = {
-      activeShownId: shownId,
-      outgoingId: canCrossfade ? prev : fallbackOutgoing,
-      holdExpired: false,
-    };
-  }
-  if (
-    hidden ||
-    (transitionRef.current.outgoingId &&
-      !slotsRef.current.includes(transitionRef.current.outgoingId))
-  ) {
-    transitionRef.current.outgoingId = null;
-    transitionRef.current.holdExpired = false;
-  }
-
-  const outgoingId = transitionRef.current.outgoingId;
-  const shouldFadeOutOutgoing = targetReady || transitionRef.current.holdExpired;
-  const holdIncoming = Boolean(outgoingId && !transitionRef.current.holdExpired);
-
-  React.useEffect(() => {
-    if (!outgoingId) return;
-    if (shouldFadeOutOutgoing) {
-      const timer = window.setTimeout(() => {
-        if (transitionRef.current.outgoingId === outgoingId) {
-          transitionRef.current.outgoingId = null;
-          transitionRef.current.holdExpired = false;
-          bumpTransition();
-        }
-      }, MOTION_DURATION_MS.fast + 20);
-      return () => window.clearTimeout(timer);
-    }
-    const holdTimer = window.setTimeout(() => {
-      if (transitionRef.current.outgoingId === outgoingId && !transitionRef.current.holdExpired) {
-        transitionRef.current.holdExpired = true;
-        bumpTransition();
-      }
-    }, 150);
-    return () => window.clearTimeout(holdTimer);
-  }, [outgoingId, shouldFadeOutOutgoing]);
-
+  // 会话切换直接瞬切：旧槽位在同一次 React 提交中立即进入 invisible + content-visibility:hidden，
+  // 不做交叉淡出或渐进透明度动画，彻底杜绝新旧两份会话文字叠印残影，充分发挥保活槽位当帧立现的响应速度。
   return (
     <>
       {slotsRef.current.map((id, index) => {
         if (!id) return <React.Fragment key={`slot-${index}`} />;
         const shown = id === shownId;
-        const outgoing = !shown && id === outgoingId;
         return (
           <div
             key={id}
             className={cn(
-              "absolute inset-0 flex transition-opacity",
-              shown
-                ? targetReady
-                  ? "rk-content-enter rk-content-enter--conversation z-[1] opacity-100"
-                  : holdIncoming
-                    ? "z-[1] opacity-0"
-                    : "z-[1] opacity-100"
-                : outgoing
-                  ? cn(
-                      "pointer-events-none z-0 translate-z-0 ease-(--ds-ease-exit)",
-                      shouldFadeOutOutgoing
-                        ? "opacity-0 duration-(--ds-duration-fast)"
-                        : "opacity-35 duration-(--ds-duration-micro)",
-                    )
-                  : "pointer-events-none invisible opacity-0",
+              "absolute inset-0 flex",
+              !shown && "pointer-events-none invisible [content-visibility:hidden]",
             )}
             data-timeline-shown={shown ? "" : undefined}
             aria-hidden={shown ? undefined : true}
             inert={!shown || undefined}
           >
-            <ConversationTimeline {...props} activeId={id} active={shown} isHomeRoute={shown && props.isHomeRoute} />
+            <TimelineActivityProvider active={shown}>
+              <ConversationTimeline {...props} activeId={id} active={shown} isHomeRoute={shown && props.isHomeRoute} />
+            </TimelineActivityProvider>
           </div>
         );
       })}
       {!hidden && !activeId ? (
-        <div key="none" className="rk-content-enter rk-content-enter--conversation absolute inset-0 flex" data-timeline-shown="">
+        <div key="none" className="absolute inset-0 flex" data-timeline-shown="">
           <ConversationTimeline {...props} activeId={null} />
         </div>
       ) : null}
@@ -2901,28 +2911,30 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         <div
           className={cn(
             isNewChat
-              ? "pointer-events-none invisible absolute inset-0 opacity-0"
+              ? "pointer-events-none invisible absolute inset-0 [content-visibility:hidden]"
               : "relative flex min-h-0 flex-1",
           )}
         >
-              <RetainedTimelines
-                activeId={activeId}
-                hidden={isNewChat}
-                isHomeRoute={paneIsHome}
-                settings={settings}
-                onEdit={handleStartEdit}
-                onDelete={handleDeleteMessage}
-                onFork={handleForkMessage}
-                onRegenerate={handleRegenerate}
-                onSelectBranch={handleSelectBranch}
-                onTranslate={handleTranslateMessage}
-                onToolApproval={handleToolApproval}
-              />
+          <TimelineActivityProvider active={!isNewChat}>
+            <RetainedTimelines
+              activeId={activeId}
+              hidden={isNewChat}
+              isHomeRoute={paneIsHome}
+              settings={settings}
+              onEdit={handleStartEdit}
+              onDelete={handleDeleteMessage}
+              onFork={handleForkMessage}
+              onRegenerate={handleRegenerate}
+              onSelectBranch={handleSelectBranch}
+              onTranslate={handleTranslateMessage}
+              onToolApproval={handleToolApproval}
+            />
+          </TimelineActivityProvider>
         </div>
 
         <div ref={composerDockRef}>
           {isNewChat ? (
-            <div className="rk-content-enter rk-content-enter--conversation">
+            <div>
               {activeWorkspace ? (
                 <WorkspaceEmptyState workspace={activeWorkspace} seedKey={draftKey} />
               ) : (

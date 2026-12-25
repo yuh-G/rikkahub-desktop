@@ -40,7 +40,7 @@ import { TitleBarOverlay } from "./components/titlebar-overlay";
 import { LinuxWindowResizeHandles } from "./components/window-controls";
 import { useAppErrorsStore } from "./stores/app-errors-store";
 import { startUsageActivityBeacon } from "./services/usage-activity";
-import { useApprovalNotifications } from "./lib/approval-notification";
+import { TaskCompletionNotificationHost } from "./components/task-completion-notification";
 import { followPluginReinstalls } from "./lib/plugins-api";
 import { persistDisplayPatchSilent } from "./lib/settings-patch";
 import api from "~/services/api";
@@ -50,6 +50,7 @@ import {
   RELAY_QUERY_KEY,
   RELAY_SCRIPT_ID,
 } from "@server/foundation/origin-relay";
+import { resolveChatColumnCssMaxWidth } from "@server/foundation/chat-layout";
 
 const queryClient = new QueryClient();
 
@@ -104,7 +105,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <script
           dangerouslySetInnerHTML={{
             __html:
-              'try{var p=JSON.parse(localStorage.getItem("rikkahub.prepaint.v1"));if(p){var d=document.documentElement;if(typeof p.scale==="number"&&isFinite(p.scale)&&p.scale>0)d.style.setProperty("--rikkahub-ui-scale",String(p.scale));if(p.uiFont&&p.uiFont!=="inherit")d.style.setProperty("--rikkahub-ui-font",p.uiFont);if(p.chatFont&&p.chatFont!=="inherit")d.style.setProperty("--rikkahub-chat-font",p.chatFont)}}catch(e){}',
+              'try{var p=JSON.parse(localStorage.getItem("rikkahub.prepaint.v1"));if(p){var d=document.documentElement;if(typeof p.scale==="number"&&isFinite(p.scale)&&p.scale>0)d.style.setProperty("--rikkahub-ui-scale",String(p.scale));if(p.uiFont&&p.uiFont!=="inherit")d.style.setProperty("--rikkahub-ui-font",p.uiFont);if(p.chatFont&&p.chatFont!=="inherit")d.style.setProperty("--rikkahub-chat-font",p.chatFont);if(typeof p.chatMaxWidth==="string"&&p.chatMaxWidth)d.style.setProperty("--rk-chat-max-width",p.chatMaxWidth)}}catch(e){}',
           }}
         />
         {/* 【预绘制·读侧】明暗模式:重放 ThemeProvider applyMode(写侧,搜同键名)上次
@@ -271,8 +272,6 @@ function AppContent() {
   useAppErrorsSubscription();
   useMcpHealthSubscription();
   React.useEffect(() => followPluginReinstalls(), []);
-  // 域4-1(交互审查 2A):审批等待的桌面通知(窗口不可见时),琥珀点外显在侧栏/标签条。
-  useApprovalNotifications();
   useHotkeys();
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
   // 专题8:界面语言权威在后端 displaySetting.language(localStorage 按 origin 隔离,
@@ -341,6 +340,15 @@ function AppContent() {
       // 显式清掉,确保从"已缩放"回到"默认"时根字号恢复 16px。
       document.documentElement.style.removeProperty("--rikkahub-ui-scale");
     }
+    const isWideLayout = displaySetting?.wideLayout === true;
+    const chatMaxWidth = isWideLayout
+      ? resolveChatColumnCssMaxWidth(true, displaySetting?.wideLayoutMargin)
+      : null;
+    if (chatMaxWidth) {
+      document.documentElement.style.setProperty("--rk-chat-max-width", chatMaxWidth);
+    } else {
+      document.documentElement.style.removeProperty("--rk-chat-max-width");
+    }
     // 【预绘制·写侧】把本效果器算出的最终 CSS 值持久化,供 Layout <head> 内联脚本
     // (搜 "rikkahub.prepaint.v1" 读侧)在下次启动首帧前原样重放。settings 尚未就绪
     // (无镜像的首次运行)时跳过,避免用默认值覆盖上次的真实值。失败静默(尽力而为)。
@@ -352,6 +360,7 @@ function AppContent() {
             scale: Number.isFinite(uiScale) && uiScale > 0 && uiScale !== 1 ? uiScale : null,
             uiFont,
             chatFont,
+            chatMaxWidth,
           }),
         );
       } catch {
@@ -366,6 +375,8 @@ function AppContent() {
     displaySetting?.uiFontFamilyCjkCss,
     displaySetting?.chatFontFamilyCjkCss,
     displaySetting?.uiFontSize,
+    displaySetting?.wideLayout,
+    displaySetting?.wideLayoutMargin,
   ]);
 
   // Tauri's WebView2 swallows `window.open` and ignores `<a target="_blank">` by default —
@@ -445,6 +456,7 @@ function AppContent() {
       <Toaster position="top-center" />
       <GlobalConfirmDialog />
       <SilentUpdateChecker />
+      <TaskCompletionNotificationHost />
       </TooltipProvider>
       </MotionConfig>
     </ThemeProvider>

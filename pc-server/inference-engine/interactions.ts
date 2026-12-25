@@ -32,6 +32,7 @@ import {
   groupAssistantPartsByToolBoundary,
   hasBuiltInTool,
   materializeMessageParts,
+  selectHistoryMessagesWithinImageBudget,
   supportsOutputModality,
 } from "./message-builder";
 import { isThinkingLevelGeminiModel } from "../model-providers/request-dialect";
@@ -41,6 +42,7 @@ import {
   resolveModelSpec,
   withReasoningParamFallback,
 } from "../model-providers/model-spec";
+import { MODEL_IDLE_TIMEOUT_MS } from "../foundation/model-timeouts";
 import { readWithIdleTimeout } from "../foundation/net";
 import { STREAM_IDLE_TIMEOUT_MS, runStreamingToolLoop, type ProviderRoundAdapter } from "./tool-loop";
 import { textBody } from "../model-providers";
@@ -226,8 +228,9 @@ export function buildInteractionsRequestBody(
   functionTools: any[],
   providerItem?: Provider,
 ): Record<string, JsonValue> {
+  const budgetedMessages = selectHistoryMessagesWithinImageBudget(messages, modelItem);
   const input: Array<Record<string, JsonValue>> = [];
-  for (const msg of messages) {
+  for (const msg of budgetedMessages) {
     if (msg.role === "SYSTEM") continue;
     if (msg.role === "ASSISTANT") {
       input.push(...interactionsStepsFromParts(msg.parts as unknown as Array<Record<string, unknown>>));
@@ -488,7 +491,7 @@ export async function streamInteractionsChatWithTools(
       body: JSON.stringify(nonStream ? { ...requestBody, stream: false } : { ...requestBody, stream: true }),
       signal: sig,
     }),
-    headerTimeoutMs: () => 600_000,
+    headerTimeoutMs: () => MODEL_IDLE_TIMEOUT_MS,
     makeNonStreamBody: (requestBody) => ({ ...requestBody, stream: false }),
     async readRound(response, sig, nonStream) {
       const result: InteractionsStreamRoundResult = { textOut: "", thinkingOut: "", functionCalls: [], replaySteps: [], usage: undefined, raw: "" };

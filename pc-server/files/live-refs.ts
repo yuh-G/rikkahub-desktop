@@ -13,6 +13,7 @@ import { collectAllQueuedMessageParts } from "../conversations/message-queue";
 import type { GeneratedImage, MessageNode } from "../foundation/types";
 import { safeJsonStringify } from "../foundation/utils";
 import { saveState, state } from "../persistence/json-store";
+import { purgeCachedImageArtifactsForFile } from "./image-cache";
 import { extractedTextPath } from "./index";
 
 /** 从任意消息 / 节点 / part 结构中提取 `/api/files/<id>/content` 引用(删除前提名候选用)。 */
@@ -77,7 +78,9 @@ export function releaseUnreferencedFileIds(candidateFileIds: Iterable<number>): 
     if (!entry) continue;
     state.files = state.files.filter((file) => file.id !== fid);
     released++;
-    if (!state.files.some((file) => file.path === entry.path)) {
+    const exclusivePath = !state.files.some((file) => file.path === entry.path);
+    purgeCachedImageArtifactsForFile(fid, exclusivePath ? entry.path : null);
+    if (exclusivePath) {
       try {
         unlinkSync(entry.path);
       } catch {

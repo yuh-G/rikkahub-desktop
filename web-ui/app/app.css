@@ -155,6 +155,8 @@
   --ds-chat-composer-radius: 20px;
   /* 滚动条粗细(全局与 .styled-scrollbar 同源;贴滚动容器右缘的叠层以此让出滚动槽) */
   --ds-scrollbar-size: 6px;
+  /* 对话主列最大宽度(默认 48rem=768px;开启宽布局模式后由 root.tsx 按单侧边距同步覆写并经 prepaint 首帧重放) */
+  --rk-chat-max-width: 48rem;
 
   /* 0.5px 光学高光内微环 + 暖调多级扩散海拔 (零 1px 布局边框) */
   --ds-elevation-100:
@@ -257,6 +259,33 @@
   --ds-menu-bg: color-mix(in oklch, var(--popover) 96%, white);
   --ds-divider: var(--divider);
   --ds-overlay: rgba(15, 18, 16, 0.32);
+
+  /* 推理强度滑轨语义令牌(常规科技蓝 + 峰值动态流动星云) */
+  --ds-reasoning-track: color-mix(in srgb, var(--ds-text-primary) 8.5%, var(--ds-menu-bg));
+  --ds-reasoning-track-ring: inset 0 0 0 1px color-mix(in srgb, var(--ds-text-primary) 7.5%, transparent);
+  --ds-reasoning-fill: linear-gradient(90deg, #2563eb 0%, #3b82f6 100%);
+  --ds-reasoning-peak-stream: linear-gradient(
+    90deg,
+    #1e40af 0%,
+    #2563eb 11%,
+    #6366f1 24%,
+    #a855f7 37%,
+    #6d28d9 44%,
+    #1e40af 50%,
+    #2563eb 61%,
+    #6366f1 74%,
+    #a855f7 87%,
+    #6d28d9 94%,
+    #1e40af 100%
+  );
+  --ds-reasoning-text: #2563eb;
+  --ds-reasoning-peak-text: #7c3aed;
+  --ds-reasoning-tick: color-mix(in srgb, var(--ds-text-primary) 26%, transparent);
+  --ds-reasoning-tick-passed: rgba(255, 255, 255, 0.56);
+  --ds-reasoning-thumb-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.09),
+    0 2px 5px rgba(0, 0, 0, 0.17),
+    0 1px 2px rgba(0, 0, 0, 0.1);
 
   /* ===== 包豪斯全出血角色默认头像令牌(纸底 / 炭墨 / 矿物点睛色 / 6 款助手灵眸三色板) ===== */
   --ds-avatar-paper-1: var(--ds-surface-300);
@@ -471,6 +500,15 @@
   --ds-success-bg: color-mix(in srgb, var(--ds-success) 12%, var(--card));
   --ds-warning-bg: color-mix(in srgb, var(--ds-warning) 12%, var(--card));
   --ds-danger-bg: color-mix(in srgb, var(--destructive) 12%, var(--card));
+  --ds-reasoning-track: color-mix(in srgb, var(--ds-text-primary) 11.5%, var(--ds-menu-bg));
+  --ds-reasoning-track-ring: inset 0 0 0 1px rgba(255, 255, 255, 0.085);
+  --ds-reasoning-text: #60a5fa;
+  --ds-reasoning-peak-text: #c084fc;
+  --ds-reasoning-tick: rgba(255, 255, 255, 0.3);
+  --ds-reasoning-tick-passed: rgba(255, 255, 255, 0.58);
+  --ds-reasoning-thumb-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.3),
+    0 2px 6px rgba(0, 0, 0, 0.52);
   --ds-elevation-100: inset 0 0 0 0.5px rgba(255, 255, 255, 0.075), 0 1px 3px rgba(0, 0, 0, 0.22);
   --ds-elevation-200:
     inset 0 0 0 0.5px rgba(255, 255, 255, 0.12),
@@ -1266,22 +1304,29 @@
   pointer-events: none;
 }
 
-/* Layer 4: 视口边缘羽化(核显零离屏 RenderSurface)
-   - 不透明主题:两条边缘渐变叠层只在合成线程切换 opacity,滚动内容保持不透明直通光栅化,
-     不再常驻全视口 mask 离屏缓冲,也没有 @property 逐帧重绘;
-   - 壁纸模式:实色叠层无法与壁纸对齐,改用静态边缘遮罩,且只在确有一侧需要羽化时挂载 mask。 */
+/* 对话界面统一主列容器(消息行、输入区、压缩分割线、工作区引擎状态条同源共享左右边界) */
+.rk-chat-column {
+  margin-inline: auto;
+  width: 100%;
+  max-width: var(--rk-chat-max-width, 48rem);
+}
+
+/* 虚拟列表滚动容器全生命周期禁用浏览器原生滚动锚定(ScrollAnchor):
+   Virtuoso 自身维护 paddingTop/paddingBottom 与 upwardFixSystem 位移补偿;
+   若在非流式静息期回退到 overflow-anchor:auto,浏览器会在顶部/底部虚拟空白伸缩时二次反向篡改 scrollTop。 */
+[data-virtuoso-scroller="true"],
+[data-virtuoso-scroller="true"] [data-testid="virtuoso-item-list"] {
+  overflow-anchor: none;
+}
+
+/* Layer 4: 视口边缘羽化(核显零离屏 RenderSurface + 零子树样式失效)
+   - 不透明主题:显隐状态直接落在两条空叶子叠层 [data-visible] 上,仅在合成线程切换叶子 opacity,
+     父容器零属性写入、零继承型 CSS 变量广播,避免标脏整个 <Virtuoso> 子树;
+   - 壁纸模式:实色叠层无法与壁纸对齐,仅在壁纸启用时对宿主施加非继承静态边缘遮罩。 */
 .rk-scroll-fade-host {
   --rk-scroll-fade-size: 28px;
   /* 羽化条颜色 = 宿主所在面板底色;宿主放到别的底色上时只需覆写此变量 */
   --rk-scroll-fade-surface: var(--ds-primary-pane-surface);
-  --rk-scroll-fade-top: 0px;
-  --rk-scroll-fade-bottom: 0px;
-}
-.rk-scroll-fade-host[data-fade-top="true"] {
-  --rk-scroll-fade-top: var(--rk-scroll-fade-size);
-}
-.rk-scroll-fade-host[data-fade-bottom="true"] {
-  --rk-scroll-fade-bottom: var(--rk-scroll-fade-size);
 }
 
 .rk-scroll-edge-fade-top,
@@ -1306,8 +1351,8 @@
   bottom: 0;
   background: linear-gradient(to top, var(--rk-scroll-fade-ramp));
 }
-.rk-scroll-fade-host[data-fade-top="true"] > .rk-scroll-edge-fade-top,
-.rk-scroll-fade-host[data-fade-bottom="true"] > .rk-scroll-edge-fade-bottom {
+.rk-scroll-edge-fade-top[data-visible="true"],
+.rk-scroll-edge-fade-bottom[data-visible="true"] {
   opacity: 1;
 }
 
@@ -1315,16 +1360,29 @@
 :root[data-wallpaper-mode] .rk-scroll-edge-fade-bottom {
   display: none;
 }
-:root[data-wallpaper-mode] .rk-scroll-fade-host:is([data-fade-top="true"], [data-fade-bottom="true"]) {
-  --rk-scroll-fade-mask: linear-gradient(
+:root[data-wallpaper-mode] .rk-scroll-fade-host[data-fade-top="true"]:not([data-fade-bottom="true"]) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 var(--rk-scroll-fade-size), #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0px, #000 var(--rk-scroll-fade-size), #000 100%);
+}
+:root[data-wallpaper-mode] .rk-scroll-fade-host[data-fade-bottom="true"]:not([data-fade-top="true"]) {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0px, #000 calc(100% - var(--rk-scroll-fade-size)), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0px, #000 calc(100% - var(--rk-scroll-fade-size)), transparent 100%);
+}
+:root[data-wallpaper-mode] .rk-scroll-fade-host[data-fade-top="true"][data-fade-bottom="true"] {
+  -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0px,
-    #000 var(--rk-scroll-fade-top),
-    #000 calc(100% - var(--rk-scroll-fade-bottom)),
+    #000 var(--rk-scroll-fade-size),
+    #000 calc(100% - var(--rk-scroll-fade-size)),
     transparent 100%
   );
-  -webkit-mask-image: var(--rk-scroll-fade-mask);
-  mask-image: var(--rk-scroll-fade-mask);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 var(--rk-scroll-fade-size),
+    #000 calc(100% - var(--rk-scroll-fade-size)),
+    transparent 100%
+  );
 }
 
 /* 主题切换走 CSS 变量瞬间切换。曾用 `html.theme-transition *` 给所有元素加 0.3s 过渡
@@ -1418,6 +1476,97 @@
   margin: 4px 2px;
   height: 1px;
   background-color: var(--ds-on-surface);
+}
+
+/* 推理滑轨峰值「最大」档动态星云系统(纯 GPU transform/opacity 合成层动画，菜单关闭即卸载零常驻开销) */
+.rk-reasoning-peak-stream {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 200%;
+  background-image: var(--ds-reasoning-peak-stream);
+  animation: rk-reasoning-stream-flow 5.4s linear infinite;
+}
+
+.rk-reasoning-peak-aurora {
+  position: absolute;
+  inset: -40% -20%;
+  background-image:
+    radial-gradient(38% 85% at 28% 82%, rgba(56, 189, 248, 0.72) 0%, transparent 76%),
+    radial-gradient(42% 90% at 64% 24%, rgba(192, 132, 252, 0.65) 0%, transparent 78%),
+    radial-gradient(34% 85% at 82% 78%, rgba(232, 121, 249, 0.58) 0%, transparent 75%);
+  animation: rk-reasoning-aurora-sway 3.8s ease-in-out infinite alternate;
+}
+
+/* 远景微星尘：双周期 200% 宽无缝随波漂移 */
+.rk-reasoning-peak-stars-far {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 200%;
+  background-image:
+    radial-gradient(circle at 6% 64%, rgba(255, 255, 255, 0.7) 0 0.7px, transparent 1.2px),
+    radial-gradient(circle at 14% 28%, rgba(255, 255, 255, 0.5) 0 0.65px, transparent 1.15px),
+    radial-gradient(circle at 23% 74%, rgba(255, 255, 255, 0.65) 0 0.7px, transparent 1.2px),
+    radial-gradient(circle at 33% 34%, rgba(255, 255, 255, 0.78) 0 0.8px, transparent 1.3px),
+    radial-gradient(circle at 42% 66%, rgba(255, 255, 255, 0.56) 0 0.65px, transparent 1.15px),
+    radial-gradient(circle at 56% 64%, rgba(255, 255, 255, 0.7) 0 0.7px, transparent 1.2px),
+    radial-gradient(circle at 64% 28%, rgba(255, 255, 255, 0.5) 0 0.65px, transparent 1.15px),
+    radial-gradient(circle at 73% 74%, rgba(255, 255, 255, 0.65) 0 0.7px, transparent 1.2px),
+    radial-gradient(circle at 83% 34%, rgba(255, 255, 255, 0.78) 0 0.8px, transparent 1.3px),
+    radial-gradient(circle at 92% 66%, rgba(255, 255, 255, 0.56) 0 0.65px, transparent 1.15px);
+  animation: rk-reasoning-stream-flow 8.6s linear infinite;
+}
+
+/* 近景亮星芒：异步呼吸闪烁与微幅视差浮动 */
+.rk-reasoning-peak-stars-near {
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle at 19% 56%, rgba(255, 255, 255, 0.92) 0 0.95px, rgba(186, 230, 253, 0.28) 1.6px, transparent 2.4px),
+    radial-gradient(circle at 48% 38%, rgba(255, 255, 255, 0.95) 0 1.05px, rgba(233, 213, 255, 0.3) 1.8px, transparent 2.6px),
+    radial-gradient(circle at 74% 58%, rgba(255, 255, 255, 0.98) 0 1.15px, rgba(245, 208, 254, 0.34) 1.9px, transparent 2.8px);
+  animation: rk-reasoning-stars-twinkle 2.4s ease-in-out infinite alternate;
+}
+
+@keyframes rk-reasoning-stream-flow {
+  from {
+    transform: translate3d(-50%, 0, 0);
+  }
+  to {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
+@keyframes rk-reasoning-aurora-sway {
+  from {
+    transform: translate3d(-7%, 10%, 0) scale(1.04);
+    opacity: 0.72;
+  }
+  to {
+    transform: translate3d(7%, -10%, 0) scale(1.14);
+    opacity: 1;
+  }
+}
+
+@keyframes rk-reasoning-stars-twinkle {
+  from {
+    transform: translate3d(-2px, 0.5px, 0);
+    opacity: 0.48;
+  }
+  to {
+    transform: translate3d(2px, -0.5px, 0);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rk-reasoning-peak-stream,
+  .rk-reasoning-peak-aurora,
+  .rk-reasoning-peak-stars-far,
+  .rk-reasoning-peak-stars-near {
+    animation: none;
+  }
 }
 
 /* 工具条图标钮:常态透明融入输入卡底色(去 !important 以免吞掉语音/菜单激活态底色),悬停浮现柔和洗层 */
@@ -1878,7 +2027,6 @@
   [data-reduce-motion="true"] .rk-msg-enter-user,
   [data-reduce-motion="true"] .rk-msg-enter-assistant,
   [data-reduce-motion="true"] .rk-content-enter,
-  [data-reduce-motion="true"] .rk-content-enter--conversation,
   [data-reduce-motion="true"] [data-settings-flash] {
     animation: none !important;
   }
@@ -1899,16 +2047,12 @@
 }
 
 /* 内容进场:旧内容在同一次 React 提交里移除,只让新的、仍然可交互的 DOM 进场;
-   不拍旧快照、不加遮罩,也没有新旧文字重叠的阶段。
    设置/详情/弹窗标签页:面板骨架与行分隔线原地静止(零位移避免 1px 分隔线与文字亚像素抖动),
    仅以 0.65 高底色做 140ms 克制纯透明度落定(既不断帧闪灰底,也柔和承接新内容);
-   会话:180ms 淡入并微升 4px(配合 RetainedTimelines 旧槽交叉淡出)。
+   会话切换不做渐进过渡(由 RetainedTimelines 同帧瞬切以避免新旧文字交叠)。
    填充模式用 backwards:首帧前即处于起始态,播完即释放合成层(终态与元素自然样式一致)。 */
 .rk-content-enter {
   animation: rk-content-fade 140ms var(--ds-ease-soft) backwards;
-}
-.rk-content-enter--conversation {
-  animation: rk-conversation-enter var(--ds-duration-fast) var(--ds-ease-soft) backwards;
 }
 @keyframes rk-content-fade {
   from {
@@ -1918,19 +2062,8 @@
     opacity: 1;
   }
 }
-@keyframes rk-conversation-enter {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 4px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .rk-content-enter,
-  .rk-content-enter--conversation { animation: none; }
+  .rk-content-enter { animation: none; }
 }
 
 /* 画室与更新弹窗内的 Radix ScrollArea:覆写 Viewport 内层默认的 display:table */

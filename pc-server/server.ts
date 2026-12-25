@@ -21,13 +21,15 @@ switch (launch.role) {
   case "server":
     await import("./server-main");
     break;
-  case "extract-worker": {
-    const [{ installProcessSafetyNet }, { runExtractionWorker }] = await Promise.all([
-      import("./observability/app-errors"),
-      import("./files/extraction"),
-    ]);
+  case "extract-worker":
+  case "image-worker": {
+    const { installProcessSafetyNet } = await import("./observability/app-errors");
     installProcessSafetyNet();
-    process.exit(await runExtractionWorker());
+    const exitCode =
+      launch.role === "extract-worker"
+        ? await (await import("./files/extraction")).runExtractionWorker()
+        : await (await import("./files/image-worker")).runImageWorker();
+    process.exit(exitCode);
   }
   case "engine-host":
     await import("./pi-engine/host-process");

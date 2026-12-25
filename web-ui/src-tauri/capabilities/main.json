@@ -30,13 +30,15 @@
     "os:allow-version",
     "process:allow-restart",
     "process:allow-exit",
-    "notification:default",
     "allow-get-data-dir",
     "allow-set-data-dir",
     "allow-launch-installer",
     "allow-get-minimize-to-tray",
     "allow-set-minimize-to-tray",
     "allow-is-tray-available",
-    "allow-restart-app"
+    "allow-restart-app",
+    "allow-sync-notification-context",
+    "allow-show-task-notification",
+    "allow-dismiss-task-notification"
   ]
 }

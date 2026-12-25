@@ -139,9 +139,21 @@ class VoiceModeController {
   private async run(conversationId: string, providerId: string, sampleRate: number): Promise<void> {
     try {
       while (this.running && !this.stopped) {
+        const startedAt = Date.now();
         const text = await this.listenOnce(conversationId, providerId, sampleRate);
         if (this.stopped || !this.running) return;
-        if (!text) continue; // 空句(没说话就停了)直接重听
+        if (this.state.phase === "error") {
+          this.running = false;
+          return;
+        }
+        if (!text) {
+          // 防止连接瞬断在 0ms 内紧循环反复新建 WebSocket / AudioContext
+          if (Date.now() - startedAt < 250) {
+            await delay(300);
+            if (this.stopped || !this.running) return;
+          }
+          continue; // 空句(没说话就停了)直接重听
+        }
         this.setState({ phase: "transcribing" });
         const reply = await this.sendAndAwaitReply(conversationId, text);
         if (this.stopped || !this.running) return;

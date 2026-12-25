@@ -13,6 +13,7 @@
  */
 
 import * as React from "react";
+import { useTimelineActive } from "~/contexts/timeline-activity-context";
 import { prefersReducedMotion } from "~/lib/motion";
 import {
   isEventConsumedByNestedScroller,
@@ -230,8 +231,15 @@ export interface SmoothContainerFollowResult {
   lastUserEscapeAtRef: React.MutableRefObject<number>;
   lastUserScrollDirRef: React.MutableRefObject<-1 | 0 | 1>;
   lastProgrammaticWriteAtRef: React.MutableRefObject<number>;
+  /** 显式回底收敛租约到期时间戳（performance.now()，未激活时为 -Infinity）。 */
+  bottomSeekUntilRef: React.MutableRefObject<number>;
   setPinnedState: (next: boolean) => void;
   repinBottom: () => void;
+  /** 显式离底解钉（如点击右侧快速跳转条跳往历史轮次时同步打逃逸戳并解钉，阻断 totalListHeightChanged 抢底）。 */
+  escapeBottom: () => void;
+  /** 开启显式回底收敛租约：在租约存活期内免疫虚拟列表未测量分段撑高过程中的中途 scroll 误解钉，任意向上手势立即打断。 */
+  beginBottomSeek: (durationMs?: number) => void;
+  cancelBottomSeek: () => void;
   /**
    * 按真实滚动几何校准图钉（供内容高度异步变化、无 scroll 事件触发时的静息校准点调用）：
    * 仅在视口已贴紧真实物理底边（无可继续下滚余量）且非用户刚上翻逃逸时恢复图钉；
@@ -255,6 +263,9 @@ export function useSmoothContainerFollow({
   restRunwayPx = 0,
   userGestureEnabled = true,
 }: UseSmoothContainerFollowOptions): SmoothContainerFollowResult {
+  const timelineActive = useTimelineActive();
+  const effectiveActive = active && timelineActive;
+
   const [pinned, setPinned] = React.useState(initialPinned);
   const [inSettleQuiet, setInSettleQuiet] = React.useState(false);
 
@@ -274,6 +285,7 @@ export function useSmoothContainerFollow({
 
   const lastUserEscapeAtRef = React.useRef(-Infinity);
   const lastUserScrollDirRef = React.useRef<-1 | 0 | 1>(0);
+  const bottomSeekUntilRef = React.useRef(-Infinity);
   const lastScrollTopRef = React.useRef(0);
   const lastScrollHeightRef = React.useRef(0);
   const lastProgrammaticWriteAtRef = React.useRef(-Infinity);
@@ -294,7 +306,7 @@ export function useSmoothContainerFollow({
   const enteringSettleQuiet =
     prevStreamingRef.current &&
     !streaming &&
-    active &&
+    effectiveActive &&
     enabled &&
     pinned &&
     (runwayEl !== null ||
@@ -334,7 +346,7 @@ export function useSmoothContainerFollow({
   );
 
   // 仅在活跃流式或收尾窗口内登记滚动容器，完成后立即注销，避免已完成的多张代码块留在全局集合里拖慢每帧信源挑选
-  const isTrackingStream = active && enabled && (streaming || effectiveSettleQuiet);
+  const isTrackingStream = effectiveActive && enabled && (streaming || effectiveSettleQuiet);
   React.useEffect(() => {
     if (!scrollerEl || !isTrackingStream) return;
     return registerStreamFollowScroller(scrollerEl);
@@ -371,7 +383,7 @@ export function useSmoothContainerFollow({
     }
     if (
       wasStreaming &&
-      active &&
+      effectiveActive &&
       enabled &&
       pinnedRef.current &&
       (runwayEl !== null ||
@@ -385,7 +397,7 @@ export function useSmoothContainerFollow({
       return () => window.clearTimeout(timer);
     }
     setInSettleQuiet(false);
-  }, [active, enabled, settleQuietMs, streaming]);
+  }, [effectiveActive, enabled, settleQuietMs, streaming]);
 
   const repinBottom = React.useCallback(() => {
     lastUserEscapeAtRef.current = -Infinity;
@@ -395,12 +407,33 @@ export function useSmoothContainerFollow({
     setPinnedState(true);
   }, [resetControllerFromScroller, setPinnedState]);
 
+  const escapeBottom = React.useCallback(() => {
+    bottomSeekUntilRef.current = -Infinity;
+    lastUserEscapeAtRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+    lastUserScrollDirRef.current = -1;
+    setPinnedState(false);
+  }, [setPinnedState]);
+
+  const beginBottomSeek = React.useCallback(
+    (durationMs = 1500) => {
+      const now = typeof performance !== "undefined" ? performance.now() : 0;
+      bottomSeekUntilRef.current = now + durationMs;
+      repinBottom();
+    },
+    [repinBottom],
+  );
+
+  const cancelBottomSeek = React.useCallback(() => {
+    bottomSeekUntilRef.current = -Infinity;
+  }, []);
+
   const syncPinFromGeometry = React.useCallback((): boolean => {
     const el = scrollerElRef.current;
     if (!el || el.clientHeight <= 0) return false;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const now = typeof performance !== "undefined" ? performance.now() : 0;
     if (distance <= PHYSICAL_BOTTOM_EPSILON_PX) {
+      bottomSeekUntilRef.current = -Infinity;
       const escapedRecently =
         lastUserScrollDirRef.current < 0 &&
         now - lastUserEscapeAtRef.current <= USER_GESTURE_WINDOW_MS;
@@ -409,6 +442,9 @@ export function useSmoothContainerFollow({
       }
       return true;
     }
+    if (now < bottomSeekUntilRef.current) {
+      return false;
+    }
     if (!streamingRef.current && !inSettleQuietRef.current && distance > repinTolerancePx) {
       setPinnedState(false);
       return true;
@@ -416,7 +452,8 @@ export function useSmoothContainerFollow({
     return false;
   }, [repinTolerancePx, setPinnedState]);
 
-  const isSmoothFollowing = active && enabled && (streaming || effectiveSettleQuiet) && pinned;
+  const isSmoothFollowing =
+    effectiveActive && enabled && (streaming || effectiveSettleQuiet) && pinned;
   const shouldFollowRef = React.useRef(isSmoothFollowing);
   shouldFollowRef.current = isSmoothFollowing;
   const liveRunwayPx = Math.max(restRunwayPx, trajectoryConfig?.runwayPx ?? FOLLOW_RUNWAY_PX);
@@ -436,9 +473,7 @@ export function useSmoothContainerFollow({
     };
 
     const triggerUserEscape = () => {
-      lastUserEscapeAtRef.current = performance.now();
-      lastUserScrollDirRef.current = -1;
-      setPinnedState(false);
+      escapeBottom();
     };
 
     const noteDownwardIntent = (clearCooldown = false) => {
@@ -450,11 +485,22 @@ export function useSmoothContainerFollow({
 
     const handleWheel = (event: WheelEvent) => {
       noteGesture();
+      // 非流式静息中段浏览快速通道：已解钉且远离底部容差带时，跳过 15~20 层祖先 scrollHeight 与 getComputedStyle 同步查询
+      const isIdleMidList =
+        !streamingRef.current &&
+        !inSettleQuietRef.current &&
+        !pinnedRef.current &&
+        lastScrollHeightRef.current - lastScrollTopRef.current >
+          (scrollerEl.clientHeight || 0) + repinTolerancePx * 2;
       if (event.deltaY < -0.5) {
-        if (isEventConsumedByNestedScroller(event.target, scrollerEl, event.deltaY)) return;
+        if (!isIdleMidList && isEventConsumedByNestedScroller(event.target, scrollerEl, event.deltaY)) {
+          return;
+        }
         triggerUserEscape();
       } else if (event.deltaY > 0.5) {
-        if (isEventConsumedByNestedScroller(event.target, scrollerEl, event.deltaY)) return;
+        if (!isIdleMidList && isEventConsumedByNestedScroller(event.target, scrollerEl, event.deltaY)) {
+          return;
+        }
         noteDownwardIntent(event.deltaY > 2);
       }
     };
@@ -556,6 +602,14 @@ export function useSmoothContainerFollow({
       if (isRecentProgrammatic) return;
 
       if (clientHeight <= 0) return;
+      const liveDistance = currentHeight - currentTop - clientHeight;
+      if (now < bottomSeekUntilRef.current) {
+        if (liveDistance <= PHYSICAL_BOTTOM_EPSILON_PX) {
+          bottomSeekUntilRef.current = -Infinity;
+          setPinnedState(true);
+        }
+        return;
+      }
       const decision = evaluateScrollPinTransition({
         now,
         currentTop,
@@ -763,7 +817,17 @@ export function useSmoothContainerFollow({
           source.revealScale = out.revealScale;
         }
 
-        if (out.mode === "settled" && out.lagPx <= 0.4 && runwayPx <= baseRestPx + 0.05) {
+        const isSettledIdle =
+          out.mode === "settled" && out.lagPx <= 0.4 && runwayPx <= baseRestPx + 0.05;
+        // 流式静默等待期休眠：上游长思考、工具执行或审批挂起期间若已追平底边且无字符推进，
+        // 连续 6 帧无位移后自动停表归零(0% CPU，零 markLayoutDirty 强制布局)，下一颗 token 或高度变化同帧零延迟唤醒
+        const isStreamingSilentWait =
+          !terminal &&
+          out.lagPx <= 0.4 &&
+          pendingRunwayPx === null &&
+          (source === null || !source.active || silenceMs >= 450);
+
+        if (isSettledIdle || isStreamingSilentWait) {
           idleFramesRef.current += 1;
           if (idleFramesRef.current >= IDLE_SLEEP_FRAMES) {
             return false;
@@ -900,8 +964,12 @@ export function useSmoothContainerFollow({
     lastUserEscapeAtRef,
     lastUserScrollDirRef,
     lastProgrammaticWriteAtRef,
+    bottomSeekUntilRef,
     setPinnedState,
     repinBottom,
+    escapeBottom,
+    beginBottomSeek,
+    cancelBottomSeek,
     syncPinFromGeometry,
   };
 }

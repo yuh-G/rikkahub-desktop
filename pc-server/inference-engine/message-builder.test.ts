@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  HISTORICAL_IMAGE_OMITTED_PLACEHOLDER,
   NON_VISION_ATTACHED_IMAGE_PLACEHOLDER,
   apiContentFromParts,
   claudeBlocksFromUiParts,
@@ -23,6 +24,7 @@ import {
   responseApiFunctionTool,
   responseApiMessagesFromUiMessages,
   responseApiReasoningForProvider,
+  selectHistoryMessagesWithinImageBudget,
   shouldUseExternalWebSearch,
   supportsInputModality,
 } from "./message-builder";
@@ -825,5 +827,42 @@ describe("一跳强类型协议编码与跨供应商边界护栏", () => {
     const toolTurn = wire.find((m) => m.role === "tool")!;
     expect(toolTurn).toEqual({ role: "tool", tool_call_id: "call_clean", content: "ok" });
     expect(JSON.stringify(toolTurn)).not.toContain("_rikkahub");
+  });
+
+  test("selectHistoryMessagesWithinImageBudget: 未超预算零拷贝原引用返回；超 24MiB 预算时无条件保留最新用户轮全部图片，仅淘汰旧轮图片并保留其 ocrText", () => {
+    const payloadA = "A".repeat(1200);
+    const payloadB = "B".repeat(1200);
+    const payloadLatest1 = "C".repeat(1600);
+    const payloadLatest2 = "D".repeat(1600);
+
+    const turn1 = message("USER", [
+      { type: "text", text: "第一轮老图" },
+      { type: "image", url: `data:image/png;base64,${payloadA}`, metadata: { ocrText: "老图 OCR 摘要" } },
+    ]);
+    const turn2 = message("USER", [
+      { type: "text", text: "第二轮近图" },
+      { type: "image", url: `data:image/png;base64,${payloadB}` },
+    ]);
+    const turn3Latest = message("USER", [
+      { type: "text", text: "当前轮两张新图" },
+      { type: "image", url: `data:image/png;base64,${payloadLatest1}` },
+      { type: "image", url: `data:image/png;base64,${payloadLatest2}` },
+    ]);
+
+    const history = [turn1, turn2, turn3Latest];
+    // 常态：预算充裕时 0 分配原样返回同一引用
+    expect(selectHistoryMessagesWithinImageBudget(history, visionModel, 100_000)).toBe(history);
+
+    // 预算 4500 字节：最新轮 3200B 无条件保留 + 第二轮 1200B 刚好装下 (4400B <= 4500B)，第一轮老图超限淘汰并保留 OCR
+    const budgeted = selectHistoryMessagesWithinImageBudget(history, visionModel, 4500);
+    expect(budgeted[2]).toBe(turn3Latest);
+    expect(budgeted[1]).toBe(turn2);
+    expect(budgeted[0]!.parts).toEqual([
+      { type: "text", text: "第一轮老图" },
+      {
+        type: "text",
+        text: `${HISTORICAL_IMAGE_OMITTED_PLACEHOLDER}\n<image_file_ocr>\n老图 OCR 摘要\n</image_file_ocr>`,
+      },
+    ]);
   });
 });

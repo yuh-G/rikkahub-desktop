@@ -219,10 +219,11 @@ export function SkillsSection({ onSettings }: SectionProps) {
   }, [load]);
 
   const selectedSkill = skills.find((skill) => skill.name === selected);
+  const hasSelectedSkill = Boolean(selectedSkill);
 
   React.useEffect(() => {
     if (!selected) return;
-    if (!selectedSkill) {
+    if (!hasSelectedSkill) {
       setFiles([]);
       return;
     }
@@ -259,7 +260,7 @@ export function SkillsSection({ onSettings }: SectionProps) {
       .catch(() => {
         if (!cachedSkillFiles.has(selected)) setFiles([]);
       });
-  }, [selected, selectedSkill]);
+  }, [hasSelectedSkill, selected]);
 
   // 删除收口到列表行(右键/悬停「⋯」):按目标行技能名删,不再依赖右侧选中项。
   const removeSkill = async (skillName: string) => {

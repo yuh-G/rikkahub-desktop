@@ -93,11 +93,8 @@
       "status": "等待审批",
       "elapsed_seconds": "已等待 {{seconds}}秒",
       "elapsed_minutes": "已等待 {{minutes}}分{{seconds}}秒",
-      "notification_title": "AI 正在等待你的审批",
-      "notification_body": "「{{summary}}」等待你审批",
       "plugin_status": "插件 {{plugin}} 在等你回答",
-      "plugin_status_unknown": "插件在等你回答",
-      "plugin_notification_body": "「{{summary}}」等你回答"
+      "plugin_status_unknown": "插件在等你回答"
     },
     "plugin_dialog": {
       "cancel": "取消",

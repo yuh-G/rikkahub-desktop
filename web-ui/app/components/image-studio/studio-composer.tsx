@@ -1,5 +1,10 @@
 import * as React from "react";
 import {
+  getPlatformModKeyLabel,
+  isSendShortcutEvent,
+  useSendShortcutMode,
+} from "~/lib/send-shortcut";
+import {
   AlertTriangle,
   Copy,
   Eraser,
@@ -99,7 +104,7 @@ export function StudioComposer({
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   const { t } = useTranslation();
-  const sendOnEnter = useSettingsStore((s) => s.settings?.displaySetting.sendOnEnter ?? true);
+  const sendShortcutMode = useSendShortcutMode();
   const internalTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const resolvedTextareaRef = textareaRef ?? internalTextareaRef;
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -277,10 +282,7 @@ export function StudioComposer({
             }
           }}
           onKeyDown={(e) => {
-            if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-            const isModEnter = e.ctrlKey || e.metaKey;
-            const shouldSubmit = isModEnter || (sendOnEnter ? !e.shiftKey : e.shiftKey);
-            if (!shouldSubmit) return;
+            if (!isSendShortcutEvent(e, sendShortcutMode)) return;
             e.preventDefault();
             if (canSubmit) {
               onSubmit();
@@ -518,11 +520,13 @@ export function StudioComposer({
       </div>
 
       <div className="mt-1.5 text-center text-mini text-[var(--ds-composer-hint-text)] select-none">
-        {t(
-          sendOnEnter
-            ? "common:image_page.composer_shortcut_enter_hint"
-            : "common:image_page.composer_shortcut_shift_hint",
-        )}
+        {sendShortcutMode === "mod_enter"
+          ? t("common:image_page.composer_shortcut_mod_hint", { mod: getPlatformModKeyLabel() })
+          : t(
+              sendShortcutMode === "enter"
+                ? "common:image_page.composer_shortcut_enter_hint"
+                : "common:image_page.composer_shortcut_shift_hint",
+            )}
       </div>
     </div>
   );

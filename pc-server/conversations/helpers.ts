@@ -16,6 +16,7 @@ import { fillContextLimit } from "../inference-engine/providers";
 import { finishToolParts } from "../inference-engine/parts";
 import { forgetSessionToolAllowances } from "../inference-engine/approval-gate";
 import { invalidateEngineSessions } from "../engines";
+import { emitTaskNotificationClear } from "./task-notification";
 
 /** 删会话路径的中止(唯一调用方 deleteConversationsById):意图 deleted——队列随会话清除,
  *  旧流收尾无事可做。 */
@@ -40,6 +41,7 @@ export function deleteConversationsById(ids: Set<string>) {
   const candidateFileIds = new Set<number>();
   for (const conversationId of ids) {
     abortConversationGeneration(conversationId);
+    emitTaskNotificationClear(conversationId);
     // R2-4+R2-6:close 详情流 + 清待发节点广播(见 dropConversationSse 注释)
     dropConversationSse(conversationId);
     // 会话删除即清其发送队列,并把队列中尚未落库的消息附件纳入候选回收池。

@@ -1,6 +1,6 @@
 // foundation/process-roles.ts — 进程角色表与唯一的「启动自己」(P7.2.1,方案 §5.14.3)
 //
-// 同一个可执行文件以三种身份运行:主程序 server、文档提取 extract-worker、引擎宿主 engine-host。子进程的身份写在
+// 同一个可执行文件以四种身份运行:主程序 server、文档提取 extract-worker、图像处理 image-worker、引擎宿主 engine-host。子进程的身份写在
 // 启动参数里、紧跟入口(argv[2],开发时与编译版相同)。不用环境变量:子进程的环境默认传给孙进程,插件在宿主进程里
 // 起的命令行、再起的本程序都会带上它;启动参数不照抄就不会带过去。
 // 入口 server.ts 只查这张表,再动态加载该身份的代码——先于数据目录锁、端口与启动黑匣子,子进程不跟主程序抢锁,
@@ -14,7 +14,7 @@
 import { resolve } from "node:path";
 import type { SpawnOptions, Subprocess } from "bun";
 
-export const PROCESS_ROLES = ["server", "extract-worker", "engine-host"] as const;
+export const PROCESS_ROLES = ["server", "extract-worker", "image-worker", "engine-host"] as const;
 export type ProcessRole = (typeof PROCESS_ROLES)[number];
 /** 由本程序启动的身份;主程序由用户或窗口壳启动,不带角色参数。 */
 export type ChildRole = Exclude<ProcessRole, "server">;

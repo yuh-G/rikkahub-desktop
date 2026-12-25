@@ -22,9 +22,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
 import { ChatMessageAvatarRow } from "./chat-message-avatar-row";
 import { MessageParts } from "./message-part";
+import { AudioPart } from "./parts/audio-part";
 import { NoticeCard } from "./parts/notice-part";
+import { VideoPart } from "./parts/video-part";
 import { ModelCallErrorCard } from "./model-call-error-card";
 import { OcrFallbackCard } from "./ocr-fallback-card";
+import { partitionUserMessageParts, UserMessageAttachments } from "./user-message-attachments";
 import Markdown from "~/components/markdown/markdown";
 import { toast } from "sonner";
 import { confirmDialog } from "~/stores/confirm-store";
@@ -950,10 +953,22 @@ export const ChatMessage = React.memo(
     const providers = useSettingsStore((state) => state.settings?.providers);
     const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
     const hasMessageContent = message.parts.some(hasRenderablePart);
+    const userPartition = React.useMemo(
+      () => (isUser ? partitionUserMessageParts(message.parts) : null),
+      [isUser, message.parts],
+    );
+    const shouldRenderBubble = isUser
+      ? Boolean(userPartition?.bubbleParts.some(hasRenderablePart))
+      : true;
     const hasModelCallError = messageHasModelCallError(message);
     const hasOcrFallbackError = messageHasOcrFallbackError(message);
-    const modelProviderId = providerIdForMessageModel(message.modelId, providers);
-    const providerModelId = providerModelIdForMessageModel(message.modelId, providers);
+    const [modelProviderId, providerModelId] = React.useMemo(
+      () => [
+        providerIdForMessageModel(message.modelId, providers),
+        providerModelIdForMessageModel(message.modelId, providers),
+      ],
+      [message.modelId, providers],
+    );
     const modelSettingsSearch = modelProviderId
       ? `?section=models&sub=providers&providerId=${encodeURIComponent(modelProviderId)}${providerModelId ? `&modelId=${encodeURIComponent(providerModelId)}` : ""}`
       : "?section=models&sub=providers";
@@ -1033,36 +1048,59 @@ export const ChatMessage = React.memo(
             />
           </div>
 
-          <div className={cn("flex min-w-0 w-full", isUser ? "justify-end" : "justify-start")}>
-            <div
-              data-message-bubble
-              className={cn(
-                "flex min-w-0 flex-col gap-2 text-sm leading-[1.72]",
-                isUser
-                  ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble-surface)] px-4 py-2.5 text-[var(--ds-text-primary)] shadow-[var(--ds-user-bubble-shadow)]"
-                  : showAssistantBubble
-                    ? "w-fit max-w-[92%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-assistant-bubble-surface)] px-3.5 py-2.5 shadow-[var(--ds-assistant-bubble-shadow)]"
-                    : "w-full",
-              )}
-            >
-              <MessageParts
-                parts={message.parts}
-                conversationId={conversationId}
-                activeChatModelId={message.modelId ?? model?.id ?? null}
-                messageId={message.id}
-                messageCreatedAt={message.createdAt}
-                messageFinishedAt={message.finishedAt}
-                awaitingApproval={awaitingApproval}
-                loading={loading}
-                assistant={assistant}
-                role={message.role as "USER" | "ASSISTANT" | "SYSTEM" | "TOOL"}
-                onToolApproval={onToolApproval}
-                onClickCitation={handleClickCitation}
-                citationOrdinalMap={citationOrdinalMap}
-                citationInfoMap={citationInfoMap}
-              />
+          {userPartition && userPartition.chipAttachments.length > 0 ? (
+            <UserMessageAttachments
+              parts={userPartition.chipAttachments}
+              selecting={selecting}
+            />
+          ) : null}
+
+          {userPartition && userPartition.standaloneMedia.length > 0 ? (
+            <div className="flex min-w-0 w-full justify-end">
+              <div className="flex max-w-[85%] flex-col items-end gap-2">
+                {userPartition.standaloneMedia.map((mediaPart, mediaIndex) =>
+                  mediaPart.type === "video" ? (
+                    <VideoPart key={`user-video-${mediaIndex}-${mediaPart.url}`} url={mediaPart.url} />
+                  ) : (
+                    <AudioPart key={`user-audio-${mediaIndex}-${mediaPart.url}`} url={mediaPart.url} />
+                  ),
+                )}
+              </div>
             </div>
-          </div>
+          ) : null}
+
+          {shouldRenderBubble ? (
+            <div className={cn("flex min-w-0 w-full", isUser ? "justify-end" : "justify-start")}>
+              <div
+                data-message-bubble
+                className={cn(
+                  "flex min-w-0 flex-col gap-2 text-sm leading-[1.72]",
+                  isUser
+                    ? "max-w-[85%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-user-bubble-surface)] px-4 py-2.5 text-[var(--ds-text-primary)] shadow-[var(--ds-user-bubble-shadow)]"
+                    : showAssistantBubble
+                      ? "w-fit max-w-[92%] rounded-[var(--ds-radius-lg)] bg-[var(--ds-assistant-bubble-surface)] px-3.5 py-2.5 shadow-[var(--ds-assistant-bubble-shadow)]"
+                      : "w-full",
+                )}
+              >
+                <MessageParts
+                  parts={userPartition ? userPartition.bubbleParts : message.parts}
+                  conversationId={conversationId}
+                  activeChatModelId={message.modelId ?? model?.id ?? null}
+                  messageId={message.id}
+                  messageCreatedAt={message.createdAt}
+                  messageFinishedAt={message.finishedAt}
+                  awaitingApproval={awaitingApproval}
+                  loading={loading}
+                  assistant={assistant}
+                  role={message.role as "USER" | "ASSISTANT" | "SYSTEM" | "TOOL"}
+                  onToolApproval={onToolApproval}
+                  onClickCitation={handleClickCitation}
+                  citationOrdinalMap={citationOrdinalMap}
+                  citationInfoMap={citationInfoMap}
+                />
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {showActions && (

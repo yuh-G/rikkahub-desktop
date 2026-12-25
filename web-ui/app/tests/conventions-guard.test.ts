@@ -323,6 +323,76 @@ describe("前端约定门禁", () => {
     ).toEqual([]);
   });
 
+  test("禁止使用编译为通配末端 :has(...) * 或污染全局 data-slot 的 Tailwind :has 变体(#82 样式重算风暴门禁)", () => {
+    const files = walkFiles(
+      APP_ROOT,
+      (rel) => /\.(?:tsx?|css)$/.test(rel) && !rel.endsWith(".test.ts") && !rel.endsWith(".test.tsx"),
+    );
+    const FORBIDDEN_HAS_RE = /\b(?:group-has-|peer-has-|has-data-\[slot=|has-data-\[variant=)/;
+    const violations: string[] = [];
+    for (const file of files) {
+      const raw = readFileSync(file, "utf8");
+      const stripped = file.endsWith(".css") ? stripCssComments(raw) : stripComments(raw);
+      const hit = stripped.match(FORBIDDEN_HAS_RE);
+      if (hit) {
+        violations.push(`${relative(APP_ROOT, file).replaceAll("\\", "/")}: ${hit[0]}`);
+      }
+    }
+    expect(
+      violations,
+      "group-has-* / peer-has-* 在 Tailwind v4 中编译为 :is(:where(.group):has(...) *) 通配末端选择器，会把单次按键或属性变更放大为全文档 O(N_DOM) RecalcStyle；请改为父节点直接持有的 data-has-* / group-data-*。",
+    ).toEqual([]);
+  });
+
+  test("虚拟列表几何安全门禁:MessageRow 严禁同步读取 offsetHeight/getBoundingClientRect,且后台保活槽位必须维持 content-visibility:hidden", () => {
+    const convSrc = stripComments(readFileSync(join(APP_ROOT, "routes", "conversations.tsx"), "utf8"));
+    const msgRowStart = convSrc.indexOf("function MessageRow(");
+    const msgRowEnd = convSrc.indexOf("const ConversationTimeline =", msgRowStart);
+    expect(msgRowStart).toBeGreaterThan(0);
+    expect(msgRowEnd).toBeGreaterThan(msgRowStart);
+    const msgRowBody = convSrc.slice(msgRowStart, msgRowEnd);
+    expect(msgRowBody).not.toContain("offsetHeight");
+    expect(msgRowBody).not.toContain("getBoundingClientRect");
+    expect(convSrc).toContain("[content-visibility:hidden]");
+
+    // 会话切换严禁新旧文字交叉渐隐渐显(outgoingId / transition-opacity / rk-content-enter--conversation)
+    const retainedStart = convSrc.indexOf("function RetainedTimelines(");
+    const retainedEnd = convSrc.indexOf("export function meta()", retainedStart);
+    expect(retainedStart).toBeGreaterThan(0);
+    expect(retainedEnd).toBeGreaterThan(retainedStart);
+    const retainedBody = convSrc.slice(retainedStart, retainedEnd);
+    expect(retainedBody).not.toContain("outgoingId");
+    expect(retainedBody).not.toContain("transition-opacity");
+    expect(convSrc).not.toContain("rk-content-enter--conversation");
+    // 时间线纵向滚动由单一状态机统管，禁止跨 Hook BridgeRef 补丁与固定毫秒落点超时启发式回潮
+    expect(convSrc).not.toContain("BridgeRef");
+    const navSrc = stripComments(
+      readFileSync(join(APP_ROOT, "hooks", "use-timeline-anchor-navigator.ts"), "utf8"),
+    );
+    expect(navSrc).not.toContain("POST_LANDING_HOLD_MS");
+  });
+
+  test("合成器滚动通道与托盘生命周期门禁:禁止常驻非被动全局滚轮监听,且 Tauri 托盘显隐必须同步内层 Webview", () => {
+    const files = walkFiles(
+      APP_ROOT,
+      (rel) => /\.tsx?$/.test(rel) && !rel.endsWith(".test.ts") && !rel.endsWith(".test.tsx") && rel !== "hooks/use-hotkeys.ts",
+    );
+    const BLOCKING_GLOBAL_WHEEL_RE =
+      /\b(?:window|document|documentElement|rootEl)\.addEventListener\(\s*["'](?:wheel|touchmove)["'][\s\S]{0,120}?passive\s*:\s*false/;
+    const violations = files
+      .filter((file) => BLOCKING_GLOBAL_WHEEL_RE.test(stripComments(readFileSync(file, "utf8"))))
+      .map((file) => relative(APP_ROOT, file).replaceAll("\\", "/"));
+    expect(violations, "禁止在 window/document 新增常驻 { passive: false } 的 wheel/touchmove 监听阻塞全视口 100Hz/120Hz 合成器滚动。").toEqual([]);
+
+    const rustLibPath = resolve(APP_ROOT, "..", "src-tauri", "src", "lib.rs");
+    if (existsSync(rustLibPath)) {
+      const rustSrc = readFileSync(rustLibPath, "utf8");
+      expect(rustSrc).toContain("webview.hide()");
+      expect(rustSrc).toContain("webview.show()");
+      expect(rustSrc).toContain("webview.set_focus()");
+    }
+  });
+
   test("field-sizing-* 只由 Textarea 的 autoSize 开关输出,大型编辑框保持定高布局边界", () => {
     const files = walkFiles(
       APP_ROOT,

@@ -19,6 +19,7 @@
  */
 
 import * as React from "react";
+import { useTimelineActive } from "~/contexts/timeline-activity-context";
 import { prefersReducedMotion } from "~/lib/motion";
 import {
   getStreamFrameCoordinator,
@@ -1337,6 +1338,10 @@ export class StreamFadeController {
       this.clearFadeScope(true);
       this.scheduler.pending.delete(this);
       this.stopIfIdle();
+      if (!this.active) {
+        this.dispose();
+        this.notifyIdleDispose();
+      }
       return;
     }
 
@@ -1347,6 +1352,10 @@ export class StreamFadeController {
       this.clearFadeScope(true);
       this.scheduler.pending.delete(this);
       this.stopIfIdle();
+      if (!this.active) {
+        this.dispose();
+        this.notifyIdleDispose();
+      }
       return;
     }
 
@@ -1356,6 +1365,10 @@ export class StreamFadeController {
       this.clearFadeScope(true);
       this.scheduler.pending.delete(this);
       this.stopIfIdle();
+      if (!this.active) {
+        this.dispose();
+        this.notifyIdleDispose();
+      }
       return;
     }
 
@@ -1514,6 +1527,8 @@ export function useStreamLogarithmicFade(
   active: boolean,
   speedCpsRef?: React.MutableRefObject<number>,
 ): void {
+  const timelineActive = useTimelineActive();
+  const effectiveActive = active && timelineActive;
   const controllerRef = React.useRef<StreamFadeController | null>(null);
   const hadStaticContentRef = React.useRef(false);
 
@@ -1527,27 +1542,27 @@ export function useStreamLogarithmicFade(
 
   React.useLayoutEffect(() => {
     const root = rootRef.current;
-    if (!active && controllerRef.current === null) {
-      if (root !== null && (root.textContent?.length ?? 0) > 0) {
+    if (!effectiveActive && controllerRef.current === null) {
+      if (!hadStaticContentRef.current && root !== null && (root.textContent?.length ?? 0) > 0) {
         hadStaticContentRef.current = true;
       }
       return;
     }
 
-    const enabled = typeof window !== "undefined" && !prefersReducedMotion();
+    const enabled = timelineActive && typeof window !== "undefined" && !prefersReducedMotion();
 
     if (!enabled) {
       if (controllerRef.current) {
         controllerRef.current.dispose();
         controllerRef.current = null;
       }
-      if (root !== null && (root.textContent?.length ?? 0) > 0) {
+      if (!hadStaticContentRef.current && root !== null && (root.textContent?.length ?? 0) > 0) {
         hadStaticContentRef.current = true;
       }
       return;
     }
 
-    if (controllerRef.current === null && root !== null && active) {
+    if (controllerRef.current === null && root !== null && effectiveActive) {
       controllerRef.current = StreamFadeController.create(root, () => {
         controllerRef.current = null;
       });
@@ -1556,8 +1571,8 @@ export function useStreamLogarithmicFade(
       }
     }
 
-    controllerRef.current?.update(enabled, active, speedCpsRef?.current ?? 100);
-    if (root !== null && (root.textContent?.length ?? 0) > 0) {
+    controllerRef.current?.update(enabled, effectiveActive, speedCpsRef?.current ?? 100);
+    if (!hadStaticContentRef.current && root !== null && (root.textContent?.length ?? 0) > 0) {
       hadStaticContentRef.current = true;
     }
   });

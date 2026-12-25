@@ -6,6 +6,7 @@ import { AspectRatioGlyph } from "~/components/image-studio/aspect-ratio-glyph";
 import type { ImageAspectRatio } from "~/components/image-studio/types";
 import { AIIcon } from "~/components/ui/ai-icon";
 import { Button } from "~/components/ui/button";
+import { useTimelineActive } from "~/contexts/timeline-activity-context";
 import { useElapsedSeconds } from "~/hooks/use-elapsed-since";
 import { cn } from "~/lib/utils";
 
@@ -49,17 +50,25 @@ function parseCssRgbTuple(raw: string, fallback: [number, number, number]): [num
  * - 严格兼容 prefers-reduced-motion 与无头单测环境。
  */
 export function WaterRippleCanvas({ className }: { className?: string }) {
+  const timelineActive = useTimelineActive();
+  const timelineActiveRef = React.useRef(timelineActive);
+  timelineActiveRef.current = timelineActive;
+  const ensureLoopRef = React.useRef<(() => void) | null>(null);
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const startMsRef = React.useRef<number>(0);
   const pointerWavesRef = React.useRef<PointerWave[]>([]);
   const lastSpawnRef = React.useRef<number>(0);
 
   React.useEffect(() => {
+    ensureLoopRef.current?.();
+  }, [timelineActive]);
+
+  React.useEffect(() => {
     if (typeof window === "undefined") return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    let ctx: CanvasRenderingContext2D | null = null;
+    let ctx: CanvasRenderingContext2D | null;
     try {
       ctx = canvas.getContext("2d", { alpha: false });
     } catch {
@@ -73,7 +82,8 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
         window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
     let reducedMotion = checkReducedMotion();
-    let isVisible = typeof document === "undefined" || !document.hidden;
+    let isIntersecting = true;
+    let isDocVisible = typeof document === "undefined" || !document.hidden;
 
     canvas.width = BUFFER_SIZE;
     canvas.height = BUFFER_SIZE;
@@ -111,7 +121,8 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
     const startMs = performance.now();
     startMsRef.current = startMs;
 
-    const shouldAnimate = () => !reducedMotion && isVisible;
+    const shouldAnimate = () =>
+      !reducedMotion && isIntersecting && isDocVisible && timelineActiveRef.current;
     const ensureLoopState = () => {
       if (shouldAnimate()) {
         if (!rafId) rafId = window.requestAnimationFrame(renderFrame);
@@ -120,6 +131,7 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
         rafId = 0;
       }
     };
+    ensureLoopRef.current = ensureLoopState;
 
     const themeObserver =
       typeof MutationObserver !== "undefined"
@@ -142,14 +154,14 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
         ? new IntersectionObserver((entries) => {
             const entry = entries[0];
             if (!entry) return;
-            isVisible = entry.isIntersecting && !document.hidden;
+            isIntersecting = entry.isIntersecting;
             ensureLoopState();
           })
         : null;
     intersectionObserver?.observe(canvas);
 
     const handleVisibilityChange = () => {
-      isVisible = !document.hidden;
+      isDocVisible = !document.hidden;
       ensureLoopState();
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -258,6 +270,7 @@ export function WaterRippleCanvas({ className }: { className?: string }) {
 
     renderFrame(startMs);
     return () => {
+      ensureLoopRef.current = null;
       if (rafId) window.cancelAnimationFrame(rafId);
       themeObserver?.disconnect();
       intersectionObserver?.disconnect();

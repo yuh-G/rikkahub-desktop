@@ -23,6 +23,8 @@ import type {
   McpHealthSnapshotDto,
   MemorySnapshot,
   Settings,
+  TaskNotificationClearEventDto,
+  TaskNotificationEventDto,
 } from "~/types";
 import type { PluginInstallProgressEventDto, PluginReinstallStateEventDto } from "~/types/plugins";
 import type { UsageSnapshot } from "@server/model-providers/usage/types";
@@ -38,6 +40,8 @@ export interface AppEventMap {
   provider_usage: UsageSnapshot;
   plugin_install_progress: PluginInstallProgressEventDto;
   plugin_reinstall_state: PluginReinstallStateEventDto;
+  task_notification: TaskNotificationEventDto;
+  task_notification_clear: TaskNotificationClearEventDto;
 }
 
 /** 订阅供应商登录进度(方案 §4.3 三态卡片)。凭据永不下发——只载阶段/验证码/地址。 */

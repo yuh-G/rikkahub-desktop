@@ -378,6 +378,7 @@ Please report packaging issues to their maintainers.
 | `--password <pw>` | `RIKKAHUB_PASSWORD` | none | Access password for the web UI and API. |
 | `--no-open` | | opens the browser | Don't open a browser window at startup. |
 | | `RIKKAHUB_PC_DATA_DIR` | `pc-data/` next to the binary | Data folder. |
+| | `RIKKAHUB_MODEL_IDLE_TIMEOUT_MS` | `600000` | Model HTTP header & stream idle timeout in ms (`5000`–`2147483647`, or `0` / `disabled` to turn off). |
 | | `RIKKAHUB_ANALYTICS` | on in release builds | `0` turns off anonymous usage statistics. |
 
 <div align="right">

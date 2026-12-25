@@ -7,6 +7,7 @@
  */
 
 import * as React from "react";
+import { useTimelineActive } from "~/contexts/timeline-activity-context";
 import {
   PHYSICAL_BOTTOM_EPSILON_PX,
   USER_ESCAPE_COOLDOWN_MS,
@@ -42,6 +43,12 @@ export interface SmoothVirtuosoFollowResult {
   handleVirtuosoAtBottomStateChange: (atBottom: boolean) => void;
   /** 显式重钉底部（点击「回到底部」或发出新消息时调用，立即清除冷却锁）。 */
   repinBottom: () => void;
+  /** 显式离底解钉（如点击右侧快速跳转条跳往指定轮次时调用，立即打逃逸戳并解钉）。 */
+  escapeBottom: () => void;
+  /** 开启确定性回底收敛租约（防长距离虚拟跳转中途被过渡 scroll 误解钉，任意向上手势立即打断）。 */
+  beginBottomSeek: (durationMs?: number) => void;
+  cancelBottomSeek: () => void;
+  bottomSeekUntilRef: React.MutableRefObject<number>;
   /** 按真实滚动几何校准图钉（内容高度变化不会触发 scroll 事件，由列表总高变化回调调用）。 */
   syncPinFromGeometry: () => boolean;
 }
@@ -55,6 +62,8 @@ export function useSmoothVirtuosoFollow({
   isAtBottomRef,
   onPinChange,
 }: UseSmoothVirtuosoFollowOptions): SmoothVirtuosoFollowResult {
+  const timelineActive = useTimelineActive();
+  const effectiveActive = active && timelineActive;
   const onPinChangeRef = React.useRef(onPinChange);
   onPinChangeRef.current = onPinChange;
 
@@ -73,13 +82,17 @@ export function useSmoothVirtuosoFollow({
     lastUserEscapeAtRef,
     lastUserScrollDirRef,
     lastProgrammaticWriteAtRef,
+    bottomSeekUntilRef,
     setPinnedState,
     repinBottom,
+    escapeBottom,
+    beginBottomSeek,
+    cancelBottomSeek,
     syncPinFromGeometry,
   } = useSmoothContainerFollow({
     scrollerEl,
     runwayEl,
-    active,
+    active: effectiveActive,
     streaming: isGenerating,
     enabled,
     repinTolerancePx: VIRTUOSO_REPIN_TOLERANCE_PX,
@@ -126,13 +139,18 @@ export function useSmoothVirtuosoFollow({
         if (liveDistance !== null && liveDistance > PHYSICAL_BOTTOM_EPSILON_PX) {
           return;
         }
+        bottomSeekUntilRef.current = -Infinity;
         setPinnedState(true);
+        return;
+      }
+
+      if (now < bottomSeekUntilRef.current) {
         return;
       }
 
       if (
         enabled &&
-        active &&
+        effectiveActive &&
         (isGenerating || inSettleQuietRef.current) &&
         pinnedRef.current
       ) {
@@ -152,7 +170,8 @@ export function useSmoothVirtuosoFollow({
       setPinnedState(false);
     },
     [
-      active,
+      bottomSeekUntilRef,
+      effectiveActive,
       enabled,
       isGenerating,
       lastProgrammaticWriteAtRef,
@@ -168,6 +187,10 @@ export function useSmoothVirtuosoFollow({
     lastUserEscapeAtRef,
     handleVirtuosoAtBottomStateChange,
     repinBottom,
+    escapeBottom,
+    beginBottomSeek,
+    cancelBottomSeek,
+    bottomSeekUntilRef,
     syncPinFromGeometry,
   };
 }

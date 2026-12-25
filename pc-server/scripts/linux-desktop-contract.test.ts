@@ -9,7 +9,7 @@
 //      ensure-bash-bundle-stub.ts 与 `--splitting`;
 //   5. build-linux.yml 与 build-linux.sh 产出的包名必须命中 update/check 的 Linux 资产正则,且随包脚本均为 LF 换行。
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..");
@@ -19,12 +19,34 @@ function readRepo(relPath: string): string {
 }
 
 describe("Linux Tauri 桌面端与构建管线架构契约", () => {
-  test("lib.rs 的所有 #[tauri::command] 与 build.rs / capabilities/main.json 100% 对齐", () => {
+  test("lib.rs 的所有 #[tauri::command] 与 build.rs / capabilities/*.json 100% 对齐", () => {
     const libRs = readRepo("web-ui/src-tauri/src/lib.rs");
     const buildRs = readRepo("web-ui/src-tauri/build.rs");
-    const capability = JSON.parse(readRepo("web-ui/src-tauri/capabilities/main.json")) as {
+    const mainCapability = JSON.parse(readRepo("web-ui/src-tauri/capabilities/main.json")) as {
       permissions: string[];
+      remote?: { urls?: string[] };
     };
+    const capDir = join(REPO_ROOT, "web-ui/src-tauri/capabilities");
+    const capFiles = readdirSync(capDir).filter((f) => f.endsWith(".json"));
+    expect(capFiles).toContain("main.json");
+
+    const grantedPermissions = new Set<string>();
+    for (const file of capFiles) {
+      const cap = JSON.parse(readFileSync(join(capDir, file), "utf8")) as {
+        permissions: string[];
+        remote?: { urls?: string[] };
+      };
+      // 每个窗口 capability 均须显式放行本地回环远程 URL，否则 Linux / Windows WebView 会被 Tauri v2 ACL 拦截
+      expect(cap.remote?.urls ?? [], `${file} 缺少 localhost 远程 URL 授权`).toContain(
+        "http://localhost:*/*",
+      );
+      expect(cap.remote?.urls ?? [], `${file} 缺少 127.0.0.1 远程 URL 授权`).toContain(
+        "http://127.0.0.1:*/*",
+      );
+      for (const perm of cap.permissions) {
+        grantedPermissions.add(perm);
+      }
+    }
 
     const definedCommands = [
       ...libRs.matchAll(/#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)\b/g),
@@ -40,13 +62,13 @@ describe("Linux Tauri 桌面端与构建管线架构契约", () => {
     for (const cmd of definedCommands) {
       const permission = `allow-${cmd.replaceAll("_", "-")}`;
       expect(
-        capability.permissions,
-        `capabilities/main.json 缺少 ${cmd} 对应的远程 URL 权限 "${permission}"`,
-      ).toContain(permission);
+        grantedPermissions.has(permission),
+        `capabilities/*.json 缺少 ${cmd} 对应的远程 URL 权限 "${permission}"`,
+      ).toBe(true);
     }
 
-    // Linux Wayland/GTK 无边框窗口 8 方向边缘缩放权限
-    expect(capability.permissions).toContain("core:window:allow-start-resize-dragging");
+    // Linux Wayland/GTK 主窗口无边框 8 方向边缘缩放权限
+    expect(mainCapability.permissions).toContain("core:window:allow-start-resize-dragging");
   });
 
   test("Cargo.toml 保留 Linux 桌面目标依赖且不启用 panic = \"abort\"", () => {
