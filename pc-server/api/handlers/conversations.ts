@@ -1,3 +1,4 @@
+import { referencedImage } from "../../workspace/referenced-image";
 // api/handlers/conversations.ts — 会话路由（stream、batch-delete、列表/分页/搜索、单会话子路由）
 // 纪律：纯搬迁自 server.ts routeApi()；生成编排（generateAnswer 等）仍在 server.ts，经导入使用。
 
@@ -181,6 +182,16 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     // 清出(否则另一请求 checkout 会装出第二实例,并发修改互相丢失)。try/finally 配对。
     checkoutConversation(conversation.id);
     try { // 块内 300+ 行保持原缩进(纯搬迁最小 diff),与结尾 } finally 配对
+
+    if (sub === "referenced-image" && request.method === "POST") {
+      const workspace = conversation.workspaceId && getWorkspace(conversation.workspaceId);
+      if (!workspace || request.headers.get("sec-fetch-site") === "cross-site") return error("Unavailable", 403);
+      const { messageId, path } = await readJson<{ messageId: string; path: string }>(request);
+      if (typeof messageId !== "string" || typeof path !== "string") return error("Invalid reference", 400);
+      const dataUrl = await referencedImage(conversation, workspace, messageId, path).catch(() => null);
+      if (!dataUrl) return error("Image unavailable", 404);
+      return json({ dataUrl }, { headers: { "Cache-Control": "no-store" } });
+    }
 
     // I-2:REST 详情默认保持全量(导出/分享/ensureFullConversationDetail 依赖完整数据);
     // 流式兜底轮询可显式传 ?window=1 仅取最近窗口 + 全量 nodeStamps 清单,避免百轮长会话每 10s 全量拉取与整树重挂。

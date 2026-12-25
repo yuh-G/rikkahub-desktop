@@ -17,6 +17,8 @@ import { ToolPart as ToolStepPart, PendingToolAttentionCard } from "./parts/tool
 import { WorkspaceActionCard, WorkspaceActionStep } from "./parts/workspace-tool-part";
 import { VideoPart } from "./parts/video-part";
 import { TypingIndicator } from "~/components/ui/typing-indicator";
+import { imageReferences } from "@server/workspace/image-references";
+import { ReferencedImage } from "./parts/referenced-image";
 import { usePaneContainer } from "~/components/workspace/pane-container-context";
 import { applyAssistantRegexes } from "~/lib/assistant-regex";
 // 分组规则(抽屉合并方案,2026-09-05 拍板):连续 reasoning/工具调用合并进一张
@@ -308,6 +310,16 @@ export const MessageParts = React.memo(
                 citationOrdinalMap,
                 citationInfoMap,
               )}
+              {isWorkspace && role === "ASSISTANT" && !loading && conversationId && messageId &&
+                block.part.type === "text" && block.part.text.includes(String.fromCharCode(96)) &&
+                imageReferences(block.part.text).map((path) => (
+                  <ReferencedImage
+                    key={JSON.stringify([conversationId, messageId, path])}
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    path={path}
+                  />
+                ))}
             </React.Fragment>
           );
         })}
