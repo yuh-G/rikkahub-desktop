@@ -642,7 +642,7 @@ export function pruneModelImagesCacheLru(maxBytes: number = MODEL_IMAGES_CACHE_M
   }
 
   const now = Date.now();
-  const groups = new Map<string, { mtimeMs: number; size: number; files: string[] }>();
+  const groups = new Map<string, { mtimeMs: number; hasManifest: boolean; size: number; files: string[] }>();
   let totalBytes = 0;
 
   for (const name of names) {
@@ -669,10 +669,13 @@ export function pruneModelImagesCacheLru(maxBytes: number = MODEL_IMAGES_CACHE_M
     const keyMatch = name.match(/^([0-9a-f]{32})(?:-\d+\.bin|\.json)$/);
     if (!keyMatch) continue;
     const key = keyMatch[1]!;
-    const group = groups.get(key) ?? { mtimeMs: 0, size: 0, files: [] };
+    const group = groups.get(key) ?? { mtimeMs: 0, hasManifest: false, size: 0, files: [] };
     group.size += st.size;
     group.files.push(full);
-    if (name.endsWith(".json") || group.mtimeMs === 0) {
+    if (name.endsWith(".json")) {
+      group.mtimeMs = st.mtimeMs;
+      group.hasManifest = true;
+    } else if (!group.hasManifest) {
       group.mtimeMs = Math.max(group.mtimeMs, st.mtimeMs);
     }
     groups.set(key, group);
