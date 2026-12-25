@@ -875,3 +875,36 @@
 :root.dark {
   --ds-canvas-status-surface: rgba(0, 0, 0, 0.62);
 }
+
+/* 推理滑轨主题色相种子与峰值星云演进方向精调:
+   - claude / luxury 主按钮为无彩度深墨/暖白，改取其点睛彩色 --ds-accent 作为种子色;
+   - 暖陶 / 曜金 / 琥珀 / 暮色等暖色相采用负向色环演进(向绯红晚霞与深空紫罗兰流动)，避开土黄区;
+   - 松林 / 森野(绿→极光青蓝)与霁青 / 深海 / 雅致(蓝→靛紫罗兰)使用正向演进。 */
+:root[data-theme="claude"],
+:root.dark[data-theme="claude"] {
+  --ds-reasoning-seed: var(--ds-accent);
+  --ds-reasoning-hue-shift: -64;
+}
+
+:root[data-theme="luxury"],
+:root.dark[data-theme="luxury"] {
+  --ds-reasoning-seed: var(--ds-accent);
+  --ds-reasoning-hue-shift: -78;
+}
+
+:root[data-theme="retro"],
+:root.dark[data-theme="retro"] {
+  --ds-reasoning-hue-shift: -68;
+}
+
+:root[data-theme="dusk"],
+:root.dark[data-theme="dusk"] {
+  --ds-reasoning-hue-shift: 82;
+}
+
+:root[data-theme="default"],
+:root.dark[data-theme="default"],
+:root[data-theme="nature"],
+:root.dark[data-theme="nature"] {
+  --ds-reasoning-hue-shift: 76;
+}
