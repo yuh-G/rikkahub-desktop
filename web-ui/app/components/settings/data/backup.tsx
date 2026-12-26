@@ -9,6 +9,7 @@ import { Button } from "~/components/ui/button";
 import { Notice } from "~/components/ui/notice";
 import api, { appendWebAuthQuery } from "~/services/api";
 import { clearPendingDisplayPatches } from "~/lib/settings-patch";
+import { extractErrorMessage } from "~/lib/error";
 import { isTauriEnvironment } from "~/lib/system-info";
 import { patchSettingsLocal } from "~/lib/settings-patch";
 import { useSettingsStore } from "~/stores/app-store";
@@ -248,8 +249,8 @@ export function BackupSection({
             // Try to surface the server-side error message rather than the raw status code.
             let serverError = `HTTP ${xhr.status}`;
             try {
-              const parsed = JSON.parse(xhr.responseText) as { error?: string };
-              if (parsed.error) serverError = parsed.error;
+              const parsed = JSON.parse(xhr.responseText) as { error?: string; errorCode?: string };
+              serverError = extractErrorMessage(parsed, parsed.error || serverError);
             } catch {
               /* keep status code */
             }
@@ -272,7 +273,7 @@ export function BackupSection({
             : t("settings:data.import_android"),
         );
       } else {
-        toast.success(t("settings:data.import_done"));
+        toast.success(t("settings:data.import_done"), { description: result.summary?.join("；") });
       }
       // 安全告警（如导入携带 custom_js 可执行脚本）：停留时间加长，确保用户看到
       for (const warning of result.warnings ?? []) {

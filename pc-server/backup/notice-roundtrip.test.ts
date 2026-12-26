@@ -14,7 +14,7 @@ const jsonStore = await import("../persistence/json-store");
 const { defaultState } = await import("../app-config/defaults");
 const conversations = await import("../conversations");
 const { searchMessageFts } = await import("../conversations/fts");
-const { applyAndroidZipBackupFromPath } = await import("./import");
+const { applyZipBackupFromPath } = await import("./import");
 const { createSettingsBackupZipToPath } = await import("./export");
 const { readZipEntries } = await import("../files/index");
 const { buildZip } = await import("../test-utils/build-zip");
@@ -78,7 +78,7 @@ function appBackupZip(): string {
 describe("notice 片段的备份往返", () => {
   test("APP 导入:片段原样在、不进全文索引;导出给 APP:原样带回,不降级", () => {
     conversations.openConversationsDb();
-    const result = applyAndroidZipBackupFromPath(appBackupZip());
+    const result = applyZipBackupFromPath(appBackupZip());
     expect(result.dbReadError).toBeNull();
     expect(result.conversationsImported).toBe(1);
 

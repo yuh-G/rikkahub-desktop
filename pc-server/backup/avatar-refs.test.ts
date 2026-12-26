@@ -1,5 +1,5 @@
 // issue4 回归网:头像引用跨端双向改写(WebDAV 备份恢复"头像丢失"的修复面,专题3 H-1)。
-// 端到端(createSettingsBackupZipToPath / applyAndroidZipBackupFromPath)已用隔离数据目录
+// 端到端(createSettingsBackupZipToPath / applyZipBackupFromPath)已用隔离数据目录
 // 手工实证双向正确;涉全局 state 与真实落盘,不进单测。这里锁纯函数层:
 //   PC→APP:avatar.type FQN 化 + /api/files/<id>/content 反写安卓 upload URI
 //   APP→PC:FQN 回短格式 + file:///…/upload/<name> 改写 /api/files/<id>/content

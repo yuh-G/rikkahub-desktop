@@ -457,6 +457,9 @@
     "manual_download_hint": "当前环境不支持应用内直连下载，请前往 GitHub Release 页面获取安装包。"
   },
   "errors": {
+    "backup_unknown_zip": "未识别到可恢复的 RikkaHub 备份，请检查所选 ZIP 文件",
+    "backup_invalid_settings": "备份设置缺失或格式无效",
+    "backup_invalid_database": "无法读取备份中的会话库",
     "network_unreachable": "无法连接到本地服务，请稍候重试；若持续出现请重启应用",
     "load_conversations_failed": "加载会话失败",
     "read_image_failed": "读取图片失败",

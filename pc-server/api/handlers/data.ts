@@ -1,19 +1,20 @@
 // api/handlers/data.ts — 数据备份路由（data/webdav/*、data/s3/*、data/export|import|register-schema）
 // 纪律：纯搬迁自 server.ts routeApi()；备份 zip 结构与 Android 互导契约冻结。
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { Database } from "bun:sqlite";
-import type { S3Config, State, WebDavConfig } from "../../foundation/types";
+import type { S3Config, WebDavConfig } from "../../foundation/types";
 import { dataDir } from "../../foundation/paths";
 import { isWindowsReservedName } from "../../foundation/windows-names";
 import { tempDir } from "../../foundation/platform";
 import { friendlyRequestError } from "../../foundation/net";
+import { CodedError } from "../../foundation/errors";
 import { state } from "../../persistence/json-store";
 import { getConversationsDb } from "../../conversations";
 import { countConversations } from "../../conversations/read-queries";
 import { createSettingsBackupZipToPath } from "../../backup/export";
-import { applyAndroidZipBackupFromPath, applyBackupPayload, buildImportWarnings, customJsImportWarning, customJsScriptSignatures } from "../../backup/import";
+import { applyBackupFromPath, buildImportWarnings, customJsImportWarning, customJsScriptSignatures } from "../../backup/import";
 import { normalizeS3Config, normalizeWebDavConfig } from "../../app-config/backup-config";
 import {
   s3Backup,
@@ -38,6 +39,16 @@ import { reinstallMissingPlugins } from "./plugins";
 /** 备份不带插件包:恢复完把包不在的市场 / Git 来源插件放到后台重装(不等它,结果进错误中心)。 */
 function afterRestore(): void {
   void reinstallMissingPlugins();
+}
+
+function restoreError(err: unknown, status: number) {
+  if (err instanceof CodedError) return error(err.message, 400, err.errorCode);
+  return error(err instanceof Error ? err.message : String(err), status);
+}
+
+function restoreStreamError(err: unknown) {
+  if (err instanceof CodedError) return { error: err.message, errorCode: err.errorCode };
+  return { error: friendlyRequestError(err, state.settings.proxyConfig) };
 }
 
 export async function handleDataRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
@@ -92,7 +103,7 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
       // settings GET/SSE 同一净化纪律(auth.ts stripAuthSecrets),绝不原样出站。
       return json({ status: "restored", settings: stripAuthSecrets(state.settings) });
     } catch (err) {
-      return error(err instanceof Error ? err.message : String(err), 502);
+      return restoreError(err, 502);
     }
   }
   if (path === "data/webdav/delete" && request.method === "POST") {
@@ -139,7 +150,7 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
           afterRestore();
           send("done", { status: "restored", settings: stripAuthSecrets(state.settings) });
         } catch (err) {
-          send("error", { error: friendlyRequestError(err, state.settings.proxyConfig) });
+          send("error", restoreStreamError(err));
         } finally {
           controller.close();
         }
@@ -189,7 +200,7 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
       // 同 WebDAV restore:恢复后的 settings 必须经 stripAuthSecrets 才能回传前端。
       return json({ status: "restored", settings: stripAuthSecrets(state.settings) });
     } catch (err) {
-      return error(err instanceof Error ? err.message : String(err), 502);
+      return restoreError(err, 502);
     }
   }
   if (path === "data/s3/delete" && request.method === "POST") {
@@ -236,7 +247,7 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
           afterRestore();
           send("done", { status: "restored", settings: stripAuthSecrets(state.settings) });
         } catch (err) {
-          send("error", { error: friendlyRequestError(err, state.settings.proxyConfig) });
+          send("error", restoreStreamError(err));
         } finally {
           controller.close();
         }
@@ -473,49 +484,30 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
         writeFileSync(onDiskPath, Buffer.from(await file.arrayBuffer()));
       }
 
-      // Detect format from first 4 bytes of the on-disk file.
-      const magicBytes = new Uint8Array(await Bun.file(onDiskPath).slice(0, 4).arrayBuffer());
-      const isZip = magicBytes.length >= 4 && magicBytes[0] === 0x50 && magicBytes[1] === 0x4B && magicBytes[2] === 0x03 && magicBytes[3] === 0x04;
-      console.log(`[import] file format: ${isZip ? "Android zip" : "PC json"}`);
-
-      if (isZip) {
-        const summary = applyAndroidZipBackupFromPath(onDiskPath);
-        afterRestore();
-        const elapsed = ((Date.now() - importStartedAt) / 1000).toFixed(1);
-        console.log(`[import] Android zip processed in ${elapsed}s: settings=${summary.settingsImported} files=${summary.filesImported} skills=${summary.skillsImported} convs=${summary.conversationsImported} dbErr=${summary.dbReadError ?? "none"}`);
-        const messages = [
-          summary.settingsImported ? "已恢复设置（供应商、助手、搜索服务、MCP、提示注入、世界书、快捷消息）" : "未发现可恢复的设置文件",
-          summary.conversationsImported ? `已恢复 ${summary.conversationsImported} 条对话历史` : "",
-          summary.filesImported ? `已恢复 ${summary.filesImported} 个附件` : "",
-          summary.skillsImported ? `已恢复 ${summary.skillsImported} 个 Skill 文件` : "",
-          summary.dbReadError ? `对话历史导入失败：${summary.dbReadError}` : "",
-        ].filter(Boolean);
-        const zipCustomJsWarning = customJsImportWarning(customJsBefore, state.settings);
-        // B2:汇总降级警告(custom_js 安全提醒 + 结构化降级报告),前端据此弹结果卡——
-        // 「成功但跳过/降级了 N 项」不再静默。
-        const zipWarnings = [
-          ...(zipCustomJsWarning ? [zipCustomJsWarning] : []),
-          ...buildImportWarnings(summary.report),
-        ];
-        return json({ status: "imported", source: "android-zip", summary: messages, warnings: zipWarnings, settings: stripAuthSecrets(state.settings) });
-      }
-      // PC JSON path — safe to read fully into memory; JSON backups are KB-MB, not GB.
-      const text = readFileSync(onDiskPath, "utf-8");
-      const body = JSON.parse(text) as { state?: Partial<State>; skills?: unknown } & Partial<State>;
-      const jsonReport = applyBackupPayload(body);
+      const summary = await applyBackupFromPath(onDiskPath);
       afterRestore();
       const elapsed = ((Date.now() - importStartedAt) / 1000).toFixed(1);
-      console.log(`[import] PC json processed in ${elapsed}s`);
-      const jsonCustomJsWarning = customJsImportWarning(customJsBefore, state.settings);
-      const jsonWarnings = [
-        ...(jsonCustomJsWarning ? [jsonCustomJsWarning] : []),
-        ...buildImportWarnings(jsonReport),
-      ];
-      return json({ status: "imported", source: "pc-json", warnings: jsonWarnings, settings: stripAuthSecrets(state.settings) });
+      const warnings = buildImportWarnings(summary.report);
+      const customJsWarning = customJsImportWarning(customJsBefore, state.settings);
+      if (customJsWarning) warnings.unshift(customJsWarning);
+
+      if (summary.source === "pc-json") {
+        console.log("[import] PC json processed in", elapsed, "s");
+        return json({ status: "imported", source: summary.source, warnings, settings: stripAuthSecrets(state.settings) });
+      }
+      console.log(`[import] ${summary.source} processed in ${elapsed}s: settings=${summary.settingsImported} files=${summary.filesImported} skills=${summary.skillsImported} convs=${summary.conversationsImported} dbErr=${summary.dbReadError ?? "none"}`);
+      const messages = [
+        summary.settingsImported ? "已恢复设置（供应商、助手、搜索服务、MCP、提示注入、世界书、快捷消息）" : "未发现可恢复的设置文件",
+        summary.conversationsImported ? `已恢复 ${summary.conversationsImported} 条对话历史` : "",
+        summary.filesImported ? `已恢复 ${summary.filesImported} 个附件` : "",
+        summary.skillsImported ? `已恢复 ${summary.skillsImported} 个 Skill 文件` : "",
+        summary.dbReadError ? `对话历史导入失败：${summary.dbReadError}` : "",
+      ].filter(Boolean);
+      return json({ status: "imported", source: summary.source, summary: messages, warnings, settings: stripAuthSecrets(state.settings) });
     } catch (err) {
       const elapsed = ((Date.now() - importStartedAt) / 1000).toFixed(1);
       console.error(`[import] failed after ${elapsed}s:`, err);
-      return error(err instanceof Error ? err.message : "Invalid backup file", 400);
+      return restoreError(err, 400);
     } finally {
       // Always clean up the upload temp dir on success or failure. Avoids accumulating
       // 10+ GB of stale uploads on disk if the user retries.
