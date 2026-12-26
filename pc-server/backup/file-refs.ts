@@ -1,11 +1,10 @@
 // backup/file-refs.ts — 附件引用扫描/改写与内容指纹(备份 2.0 批5)。
-// PC 全系统对附件的引用只有一种形态:/api/files/<id>/content(api/handlers/files.ts 路由;
-// 消息 part、工具输出、生图画廊 url、助手头像均是)。generatedImages.fileId 是唯一的
-// 纯数字引用,由调用方单独处理。
+// 消息、工具输出、画室和头像用 /api/files/<id>/content。消息附件还可能缓存
+// metadata.fileId；画室的产物、参考图和遮罩另有数字引用。重编号时这些值要一起更新。
 
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync } from "node:fs";
-import type { JsonValue } from "../foundation/types";
+import type { JsonValue, State } from "../foundation/types";
 
 const PC_FILE_URL_RE = /\/api\/files\/(\d+)\/content/g;
 
@@ -69,7 +68,30 @@ export function rewritePcFileUrlsDeep(value: JsonValue, idMap: Map<number, numbe
   if (value && typeof value === "object") {
     const out: Record<string, JsonValue> = {};
     for (const [k, v] of Object.entries(value)) out[k] = rewritePcFileUrlsDeep(v as JsonValue, idMap);
+    // 输入框用 metadata.fileId 查询附件解析进度。以重写后的本地 URL 为准，
+    // 不要对所有名为 fileId 的字段做替换（工具结果里也可能有自己的编号）。
+    const meta = out.metadata;
+    if (out.url !== value.url && typeof out.url === "string" &&
+        meta && typeof meta === "object" && !Array.isArray(meta) && typeof meta.fileId === "number") {
+      const ref = /^\/api\/files\/(\d+)\/content(?:[?#]|$)/.exec(out.url);
+      if (ref) meta.fileId = Number(ref[1]);
+    }
     return out;
   }
   return value;
+}
+
+/** 恢复备份和本机文件去重共用的设置、画室引用改写。会话由调用方按各自的存储方式处理。 */
+export function remapSettingsAndImages(target: Pick<State, "settings" | "generatedImages">, idMap: Map<number, number>): void {
+  const remap = (id: number) => idMap.get(id) ?? id;
+  target.settings = rewritePcFileUrlsDeep(target.settings as unknown as JsonValue, idMap) as unknown as State["settings"];
+  if (!Array.isArray(target.generatedImages)) return;
+  const images = rewritePcFileUrlsDeep(target.generatedImages as unknown as JsonValue, idMap) as unknown as State["generatedImages"];
+  for (const image of images) {
+    image.fileId = remap(image.fileId);
+    if (typeof image.maskFileId === "number") image.maskFileId = remap(image.maskFileId);
+    image.sourceFileIds = Array.isArray(image.sourceFileIds) ? image.sourceFileIds.map(remap) : [];
+    image.sourcePaths = image.sourceFileIds.join(",");
+  }
+  target.generatedImages = images;
 }

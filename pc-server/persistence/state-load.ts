@@ -38,7 +38,7 @@ import { claudePromptCachingDefault } from "../model-providers/prompt-cache-defa
 import { normalizeTtsProviders } from "../media/tts";
 import { normalizeAsrProviders } from "../media/asr";
 import { normalizeS3Config, normalizeWebDavConfig } from "../app-config/backup-config";
-import { hashFileSha256, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } from "../backup/file-refs";
+import { hashFileSha256, remapSettingsAndImages, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } from "../backup/file-refs";
 import { writeExtractedTextSidecar } from "../files/index";
 import { rebuildFtsFromNodeTable } from "../conversations/fts";
 import { normalizeRequestStats } from "../api/logs";
@@ -867,36 +867,7 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
         throw txErr;
       }
       if (changedNodes > 0) rebuildFtsFromNodeTable(db);
-      stateObj.settings = rewritePcFileUrlsDeep(
-        stateObj.settings as unknown as JsonValue,
-        idMap,
-      ) as unknown as typeof stateObj.settings;
-      if (Array.isArray(stateObj.generatedImages)) {
-        const rewritten = rewritePcFileUrlsDeep(
-          stateObj.generatedImages as unknown as JsonValue,
-          idMap,
-        ) as unknown as typeof stateObj.generatedImages;
-        stateObj.generatedImages = rewritten.map((img) => {
-          const nextFileId =
-            typeof img.fileId === "number" && idMap.has(img.fileId)
-              ? idMap.get(img.fileId)!
-              : img.fileId;
-          const nextSourceIds = Array.isArray(img.sourceFileIds)
-            ? img.sourceFileIds.map((sid) => (idMap.has(sid) ? idMap.get(sid)! : sid))
-            : [];
-          const nextMaskId =
-            typeof img.maskFileId === "number" && idMap.has(img.maskFileId)
-              ? idMap.get(img.maskFileId)!
-              : img.maskFileId;
-          return {
-            ...img,
-            fileId: nextFileId,
-            sourceFileIds: nextSourceIds,
-            sourcePaths: nextSourceIds.length ? nextSourceIds.join(",") : "",
-            ...(nextMaskId !== undefined ? { maskFileId: nextMaskId } : {}),
-          };
-        });
-      }
+      remapSettingsAndImages(stateObj, idMap);
       const dupIds = new Set(idMap.keys());
       stateObj.files = stateObj.files.filter((f) => !dupIds.has(f.id));
       // 物理清理:保留条目仍在用的路径绝不删(同路径多条目的防御)。

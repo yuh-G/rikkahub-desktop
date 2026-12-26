@@ -585,7 +585,8 @@ async function main() {
       node.messages?.some((m: AnyRecord) => m.role === "ASSISTANT")
     );
     assert(stillHasMessages, "settings-only 导入清空了现有会话(P0-1 清库回归!)");
-    console.log("[backup-smoke] settings-only 降级校验通过(现有会话未被清空)");
+    await verifyAttachmentIntegrity(2, "settings-only");
+    console.log("[backup-smoke] settings-only 降级校验通过(现有会话及附件可读)");
 
     console.log(JSON.stringify({ ok: true, dataDir: tempDir }, null, 2));
   } catch (err) {
