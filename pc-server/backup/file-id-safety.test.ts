@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { nextFileIdSafeFloor } from "./import";
+import { remapSettingsAndImages, rewritePcFileUrlsDeep } from "./file-refs";
 import { setState, state } from "../persistence/json-store";
 import type { State } from "../foundation/types";
 
@@ -34,4 +35,22 @@ describe("nextFileIdSafeFloor", () => {
     setState(undefined as unknown as State);
     expect(nextFileIdSafeFloor(join(tmpdir(), "rkh-不存在的目录"))).toBe(1);
   });
+});
+
+test("附件编号只映射一次，画室产物、遮罩、底图和头像跟随新编号", () => {
+  const target = {
+    settings: { displaySetting: { userAvatar: { url: "/api/files/1/content" } } },
+    generatedImages: [{ url: "/api/files/1/content", fileId: 1, maskFileId: 2, sourceFileIds: [1, 2, 7], sourcePaths: "1,2,7" }],
+  };
+  const ids = new Map([[1, 2], [2, 3]]);
+  remapSettingsAndImages(target as unknown as State, ids);
+  expect(target.settings.displaySetting.userAvatar.url).toBe("/api/files/2/content");
+  expect(target.generatedImages[0]).toEqual({
+    url: "/api/files/2/content", fileId: 2, maskFileId: 3, sourceFileIds: [2, 3, 7], sourcePaths: "2,3,7",
+  });
+  const unrelated = [
+    { url: "https://example.org/doc", metadata: { fileId: 1 }, fileId: 1 },
+    { url: "/api/files/7/content", metadata: { fileId: 1 }, fileId: 1 },
+  ];
+  expect(rewritePcFileUrlsDeep(unrelated, ids)).toEqual(unrelated);
 });

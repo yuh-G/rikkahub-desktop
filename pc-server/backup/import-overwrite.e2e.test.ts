@@ -35,6 +35,7 @@ describe("备份恢复不覆写现有附件(5-1)+ 导入前 state.json 快照(5-
       const backup = {
         state: {
           settings: { assistantId: "a-import" },
+          conversations: [], // 明确替换，允许继续使用备份原编号。缺失本字段时须保留本地消息和链接。
           files: [{ id: 1, path: "C:/elsewhere/1.png", fileName: "other.png", mime: "image/png", size: 15 }],
           nextFileId: 2,
         },

@@ -27,9 +27,9 @@ import { invalidateContextSnapshots } from "../inference-engine/context-snapshot
 import { readEngineTables } from "../conversations/engine-entries";
 import { clearConvDirtyState, collectConversationReferencedFileIds, DEFAULT_ASSISTANT_ID, getConversationsDb, loadAllConversationsFromDb, loadConversationNodesFromDb, resetConversationsDbTo, snapshotConversationsDbBeforeImport } from "../conversations";
 import { pruneDuplicatedChatImagesFromStudioLedger } from "../conversations/image-projection";
-import { releaseUnreferencedFileIds } from "../files/live-refs";
+import { collectMessagePartFileIds, generatedImageFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
 import { reportError } from "../observability/app-errors";
-import { hashFileSha256, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } from "./file-refs";
+import { hashFileSha256, remapSettingsAndImages, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } from "./file-refs";
 import { clearWorkingSet } from "../conversations/working-set";
 import { clearAllPendingBroadcasts } from "../api/sse";
 import { invalidateAllProviderUsage } from "../model-providers/usage/executor";
@@ -430,6 +430,35 @@ export function nextFileIdSafeFloor(filesDirPath: string = filesDir): number {
   return floor;
 }
 
+/** 与 finalizeConversationImport 共用替换条件。null 表示恢复整套会话（含显式空库）；
+ *  保留本地会话时，只有备份中的设置和画室仍会引用备份附件，不必扫描本地会话库。 */
+function partialPcFileRefs(): Set<number> | null {
+  if (Array.isArray(state.conversations)) return null;
+  const refs = collectMessagePartFileIds([state.settings, state.generatedImages]);
+  for (const image of state.generatedImages) {
+    for (const id of generatedImageFileIds(image)) refs.add(id);
+  }
+  return refs;
+}
+
+function linkPcBackupFiles(localFiles: StoredFile[], oldIdToNewId: Map<number, number>, references: Set<number> | null): void {
+  if (references) {
+    state.files = localFiles.concat(state.files);
+    // 备份可能只有设置、没带头像等字节。给悬空引用保留空号，避免命中同号本地文件或后续上传。
+    for (const id of references) {
+      if (id > 0 && !oldIdToNewId.has(id)) oldIdToNewId.set(id, state.nextFileId++);
+    }
+  }
+  if (oldIdToNewId.size === 0) return;
+  if (Array.isArray(state.conversations)) {
+    state.conversations = rewritePcFileUrlsDeep(
+      state.conversations as unknown as JsonValue,
+      oldIdToNewId,
+    ) as unknown as typeof state.conversations;
+  }
+  remapSettingsAndImages(state, oldIdToNewId);
+}
+
 export function applyBackupPayload(body: { state?: Partial<State>; skills?: unknown; files?: unknown } & Partial<State>): ImportReport {
   const report = newImportReport();
   const incoming = body.state ?? body;
@@ -440,12 +469,15 @@ export function applyBackupPayload(body: { state?: Partial<State>; skills?: unkn
   // 缺失归一化成 [],而 finalize 把"数组存在"当替换基底——缺失若不删除,等于把
   // settings-only 备份当成"清空全部会话"执行。显式空数组则尊重替换语义。
   const hadConversations = Array.isArray(incoming.conversations);
+  const localFiles = state.files;
+  const fileIdFloor = nextFileIdSafeFloor();
   snapshotStateJsonBeforeImport();
   const rollbackRestore = captureRestoreRollbackPoint();
   try {
     seedRestoreMigrationMarkers(incoming);
     setState(normalizeState(incoming));
     if (!hadConversations) delete state.conversations;
+    state.nextFileId = hadConversations ? Math.max(fileIdFloor, state.nextFileId) : fileIdFloor;
     // 记忆:整体替换语义(恢复备份 = 回到备份时的状态)。normalizeState 已把 incoming.memories
     // 解析到 state.memories;交给 memoryStore 接管(replace:先清空再导入),然后从 state 移除。
     // pending 一并清空(备份不含 pending,恢复即丢弃待确认队列——前端应在恢复前弹警告)。
@@ -455,23 +487,32 @@ export function applyBackupPayload(body: { state?: Partial<State>; skills?: unkn
     delete state.memories;
     delete state.nextMemoryId;
     importSkills(body.skills);
+    const restoredPaths = new Map<number, string>();
     if (Array.isArray(body.files)) {
       mkdirSync(filesDir, { recursive: true });
-      // 全面审查 5-1:老 JSON 备份按原 id 写 filesDir/<id>.<ext> 会覆写本机现有同名附件字节
-      // (备份内的 id 空间与本机磁盘既有文件无关)。落盘名加恢复批次前缀保证全新路径;
-      // 元数据 id 不变——/api/files/<id>/content 按 state.files 查 entry.path 提供内容,
-      // 与磁盘文件名解耦,引用不受影响,旧字节零破坏。
-      const restoreStamp = Date.now();
+      // 落盘路径与逻辑编号分开：旧文件字节和旧链接都不能被覆盖。
+      const restoreStamp = Bun.randomUUIDv7();
       for (const file of body.files) {
         if (!isRecord(file) || typeof file.data !== "string") continue;
         const fileId = Number(file.id);
         if (!Number.isFinite(fileId)) continue;
         const ext = extname(String(file.originalName ?? file.name ?? "")) || extname(String(file.path ?? "")) || "";
         const target = join(filesDir, `restored-${restoreStamp}-${fileId}${ext}`);
-        writeFileSync(target, Buffer.from(file.data, "base64"));
-        state.files = state.files.map((entry) => (entry.id === fileId ? { ...entry, path: target } : entry));
+        writeFileSync(target, Buffer.from(file.data, "base64"), { flag: "wx" });
+        restoredPaths.set(fileId, target);
       }
     }
+    const idMap = new Map<number, number>();
+    state.files = state.files.flatMap((entry) => {
+      const path = restoredPaths.get(entry.id);
+      if (hadConversations) return [path ? { ...entry, path } : entry];
+      // 只登记本次实际恢复的字节。不能拿备份源机器的路径或编号去找本机文件。
+      if (!path || idMap.has(entry.id)) return [];
+      const id = state.nextFileId++;
+      idMap.set(entry.id, id);
+      return [{ ...entry, id, path }];
+    });
+    linkPcBackupFiles(localFiles, idMap, partialPcFileRefs());
     finalizeConversationImport();
     applySingleDefaultAssistantMigration(state);
     saveState();
@@ -524,14 +565,14 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
     if (!incoming || typeof incoming !== "object" || !incoming.settings) {
       throw new Error("Invalid pc-backup.json: missing state.settings");
     }
-    // Wipe state.files first so we can re-add entries from upload/ with fresh IDs and paths
-    // that are valid on THIS machine (the path stored in pc-backup.json points at the source
-    // machine's filesystem and would be wrong here).
+    // 先在空表登记本次恢复的字节，源机器上的路径不能用。等读库结果确定是否保留本地会话，
+    // 再由 linkPcBackupFiles 决定要不要带回本机的文件表。
     // 全面审查 5-1(P0):nextFileId 沿本机现有 id 空间续分配,绝不重置为 1——否则 re-link
     // 从 1 起分配 id,写 filesDir/<id>.<ext> 时同 id 同扩展名的本机现有附件字节被直接覆写
     // (settings-only 降级路径下保留的现有会话,其附件引用随即指向被覆写/悬空的内容)。
     snapshotStateJsonBeforeImport();
     rollbackRestore = captureRestoreRollbackPoint();
+    const localFiles = state.files;
     const incomingState = { ...(incoming as State), files: [], nextFileId: nextFileIdSafeFloor() } as State;
     seedRestoreMigrationMarkers(incomingState);
     setState(normalizeState(incomingState));
@@ -564,6 +605,8 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
           dbReadError = dumpErr instanceof Error ? dumpErr.message : String(dumpErr);
           report.dbReadError = dbReadError;
           delete state.conversations;
+          delete state.pcWorkspaces;
+          delete state.pcEngineTables;
           reportError("backup", "error", "备份内桌面端会话库读取失败，仅恢复了设置", dumpErr, "pc_db_unreadable");
         }
       } else if (existsSync(dbFile)) {
@@ -594,6 +637,8 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
     const uploadDir = join(extractDir, "upload");
     const incomingFiles = Array.isArray((incoming as State).files) ? (incoming as State).files : [];
     const oldIdToNewId = new Map<number, number>();
+    const references = partialPcFileRefs();
+    const requiredOnFallback = dbReadError ? references : null;
     if (existsSync(uploadDir)) {
       mkdirSync(filesDir, { recursive: true });
       const registerStaged = (entry: string, meta: StoredFile | undefined): number => {
@@ -620,6 +665,8 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
       const newIdByStagedName = new Map<string, number>();
       for (const meta of incomingFiles) {
         if (!meta || typeof meta !== "object") continue;
+        // 会话库损坏时不把整份聊天附件复制成孤儿。设置或画室共用的附件仍须恢复。
+        if (requiredOnFallback && !requiredOnFallback.has(meta.id)) continue;
         const rawName = typeof meta.backupName === "string" && meta.backupName ? meta.backupName : meta.fileName;
         if (typeof rawName !== "string" || !rawName) continue;
         // 备份文件是外部输入:zip 内文件名不允许路径分隔符/上跳,防路径穿越。
@@ -633,52 +680,15 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
         }
         if (typeof meta.id === "number") oldIdToNewId.set(meta.id, newId);
       }
-      for (const entry of readdirSync(uploadDir)) {
-        if (newIdByStagedName.has(entry)) continue;
-        if (!statSync(join(uploadDir, entry)).isFile()) continue;
-        registerStaged(entry, undefined);
+      if (!requiredOnFallback) {
+        for (const entry of readdirSync(uploadDir)) {
+          if (newIdByStagedName.has(entry)) continue;
+          if (!statSync(join(uploadDir, entry)).isFile()) continue;
+          registerStaged(entry, undefined);
+        }
       }
     }
-    // 引用改写:把恢复进来的会话/设置/画廊里的 /api/files/<旧id>/content 指向新 id。
-    // 旧实现完全不改写,是"恢复后图片错位/丢失"的根因之一(备份 2.0 调查)。
-    if (oldIdToNewId.size > 0) {
-      if (Array.isArray(state.conversations)) {
-        state.conversations = rewritePcFileUrlsDeep(
-          state.conversations as unknown as JsonValue,
-          oldIdToNewId,
-        ) as unknown as typeof state.conversations;
-      }
-      state.settings = rewritePcFileUrlsDeep(
-        state.settings as unknown as JsonValue,
-        oldIdToNewId,
-      ) as unknown as typeof state.settings;
-      if (Array.isArray(state.generatedImages)) {
-        const rewritten = rewritePcFileUrlsDeep(
-          state.generatedImages as unknown as JsonValue,
-          oldIdToNewId,
-        ) as unknown as typeof state.generatedImages;
-        state.generatedImages = rewritten.map((img) => {
-          const nextFileId =
-            typeof img.fileId === "number" && oldIdToNewId.has(img.fileId)
-              ? oldIdToNewId.get(img.fileId)!
-              : img.fileId;
-          const nextSourceIds = Array.isArray(img.sourceFileIds)
-            ? img.sourceFileIds.map((sid) => (oldIdToNewId.has(sid) ? oldIdToNewId.get(sid)! : sid))
-            : [];
-          const nextMaskId =
-            typeof img.maskFileId === "number" && oldIdToNewId.has(img.maskFileId)
-              ? oldIdToNewId.get(img.maskFileId)!
-              : img.maskFileId;
-          return {
-            ...img,
-            fileId: nextFileId,
-            sourceFileIds: nextSourceIds,
-            sourcePaths: nextSourceIds.length ? nextSourceIds.join(",") : "",
-            ...(nextMaskId !== undefined ? { maskFileId: nextMaskId } : {}),
-          };
-        });
-      }
-    }
+    linkPcBackupFiles(localFiles, oldIdToNewId, references);
     // Skills are restored via importSkills() above; count them from the skills array if present.
     if (Array.isArray((body as { skills?: unknown }).skills)) {
       skillsImported = ((body as { skills?: unknown[] }).skills as unknown[]).length;
