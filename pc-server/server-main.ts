@@ -70,7 +70,8 @@ try {
   bootMilestone("已拿数据目录锁");
 } catch (err) {
   if (err instanceof DataDirLockedError) abortStartup(3, err.message);
-  throw err;
+  const reason = err instanceof Error ? err.message : String(err);
+  abortStartup(1, `无法锁定数据目录 ${dataDir}（${reason}）。请检查目录权限和锁文件。`);
 }
 
 const args = new Set(Bun.argv.slice(1));

@@ -55,4 +55,18 @@ describe("数据目录互斥", () => {
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(DataDirLockedError);
   });
+
+  test("无法打开锁文件时，服务在绑定端口前以启动失败退出并告知桌面端", () => {
+    mkdirSync(join(dir, "pc-server.lock.guard"));
+    const proc = Bun.spawnSync([process.execPath, join(import.meta.dir, "../server.ts"), "--no-open"], {
+      env: { ...process.env, RIKKAHUB_PC_DATA_DIR: dir, RIKKAHUB_ANALYTICS: "0" },
+      windowsHide: true,
+      timeout: 20_000,
+    });
+    const stdout = proc.stdout.toString();
+    expect(proc.exitCode, proc.stderr.toString()).toBe(1);
+    expect(stdout).toContain("RIKKAHUB_FATAL:1:");
+    expect(stdout).toContain(dir);
+    expect(stdout).not.toContain("RIKKAHUB_PORT:");
+  }, 30_000);
 });
