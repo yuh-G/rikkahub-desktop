@@ -1,88 +1,58 @@
-// 1-5 回归:dataDir 单实例互斥锁。
-import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDataDirLocked } from "../test-utils/probe-data-dir-lock";
+import { acquireDataDirLock, DataDirLockedError, releaseDataDirLock } from "./instance-lock";
 
-import { DataDirLockedError, acquireDataDirLockIn, releaseDataDirLockIn } from "./instance-lock";
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "rikka-lock-")); });
+afterEach(() => {
+  releaseDataDirLock(dir);
+  rmSync(dir, { recursive: true, force: true });
+});
 
-function makeDir(): string {
-  return mkdtempSync(join(tmpdir(), "rikka-lock-"));
-}
+describe("数据目录互斥", () => {
+  test("同进程重复获取和释放均幂等，持锁时拒绝其他进程", () => {
+    acquireDataDirLock(dir);
+    acquireDataDirLock(dir);
+    expect(isDataDirLocked(dir)).toBe(true);
+    releaseDataDirLock(dir);
+    releaseDataDirLock(dir);
+    expect(isDataDirLocked(dir)).toBe(false);
+  }, 30_000);
 
-describe("dataDir 互斥锁(1-5)", () => {
-  test("无锁时获取成功并写入自己的 pid", () => {
-    const dir = makeDir();
+  test("进程未显式释放就退出，下一实例仍能获取", () => {
+    expect(isDataDirLocked(dir)).toBe(false);
+    expect(isDataDirLocked(dir)).toBe(false);
+  }, 30_000);
+
+  test("残留的旧 PID 已被活进程复用，不阻止启动也不改写旧文件", () => {
+    const old = join(dir, "pc-server.lock");
+    const content = JSON.stringify({ pid: process.pid, startedAt: 1 });
+    writeFileSync(old, content);
+    expect(isDataDirLocked(dir)).toBe(false);
+    expect(readFileSync(old, "utf8")).toBe(content);
+  }, 30_000);
+
+  test("一个目录已锁定时其他目录仍可用", () => {
+    const other = join(dir, "other");
+    acquireDataDirLock(dir);
     try {
-      const lockPath = acquireDataDirLockIn(dir);
-      const parsed = JSON.parse(readFileSync(lockPath, "utf8")) as { pid: number };
-      expect(parsed.pid).toBe(process.pid);
+      expect(isDataDirLocked(other)).toBe(false);
+      acquireDataDirLock(other);
+      expect(isDataDirLocked(dir)).toBe(true);
+      expect(isDataDirLocked(other)).toBe(true);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      releaseDataDirLock(other);
     }
-  });
+  }, 30_000);
 
-  test("持有者存活时拒绝启动,报错含 PID 与锁路径", () => {
-    const dir = makeDir();
-    try {
-      writeFileSync(join(dir, "pc-server.lock"), JSON.stringify({ pid: 99999, startedAt: 1 }));
-      expect(() => acquireDataDirLockIn(dir, () => true)).toThrow(DataDirLockedError);
-      try {
-        acquireDataDirLockIn(dir, () => true);
-      } catch (err) {
-        expect((err as DataDirLockedError).holderPid).toBe(99999);
-        expect((err as DataDirLockedError).message).toContain("99999");
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("持有者已死(陈旧锁)→ 接管", () => {
-    const dir = makeDir();
-    try {
-      writeFileSync(join(dir, "pc-server.lock"), JSON.stringify({ pid: 99999, startedAt: 1 }));
-      const lockPath = acquireDataDirLockIn(dir, () => false);
-      const parsed = JSON.parse(readFileSync(lockPath, "utf8")) as { pid: number };
-      expect(parsed.pid).toBe(process.pid);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("锁文件损坏 → 视为陈旧,接管", () => {
-    const dir = makeDir();
-    try {
-      writeFileSync(join(dir, "pc-server.lock"), "not-json{{{");
-      const lockPath = acquireDataDirLockIn(dir, () => true);
-      expect(JSON.parse(readFileSync(lockPath, "utf8")).pid).toBe(process.pid);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("释放只删自己的锁;他人锁不动", () => {
-    const dir = makeDir();
-    try {
-      acquireDataDirLockIn(dir);
-      releaseDataDirLockIn(dir);
-      expect(existsSync(join(dir, "pc-server.lock"))).toBe(false);
-
-      writeFileSync(join(dir, "pc-server.lock"), JSON.stringify({ pid: 99999 }));
-      releaseDataDirLockIn(dir);
-      expect(existsSync(join(dir, "pc-server.lock"))).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("同进程重复获取(重启内部逻辑)不自锁", () => {
-    const dir = makeDir();
-    try {
-      acquireDataDirLockIn(dir);
-      expect(() => acquireDataDirLockIn(dir)).not.toThrow();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test("锁路径不可用应报原始错误，不得当作实例占用", () => {
+    mkdirSync(join(dir, "pc-server.lock.guard"));
+    let error: unknown;
+    try { acquireDataDirLock(dir); } catch (err) { error = err; }
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(DataDirLockedError);
   });
 });

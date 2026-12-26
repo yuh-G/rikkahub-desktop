@@ -3,18 +3,24 @@
 // 文档提取与引擎宿主照常起来(实跑子进程,宿主经专用通道握手);③入口与角色表不静态引用别的模块,子角色的导入闭包不含应用状态;
 // ④别处不拿本程序的路径启动进程。
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
+import { acquireDataDirLock, releaseDataDirLock } from "../persistence/instance-lock";
 import type { EngineHost } from "../engines/contract";
 import { launchEngineHost } from "../subprocess-engine/host-launch";
+import { isDataDirLocked } from "../test-utils/probe-data-dir-lock";
 import { closureHitsUnder, runtimeImportClosure, staticRuntimeSpecifiers } from "../test-utils/import-closure";
 import { PI_CLI_RELAUNCH_MESSAGE, resolveProcessLaunch, spawnSelf, unknownRoleMessage } from "./process-roles";
 
 const serverRoot = resolve(import.meta.dir, "..");
 const scratch = mkdtempSync(join(tmpdir(), "rkh-process-roles-"));
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+const lockedDirs: string[] = [];
+afterAll(() => {
+  for (const dir of lockedDirs) releaseDataDirLock(dir);
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 describe("角色判定", () => {
   test("角色参数紧跟入口;没有就是主程序", () => {
@@ -42,8 +48,8 @@ describe("角色判定", () => {
 /** 一个被主程序锁住的数据目录(锁的持有者是本测试进程,活着)。 */
 function lockedDataDir(name: string): string {
   const dir = join(scratch, name);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "pc-server.lock"), JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+  acquireDataDirLock(dir);
+  lockedDirs.push(dir);
   return dir;
 }
 
@@ -61,7 +67,7 @@ describe("子进程角色(实跑,数据目录锁被占着)", () => {
     expect(code, stderr).toBe(0);
     expect(stdout).toContain("EXTRACT_RESULT ok");
     expect(readFileSync(join(dataDir, "files", "42.extracted.txt"), "utf8")).toContain("角色分流先于数据目录锁");
-    expect(JSON.parse(readFileSync(join(dataDir, "pc-server.lock"), "utf8")).pid).toBe(process.pid);
+    expect(isDataDirLocked(dataDir)).toBe(true);
     expect(existsSync(join(dataDir, "logs"))).toBe(false);
   }, 30_000);
 
@@ -112,7 +118,7 @@ describe("子进程角色(实跑,数据目录锁被占着)", () => {
     expect(stdout).toContain("IMAGE_WORKER_OK");
     expect(existsSync(thumbOut)).toBe(true);
     expect(existsSync(join(wireDir, `${wireKey}.json`))).toBe(true);
-    expect(JSON.parse(readFileSync(join(dataDir, "pc-server.lock"), "utf8")).pid).toBe(process.pid);
+    expect(isDataDirLocked(dataDir)).toBe(true);
     expect(existsSync(join(dataDir, "logs"))).toBe(false);
   }, 30_000);
 
@@ -128,7 +134,7 @@ describe("子进程角色(实跑,数据目录锁被占着)", () => {
     expect(proc.driver.kind).toBe("pi");
     await proc.stop();
     expect((await proc.exited).exitCode).toBe(0);
-    expect(JSON.parse(readFileSync(join(dataDir, "pc-server.lock"), "utf8")).pid).toBe(process.pid);
+    expect(isDataDirLocked(dataDir)).toBe(true);
   }, 30_000);
 });
 

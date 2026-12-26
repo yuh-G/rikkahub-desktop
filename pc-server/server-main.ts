@@ -61,10 +61,12 @@ function abortStartup(code: number, message: string, logLine = message): never {
 }
 
 // 1-5/R1-1:dataDir 单实例互斥必须先于绑端口——若后到实例先绑了端口再发现锁被占,
-// 壳已拿到端口标记并导航,只会看到一扇死窗口。锁是纯文件操作,不拖慢端口标记。
+// 壳已拿到端口标记并导航,只会看到一扇死窗口。锁竞争时立即失败,不等待另一实例退出。
 // bootstrap(状态装载+迁移链)则移到 Bun.serve 之后异步执行,见文件尾。
 try {
   acquireDataDirLock();
+  // 刷盘后 HTTP 仍可能接收请求，启动中关停时迁移也可能尚未结束。持锁到进程退出。
+  process.once("exit", () => releaseDataDirLock());
   bootMilestone("已拿数据目录锁");
 } catch (err) {
   if (err instanceof DataDirLockedError) abortStartup(3, err.message);
@@ -439,10 +441,8 @@ async function flushAllStateBeforeExit(): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
   // R1-1:未就绪 = state 从未装载、/api 一直 503,没有任何用户变更可刷;此时 saveState
-  // 会对未初始化的 state 抛错。迁移链本身崩溃安全(完成标记后置+逐会话幂等),直接
-  // 放行退出,只释放实例锁。
+  // 会对未初始化的 state 抛错。迁移链本身崩溃安全(完成标记后置+逐会话幂等),直接放行退出。
   if (!isStartupReady()) {
-    releaseDataDirLock();
     bootCleanExit(); // R1 取证:未就绪干净退出(启动即被关)也算正常,删 pending 不留假报警。
     return;
   }
@@ -465,8 +465,6 @@ async function flushAllStateBeforeExit(): Promise<void> {
   } catch (err) {
     console.warn("[conv-db] 关停刷库失败", err);
   }
-  // 1-5:全部刷盘完成后释放 dataDir 锁(只删自己的;崩溃残留的陈旧锁由下次启动接管)。
-  releaseDataDirLock();
   // R1 取证:干净退出收尾——删本次 pending + 上次可能残留的 server.log("下次正常退出则
   // 日志清除",关机/强退的假报警就此归零)。此后进程才 exit,文件生灭即"是否干净退出"的判据。
   bootCleanExit();
