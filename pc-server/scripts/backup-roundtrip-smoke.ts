@@ -516,7 +516,7 @@ async function main() {
     await waitForHealth();
 
     const pcImportResult = await importZip(savedZipPath);
-    assert(pcImportResult.source === "android-zip" || pcImportResult.source === "pc-zip", `未知导入来源: ${pcImportResult.source}`);
+    assert(pcImportResult.source === "pc-zip", `未知导入来源: ${pcImportResult.source}`);
     console.log(`[backup-smoke] PC→zip→PC 导入来源: ${pcImportResult.source}`);
     await verifyRestoredState({ expectCustomJs: true });
     await verifyAttachmentIntegrity(2, "PC→zip→PC");

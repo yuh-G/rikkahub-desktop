@@ -12,6 +12,8 @@ import {
 } from "../files/wallpapers";
 import { basename, dirname, extname, join } from "node:path";
 import { Database } from "bun:sqlite";
+import { CodedError } from "../foundation/errors";
+import { ANDROID_BACKUP_SETTINGS_KEYS } from "../foundation/types/android-contract";
 import type { AssistantMemory, Conversation, JsonValue, Message, MessageNode, MessagePart, PcWorkspaceRow, State, StoredFile } from "../foundation/types";
 import { guessMimeFromExt, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
 import { insertListItem } from "../foundation/list-insert";
@@ -433,8 +435,8 @@ export function nextFileIdSafeFloor(filesDirPath: string = filesDir): number {
 export function applyBackupPayload(body: { state?: Partial<State>; skills?: unknown; files?: unknown } & Partial<State>): ImportReport {
   const report = newImportReport();
   const incoming = body.state ?? body;
-  if (!incoming || typeof incoming !== "object" || !incoming.settings) {
-    throw new Error("Invalid backup file");
+  if (!isRecord(incoming?.settings)) {
+    throw new CodedError("备份设置格式无效", "backup_invalid_settings");
   }
   // 收官审查 P0-1 同型守卫:先记录备份里是否显式携带 conversations。normalizeState 会把
   // 缺失归一化成 [],而 finalize 把"数组存在"当替换基底——缺失若不删除,等于把
@@ -484,33 +486,27 @@ export function applyBackupPayload(body: { state?: Partial<State>; skills?: unkn
   return report;
 }
 
-/**
- * Try to import an Android-format backup ZIP. The Android client (v2.x) produces a ZIP
- * containing `settings.json` + Room database files + `upload/` + `skills/`. PC and Android
- * use different storage layouts (PC: JSON state.json; Android: SQLite via Room), so we can't
- * literally restore the .db files. Instead we cherry-pick the cross-platform-portable bits:
- *
- *   ✓ settings.json → merged into PC settings (providers, search services, assistants,
- *     mode injections, lorebooks, quick messages, display preferences, etc.)
- *   ✓ upload/<file> → copied verbatim into pc-data/files/ and registered in state.files[]
- *     so they're available as attachments by their old filenames
- *   ✓ skills/<...> → copied into pc-data/skills/ so Agent Skills survive the migration
- *   ✗ rikka_hub.db / -wal / -shm → SKIPPED. Reading Room SQLite would require duplicating
- *     Android's schema mapping; conversation history therefore doesn't migrate. The summary
- *     returned to the UI lists what was and wasn't recovered so the user understands.
- *
- * Uses PowerShell's Expand-Archive (ships on every supported Windows) to extract — no
- * extra dependency in the compiled exe.
- */
-// PC lossless restore: read `pc-backup.json` (metadata-only state), apply it via
-// `applyBackupPayload`, then re-link the actual file bytes from the zip's `upload/<fileName>`
-// entries by copying them into pc-data/files/<newId>.<ext> and rewriting state.files[].path.
-//
-// This preserves conversations + message tree + tool parts + generatedImages + logs that a
-// pure-Android-format zip can't carry (Android stores those in SQLite, which PC doesn't have).
-// Out-of-memory safety: file bytes are copied with readFileSync→writeFileSync per file, never
-// aggregated into a single buffer.
-function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): { settingsImported: boolean; filesImported: number; skillsImported: number; conversationsImported: number; dbReadError: string | null; report: ImportReport } {
+function readBackupObject(path: string): Record<string, JsonValue> {
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+  }
+  if (!isRecord(value)) throw new CodedError("备份设置格式无效", "backup_invalid_settings");
+  return value;
+}
+
+interface ZipImportSummary {
+  settingsImported: boolean;
+  filesImported: number;
+  skillsImported: number;
+  conversationsImported: number;
+  dbReadError: string | null;
+  report: ImportReport;
+}
+
+function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): ZipImportSummary {
   let settingsImported = false;
   let filesImported = 0;
   let skillsImported = 0;
@@ -519,10 +515,10 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
   let rollbackRestore: ((err: unknown) => void) | null = null;
   const report = newImportReport();
   try {
-    const body = JSON.parse(readFileSync(pcBackupPath, "utf-8")) as { state?: Partial<State>; skills?: unknown; files?: unknown } & Partial<State>;
+    const body = readBackupObject(pcBackupPath) as { state?: Partial<State>; skills?: unknown; files?: unknown } & Partial<State>;
     const incoming = body.state ?? body;
-    if (!incoming || typeof incoming !== "object" || !incoming.settings) {
-      throw new Error("Invalid pc-backup.json: missing state.settings");
+    if (!isRecord(incoming?.settings)) {
+      throw new CodedError("桌面备份缺少有效设置", "backup_invalid_settings");
     }
     // Wipe state.files first so we can re-add entries from upload/ with fresh IDs and paths
     // that are valid on THIS machine (the path stored in pc-backup.json points at the source
@@ -696,7 +692,52 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
   return { settingsImported, filesImported, skillsImported, conversationsImported, dbReadError, report };
 }
 
-export function applyAndroidZipBackupFromPath(zipPath: string): { settingsImported: boolean; filesImported: number; skillsImported: number; conversationsImported: number; dbReadError: string | null; report: ImportReport } {
+function containsFiles(dir: string, recursive: boolean): boolean {
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
+  return readdirSync(dir, { withFileTypes: true }).some((entry) =>
+    entry.isFile() || (recursive && entry.isDirectory() && containsFiles(join(dir, entry.name), true)),
+  );
+}
+
+/** 在快照、合并、写文件和中断生成之前识别 APP 备份。只有附件时须有可恢复的文件；
+ *  只有数据库时按表结构识别，空库也合法。不能用导入后的计数判断（例如全部附件复用）。 */
+function inspectAndroidBackup(dir: string): Record<string, JsonValue> | null {
+  const path = join(dir, "settings.json");
+  const settings = existsSync(path) ? readBackupObject(path) : null;
+  if (settings && Object.keys(settings).some((key) => ANDROID_BACKUP_SETTINGS_KEYS.has(key))) return settings;
+  if (containsFiles(join(dir, "upload"), false) || containsFiles(join(dir, "skills"), true) ||
+      containsFiles(join(dir, "fonts"), true)) return settings;
+
+  const dbPath = join(dir, "rikka_hub.db");
+  if (!statSync(dbPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new CodedError("未识别到可恢复的 RikkaHub 备份，请检查所选 ZIP 文件", "backup_unknown_zip");
+  }
+  let db: Database | undefined;
+  try {
+    db = openAndroidBackupDb(dir, dbPath);
+    db.query("SELECT id FROM ConversationEntity LIMIT 0").all();
+    db.query("SELECT conversation_id, node_index, messages FROM message_node LIMIT 0").all();
+  } catch {
+    throw new CodedError("无法读取备份中的会话库", "backup_invalid_database");
+  } finally {
+    db?.close();
+  }
+  return settings;
+}
+
+/** 本地上传和云端下载共用入口。文件名可能只是临时名，先读文件头，再按解压内容判断来源。 */
+export async function applyBackupFromPath(path: string) {
+  const magic = new Uint8Array(await Bun.file(path).slice(0, 4).arrayBuffer());
+  if (magic[0] === 0x50 && magic[1] === 0x4b) {
+    if (magic[2] === 0x05 && magic[3] === 0x06) {
+      throw new CodedError("ZIP 中没有可恢复的备份数据", "backup_unknown_zip");
+    }
+    return applyZipBackupFromPath(path);
+  }
+  return { source: "pc-json" as const, report: applyBackupPayload(readBackupObject(path)) };
+}
+
+export function applyZipBackupFromPath(zipPath: string): ZipImportSummary & { source: "pc-zip" | "android-zip" } {
   // Caller is expected to have already written the zip to disk (streamed from request.body
   // for the large-file path). We accept a path rather than a Buffer because users have
   // reported backups in the 1-10 GB range — buffering those in JS heap is not feasible.
@@ -721,21 +762,17 @@ export function applyAndroidZipBackupFromPath(zipPath: string): { settingsImport
   }
 
   try {
-    // PC-origin zip fast path: if pc-backup.json exists, this came from a PC export — restore
-    // settings + generatedImages + memories + files metadata (from pc-backup.json) and
-    // conversations (from rikka_hub.db), then re-link file bytes from upload/. logs/stats are
-    // machine-local (in-memory / per-install accumulator) and are NOT carried in the backup.
-    // The Android settings.json path below still exists for Android-origin zips, which don't
-    // ship pc-backup.json.
+    // 桌面备份也可带安卓兼容数据。桌面清单优先，损坏时不能静默切换到另一种恢复语义。
     const pcBackupPath = join(extractDir, "pc-backup.json");
     if (existsSync(pcBackupPath)) {
-      return applyPcBackupFromExtractDir(extractDir, pcBackupPath);
+      return { source: "pc-zip", ...applyPcBackupFromExtractDir(extractDir, pcBackupPath) };
     }
+    const settings = inspectAndroidBackup(extractDir);
     // R4-2:安卓 zip 合并路径同样覆盖回滚——settings 七层合并/附件注册/会话暂存任一步
     // 失败都不能留下半合并状态。段体原样抽出为独立函数,行为不变。
     const rollbackRestore = captureRestoreRollbackPoint();
     try {
-      return applyAndroidOriginZipFromExtractDir(extractDir);
+      return { source: "android-zip", ...applyAndroidOriginZipFromExtractDir(extractDir, settings) };
     } catch (err) {
       rollbackRestore(err);
       throw err;
@@ -749,7 +786,7 @@ export function applyAndroidZipBackupFromPath(zipPath: string): { settingsImport
   }
 }
 
-function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImported: boolean; filesImported: number; skillsImported: number; conversationsImported: number; dbReadError: string | null; report: ImportReport } {
+function applyAndroidOriginZipFromExtractDir(extractDir: string, raw: Record<string, JsonValue> | null): ZipImportSummary {
   let settingsImported = false;
   let filesImported = 0;
   let skillsImported = 0;
@@ -760,10 +797,8 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
   // 全面审查 5-6:安卓 zip 路径(settings 合并 + 文件注册 + 可选会话导入)同样先快照。
   snapshotStateJsonBeforeImport();
 
-  const settingsPath = join(extractDir, "settings.json");
-  if (existsSync(settingsPath)) {
+  if (raw) {
     try {
-      const raw = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>;
       // APP→PC 导入的 settings 合并(七层策略,灵活处理):
       //   1) ...app 基底:APP 全字段进来,含 PC 不认识的 APP 独有字段(customThemes / fastModelId /
       //      enableSuggestion / webServer* / backupReminderConfig 等),不漏。PC 运行时不读的多余字段
@@ -788,7 +823,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
       //      三轮分流只覆盖 10 个集合,标量全走 PC 基底→默认模型/提示词/主题/收藏/标签全丢;七层方案补齐
       //      后又发现 searchServices 两端随机 id 致 mergeById 翻倍、webDav 误判 PC 独有被丢——本轮修正。
       const pc = state.settings;
-      const app = raw as Record<string, JsonValue>;
+      const app = raw;
       const defaults = defaultSettings();
       // 标量:APP 有该字段、且 PC 缺失(null)或仍=出厂默认 → 采用 APP;否则保 PC。APP 没该字段时保 PC。
       const pick = (key: string): unknown => {
@@ -966,7 +1001,8 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
       delete state.conversations;
       settingsImported = true;
     } catch (err) {
-      console.warn("[import] failed to parse Android settings.json", err);
+      console.warn("[import] failed to apply Android settings", err);
+      throw new CodedError("无法应用备份设置", "backup_invalid_settings");
     }
   }
 
@@ -1226,7 +1262,7 @@ function importGlobalAgentsIfPresent(extractDir: string): void {
   }
 }
 
-function importAndroidConversations(extractDir: string, dbPath: string, androidFilenameToPcId: Map<string, number>, report: ImportReport): number {
+function openAndroidBackupDb(extractDir: string, dbPath: string): Database {
   // SQLite resolves WAL siblings as `${dbfile}-wal` / `${dbfile}-shm`, but Android exports
   // them with the original (extension-less) database name `rikka_hub-wal` / `rikka_hub-shm`.
   // Without renaming, any uncommitted writes still sitting in the WAL are silently ignored.
@@ -1241,7 +1277,11 @@ function importAndroidConversations(extractDir: string, dbPath: string, androidF
     }
   }
 
-  const db = new Database(dbPath, { readonly: true });
+  return new Database(dbPath, { readonly: true });
+}
+
+function importAndroidConversations(extractDir: string, dbPath: string, androidFilenameToPcId: Map<string, number>, report: ImportReport): number {
+  const db = openAndroidBackupDb(extractDir, dbPath);
   try {
     // Use dynamic column access (SELECT *) so we don't blow up on older Android schemas
     // missing a column. Defaults are applied per-field below.
@@ -1448,7 +1488,7 @@ function finalizeConversationImport(): void {
 }
 
 /** Stream an HTTP response body to a temp file (no in-JS-memory buffering) and route the
- *  saved file through applyAndroidZipBackupFromPath / applyBackupPayload as appropriate.
+ *  saved file through the same format detection and validation as a local upload.
  *  Used by s3Restore + webDavRestore. Mirrors the local data/import streaming-path so
  *  multi-GB backups can be restored from cloud the same way they can from a local picker. */
 export async function streamResponseToTempAndRestore(response: Response, fileName: string, onProgress?: (message: string, percent?: number) => void): Promise<void> {
@@ -1482,19 +1522,10 @@ export async function streamResponseToTempAndRestore(response: Response, fileNam
       await writer.end();
     }
     onProgress?.("正在导入数据...");
-    const magic = new Uint8Array(await Bun.file(onDiskPath).slice(0, 4).arrayBuffer());
-    const isZip = magic.length >= 4 && magic[0] === 0x50 && magic[1] === 0x4B && magic[2] === 0x03 && magic[3] === 0x04;
+    const { source, report } = await applyBackupFromPath(onDiskPath);
     // B2:云端恢复把结构化降级报告存进 settings.lastRestoreReport,经设置 SSE 推到前端——
     // 流式恢复的「成功但跳过/降级了 N 项」不再只留在控制台。error 级失败仍走 onProgress 即时提示。
-    let report = newImportReport();
-    let restoreSource = "";
-    if (isZip) {
-      report = applyAndroidZipBackupFromPath(onDiskPath).report;
-      restoreSource = "cloud-zip";
-    } else {
-      report = applyBackupPayload(JSON.parse(readFileSync(onDiskPath, "utf-8")));
-      restoreSource = "cloud-json";
-    }
+    const restoreSource = source === "pc-json" ? "cloud-json" : "cloud-zip";
     state.settings = { ...state.settings, lastRestoreReport: { finishedAt: new Date().toISOString(), source: restoreSource, ...report } };
     saveState();
     broadcastSettings();

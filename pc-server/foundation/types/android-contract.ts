@@ -29,6 +29,22 @@ export { PC_KNOWN_ASR_TYPES } from "./index";
 // - speech/.../tts/provider/TTSProviderSetting.kt            sealed TTSProviderSetting
 // - speech/.../asr/ASRProviderSetting.kt                     sealed ASRProviderSetting
 
+// 独立 settings.json 没有格式标记。按 APP Settings.kt 的顶层字段识别（244cbe0），
+// 不依赖桌面端的默认值。只要识别出一个字段，其余字段照常透传，包括未来 APP 增加的设置。
+// launchCount 由 BackupManager 写入；titleModelId 与 suggestionModelId 见旧版备份。
+export const ANDROID_BACKUP_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  "launchCount", "titleModelId", "suggestionModelId", "init", "dynamicColor", "themeId", "customThemes",
+  "developerMode", "displaySetting", "networkSetting", "favoriteModels", "chatModelId", "fastModelId",
+  "fastModelReasoningLevel", "memoryModelId", "memoryModelReasoningLevel", "imageGenerationModelId",
+  "enableAutoTitle", "titlePrompt", "translateModeId", "translatePrompt", "translateThinkingBudget",
+  "translateTargetLanguage", "enableSuggestion", "suggestionPrompt", "enableAutoCompress", "autoCompressThreshold",
+  "ocrModelId", "ocrPrompt", "assistantId", "providers", "assistants", "assistantTags", "searchServices",
+  "searchCommonOptions", "searchServiceSelected", "mcpServers", "webDavConfig", "s3Config", "uploadS3Config",
+  "mediaGenerationProviders", "ttsProviders", "selectedTTSProviderId", "defaultTTSPlaybackSpeed", "asrProviders",
+  "selectedASRProviderId", "modeInjections", "lorebooks", "quickMessages", "webServerEnabled", "webServerPort",
+  "webServerJwtEnabled", "webServerAccessPassword", "webServerLocalhostOnly", "backupReminderConfig", "sponsorAlertDismissedAt",
+]);
+
 export const ANDROID_SEARCH_SERVICE_TYPES: ReadonlySet<string> = new Set([
   "bing_local", "zhipu", "tavily", "exa", "searxng", "linkup", "brave", "metaso", "ollama",
   "perplexity", "firecrawl", "jina", "bocha", "rikkahub", "grok", "tinyfish", "serper", "custom_js",

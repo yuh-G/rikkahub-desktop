@@ -2,7 +2,7 @@
 // 根因:PC 默认供应商与安卓共享同一批固定 UUID,层3 裸 mergeById(PC, APP) 同 id 无条件
 // 保 PC——全新安装的无 key 出厂默认条目把手机上配好的 key/模型列表/启用状态整条挡在门外。
 // 修复:mergeKeyedCollectionById,与 mergeSearchByType 同规则(APP 有 key、PC 没有 → 用 APP)。
-// e2e 路径(applyAndroidZipBackupFromPath)涉全局 state 与真实落盘,项目惯例锁纯函数层。
+// e2e 路径(applyZipBackupFromPath)涉全局 state 与真实落盘,项目惯例锁纯函数层。
 import { describe, expect, test } from "bun:test";
 
 import { mergeById } from "../foundation/utils";

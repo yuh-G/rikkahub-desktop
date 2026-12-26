@@ -11,6 +11,7 @@ import { Button } from "~/components/ui/button";
 import i18n from "~/i18n";
 import api, { appendWebAuthQuery } from "~/services/api";
 import { clearPendingDisplayPatches } from "~/lib/settings-patch";
+import { extractErrorMessage } from "~/lib/error";
 import { useSettingsStore } from "~/stores/app-store";
 import { patchRemoteTask, useBackupTaskStore, type RemoteBackupItem, type RemoteKind } from "~/stores/backup-task-store";
 import { confirmDialog } from "~/stores/confirm-store";
@@ -118,7 +119,7 @@ export async function consumeBackupSse(
       } else if (eventName === "done") {
         return data;
       } else if (eventName === "error") {
-        throw new Error(String(data.error ?? i18n.t("settings:data.op_failed")));
+        throw new Error(extractErrorMessage(data, String(data.error ?? i18n.t("settings:data.op_failed"))));
       }
     }
   }

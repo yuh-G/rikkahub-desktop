@@ -457,6 +457,9 @@
     "manual_download_hint": "In-app download isn't available for this platform. Grab the release from GitHub."
   },
   "errors": {
+    "backup_unknown_zip": "No RikkaHub backup data found. Check the ZIP file you selected.",
+    "backup_invalid_settings": "The backup settings are missing or invalid.",
+    "backup_invalid_database": "Could not read the conversation database in the backup.",
     "network_unreachable": "Cannot reach the local service. Please retry shortly; restart the app if this persists",
     "load_conversations_failed": "Failed to load conversations",
     "read_image_failed": "Failed to read image",
