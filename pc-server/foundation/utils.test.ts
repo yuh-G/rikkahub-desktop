@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import {
   applyPlaceholders,
   cloneJson,
+  compareSemver,
   deleteById,
   estimateTokens,
   message,
@@ -131,5 +132,39 @@ describe("杂项工具", () => {
     const copy = cloneJson(original);
     copy.nested.list.push(3);
     expect(original.nested.list).toEqual([1, 2]);
+  });
+});
+
+describe("compareSemver", () => {
+  test("按自然数序与 SemVer 预发布优先级排序全系历史与未来标签", () => {
+    const ordered = [
+      "v1.5.0",
+      "v2.0.0-preview",
+      "2.0.0-preview-v2",
+      "2.0.0-preview-v9",
+      "2.0.0-preview-v10",
+      "2.0.0-preview-v11",
+      "2.0.0-rc.1",
+      "2.0.0-rc.2",
+      "2.0.0-rc.10",
+      "v2.0.0",
+      "2.0.1",
+      "2.1.0",
+      "2.10.0",
+    ];
+    for (let i = 0; i < ordered.length; i++) {
+      expect(compareSemver(ordered[i]!, ordered[i]!)).toBe(0);
+      for (let j = i + 1; j < ordered.length; j++) {
+        expect(compareSemver(ordered[i]!, ordered[j]!)).toBe(-1);
+        expect(compareSemver(ordered[j]!, ordered[i]!)).toBe(1);
+      }
+    }
+  });
+
+  test("兼容前导 v、补零短主干与忽略 +build 元数据，遵守 SemVer §11.4.1 纯数字段低于字母段", () => {
+    expect(compareSemver("v2.0.0+20261227", "2.0.0+20261225")).toBe(0);
+    expect(compareSemver("2.0", "2.0.0")).toBe(0);
+    expect(compareSemver("2.0.0-alpha.1", "2.0.0-alpha.beta")).toBe(-1);
+    expect(compareSemver("2.0.0-alpha", "2.0.0-alpha.1")).toBe(-1);
   });
 });

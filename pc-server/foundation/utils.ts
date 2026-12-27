@@ -3,24 +3,92 @@
 
 import type { JsonValue, Message, MessagePart, TextPart, ToolOutputEntry } from "./types";
 
-export function compareSemver(a: string, b: string): number {
-  const norm = (v: string) => v.replace(/^v/i, "").trim();
-  const partsA = norm(a).split(".");
-  const partsB = norm(b).split(".");
-  const len = Math.max(partsA.length, partsB.length);
-  for (let i = 0; i < len; i++) {
-    const ap = partsA[i] ?? "0";
-    const bp = partsB[i] ?? "0";
-    const an = Number.parseInt(ap, 10);
-    const bn = Number.parseInt(bp, 10);
-    if (Number.isFinite(an) && Number.isFinite(bn) && String(an) === ap && String(bn) === bp) {
-      if (an !== bn) return an > bn ? 1 : -1;
+function compareDigitRuns(a: string, b: string): number {
+  const na = a.replace(/^0+/, "") || "0";
+  const nb = b.replace(/^0+/, "") || "0";
+  if (na.length !== nb.length) return na.length > nb.length ? 1 : -1;
+  if (na !== nb) return na > nb ? 1 : -1;
+  return 0;
+}
+
+function compareNaturalToken(a: string, b: string): number {
+  if (a === b) return 0;
+  const tokA = a.match(/\d+|\D+/g) ?? [];
+  const tokB = b.match(/\d+|\D+/g) ?? [];
+  const shared = Math.min(tokA.length, tokB.length);
+  for (let i = 0; i < shared; i++) {
+    const ta = tokA[i]!;
+    const tb = tokB[i]!;
+    if (ta === tb) continue;
+    const da = /^\d+$/.test(ta);
+    const db = /^\d+$/.test(tb);
+    if (da && db) {
+      const cmp = compareDigitRuns(ta, tb);
+      if (cmp !== 0) return cmp;
+      if (ta.length !== tb.length) return ta.length > tb.length ? 1 : -1;
     } else {
-      const cmp = ap.localeCompare(bp);
-      if (cmp !== 0) return cmp > 0 ? 1 : -1;
+      return ta > tb ? 1 : -1;
     }
   }
-  return 0;
+  return tokA.length === tokB.length ? 0 : tokA.length > tokB.length ? 1 : -1;
+}
+
+/**
+ * SemVer 2.0.0 版本比较（兼容 `preview-vN` 自然数递增预发布后缀）：
+ * 1. 剥离前导 `v` 与 `+build` 构建元数据；
+ * 2. 先比主干段（`major.minor.patch`）；主干相同时，正式版严格高于带 `-prerelease` 的预发布版（`2.0.0 > 2.0.0-preview-v10`）；
+ * 3. 预发布段按 `.` 切分标识符：纯数字段低于非数字段（SemVer §11.4.1），含内嵌数字段按自然数序比较（`preview-v10 > preview-v9 > preview`）。
+ */
+export function compareSemver(a: string, b: string): number {
+  const splitSemver = (raw: string): { core: string[]; pre: string[] | null } => {
+    const stripped = raw.trim().replace(/^v/i, "").split("+")[0] ?? "";
+    const dashIdx = stripped.indexOf("-");
+    const coreStr = dashIdx === -1 ? stripped : stripped.slice(0, dashIdx);
+    const preStr = dashIdx === -1 ? null : stripped.slice(dashIdx + 1);
+    return {
+      core: coreStr ? coreStr.split(".") : ["0"],
+      pre: preStr !== null ? preStr.split(".") : null,
+    };
+  };
+
+  const pa = splitSemver(a);
+  const pb = splitSemver(b);
+  const coreLen = Math.max(pa.core.length, pb.core.length);
+  for (let i = 0; i < coreLen; i++) {
+    const ca = pa.core[i] ?? "0";
+    const cb = pb.core[i] ?? "0";
+    if (ca === cb) continue;
+    if (/^\d+$/.test(ca) && /^\d+$/.test(cb)) {
+      const cmp = compareDigitRuns(ca, cb);
+      if (cmp !== 0) return cmp;
+    } else {
+      const cmp = compareNaturalToken(ca, cb);
+      if (cmp !== 0) return cmp;
+    }
+  }
+
+  if (pa.pre === null && pb.pre === null) return 0;
+  if (pa.pre === null) return 1;
+  if (pb.pre === null) return -1;
+
+  const preLen = Math.min(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < preLen; i++) {
+    const ia = pa.pre[i]!;
+    const ib = pb.pre[i]!;
+    if (ia === ib) continue;
+    const na = /^\d+$/.test(ia);
+    const nb = /^\d+$/.test(ib);
+    if (na && nb) {
+      const cmp = compareDigitRuns(ia, ib);
+      if (cmp !== 0) return cmp;
+    } else if (na !== nb) {
+      return na ? -1 : 1;
+    } else {
+      const cmp = compareNaturalToken(ia, ib);
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return pa.pre.length === pb.pre.length ? 0 : pa.pre.length > pb.pre.length ? 1 : -1;
 }
 
 export function id() {
