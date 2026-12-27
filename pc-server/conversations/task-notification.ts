@@ -41,6 +41,7 @@ const SENTINEL_CONVERSATION_TITLES: ReadonlySet<string> = new Set(["New Conversa
 
 export const DESKTOP_NOTIFY_STDOUT_PREFIX = "RIKKAHUB_DESKTOP_NOTIFY:";
 export const DESKTOP_NOTIFY_CLEAR_STDOUT_PREFIX = "RIKKAHUB_DESKTOP_NOTIFY_CLEAR:";
+export const CLEAR_ALL_TASK_NOTIFICATIONS_TOKEN = "*";
 
 function isDesktopUiShellActive(): boolean {
   return process.argv.includes("--ui-shell");
@@ -358,4 +359,9 @@ export function emitTaskNotificationClear(conversationId: string): void {
   if (isDesktopUiShellActive()) {
     process.stdout.write(`${DESKTOP_NOTIFY_CLEAR_STDOUT_PREFIX}${trimmed}\n`);
   }
+}
+
+/** 全量清场信号：当用户在设置中关闭「任务完成后弹窗提醒」时立即收起所有在屏停留提醒。 */
+export function emitAllTaskNotificationsClear(): void {
+  emitTaskNotificationClear(CLEAR_ALL_TASK_NOTIFICATIONS_TOKEN);
 }

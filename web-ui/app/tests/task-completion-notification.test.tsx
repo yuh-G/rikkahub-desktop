@@ -220,7 +220,7 @@ describe("统一桌面提醒弹窗（终局完成/异常 + 待审批/待回复�
     expect(popupHtml).toContain("present_notification_window");
     expect(popupHtml).toContain("__rkResetNotification");
 
-    // 3. Rust 壳统一由 sidecar stdout 直通 present_or_create_notification_window（异步单飞锁 + 动态高度与主窗聚焦自动消隐），无废弃主窗直调 command
+    // 3. Rust 壳统一由 sidecar stdout 直通 present_or_create_notification_window（异步单飞锁 + 主线程显隐对账 + 原生对称 SW_HIDE/退置顶 #101 守卫）
     const rustSrc = readFileSync(
       join(import.meta.dir, "..", "..", "src-tauri", "src", "lib.rs"),
       "utf8",
@@ -232,6 +232,10 @@ describe("统一桌面提醒弹窗（终局完成/异常 + 待审批/待回复�
     expect(rustSrc).toContain("content_height: Option<f64>");
     expect(rustSrc).toContain("SW_SHOWNOACTIVATE");
     expect(rustSrc).toContain("SWP_NOACTIVATE");
+    expect(rustSrc).toContain("SWP_HIDEWINDOW");
+    expect(rustSrc).toContain("HWND_NOTOPMOST");
+    expect(rustSrc).toContain("ShowWindow(hwnd, SW_HIDE)");
+    expect(rustSrc).toContain("run_on_main_thread");
     expect(rustSrc).not.toContain("tauri_plugin_notification");
   });
 });

@@ -547,6 +547,12 @@ export function TaskCompletionNotificationHost() {
     };
   }, [dismissWebMatchingIfViewed, syncContextToDesktopShell]);
 
+  React.useEffect(() => {
+    if (displaySetting?.notifyOnTaskComplete === false) {
+      setWebQueue((prev) => (prev.length > 0 ? [] : prev));
+    }
+  }, [displaySetting?.notifyOnTaskComplete]);
+
   // Web 浏览器托管模式：订阅 /api/events 的 task_notification 与 task_notification_clear（常驻不自动超时消失）
   // （桌面壳下已由 sidecar stdout 直通 Rust 主进程处理，此处跳过以避免休眠恢复补弹与双通道重复）
   React.useEffect(() => {
@@ -614,8 +620,12 @@ export function TaskCompletionNotificationHost() {
     const offClear = onAppEvent("task_notification_clear", (payload) => {
       const targetId = payload?.conversationId;
       if (!targetId) return;
+      if (targetId === "*") {
+        setWebQueue((prev) => (prev.length > 0 ? [] : prev));
+        return;
+      }
       setWebQueue((prev) =>
-        prev.some((entry) => entry.conversationId === targetId)
+        prev.some((entry) => targetId === entry.conversationId)
           ? prev.filter((entry) => entry.conversationId !== targetId)
           : prev,
       );

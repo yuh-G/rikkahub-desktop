@@ -6,10 +6,13 @@ import { join } from "node:path";
 process.env.RIKKAHUB_PC_DATA_DIR = mkdtempSync(join(tmpdir(), "rkh-task-notif-test-"));
 
 import { defaultSettings } from "../app-config/defaults";
+import { updateSettings } from "../app-config";
+import { appClients } from "../api/sse";
 import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../backup/export";
 import type { Assistant, Conversation, Message, State } from "../foundation/types";
 import { setState, state } from "../persistence/json-store";
 import {
+  CLEAR_ALL_TASK_NOTIFICATIONS_TOKEN,
   DESKTOP_NOTIFY_CLEAR_STDOUT_PREFIX,
   DESKTOP_NOTIFY_STDOUT_PREFIX,
   buildAwaitingEngineNotificationEvent,
@@ -269,13 +272,39 @@ describe("task-notification 统一桌面提醒域（终局 + 待用户审批/选
     ).toBeNull();
   });
 
-  test("桌面壳 sidecar stdout 管道标记与 Rust 壳解析字面量严格对齐", () => {
+  test("桌面壳 sidecar stdout 管道标记与 Rust 壳解析字面量严格对齐（含全量清场通配符）", () => {
     const rustSrc = readFileSync(
       join(import.meta.dir, "..", "..", "web-ui", "src-tauri", "src", "lib.rs"),
       "utf8",
     );
     expect(rustSrc).toContain(`strip_prefix("${DESKTOP_NOTIFY_STDOUT_PREFIX}")`);
     expect(rustSrc).toContain(`strip_prefix("${DESKTOP_NOTIFY_CLEAR_STDOUT_PREFIX}")`);
+    expect(rustSrc).toContain(`if conv_id == "${CLEAR_ALL_TASK_NOTIFICATIONS_TOKEN}"`);
+  });
+
+  test("关闭 notifyOnTaskComplete 开关时立即广播全量提醒清场事件", () => {
+    const frames: string[] = [];
+    const decoder = new TextDecoder();
+    const fakeClient = {
+      enqueue(chunk: Uint8Array) {
+        frames.push(decoder.decode(chunk));
+      },
+    } as unknown as ReadableStreamDefaultController<Uint8Array>;
+    appClients.add(fakeClient);
+    try {
+      updateSettings({
+        ...state.settings,
+        displaySetting: {
+          ...state.settings.displaySetting,
+          notifyOnTaskComplete: false,
+        },
+      });
+      const clearFrame = frames.find((f) => f.includes("event: task_notification_clear"));
+      expect(clearFrame).toBeDefined();
+      expect(clearFrame).toContain(`"conversationId":"${CLEAR_ALL_TASK_NOTIFICATIONS_TOKEN}"`);
+    } finally {
+      appClients.delete(fakeClient);
+    }
   });
 
   test("UTF-16 代理对边界截断安全与 loading 占位空消息静默保护", () => {

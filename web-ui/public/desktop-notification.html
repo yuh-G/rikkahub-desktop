@@ -451,16 +451,22 @@
     if (measured <= 0) return;
     if (!forcePresent && measured === lastReportedHeight) return;
     lastReportedHeight = measured;
-    void invoke("present_notification_window", { contentHeight: measured });
+    var rev = currentPayload && typeof currentPayload.revision === "number"
+      ? currentPayload.revision
+      : null;
+    void invoke("present_notification_window", { contentHeight: measured, revision: rev });
   }
 
   function dismissPopup() {
+    var closingRevision = currentPayload && typeof currentPayload.revision === "number"
+      ? currentPayload.revision
+      : null;
     clearLeaveTimer();
     isVisible = false;
     card.classList.remove("is-animating-in");
     if (isReducedMotionActive()) {
       resetNotificationState();
-      void invoke("dismiss_task_notification", {});
+      void invoke("dismiss_task_notification", { maxRevision: closingRevision });
       return;
     }
     card.classList.add("is-leaving");
@@ -468,7 +474,7 @@
       leaveTimer = null;
       if (!isVisible) {
         resetNotificationState();
-        void invoke("dismiss_task_notification", {});
+        void invoke("dismiss_task_notification", { maxRevision: closingRevision });
       }
     }, 120);
   }
