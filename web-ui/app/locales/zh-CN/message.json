@@ -74,7 +74,10 @@
     "collapse_translation": "收起译文",
     "copy_failed": "复制失败",
     "regenerate_truncate_confirm": "重新生成这条回复会清理它下方的所有消息（不可撤回），确认继续吗？",
-    "edit_truncate_confirm": "发送修改后会从这条消息重新生成，它下方的所有消息会被清理（不可撤回），确认继续吗？",
+    "edit_action": "如何保存这次修改？",
+    "edit_save_only": "仅保存",
+    "edit_regenerate": "保存并重新生成",
+    "edit_truncate_confirm": "仅保存会保留后文，已有回复不会更新。重新生成会永久删除这条消息之后的所有内容。按 Esc 取消。",
     "retry": "重试"
   },
   "memory": {

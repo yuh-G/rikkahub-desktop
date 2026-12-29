@@ -14,6 +14,7 @@ import {
 function session(messageId: string): EditingSession {
   return {
     messageId,
+    role: "USER",
     sourceParts: [{ type: "text", text: "原文" }],
     textPartIndex: 0,
   };
@@ -26,6 +27,13 @@ beforeEach(() => {
 });
 
 describe("编辑绑定按会话键控", () => {
+  test("编辑角色随草稿保留，不依赖消息分页缓存", () => {
+    store().beginEdit("a", session("m1"));
+    store().beginEdit("b", { ...session("m2"), role: "ASSISTANT" });
+    expect(store().byConversation.a.role).toBe("USER");
+    expect(store().byConversation.b.role).toBe("ASSISTANT");
+  });
+
   test("beginEdit 后按会话可读回;不同会话互不串扰", () => {
     store().beginEdit("c1", session("m1"));
     store().beginEdit("c2", session("m2"));

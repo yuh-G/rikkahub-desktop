@@ -15,6 +15,7 @@ import { create } from "zustand";
 /** 编辑绑定的载荷。与窗格内 EditingSession 同形状(sourceParts 保留原消息 parts,
  *  提交时 buildEditedParts 以它为底做原位替换;textPartIndex 定位被替换的文本段)。 */
 export interface EditingSession {
+  role: "USER" | "ASSISTANT";
   messageId: string;
   sourceParts: import("~/types").UIMessagePart[];
   textPartIndex: number | null;
