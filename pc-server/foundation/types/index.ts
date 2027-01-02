@@ -152,12 +152,14 @@ export interface Provider {
   };
 }
 
+export type BackupItem = "DATABASE" | "FILES";
+
 export interface WebDavConfig {
   url: string;
   username: string;
   password: string;
   path: string;
-  items: string[];
+  items: BackupItem[];
 }
 
 export interface S3Config {
@@ -167,7 +169,8 @@ export interface S3Config {
   bucket: string;
   region: string;
   pathStyle: boolean;
-  items: string[];
+  path: string;
+  items: BackupItem[];
 }
 
 export type ProxyMode = "auto" | "manual" | "direct" | "env";

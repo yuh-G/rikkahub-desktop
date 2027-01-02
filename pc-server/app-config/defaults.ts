@@ -181,6 +181,7 @@ export function defaultSettings(): Settings {
       bucket: "",
       region: "auto",
       pathStyle: true,
+      path: "rikkahub_backups",
       items: ["DATABASE", "FILES"],
     },
     proxyConfig: {

@@ -35,6 +35,7 @@ export function S3BackupCard({ config, chatUnsyncable }: { config: S3Config; cha
     config.accessKeyId,
     config.secretAccessKey,
     config.bucket,
+    config.path,
     config.pathStyle,
     JSON.stringify(config.items ?? []),
   ]);

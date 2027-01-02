@@ -18,6 +18,7 @@ import type { Settings as ServerSettings } from "@server/foundation/types/settin
 // 两端同形:直接单源 re-export(权威在 pc-server/foundation/types)。
 export type {
   AssistantMemoryGroup,
+  BackupItem,
   MemoryEntry,
   MemorySettings,
   MemorySnapshot,
