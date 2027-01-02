@@ -173,6 +173,11 @@ interface NotificationThemePayload {
   elevationShadow: string;
   uiFont: string;
   fontFacesCss: string;
+  durationMicro: string;
+  durationFast: string;
+  easeSwift: string;
+  easeSoft: string;
+  easeExit: string;
 }
 
 let cachedBuiltinUiFontFacesCss: string | null = null;
@@ -248,10 +253,13 @@ function captureLiveNotificationTheme(): NotificationThemePayload | null {
   const customFaces = document.getElementById("rikkahub-font-faces")?.textContent?.trim() ?? "";
   const fontFacesCss = [builtinFaces, customFaces].filter(Boolean).join("\n");
 
+  const rootStyles = window.getComputedStyle(root);
+  const readToken = (name: string): string => rootStyles.getPropertyValue(name).trim();
+
   return {
     isDark: root.classList.contains("dark"),
     reduceMotion: prefersReducedMotion(),
-    rootFontSize: window.getComputedStyle(root).fontSize?.trim() || "16px",
+    rootFontSize: rootStyles.fontSize?.trim() || "16px",
     surfaceBg: resolveBg("var(--ds-menu-bg, var(--ds-surface-elevated, var(--card)))"),
     textPrimary: resolveColor("var(--ds-text-primary, var(--foreground))"),
     textSecondary: resolveColor("var(--ds-text-secondary, var(--muted-foreground))"),
@@ -265,6 +273,11 @@ function captureLiveNotificationTheme(): NotificationThemePayload | null {
     elevationShadow: resolveShadow("var(--ds-menu-shadow)"),
     uiFont,
     fontFacesCss,
+    durationMicro: readToken("--ds-duration-micro"),
+    durationFast: readToken("--ds-duration-fast"),
+    easeSwift: readToken("--ds-ease-swift"),
+    easeSoft: readToken("--ds-ease-soft"),
+    easeExit: readToken("--ds-ease-exit"),
   };
 }
 

@@ -304,6 +304,18 @@ describe("前端约定门禁", () => {
     ).toEqual([]);
   });
 
+  test("独立桌面提醒小窗的动效令牌与全局 lib/motion.ts 单源严格对齐(禁止散落硬编码时长与贝塞尔曲线)", async () => {
+    const { MOTION_DURATION_MS, MOTION_EASE } = await import("~/lib/motion");
+    const notifHtml = stripCssComments(
+      readFileSync(join(APP_ROOT, "..", "public", "desktop-notification.html"), "utf8"),
+    );
+    expect(notifHtml).toContain(`--notif-duration-micro: ${MOTION_DURATION_MS.micro}ms;`);
+    expect(notifHtml).toContain(`--notif-duration-fast: ${MOTION_DURATION_MS.fast}ms;`);
+    expect(notifHtml).toContain(`--notif-ease-swift: cubic-bezier(${MOTION_EASE.swift.join(", ")});`);
+    expect(notifHtml).toContain(`--notif-ease-soft: cubic-bezier(${MOTION_EASE.soft.join(", ")});`);
+    expect(notifHtml).toContain(`--notif-ease-exit: cubic-bezier(${MOTION_EASE.exit.join(", ")});`);
+  });
+
   test("跨端任务提醒卡片文案单源与 zh-CN / en-US locales 完全对齐", async () => {
     const { TASK_NOTIFICATION_EN_STRINGS, TASK_NOTIFICATION_ZH_STRINGS } = await import(
       "@server/foundation/task-notification-format"

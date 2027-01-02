@@ -4,7 +4,7 @@
 // web-ui/app/components/settings/about.tsx（关于页展示值）。
 // 更新检查用 APP_VERSION 对比 GitHub release，Tauri 安装包版本取自 tauri.conf.json/Cargo.toml，
 // 任何一处漏改都会导致更新提示错乱或安装包版本标错。CI 中运行，漏改直接红灯。
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..", "..");
@@ -26,6 +26,11 @@ const versions: Record<string, string | undefined> = {
   "web-ui/src-tauri/Cargo.toml": cargoVersion,
   "web-ui/app/components/settings/about.tsx": aboutVersion,
 };
+
+const distLatestPath = join(root, "dist", "latest.txt");
+if (existsSync(distLatestPath)) {
+  versions["dist/latest.txt"] = readFileSync(distLatestPath, "utf8").trim();
+}
 
 const values = Object.values(versions);
 if (values.some((v) => !v) || new Set(values).size !== 1) {

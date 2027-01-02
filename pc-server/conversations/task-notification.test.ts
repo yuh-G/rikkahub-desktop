@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -273,16 +273,19 @@ describe("task-notification 统一桌面提醒域（终局 + 待用户审批/选
   });
 
   test("桌面壳 sidecar stdout 管道标记与 Rust 壳解析字面量严格对齐（含全量清场通配符）", () => {
-    const rustSrc = readFileSync(
-      join(import.meta.dir, "..", "..", "web-ui", "src-tauri", "src", "lib.rs"),
-      "utf8",
-    );
+    const rustDir = join(import.meta.dir, "..", "..", "web-ui", "src-tauri", "src");
+    const rustSrc = readdirSync(rustDir)
+      .filter((f) => f.endsWith(".rs"))
+      .sort()
+      .map((f) => readFileSync(join(rustDir, f), "utf8"))
+      .join("\n");
     expect(rustSrc).toContain(`strip_prefix("${DESKTOP_NOTIFY_STDOUT_PREFIX}")`);
     expect(rustSrc).toContain(`strip_prefix("${DESKTOP_NOTIFY_CLEAR_STDOUT_PREFIX}")`);
     expect(rustSrc).toContain(`if conv_id == "${CLEAR_ALL_TASK_NOTIFICATIONS_TOKEN}"`);
   });
 
   test("关闭 notifyOnTaskComplete 开关时立即广播全量提醒清场事件", () => {
+    const prevDisplaySetting = state.settings.displaySetting;
     const frames: string[] = [];
     const decoder = new TextDecoder();
     const fakeClient = {
@@ -290,8 +293,15 @@ describe("task-notification 统一桌面提醒域（终局 + 待用户审批/选
         frames.push(decoder.decode(chunk));
       },
     } as unknown as ReadableStreamDefaultController<Uint8Array>;
-    appClients.add(fakeClient);
     try {
+      updateSettings({
+        ...state.settings,
+        displaySetting: {
+          ...state.settings.displaySetting,
+          notifyOnTaskComplete: true,
+        },
+      });
+      appClients.add(fakeClient);
       updateSettings({
         ...state.settings,
         displaySetting: {
@@ -304,6 +314,10 @@ describe("task-notification 统一桌面提醒域（终局 + 待用户审批/选
       expect(clearFrame).toContain(`"conversationId":"${CLEAR_ALL_TASK_NOTIFICATIONS_TOKEN}"`);
     } finally {
       appClients.delete(fakeClient);
+      updateSettings({
+        ...state.settings,
+        displaySetting: prevDisplaySetting,
+      });
     }
   });
 

@@ -19,8 +19,13 @@ function readRepo(relPath: string): string {
 }
 
 describe("Linux Tauri 桌面端与构建管线架构契约", () => {
-  test("lib.rs 的所有 #[tauri::command] 与 build.rs / capabilities/*.json 100% 对齐", () => {
-    const libRs = readRepo("web-ui/src-tauri/src/lib.rs");
+  test("src-tauri/src/*.rs 的所有 #[tauri::command] 与 build.rs / capabilities/*.json 100% 对齐", () => {
+    const rustSrcDir = join(REPO_ROOT, "web-ui/src-tauri/src");
+    const rustSources = readdirSync(rustSrcDir)
+      .filter((f) => f.endsWith(".rs"))
+      .sort()
+      .map((f) => readFileSync(join(rustSrcDir, f), "utf8"))
+      .join("\n");
     const buildRs = readRepo("web-ui/src-tauri/build.rs");
     const mainCapability = JSON.parse(readRepo("web-ui/src-tauri/capabilities/main.json")) as {
       permissions: string[];
@@ -49,7 +54,7 @@ describe("Linux Tauri 桌面端与构建管线架构契约", () => {
     }
 
     const definedCommands = [
-      ...libRs.matchAll(/#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)\b/g),
+      ...rustSources.matchAll(/#\[tauri::command\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)\b/g),
     ].map((m) => m[1]!);
     expect(definedCommands.length).toBeGreaterThanOrEqual(7);
     expect(definedCommands).toContain("is_tray_available");

@@ -9,7 +9,7 @@
 //   - web-ui/app/components/settings/about.tsx：关于页展示的前端版本号。
 // 本脚本把"四处人工同步"收敛为"一条命令"；漏跑脚本手改单处时，
 // CI 的 check-version-sync.ts 会红灯拦截。
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const newVersion = process.argv[2];
@@ -56,6 +56,12 @@ for (const target of targets) {
   const next = content.replace(target.pattern, target.replacement);
   writeFileSync(target.file, next);
   console.log(`已更新: ${target.file}`);
+}
+
+const distLatestPath = join(root, "dist", "latest.txt");
+if (existsSync(distLatestPath)) {
+  writeFileSync(distLatestPath, newVersion);
+  console.log(`已更新: ${distLatestPath}`);
 }
 
 // 写完立即用同一套 CI 检查逻辑复验，确保三处真的一致

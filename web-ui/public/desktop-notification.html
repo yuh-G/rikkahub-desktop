@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  RikkaHub 桌面端自定义无边框任务/待反馈常驻提醒弹窗(由 src-tauri/src/lib.rs 异步单飞创建,
+  RikkaHub 桌面端自定义无边框任务/待反馈常驻提醒弹窗(由 src-tauri/src/desktop_notification.rs 异步单飞创建,
   SW_SHOWNOACTIVATE 置顶浮现、不抢键盘焦点)。
   核心设计契约:
   1. 视觉与主窗口实时同源:仅注入浏览器已求值的 --ds-* 表面/文字/语义色值、展开后的字体族栈与纯 @font-face
@@ -33,6 +33,11 @@
       0px 4px 10px 0px rgba(32, 34, 33, 0.08),
       0px 12px 20px 0px rgba(32, 34, 33, 0.08);
     --notif-font: "Inter Variable", "Inter", "Noto Sans SC Variable", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --notif-duration-micro: 120ms;
+    --notif-duration-fast: 180ms;
+    --notif-ease-swift: cubic-bezier(0.33, 1, 0.68, 1);
+    --notif-ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+    --notif-ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
   }
 
   .dark {
@@ -104,13 +109,13 @@
     opacity: 1;
     transform-origin: bottom right;
     transition:
-      opacity 120ms cubic-bezier(0.32, 0, 0.67, 0),
-      transform 120ms cubic-bezier(0.32, 0, 0.67, 0),
-      background-color 120ms cubic-bezier(0.33, 1, 0.68, 1);
+      opacity var(--notif-duration-micro) var(--notif-ease-exit),
+      transform var(--notif-duration-micro) var(--notif-ease-exit),
+      background-color var(--notif-duration-micro) var(--notif-ease-swift);
   }
 
   .card.is-animating-in {
-    animation: rk-notif-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: rk-notif-enter var(--notif-duration-fast) var(--notif-ease-soft) backwards;
   }
 
   .card.is-leaving {
@@ -274,8 +279,8 @@
     justify-content: center;
     cursor: pointer;
     transition:
-      background-color 120ms cubic-bezier(0.33, 1, 0.68, 1),
-      color 120ms cubic-bezier(0.33, 1, 0.68, 1);
+      background-color var(--notif-duration-micro) var(--notif-ease-swift),
+      color var(--notif-duration-micro) var(--notif-ease-swift);
   }
 
   .close-btn:hover {
@@ -416,6 +421,11 @@
       ["--notif-danger", theme.dangerColor],
       ["--notif-shadow", theme.elevationShadow],
       ["--notif-font", theme.uiFont],
+      ["--notif-duration-micro", theme.durationMicro],
+      ["--notif-duration-fast", theme.durationFast],
+      ["--notif-ease-swift", theme.easeSwift],
+      ["--notif-ease-soft", theme.easeSoft],
+      ["--notif-ease-exit", theme.easeExit],
     ];
     for (var i = 0; i < map.length; i++) {
       var k = map[i][0], v = map[i][1];
@@ -458,6 +468,21 @@
     void invoke("present_notification_window", { contentHeight: measured, revision: rev });
   }
 
+  function resolveMicroDurationMs() {
+    var raw = window
+      .getComputedStyle(document.documentElement)
+      .getPropertyValue("--notif-duration-micro")
+      .trim();
+    if (raw.endsWith("ms")) {
+      var ms = parseFloat(raw);
+      if (isFinite(ms) && ms >= 0) return Math.round(ms);
+    } else if (raw.endsWith("s")) {
+      var sec = parseFloat(raw);
+      if (isFinite(sec) && sec >= 0) return Math.round(sec * 1000);
+    }
+    return 120;
+  }
+
   function dismissPopup() {
     var closingRevision = currentPayload && typeof currentPayload.revision === "number"
       ? currentPayload.revision
@@ -470,15 +495,16 @@
       void invoke("dismiss_task_notification", { maxRevision: closingRevision, delayMs: 0 });
       return;
     }
+    var exitMs = resolveMicroDurationMs();
     card.classList.add("is-leaving");
-    // 点击瞬间立即将消解指令移交 Rust 主进程原生计时（120ms），彻底根绝 WebView2 定时器被节流导致卡片透明却残留置顶窗口的隐患
-    void invoke("dismiss_task_notification", { maxRevision: closingRevision, delayMs: 120 });
+    // 点击瞬间立即将消解指令移交 Rust 主进程原生计时，彻底根绝 WebView2 定时器被节流导致卡片透明却残留置顶窗口的隐患
+    void invoke("dismiss_task_notification", { maxRevision: closingRevision, delayMs: exitMs });
     leaveTimer = setTimeout(function () {
       leaveTimer = null;
       if (!isVisible) {
         resetNotificationState();
       }
-    }, 120);
+    }, exitMs);
   }
 
   function renderNotification(payload, playEntrance) {

@@ -4,11 +4,9 @@
 // 条目引用已不在当前 settings → 409 丢弃结果。
 // 经真实路由驱动,mock 模块边界制造时序:
 //   - tools/mcp 的 syncMcpServerTools → 可控 deferred("导入发生在同步完成前")
-//   - app-config 的 updateSettings → 只改内存不落盘/不广播(避免测试进程写盘;经 rg 核实,
-//     进程内没有其他测试依赖真实 updateSettings:e2e 测试全部走子进程+隔离数据目录,
-//     keybindings-guard 只测拒绝路径)
-// 注意:bun 的 mock.module 全局生效且跨测试文件不回收,必须展开真实模块只覆盖目标导出;
-// json-store 不能 mock(state 是 let 重赋值绑定,展开会冻结成快照),这里静态导入拿活绑定。
+//   - app-config 的 updateSettings → 本套件运行期间只改内存不落盘/不广播
+// 注意:bun 的 mock.module 全局生效且跨测试文件不回收,必须采用"闸门委托"式桩
+// (仅 suiteActive 时拦截,否则透传真实实现),避免桩泄漏污染后续测试文件。
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 
 import type { State } from "../foundation/types";
@@ -19,6 +17,9 @@ import { setState, state } from "../persistence/json-store";
 import * as actualAppConfig from "../app-config";
 import * as actualMcp from "../tools/mcp";
 
+const realUpdateSettings = actualAppConfig.updateSettings;
+const realSyncMcpServerTools = actualMcp.syncMcpServerTools;
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => { resolve = r; });
@@ -27,14 +28,20 @@ function deferred() {
 
 let syncGate = deferred();
 let gateEnabled = false;
+let suiteActive = false;
 
 mock.module("../app-config", () => ({
   ...actualAppConfig,
-  updateSettings: (next: Settings) => { setState({ ...(state ?? {}), settings: next } as State); },
+  updateSettings: (next: Settings) => {
+    if (!suiteActive) return realUpdateSettings(next);
+    setState({ ...(state ?? {}), settings: next } as State);
+  },
 }));
 mock.module("../tools/mcp", () => ({
   ...actualMcp,
-  syncMcpServerTools: async (server: Record<string, JsonValue>) => {
+  syncMcpServerTools: async (...args: Parameters<typeof realSyncMcpServerTools>) => {
+    if (!suiteActive) return realSyncMcpServerTools(...args);
+    const server = args[0];
     if (gateEnabled) await syncGate.promise;
     return {
       ...server,
@@ -82,10 +89,13 @@ function post(path: string, body: unknown): Promise<Response | null> {
 }
 
 beforeAll(() => {
+  suiteActive = true;
   setState({ settings: makeSettings([]) } as unknown as State);
 });
 
 afterAll(() => {
+  suiteActive = false;
+  gateEnabled = false;
   setState(priorState);
 });
 
