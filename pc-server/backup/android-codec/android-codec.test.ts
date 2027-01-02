@@ -1390,4 +1390,327 @@ describe("4. APP → PC 与 APP → PC → APP 全链路往返 (含 WAL 归并�
     };
     await expect(compressConversation(cpConv)).rejects.toThrow("上一个检查点之后没有可压缩的新消息");
   });
+
+  test("万轮级 APP → PC 增量定点合并：零触碰本机数千轮既有会话、连续多 TOOL 节点单槽前瞻折叠、稀疏 FTS rowidBase 无碰撞与失效引擎锚定裁剪", async () => {
+    resetCleanPcEnvironment();
+    const liveDb = conversations.getConversationsDb()!;
+    const { ensureFtsDirectory, searchMessageFts } = await import("../../conversations/fts");
+    const { appendEngineEntries, loadEngineEntries } = await import("../../conversations/engine-entries");
+
+    const LOCAL_UNTOUCHED_CONV = "99999999-0000-4000-8000-000000000001";
+    const SHARED_SYNC_CONV = "99999999-0000-4000-8000-000000000002";
+    const NEW_MOBILE_CONV = "99999999-0000-4000-8000-000000000003";
+
+    // 1) 在本机活库快速写入 3,000 轮未触碰本地长会话（并刻意删除前序节点制造稀疏不连续的 FTS5 rowid）
+    const seedLocal3kTxn = liveDb.transaction(() => {
+      liveDb
+        .prepare(
+          `INSERT INTO pc_conversation (
+            id, assistant_id, title, system_prompt, suggestions, is_pinned,
+            create_at, update_at, mode_injection_ids, lorebook_ids
+          ) VALUES (?, ?, '本地三千轮长会话', '', '[]', 0, 1000, 5000, '[]', '[]')`,
+        )
+        .run(LOCAL_UNTOUCHED_CONV, conversations.DEFAULT_ASSISTANT_ID);
+
+      const insNode = liveDb.prepare(
+        "INSERT INTO pc_message_node (id, conversation_id, node_index, messages, select_index) VALUES (?, ?, ?, ?, 0)",
+      );
+      const insFts = liveDb.prepare(
+        "INSERT INTO pc_message_fts (text, conversation_id, node_id, message_id) VALUES (?, ?, ?, ?)",
+      );
+      const insDir = liveDb.prepare(
+        "INSERT INTO pc_message_fts_dir (fts_rowid, node_id) VALUES (?, ?)",
+      );
+      for (let i = 0; i < 3_005; i += 1) {
+        const nid = `91000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+        const mid = `92000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+        const text =
+          i === 3_004 ? "本地三千轮未触碰锚点KEEP" : `local-untouched-turn-${i}`;
+        insNode.run(
+          nid,
+          LOCAL_UNTOUCHED_CONV,
+          i,
+          JSON.stringify([
+            {
+              id: mid,
+              role: i % 2 === 0 ? "USER" : "ASSISTANT",
+              parts: [{ type: "text", text }],
+              annotations: [],
+              createdAt: "2027-01-01T00:00:00.000Z",
+              finishedAt: null,
+              modelId: null,
+              usage: null,
+              translation: null,
+            },
+          ]),
+        );
+        const { lastInsertRowid } = insFts.run(text, LOCAL_UNTOUCHED_CONV, nid, mid);
+        insDir.run(lastInsertRowid, nid);
+      }
+      // 删掉中间 5 个节点制造稀疏 FTS rowid 空洞（MAX(rowid) > COUNT(*)）
+      for (let k = 10; k < 15; k += 1) {
+        liveDb
+          .prepare("DELETE FROM pc_message_node WHERE id = ?")
+          .run(`91000000-0000-4000-8000-${String(k).padStart(12, "0")}`);
+      }
+      insNode.finalize();
+      insFts.finalize();
+      insDir.finalize();
+    });
+    seedLocal3kTxn();
+
+    // 2) 在本机活库写入带工作区绑定、enginePluginIds 与两条 pc_engine_entry 的共享会话
+    const MSG_SURVIVE = "93000000-0000-4000-8000-000000000001";
+    const MSG_DELETED_ON_APP = "93000000-0000-4000-8000-000000000002";
+    conversations.persistConversation({
+      id: SHARED_SYNC_CONV,
+      assistantId: conversations.DEFAULT_ASSISTANT_ID,
+      title: "跨端续聊工作区会话(PC旧版)",
+      systemPrompt: null,
+      chatSuggestions: [],
+      isPinned: false,
+      createAt: 2000,
+      updateAt: 3000,
+      workspaceId: "ws-bound-keep",
+      workspaceCwd: "D:\\Projects\\Demo",
+      engineCompactions: [{ cutMessageId: MSG_SURVIVE, summary: "keep-compaction", tokensBefore: 9000 }],
+      extensionSelection: {
+        mcpServers: ["11111111-1111-4111-8111-000000000099"],
+        enabledSkills: ["pc-skill"],
+        enginePluginIds: ["pi:precious-plugin"],
+      },
+      messages: [
+        {
+          id: "94000000-0000-4000-8000-000000000001",
+          selectIndex: 0,
+          messages: [
+            {
+              id: MSG_SURVIVE,
+              role: "USER",
+              parts: [{ type: "text", text: "第一轮保留提问" }],
+              annotations: [],
+              createdAt: "2027-01-01T00:00:00.000Z",
+              finishedAt: null,
+              modelId: null,
+              usage: null,
+              translation: null,
+            },
+          ],
+        },
+        {
+          id: "94000000-0000-4000-8000-000000000002",
+          selectIndex: 0,
+          messages: [
+            {
+              id: MSG_DELETED_ON_APP,
+              role: "ASSISTANT",
+              parts: [{ type: "text", text: "旧PC分支已被手机端删掉的孤本句子OLDGONE" }],
+              annotations: [],
+              createdAt: "2027-01-01T00:01:00.000Z",
+              finishedAt: null,
+              modelId: null,
+              usage: null,
+              translation: null,
+            },
+          ],
+        },
+      ],
+    });
+    appendEngineEntries(liveDb, SHARED_SYNC_CONV, "pi", MSG_SURVIVE, [
+      { format: "pi-session-v3", entryId: "eng-survive", payload: { ok: true } },
+    ]);
+    appendEngineEntries(liveDb, SHARED_SYNC_CONV, "pi", MSG_DELETED_ON_APP, [
+      { format: "pi-session-v3", entryId: "eng-should-prune", payload: { dead: true } },
+    ]);
+
+    // 3) 构造 APP 端备份包：更新 SHARED_SYNC_CONV（删了第 2 轮并续聊新轮次）+ 新增含连续 2 个远古 TOOL 节点的 NEW_MOBILE_CONV
+    const appDir = mkdtempSync(join(scratchRoot, "app-inc-merge-"));
+    const appDbFile = join(appDir, "rikka_hub.db");
+    const appDb = new Database(appDbFile);
+    for (const entity of androidSchemaV36.database.entities) {
+      appDb.exec(entity.createSql.replaceAll("${TABLE_NAME}", entity.tableName));
+    }
+    appDb
+      .prepare("INSERT INTO ConversationEntity (id, assistant_id, title, nodes, create_at, update_at) VALUES (?, ?, ?, '[]', ?, ?)")
+      .run(SHARED_SYNC_CONV, conversations.DEFAULT_ASSISTANT_ID, "跨端续聊工作区会话(APP新版)", 2000, 8000);
+    appDb
+      .prepare("INSERT INTO message_node (id, conversation_id, node_index, messages, select_index) VALUES (?, ?, ?, ?, 0)")
+      .run(
+        "94000000-0000-4000-8000-000000000001",
+        SHARED_SYNC_CONV,
+        0,
+        JSON.stringify([
+          {
+            id: MSG_SURVIVE,
+            role: "user",
+            parts: [{ type: "text", text: "第一轮保留提问" }],
+            createdAt: "2027-01-01T00:00:00",
+          },
+        ]),
+      );
+    appDb
+      .prepare("INSERT INTO message_node (id, conversation_id, node_index, messages, select_index) VALUES (?, ?, ?, ?, 0)")
+      .run(
+        "94000000-0000-4000-8000-000000000009",
+        SHARED_SYNC_CONV,
+        1,
+        JSON.stringify([
+          {
+            id: "93000000-0000-4000-8000-000000000009",
+            role: "assistant",
+            parts: [{ type: "text", text: "手机端续聊后的全新回复APPRENEW" }],
+            createdAt: "2027-01-02T00:00:00",
+          },
+        ]),
+      );
+
+    // 远古跨节点连续双 TOOL 结果节点：ASSISTANT(含 tc-1 & tc-2) → TOOL(tc-1) → TOOL(tc-2) → USER
+    appDb
+      .prepare("INSERT INTO ConversationEntity (id, assistant_id, title, nodes, create_at, update_at) VALUES (?, ?, ?, '[]', ?, ?)")
+      .run(NEW_MOBILE_CONV, conversations.DEFAULT_ASSISTANT_ID, "手机连续双工具会话", 3000, 9000);
+    appDb
+      .prepare("INSERT INTO message_node (id, conversation_id, node_index, messages, select_index) VALUES (?, ?, ?, ?, 0)")
+      .run(
+        "95000000-0000-4000-8000-000000000000",
+        NEW_MOBILE_CONV,
+        0,
+        JSON.stringify([
+          {
+            id: "96000000-0000-4000-8000-000000000000",
+            role: "assistant",
+            parts: [
+              {
+                type: "me.rerere.ai.ui.UIMessagePart.ToolCall",
+                toolCallId: "tc-fold-1",
+                toolName: "weather",
+                arguments: '{"city":"Shanghai"}',
+              },
+              {
+                type: "me.rerere.ai.ui.UIMessagePart.ToolCall",
+                toolCallId: "tc-fold-2",
+                toolName: "clock",
+                arguments: "{}",
+              },
+            ],
+            createdAt: "2027-01-02T01:00:00",
+          },
+        ]),
+      );
+    appDb
+      .prepare("INSERT INTO message_node (id, conversation_id, node_index, messages, select_index) VALUES (?, ?, ?, ?, 0)")
+      .run(
+        "95000000-0000-4000-8000-000000000001",
+        NEW_MOBILE_CONV,
+        1,
+        JSON.stringify([
+          {
+            id: "96000000-0000-4000-8000-000000000001",
+            role: "tool",
+            parts: [
+              {
+                type: "me.rerere.ai.ui.UIMessagePart.ToolResult",
+                toolCallId: "tc-fold-1",
+                toolName: "weather",
+                content: "Sunny 22C",
+              },
+            ],
+            createdAt: "2027-01-02T01:00:01",
+          },
+        ]),
+      );
+    appDb
+      .prepare("INSERT INTO message_node (id, conversation_id, node_index, messages, select_index) VALUES (?, ?, ?, ?, 0)")
+      .run(
+        "95000000-0000-4000-8000-000000000002",
+        NEW_MOBILE_CONV,
+        2,
+        JSON.stringify([
+          {
+            id: "96000000-0000-4000-8000-000000000002",
+            role: "tool",
+            parts: [
+              {
+                type: "me.rerere.ai.ui.UIMessagePart.ToolResult",
+                toolCallId: "tc-fold-2",
+                toolName: "clock",
+                content: "22:15",
+              },
+            ],
+            createdAt: "2027-01-02T01:00:02",
+          },
+        ]),
+      );
+    appDb
+      .prepare("INSERT INTO message_node (id, conversation_id, node_index, messages, select_index) VALUES (?, ?, ?, ?, 0)")
+      .run(
+        "95000000-0000-4000-8000-000000000003",
+        NEW_MOBILE_CONV,
+        3,
+        JSON.stringify([
+          {
+            id: "96000000-0000-4000-8000-000000000003",
+            role: "user",
+            parts: [{ type: "text", text: "手机端增量导入新对话锚点PHONE" }],
+            createdAt: "2027-01-02T01:00:05",
+          },
+        ]),
+      );
+    const appDbBytes = readFileSync(appDbFile);
+    appDb.close(true);
+
+    const mergeZip = join(appDir, "app-incremental-merge.zip");
+    writeFileSync(
+      mergeZip,
+      buildZip([
+        { name: "settings.json", data: JSON.stringify({ launchCount: 5 }) },
+        { name: "rikka_hub.db", data: Buffer.from(appDbBytes) },
+      ]),
+    );
+
+    const summary = await restoreBackupFromZipPath(mergeZip, {
+      skipBackgroundExtraction: true,
+      skipPluginReinstall: true,
+    });
+    expect(summary.conversationsImported).toBe(2);
+
+    // 1) FTS5 行号目录 100% 自洽（零 rowid 碰撞），本机 3,000 轮与新增手机会话均精确可搜，被覆盖旧分支从 FTS 中干净摘除！
+    expect(ensureFtsDirectory(liveDb)).toBeNull();
+    expect(searchMessageFts(liveDb, "本地三千轮未触碰锚点KEEP")[0]?.conversationId).toBe(
+      LOCAL_UNTOUCHED_CONV,
+    );
+    expect(searchMessageFts(liveDb, "手机端续聊后的全新回复APPRENEW")[0]?.conversationId).toBe(
+      SHARED_SYNC_CONV,
+    );
+    expect(searchMessageFts(liveDb, "手机端增量导入新对话锚点PHONE")[0]?.conversationId).toBe(
+      NEW_MOBILE_CONV,
+    );
+    expect(searchMessageFts(liveDb, "旧PC分支已被手机端删掉的孤本句子OLDGONE")).toEqual([]);
+
+    // 2) 本机 3,000 轮未触碰会话节点数丝毫无损
+    const untouchedCount = (
+      liveDb
+        .prepare("SELECT COUNT(*) AS n FROM pc_message_node WHERE conversation_id = ?")
+        .get(LOCAL_UNTOUCHED_CONV) as { n: number }
+    ).n;
+    expect(untouchedCount).toBe(3_000);
+
+    // 3) 共享工作区会话保留了 PC 侧 workspaceId / workspaceCwd / engineCompactions / enginePluginIds，且裁剪了被删锚定的 pc_engine_entry
+    const mergedShared = conversations.getConversation(SHARED_SYNC_CONV)!;
+    expect(mergedShared.title).toBe("跨端续聊工作区会话(APP新版)");
+    expect(mergedShared.workspaceId).toBe("ws-bound-keep");
+    expect(mergedShared.workspaceCwd).toBe("D:\\Projects\\Demo");
+    expect(mergedShared.engineCompactions).toHaveLength(1);
+    expect(mergedShared.extensionSelection?.enginePluginIds).toEqual(["pi:precious-plugin"]);
+
+    const remainingEngineGroups = loadEngineEntries(liveDb, SHARED_SYNC_CONV, "pi");
+    expect(remainingEngineGroups.map((g) => g.anchorMessageId)).toEqual([MSG_SURVIVE]);
+
+    // 4) 单槽前瞻累加器将连续 2 个 TOOL 节点全部无损折叠进前序 ASSISTANT 节点（4 个原始节点 → 2 个现代节点）
+    const mobileConv = conversations.getConversation(NEW_MOBILE_CONV)!;
+    expect(mobileConv.messages).toHaveLength(2);
+    const assistantParts = mobileConv.messages[0]!.messages[0]!.parts as any[];
+    expect(assistantParts).toHaveLength(2);
+    expect(assistantParts[0].output).toEqual([{ type: "text", text: "Sunny 22C" }]);
+    expect(assistantParts[1].output).toEqual([{ type: "text", text: "22:15" }]);
+  });
 });

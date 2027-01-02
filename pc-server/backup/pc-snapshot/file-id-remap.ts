@@ -162,6 +162,34 @@ function isGenerateImageToolContainer(obj: Record<string, unknown>): boolean {
 }
 
 /**
+ * O(1) 内存单行原始 JSON 文本文件引用扫描器（供 SQLite `stmt.iterate()` Pass 1 游标使用）：
+ * - 99% 纯文本/代码/思考轮次仅做子串判断，零 `JSON.parse` 开销；
+ * - 含 `/api/files/` 时正则提取 URL ID；
+ * - 含结构化数字字段特征词 `"fileId"` 或 `"generate_image"` 时仅对该单行做一次局部 `JSON.parse`
+ *   并复用 `collectAllPcFileRefs`，当轮循环结束立即由新生代 GC 回收，结果与全树扫描 100% 逐元素恒等。
+ */
+export function collectPcFileRefsFromRawJsonColumn(
+  rawText: string | null | undefined,
+  into: Set<number> = new Set<number>(),
+): Set<number> {
+  if (!rawText) return into;
+  if (rawText.includes("/api/files/")) {
+    for (const m of rawText.matchAll(PC_FILE_URL_RE)) {
+      const id = Number(m[1]);
+      if (Number.isInteger(id) && id > 0) into.add(id);
+    }
+  }
+  if (rawText.includes("fileId") || rawText.includes("generate_image")) {
+    try {
+      collectAllPcFileRefs(JSON.parse(rawText), into);
+    } catch {
+      /* 损坏 JSON 交由 Pass 2 统一计入 messageNodesUnreadable */
+    }
+  }
+  return into;
+}
+
+/**
  * 递归扫描任意 JSON 结构中引用的全部 `fileId`（覆盖 URL、`metadata.fileId` 与历史 `generate_image` 数字字段）。
  */
 export function collectAllPcFileRefs(value: unknown, into: Set<number> = new Set<number>()): Set<number> {
@@ -446,7 +474,15 @@ function indexConversationMessages(conversations: readonly Conversation[]): Map<
   return index;
 }
 
-function remapJsonTextPayload(rawJsonText: string, idMap: ReadonlyMap<number, number>): string {
+export function remapJsonTextPayload(rawJsonText: string, idMap: ReadonlyMap<number, number>): string {
+  if (idMap.size === 0 || !rawJsonText) return rawJsonText;
+  if (
+    !rawJsonText.includes("/api/files/") &&
+    !rawJsonText.includes("fileId") &&
+    !rawJsonText.includes("generate_image")
+  ) {
+    return rawJsonText;
+  }
   try {
     const parsed = JSON.parse(rawJsonText) as JsonValue;
     const remapped = remapPcFileRefsInJson(parsed, idMap);

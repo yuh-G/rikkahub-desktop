@@ -21,10 +21,9 @@ import { GLOBAL_AGENTS_CANDIDATES } from "../../agents/global-agents";
 import { readSelectionPatch } from "../../assistants/extension-selection";
 import {
   DEFAULT_ASSISTANT_ID,
-  loadConversationMetasFromDb,
+  parseExtensionSelection,
   safeParseJsonArray,
 } from "../../conversations";
-import { readEngineTables } from "../../conversations/engine-entries";
 import { pruneDuplicatedChatImagesFromStudioLedger } from "../../conversations/image-projection";
 import { isSafeUploadSpec, UNSAFE_FILE_NAME } from "../../engines/plugins";
 import { resolveWallpapersDir, WALLPAPER_FILE_RE, WALLPAPERS_SUBDIR } from "../../files/wallpapers";
@@ -35,10 +34,8 @@ import type {
   Conversation,
   GeneratedImage,
   ImageCreationSession,
-  JsonValue,
   Message,
   MessageNode,
-  MessagePart,
   PcConversationRow,
   PcMessageNodeRow,
   PcWorkspaceRow,
@@ -57,11 +54,17 @@ import {
   PROVIDER_REORDER_MIGRATION,
   PROVIDER_REORDER_MIGRATION_V2,
 } from "../../persistence/state-load";
+import { splitSqliteMergedSurrogates } from "../android-codec/json-migrator";
+import {
+  decodeAndroidMessageToPc,
+  tryFoldLegacyAndroidToolNode,
+} from "../android-codec/message-codec";
 import { normalizeAndroidSidecar } from "../android-codec/sidecar-store";
 import { inspectBackupArchive } from "../archive/inspect";
 import { isFilesDomainEntry } from "../archive/path-safety";
 import { withZipReader, type ZipArchiveEntry } from "../archive/zip-reader";
-import { hashFileSha256, rewriteAndroidFileUrlsDeep } from "../file-refs";
+import { StagedConversationsDbWriter } from "../commit/staged-conversations-db";
+import { hashFileSha256 } from "../file-refs";
 import {
   computeEffectiveRestoreScope,
   type ArchiveInspection,
@@ -83,8 +86,8 @@ import {
   buildLocalFilesContentIndex,
   collectAllPcFileRefs,
   collectGeneratedImagesFileRefs,
+  collectPcFileRefsFromRawJsonColumn,
   nextFileIdSafeFloor,
-  remapConversationsAndResealEngineTables,
   remapGeneratedImagesLedger,
   remapPcFileRefsInJson,
   resolveStoredFilePhysicalPath,
@@ -120,12 +123,13 @@ export interface PcRestoreLiveContext {
   >;
   readonly filesDirPath?: string;
   readonly wallpapersDirPath?: string;
-  /** 可选注入：当极早期 v1.5.0 PC 备份包仅携带 `rikka_hub.db`（无 `pc_conversations.db`）时的 Room 读取器。 */
+  readonly onProgress?: BackupProgressCallback;
+  /** 可选注入：当极早期 v1.5.0 PC 备份包仅携带 `rikka_hub.db`（无 `pc_conversations.db`）时的自定义 Room 读取器。 */
   readonly fallbackAndroidDbReader?: (
     dbPath: string,
     stagingDir: string,
     counters: RestoreDegradationCounters,
-  ) => RestoreConversationsPlan;
+  ) => RestoreConversationsPlan | Promise<RestoreConversationsPlan>;
 }
 
 export function newRestoreDegradationCounters(): RestoreDegradationCounters {
@@ -274,130 +278,238 @@ export async function stagePcSnapshotFromZip(
   };
 }
 
-// ── SQLite 会话转储读取器（全面兼容 v1.5.0~v10 format 1/2/3 + 过渡期 rikka_hub.db）──
+// ── SQLite 会话转储两遍 O(1) 游标流式管道（全面兼容 v1.5.0~v10 format 1/2/3 + 过渡期 rikka_hub.db）──
 
-function readPcConversationsDumpFile(
+function safeParseStringArrayJson(raw: unknown): string[] {
+  if (typeof raw !== "string" || !raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((v) => String(v)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function closeSqliteQuietly(db: Database | null): void {
+  if (!db) return;
+  try {
+    db.close(true);
+  } catch {
+    try {
+      db.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function hasTableInSqlite(db: Database, tableName: string): boolean {
+  const stmt = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+  try {
+    return Boolean(stmt.get(tableName));
+  } finally {
+    stmt.finalize();
+  }
+}
+
+/**
+ * Pass 1：以只读游标轻量校验 `pc_conversations.db` 可读性并收集全部 `oldFileId` 引用（含 URL、`metadata.fileId` 与 `generate_image` 数字字段）。
+ * 峰值内存 = 1 行字符串（几十 KB），零全库对象展开。
+ */
+async function scanPcConversationsDumpFileRefs(
   dumpPath: string,
-  counters: RestoreDegradationCounters,
-): RestoreConversationsPlan {
+  referencedOldIds: Set<number>,
+): Promise<void> {
   const db = new Database(dumpPath, { readonly: true });
   try {
-    const metas = loadConversationMetasFromDb(db);
-    // 兼容早期未重命名列 pi_compactions 的过渡期 format 2 库
-    const rawConvRows = db.query("SELECT * FROM pc_conversation").all() as Array<
-      PcConversationRow & { pi_compactions?: string | null }
-    >;
-    const legacyPiCompactions = new Map<string, JsonValue[]>();
-    for (const r of rawConvRows) {
-      if (!r.engine_compactions && r.pi_compactions) {
-        const parsed = safeParseJsonArray(r.pi_compactions);
-        if (parsed) legacyPiCompactions.set(r.id, parsed);
+    const convStmt = db.prepare("SELECT system_prompt, suggestions FROM pc_conversation");
+    let step = 0;
+    try {
+      for (const row of convStmt.iterate() as Iterable<{
+        system_prompt?: string | null;
+        suggestions?: string | null;
+      }>) {
+        if (row.system_prompt) collectPcFileRefsFromRawJsonColumn(row.system_prompt, referencedOldIds);
+        if (row.suggestions) collectPcFileRefsFromRawJsonColumn(row.suggestions, referencedOldIds);
+        step += 1;
+        if (step % 800 === 0) await Bun.sleep(0);
       }
+    } finally {
+      convStmt.finalize();
     }
 
-    const nodeStmt = db.prepare(
-      "SELECT id, node_index, messages, select_index FROM pc_message_node WHERE conversation_id = ? ORDER BY node_index ASC",
-    );
+    const nodeStmt = db.prepare("SELECT messages FROM pc_message_node");
     try {
-      for (const conv of metas) {
-        if (!conv.engineCompactions && legacyPiCompactions.has(conv.id)) {
-          conv.engineCompactions = legacyPiCompactions.get(conv.id) ?? null;
-        }
-        const nodeRows = nodeStmt.all(conv.id) as PcMessageNodeRow[];
-        conv.messages = nodeRows.map((nr) => {
-          let messages: Message[] = [];
-          try {
-            const parsed = JSON.parse(nr.messages);
-            if (Array.isArray(parsed)) {
-              messages = parsed as Message[];
-            } else {
-              counters.messageNodesUnreadable += 1;
-            }
-          } catch {
-            counters.messageNodesUnreadable += 1;
-          }
-          return {
-            id: nr.id,
-            messages,
-            selectIndex: nr.select_index ?? 0,
-          };
-        });
+      for (const row of nodeStmt.iterate() as Iterable<{ messages: string }>) {
+        collectPcFileRefsFromRawJsonColumn(row.messages, referencedOldIds);
+        step += 1;
+        if (step % 800 === 0) await Bun.sleep(0);
       }
     } finally {
       nodeStmt.finalize();
     }
 
-    const hasWorkspaceTable = Boolean(
-      db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='pc_workspace'").get(),
-    );
-    const workspaces = hasWorkspaceTable
-      ? (db.query("SELECT * FROM pc_workspace").all() as PcWorkspaceRow[])
-      : undefined;
+    if (hasTableInSqlite(db, "pc_engine_session") && hasTableInSqlite(db, "pc_engine_entry")) {
+      const sessStmt = db.prepare("SELECT header FROM pc_engine_session");
+      try {
+        for (const row of sessStmt.iterate() as Iterable<{ header: string }>) {
+          collectPcFileRefsFromRawJsonColumn(row.header, referencedOldIds);
+          step += 1;
+          if (step % 800 === 0) await Bun.sleep(0);
+        }
+      } finally {
+        sessStmt.finalize();
+      }
 
-    const engineTables = readEngineTables(db) ?? undefined;
+      const entryStmt = db.prepare("SELECT payload FROM pc_engine_entry");
+      try {
+        for (const row of entryStmt.iterate() as Iterable<{ payload: string }>) {
+          collectPcFileRefsFromRawJsonColumn(row.payload, referencedOldIds);
+          step += 1;
+          if (step % 800 === 0) await Bun.sleep(0);
+        }
+      } finally {
+        entryStmt.finalize();
+      }
+    }
+  } finally {
+    closeSqliteQuietly(db);
+  }
+}
+
+/**
+ * Pass 2：使用 `stmt.iterate()` 逐会话逐节点流式重映射 `pc_conversations.db` 并写入磁盘暂存库 `pc-staged-restore.db`。
+ */
+async function streamPcConversationsDumpToStagedDb(
+  dumpPath: string,
+  stagedDbPath: string,
+  oldIdToNewId: ReadonlyMap<number, number>,
+  counters: RestoreDegradationCounters,
+  rawStudioImages: readonly GeneratedImage[] | null,
+  onProgress?: BackupProgressCallback,
+): Promise<{
+  plan: RestoreConversationsPlan;
+  dedupedStudioImages: GeneratedImage[] | null;
+}> {
+  const srcDb = new Database(dumpPath, { readonly: true });
+  const writer = new StagedConversationsDbWriter(stagedDbPath);
+  try {
+    let workspaces: PcWorkspaceRow[] | undefined;
+    if (hasTableInSqlite(srcDb, "pc_workspace")) {
+      const wsStmt = srcDb.prepare("SELECT * FROM pc_workspace");
+      try {
+        workspaces = wsStmt.all() as PcWorkspaceRow[];
+      } finally {
+        wsStmt.finalize();
+      }
+      writer.writeWorkspaces(workspaces);
+    }
+
+    const convStmt = srcDb.prepare(
+      "SELECT * FROM pc_conversation ORDER BY create_at DESC, id DESC",
+    );
+    const nodeStmt = srcDb.prepare(
+      "SELECT id, node_index, messages, select_index FROM pc_message_node WHERE conversation_id = ? ORDER BY node_index ASC",
+    );
+    try {
+      for (const row of convStmt.iterate() as Iterable<
+        PcConversationRow & { pi_compactions?: string | null }
+      >) {
+        if (!row.id) continue;
+        const rawPrompt = row.system_prompt || null;
+        const systemPrompt =
+          rawPrompt && oldIdToNewId.size > 0
+            ? remapPcFileRefsInJson(rawPrompt, oldIdToNewId)
+            : rawPrompt;
+        const rawSuggestions = safeParseStringArrayJson(row.suggestions);
+        const chatSuggestions =
+          rawSuggestions.length > 0 && oldIdToNewId.size > 0
+            ? remapPcFileRefsInJson(rawSuggestions, oldIdToNewId)
+            : rawSuggestions;
+        const engineCompactions =
+          safeParseJsonArray(row.engine_compactions) ??
+          safeParseJsonArray(row.pi_compactions ?? null);
+
+        writer.writeConversationHeader({
+          id: row.id,
+          assistantId: row.assistant_id || DEFAULT_ASSISTANT_ID,
+          title: row.title ?? "",
+          systemPrompt,
+          chatSuggestions,
+          isPinned: row.is_pinned === 1,
+          createAt: row.create_at,
+          updateAt: row.update_at,
+          modeInjectionIds: safeParseStringArrayJson(row.mode_injection_ids ?? "[]"),
+          lorebookIds: safeParseStringArrayJson(row.lorebook_ids ?? "[]"),
+          workspaceId: row.workspace_id ?? null,
+          workspaceCwd: row.workspace_cwd ?? null,
+          engineCompactions,
+          extensionSelection: parseExtensionSelection(row.extension_selection),
+        });
+
+        let nodeIdx = 0;
+        for (const nr of nodeStmt.iterate(row.id) as Iterable<PcMessageNodeRow>) {
+          writer.writeRemappedRawNode(row.id, nodeIdx++, nr, oldIdToNewId, counters);
+          await writer.yieldIfBatchFull();
+        }
+        await writer.yieldIfBatchFull();
+      }
+    } finally {
+      nodeStmt.finalize();
+      convStmt.finalize();
+    }
+
+    onProgress?.("正在校验并重封存工作区原生引擎快照...", 78);
+    const engineRes = await writer.streamEngineTablesFromSourceDb(srcDb, oldIdToNewId);
+    const dedupedStudioImages = rawStudioImages
+      ? writer.filterDeduplicatedStudioImages(rawStudioImages)
+      : null;
+    const finalized = writer.finalizeAndClose();
 
     return {
-      conversations: metas,
-      ...(workspaces !== undefined ? { workspaces } : {}),
-      ...(engineTables !== undefined ? { engineTables } : {}),
+      plan: {
+        mode: "replace",
+        stagedDbPath: finalized.stagedDbPath,
+        conversationCount: finalized.conversationCount,
+        replaceWorkspaces: workspaces !== undefined,
+        ...(workspaces !== undefined ? { workspacesForDirEnsure: workspaces } : {}),
+        replaceEngineTables: engineRes.hasEngineTables,
+      },
+      dedupedStudioImages,
     };
+  } catch (err) {
+    writer.close();
+    throw err;
   } finally {
-    try {
-      db.close(true);
-    } catch {
+    closeSqliteQuietly(srcDb);
+  }
+}
+
+const ANDROID_UPLOAD_NAME_IN_JSON_RE = /(?:^|[/\\])upload[/\\]([^/\\?#"'\s\\)]+)/g;
+
+function collectTransitionalAndroidRawRefs(
+  rawText: string | null | undefined,
+  backupNameToOldId: ReadonlyMap<string, number>,
+  into: Set<number>,
+): void {
+  if (!rawText) return;
+  collectPcFileRefsFromRawJsonColumn(rawText, into);
+  if (backupNameToOldId.size === 0 || !rawText.includes("upload")) return;
+  for (const m of rawText.matchAll(ANDROID_UPLOAD_NAME_IN_JSON_RE)) {
+    const rawName = m[1]!;
+    let oid = backupNameToOldId.get(rawName);
+    if (oid === undefined && rawName.includes("%")) {
       try {
-        db.close();
+        oid = backupNameToOldId.get(decodeURIComponent(rawName));
       } catch {
         /* ignore */
       }
     }
+    if (oid !== undefined) into.add(oid);
   }
 }
 
-function coerceLegacyAndroidMessageInPcZip(raw: unknown): Message | null {
-  if (!isRecord(raw)) return null;
-  const roleStr = typeof raw.role === "string" ? raw.role.toUpperCase() : "USER";
-  const allowed: Message["role"][] = ["USER", "ASSISTANT", "SYSTEM", "TOOL"];
-  const role: Message["role"] = (allowed as string[]).includes(roleStr)
-    ? (roleStr as Message["role"])
-    : "USER";
-  return {
-    id: typeof raw.id === "string" ? raw.id : Bun.randomUUIDv7(),
-    role,
-    parts: Array.isArray(raw.parts) ? (raw.parts as MessagePart[]) : [],
-    annotations: Array.isArray(raw.annotations) ? (raw.annotations as JsonValue[]) : [],
-    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
-    finishedAt: typeof raw.finishedAt === "string" ? raw.finishedAt : null,
-    modelId: typeof raw.modelId === "string" ? raw.modelId : null,
-    ...(isRecord(raw.modelSnapshot) &&
-    typeof raw.modelSnapshot.modelId === "string" &&
-    typeof raw.modelSnapshot.displayName === "string"
-      ? {
-          modelSnapshot: {
-            modelId: raw.modelSnapshot.modelId,
-            displayName: raw.modelSnapshot.displayName,
-          },
-        }
-      : {}),
-    usage: (raw.usage ?? null) as JsonValue | null,
-    ...(raw.lastUsage !== undefined ? { lastUsage: (raw.lastUsage ?? null) as JsonValue | null } : {}),
-    ...(typeof raw.generationTimeMs === "number" ? { generationTimeMs: raw.generationTimeMs } : {}),
-    ...(typeof raw.stepCount === "number" ? { stepCount: raw.stepCount } : {}),
-    ...(raw.isContextCheckpoint === true ? { isContextCheckpoint: true } : {}),
-    translation: typeof raw.translation === "string" ? raw.translation : null,
-  };
-}
-
-/**
- * 兜底读取极早期 `v1.5.0`（尚未引入 `pc_conversations.db`）的 PC 备份包内 `rikka_hub.db`。
- * 注意：先删跨架构 `-shm` 并以读写模式执行 `wal_checkpoint(TRUNCATE)`，再读取会话并把安卓 upload URL 映射回原 `fileId`。
- */
-function readTransitionalRikkaHubDbInPcZip(
-  stagingDir: string,
-  dbPath: string,
-  backupNameToOldId: ReadonlyMap<string, number>,
-  counters: RestoreDegradationCounters,
-): RestoreConversationsPlan {
+function normalizeTransitionalRikkaHubWal(stagingDir: string, dbPath: string): Database {
   for (const shm of ["rikka_hub-shm", "rikka_hub.db-shm"]) {
     const p = join(stagingDir, shm);
     if (existsSync(p)) {
@@ -417,61 +529,125 @@ function readTransitionalRikkaHubDbInPcZip(
       /* ignore */
     }
   }
-
   const db = new Database(dbPath, { readwrite: true });
   try {
-    try {
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    } catch {
-      /* 单文件库无 WAL 时忽略 */
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch {
+    /* 单文件库无 WAL 时忽略 */
+  }
+  return db;
+}
+
+function parseTransitionalNodeArray(
+  rawJson: string,
+  counters: RestoreDegradationCounters,
+): unknown[] {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (Array.isArray(parsed)) return parsed;
+    counters.messageNodesUnreadable += 1;
+    return [];
+  } catch {
+    const repaired = splitSqliteMergedSurrogates(rawJson);
+    if (repaired !== rawJson) {
+      try {
+        const parsed = JSON.parse(repaired);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        /* fall through */
+      }
     }
-    const convRows = db.query("SELECT * FROM ConversationEntity ORDER BY update_at DESC").all() as Record<
-      string,
-      unknown
-    >[];
-    const nodeStmt = db.prepare(
-      "SELECT * FROM message_node WHERE conversation_id = ? ORDER BY node_index ASC",
-    );
-    const conversations: Conversation[] = [];
+    counters.messageNodesUnreadable += 1;
+    return [];
+  }
+}
+
+/**
+ * Pass 1（极早期 `v1.5.0` 仅含 `rikka_hub.db` 的过渡期 `pc-zip`）：归并 WAL、校验可读性并收集 `upload/<name> → oldId` 引用。
+ */
+async function scanTransitionalRikkaHubDbRefs(
+  stagingDir: string,
+  dbPath: string,
+  backupNameToOldId: ReadonlyMap<string, number>,
+  referencedOldIds: Set<number>,
+): Promise<void> {
+  const db = normalizeTransitionalRikkaHubWal(stagingDir, dbPath);
+  try {
+    if (!hasTableInSqlite(db, "ConversationEntity")) {
+      throw new Error("Missing ConversationEntity table in transitional rikka_hub.db");
+    }
+    let step = 0;
+    const convStmt = db.prepare("SELECT custom_system_prompt, nodes FROM ConversationEntity");
     try {
-      for (const row of convRows) {
+      for (const row of convStmt.iterate() as Iterable<{
+        custom_system_prompt?: unknown;
+        nodes?: unknown;
+      }>) {
+        if (typeof row.custom_system_prompt === "string") {
+          collectTransitionalAndroidRawRefs(row.custom_system_prompt, backupNameToOldId, referencedOldIds);
+        }
+        if (typeof row.nodes === "string" && row.nodes !== "[]") {
+          collectTransitionalAndroidRawRefs(row.nodes, backupNameToOldId, referencedOldIds);
+        }
+        step += 1;
+        if (step % 800 === 0) await Bun.sleep(0);
+      }
+    } finally {
+      convStmt.finalize();
+    }
+
+    if (hasTableInSqlite(db, "message_node")) {
+      const nodeStmt = db.prepare("SELECT messages FROM message_node");
+      try {
+        for (const row of nodeStmt.iterate() as Iterable<{ messages?: unknown }>) {
+          if (typeof row.messages === "string") {
+            collectTransitionalAndroidRawRefs(row.messages, backupNameToOldId, referencedOldIds);
+          }
+          step += 1;
+          if (step % 800 === 0) await Bun.sleep(0);
+        }
+      } finally {
+        nodeStmt.finalize();
+      }
+    }
+  } finally {
+    closeSqliteQuietly(db);
+  }
+}
+
+/**
+ * Pass 2（过渡期 `pc-zip` 内 `rikka_hub.db`）：游标逐节点流式解码 + 单槽前瞻工具合并 + `upload/<name> → newFileId` 一步到位写入暂存库。
+ */
+async function streamTransitionalRikkaHubDbToStagedDb(
+  dbPath: string,
+  stagedDbPath: string,
+  backupNameToOldId: ReadonlyMap<string, number>,
+  oldIdToNewId: ReadonlyMap<number, number>,
+  counters: RestoreDegradationCounters,
+  rawStudioImages: readonly GeneratedImage[] | null,
+): Promise<{
+  plan: RestoreConversationsPlan;
+  dedupedStudioImages: GeneratedImage[] | null;
+}> {
+  const uploadNameToNewId = new Map<string, number>();
+  for (const [bName, oldId] of backupNameToOldId) {
+    const newId = oldIdToNewId.get(oldId) ?? oldId;
+    uploadNameToNewId.set(bName, newId);
+  }
+
+  const srcDb = new Database(dbPath, { readonly: true });
+  const writer = new StagedConversationsDbWriter(stagedDbPath);
+  try {
+    const hasNodeTable = hasTableInSqlite(srcDb, "message_node");
+    const convStmt = srcDb.prepare("SELECT * FROM ConversationEntity ORDER BY update_at DESC");
+    const nodeStmt = hasNodeTable
+      ? srcDb.prepare("SELECT * FROM message_node WHERE conversation_id = ? ORDER BY node_index ASC")
+      : null;
+
+    try {
+      for (const row of convStmt.iterate() as Iterable<Record<string, unknown>>) {
         const convId = String(row.id ?? "").trim();
         if (!convId) continue;
-        const nodeRows = nodeStmt.all(convId) as Record<string, unknown>[];
-        const nodes: MessageNode[] = nodeRows.map((nr) => {
-          let rawList: unknown[] = [];
-          try {
-            const parsed = JSON.parse(typeof nr.messages === "string" ? nr.messages : "[]");
-            if (Array.isArray(parsed)) rawList = parsed;
-            else counters.messageNodesUnreadable += 1;
-          } catch {
-            counters.messageNodesUnreadable += 1;
-          }
-          const messages = rawList
-            .map(coerceLegacyAndroidMessageInPcZip)
-            .filter((m): m is Message => m !== null)
-            .map((m) => ({
-              ...m,
-              parts: rewriteAndroidFileUrlsDeep(
-                m.parts as unknown as JsonValue,
-                backupNameToOldId as Map<string, number>,
-              ) as unknown as MessagePart[],
-            }));
-          return {
-            id: String(nr.id ?? Bun.randomUUIDv7()),
-            messages,
-            selectIndex: typeof nr.select_index === "number" ? nr.select_index : 0,
-          };
-        });
-
-        const parseStrArr = (raw: unknown): string[] => {
-          try {
-            const parsed = JSON.parse(typeof raw === "string" && raw ? raw : "[]");
-            return Array.isArray(parsed) ? parsed.map((x) => String(x)) : [];
-          } catch {
-            return [];
-          }
-        };
 
         let extensionSelection: Conversation["extensionSelection"] = null;
         if (typeof row.config === "string" && row.config.trim()) {
@@ -486,31 +662,196 @@ function readTransitionalRikkaHubDbInPcZip(
           }
         }
 
-        conversations.push({
+        const rawPrompt = row.custom_system_prompt ? String(row.custom_system_prompt) : null;
+        writer.writeConversationHeader({
           id: convId,
           assistantId: String(row.assistant_id ?? DEFAULT_ASSISTANT_ID) || DEFAULT_ASSISTANT_ID,
-          systemPrompt: row.custom_system_prompt ? String(row.custom_system_prompt) : null,
+          systemPrompt:
+            rawPrompt && oldIdToNewId.size > 0
+              ? remapPcFileRefsInJson(rawPrompt, oldIdToNewId)
+              : rawPrompt,
           title: String(row.title ?? ""),
-          messages: nodes,
-          chatSuggestions: parseStrArr(row.suggestions),
+          chatSuggestions: safeParseStringArrayJson(row.suggestions),
           isPinned: row.is_pinned === 1 || row.is_pinned === true,
           createAt: Number(row.create_at ?? Date.now()),
           updateAt: Number(row.update_at ?? Date.now()),
-          modeInjectionIds: parseStrArr(row.mode_injection_ids),
-          lorebookIds: parseStrArr(row.lorebook_ids),
+          modeInjectionIds: safeParseStringArrayJson(row.mode_injection_ids),
+          lorebookIds: safeParseStringArrayJson(row.lorebook_ids),
           extensionSelection,
         });
+
+        let pendingNode: MessageNode | null = null;
+        let nodeIdx = 0;
+        let sawTableNodes = false;
+
+        const feedNode = async (candidate: MessageNode) => {
+          if (candidate.messages.length === 0) return;
+          const remappedCandidate =
+            oldIdToNewId.size > 0
+              ? (remapPcFileRefsInJson(candidate, oldIdToNewId) as MessageNode)
+              : candidate;
+          if (pendingNode === null) {
+            pendingNode = remappedCandidate;
+            return;
+          }
+          const folded = tryFoldLegacyAndroidToolNode(pendingNode, remappedCandidate);
+          if (folded) {
+            pendingNode = folded;
+            return;
+          }
+          writer.writeDecodedNode(convId, nodeIdx++, pendingNode, true);
+          await writer.yieldIfBatchFull();
+          pendingNode = remappedCandidate;
+        };
+
+        if (nodeStmt) {
+          for (const nr of nodeStmt.iterate(convId) as Iterable<Record<string, unknown>>) {
+            const rawJson = typeof nr.messages === "string" ? nr.messages : "[]";
+            const rawList = parseTransitionalNodeArray(rawJson, counters);
+            const messages = rawList
+              .map((m) => decodeAndroidMessageToPc(m, uploadNameToNewId))
+              .filter((m): m is Message => m !== null);
+            if (messages.length > 0) sawTableNodes = true;
+            await feedNode({
+              id: String(nr.id ?? Bun.randomUUIDv7()),
+              messages,
+              selectIndex: typeof nr.select_index === "number" ? nr.select_index : 0,
+            });
+          }
+        }
+
+        if (
+          !sawTableNodes &&
+          typeof row.nodes === "string" &&
+          row.nodes.trim() &&
+          row.nodes.trim() !== "[]"
+        ) {
+          const inlineNodes = parseTransitionalNodeArray(row.nodes, counters);
+          for (const nr of inlineNodes) {
+            if (!isRecord(nr)) continue;
+            const rawMsgs = Array.isArray(nr.messages) ? nr.messages : [];
+            const messages = rawMsgs
+              .map((m) => decodeAndroidMessageToPc(m, uploadNameToNewId))
+              .filter((m): m is Message => m !== null);
+            await feedNode({
+              id: typeof nr.id === "string" && nr.id ? nr.id : Bun.randomUUIDv7(),
+              messages,
+              selectIndex: typeof nr.selectIndex === "number" ? nr.selectIndex : 0,
+            });
+          }
+        }
+
+        if (pendingNode !== null) {
+          writer.writeDecodedNode(convId, nodeIdx++, pendingNode, true);
+          await writer.yieldIfBatchFull();
+          pendingNode = null;
+        }
       }
     } finally {
-      nodeStmt.finalize();
+      nodeStmt?.finalize();
+      convStmt.finalize();
     }
-    return { conversations };
+
+    const dedupedStudioImages = rawStudioImages
+      ? writer.filterDeduplicatedStudioImages(rawStudioImages)
+      : null;
+    const finalized = writer.finalizeAndClose();
+    return {
+      plan: {
+        mode: "replace",
+        stagedDbPath: finalized.stagedDbPath,
+        conversationCount: finalized.conversationCount,
+        replaceWorkspaces: false,
+        replaceEngineTables: false,
+      },
+      dedupedStudioImages,
+    };
+  } catch (err) {
+    writer.close();
+    throw err;
   } finally {
-    try {
-      db.close();
-    } catch {
-      /* ignore */
+    closeSqliteQuietly(srcDb);
+  }
+}
+
+async function streamInlineJsonConversationsToStagedDb(
+  rawConversations: readonly unknown[],
+  stagedDbPath: string,
+  oldIdToNewId: ReadonlyMap<number, number>,
+  rawStudioImages: readonly GeneratedImage[] | null,
+): Promise<{
+  plan: RestoreConversationsPlan;
+  dedupedStudioImages: GeneratedImage[] | null;
+}> {
+  const writer = new StagedConversationsDbWriter(stagedDbPath);
+  try {
+    for (const item of rawConversations) {
+      if (!isRecord(item) || typeof item.id !== "string" || !item.id.trim()) {
+        throw new Error("Invalid inline conversation in pc-backup.json: conversation.id must be a non-empty string");
+      }
+      if (item.title !== undefined && item.title !== null && typeof item.title !== "string") {
+        throw new Error("Invalid inline conversation in pc-backup.json: conversation.title must be a string");
+      }
+      if (
+        item.assistantId !== undefined &&
+        item.assistantId !== null &&
+        typeof item.assistantId !== "string"
+      ) {
+        throw new Error("Invalid inline conversation in pc-backup.json: conversation.assistantId must be a string");
+      }
+      const conv = item as unknown as Conversation;
+      const rawPrompt = typeof conv.systemPrompt === "string" ? conv.systemPrompt : null;
+      const rawSuggestions = Array.isArray(conv.chatSuggestions) ? conv.chatSuggestions : [];
+      writer.writeConversationHeader({
+        id: conv.id,
+        assistantId: conv.assistantId || DEFAULT_ASSISTANT_ID,
+        title: conv.title ?? "",
+        systemPrompt:
+          rawPrompt && oldIdToNewId.size > 0
+            ? remapPcFileRefsInJson(rawPrompt, oldIdToNewId)
+            : rawPrompt,
+        chatSuggestions:
+          rawSuggestions.length > 0 && oldIdToNewId.size > 0
+            ? remapPcFileRefsInJson(rawSuggestions, oldIdToNewId)
+            : rawSuggestions,
+        isPinned: Boolean(conv.isPinned),
+        createAt: Number(conv.createAt || Date.now()),
+        updateAt: Number(conv.updateAt || Date.now()),
+        modeInjectionIds: Array.isArray(conv.modeInjectionIds) ? conv.modeInjectionIds : [],
+        lorebookIds: Array.isArray(conv.lorebookIds) ? conv.lorebookIds : [],
+        workspaceId: conv.workspaceId ?? null,
+        workspaceCwd: conv.workspaceCwd ?? null,
+        engineCompactions: Array.isArray(conv.engineCompactions) ? conv.engineCompactions : null,
+        extensionSelection: conv.extensionSelection ?? null,
+      });
+
+      const nodes = Array.isArray(conv.messages) ? conv.messages : [];
+      let nodeIdx = 0;
+      for (const node of nodes) {
+        if (!isRecord(node) || typeof node.id !== "string" || !node.id) continue;
+        writer.writeRemappedMessageNode(conv.id, nodeIdx++, node as unknown as MessageNode, oldIdToNewId);
+        await writer.yieldIfBatchFull();
+      }
+      await writer.yieldIfBatchFull();
     }
+
+    const dedupedStudioImages = rawStudioImages
+      ? writer.filterDeduplicatedStudioImages(rawStudioImages)
+      : null;
+    const finalized = writer.finalizeAndClose();
+    return {
+      plan: {
+        mode: "replace",
+        stagedDbPath: finalized.stagedDbPath,
+        conversationCount: finalized.conversationCount,
+        replaceWorkspaces: false,
+        replaceEngineTables: false,
+      },
+      dedupedStudioImages,
+    };
+  } catch (err) {
+    writer.close();
+    throw err;
   }
 }
 
@@ -671,10 +1012,10 @@ function isSafeSingleFileName(raw: unknown): raw is string {
  * 阶段 B：基于已提取的 `StagedPcSnapshot` 与当前冻结的 `PcRestoreLiveContext` 构造纯数据不可变 `RestorePlan`。
  * 全程零全局副作用，可直接单测或交由 `restore-committer` 原子执行。
  */
-export function buildPcSnapshotRestorePlan(
+export async function buildPcSnapshotRestorePlan(
   staged: StagedPcSnapshot,
   liveContext: PcRestoreLiveContext,
-): RestorePlan {
+): Promise<RestorePlan> {
   const { scope, stagingDir, rawManifest } = staged;
   const filesDirPath = liveContext.filesDirPath ?? filesDir;
   const wallpapersDirPath = liveContext.wallpapersDirPath ?? resolveWallpapersDir();
@@ -724,27 +1065,37 @@ export function buildPcSnapshotRestorePlan(
     }
   }
 
-  // 2) DATABASE 域解析（会话/工作区/引擎表 + 三文件记忆 + 画室账本 + 安卓旁车）
-  let rawConversationsPlan: RestoreConversationsPlan | null = null;
+  // 2) & 3) DATABASE 域第一遍轻量游标扫描（校验数据库可读性 + O(1) 内存收集全部 referencedOldIds）
+  const referencedOldIds = collectAllPcFileRefs(normalizedTempState.settings);
+  type PcConversationStreamSource =
+    | { kind: "inline-json"; rawConversations: unknown[] }
+    | { kind: "pc-dump"; dumpPath: string }
+    | { kind: "transitional-rikka"; dbPath: string }
+    | { kind: "custom-fallback"; plan: RestoreConversationsPlan };
+
+  let convSource: PcConversationStreamSource | null = null;
   let memoryPlan: RestoreMemoryPlan | null = null;
   let rawGeneratedImages: GeneratedImage[] | null = null;
   let rawImageSessions: ImageCreationSession[] | null = null;
   let androidSidecarAction: RestorePlan["androidSidecarAction"] = { kind: "keep" };
 
   if (scope.effectiveDb) {
+    liveContext.onProgress?.("正在扫描备份会话与文件引用...", 74);
     if (Array.isArray(incoming.conversations)) {
-      rawConversationsPlan = {
-        conversations: structuredClone(incoming.conversations) as Conversation[],
-      };
+      for (const item of incoming.conversations) {
+        collectAllPcFileRefs(item, referencedOldIds);
+      }
+      convSource = { kind: "inline-json", rawConversations: incoming.conversations };
     } else {
       const pcDumpPath = join(stagingDir, "pc_conversations.db");
       const rikkaDbPath = join(stagingDir, "rikka_hub.db");
       if (existsSync(pcDumpPath)) {
         try {
-          rawConversationsPlan = readPcConversationsDumpFile(pcDumpPath, counters);
+          await scanPcConversationsDumpFileRefs(pcDumpPath, referencedOldIds);
+          convSource = { kind: "pc-dump", dumpPath: pcDumpPath };
         } catch (dumpErr) {
           counters.dbReadError = dumpErr instanceof Error ? dumpErr.message : String(dumpErr);
-          rawConversationsPlan = null;
+          convSource = null;
           reportError(
             "backup",
             "error",
@@ -755,12 +1106,25 @@ export function buildPcSnapshotRestorePlan(
         }
       } else if (existsSync(rikkaDbPath)) {
         try {
-          rawConversationsPlan = liveContext.fallbackAndroidDbReader
-            ? liveContext.fallbackAndroidDbReader(rikkaDbPath, stagingDir, counters)
-            : readTransitionalRikkaHubDbInPcZip(stagingDir, rikkaDbPath, backupNameToOldId, counters);
+          if (liveContext.fallbackAndroidDbReader) {
+            const customPlan = await liveContext.fallbackAndroidDbReader(
+              rikkaDbPath,
+              stagingDir,
+              counters,
+            );
+            convSource = { kind: "custom-fallback", plan: customPlan };
+          } else {
+            await scanTransitionalRikkaHubDbRefs(
+              stagingDir,
+              rikkaDbPath,
+              backupNameToOldId,
+              referencedOldIds,
+            );
+            convSource = { kind: "transitional-rikka", dbPath: rikkaDbPath };
+          }
         } catch (dbErr) {
           counters.dbReadError = dbErr instanceof Error ? dbErr.message : String(dbErr);
-          rawConversationsPlan = null;
+          convSource = null;
           reportError(
             "backup",
             "error",
@@ -798,19 +1162,6 @@ export function buildPcSnapshotRestorePlan(
     }
   }
 
-  // 3) 收集本次恢复载荷中实际引用的全部 oldId（确保无任何裸 oldId 漏网劫持目标机同号文件）
-  const referencedOldIds = collectAllPcFileRefs(normalizedTempState.settings);
-  if (rawConversationsPlan) {
-    collectAllPcFileRefs(rawConversationsPlan.conversations, referencedOldIds);
-    if (rawConversationsPlan.engineTables) {
-      for (const s of rawConversationsPlan.engineTables.sessions) {
-        collectAllPcFileRefs(s.header, referencedOldIds);
-      }
-      for (const e of rawConversationsPlan.engineTables.entries) {
-        collectAllPcFileRefs(e.payload, referencedOldIds);
-      }
-    }
-  }
   if (rawGeneratedImages) {
     collectGeneratedImagesFileRefs(rawGeneratedImages, referencedOldIds);
   }
@@ -1043,10 +1394,10 @@ export function buildPcSnapshotRestorePlan(
     }
   } else {
     // ── 分支 C：[true, true]（全量 PC → PC 替换：重建干净账本 + 同内容本机实体零拷贝复用）──
-    // 注意：若上方会话库读取失败（rawConversationsPlan === null），本机旧会话将被保留，
+    // 注意：若上方会话库读取失败（convSource === null），本机旧会话将被保留，
     // 此时必须保留本机现有 files 账本以免把保留下来的本机会话图片误删！
     const preserveLocalFilesDueToDbFailure =
-      rawConversationsPlan === null && staged.inspection.hasDatabase;
+      convSource === null && staged.inspection.hasDatabase;
     nextFiles = preserveLocalFilesDueToDbFailure
       ? liveContext.liveState.files.map((f) => ({ ...f }))
       : [];
@@ -1168,53 +1519,78 @@ export function buildPcSnapshotRestorePlan(
     }
   }
 
-  // 5) 执行全栈 7 处引用重映射 + pc_engine_entry 双门禁条件重封存
+  // 5) Pass 2：执行全栈 7 处引用流式重映射 + pc_engine_entry 双门禁条件重封存（写入磁盘暂存库 pc-staged-restore.db）
   const nextSettings = remapPcFileRefsInJson(normalizedTempState.settings, oldIdToNewId);
+  let remappedStudioImages =
+    scope.effectiveDb && rawGeneratedImages
+      ? remapGeneratedImagesLedger(rawGeneratedImages, oldIdToNewId)
+      : null;
 
   let finalConversationsPlan: RestoreConversationsPlan | null = null;
   let conversationsImported = 0;
-  if (rawConversationsPlan) {
-    const remapped = remapConversationsAndResealEngineTables(
-      rawConversationsPlan.conversations,
-      rawConversationsPlan.engineTables,
-      oldIdToNewId,
-    );
-    finalConversationsPlan = {
-      conversations: remapped.conversations,
-      ...(rawConversationsPlan.workspaces !== undefined ? { workspaces: rawConversationsPlan.workspaces } : {}),
-      ...(remapped.engineTables !== undefined ? { engineTables: remapped.engineTables } : {}),
-    };
-    conversationsImported = remapped.conversations.length;
+  if (convSource) {
+    liveContext.onProgress?.("正在流式重映射会话暂存数据库...", 76);
+    const stagedRestoreDbPath = join(stagingDir, "pc-staged-restore.db");
+    try {
+      if (convSource.kind === "pc-dump") {
+        const streamed = await streamPcConversationsDumpToStagedDb(
+          convSource.dumpPath,
+          stagedRestoreDbPath,
+          oldIdToNewId,
+          counters,
+          remappedStudioImages,
+          liveContext.onProgress,
+        );
+        finalConversationsPlan = streamed.plan;
+        remappedStudioImages = streamed.dedupedStudioImages;
+        conversationsImported = streamed.plan.conversationCount;
+      } else if (convSource.kind === "transitional-rikka") {
+        const streamed = await streamTransitionalRikkaHubDbToStagedDb(
+          convSource.dbPath,
+          stagedRestoreDbPath,
+          backupNameToOldId,
+          oldIdToNewId,
+          counters,
+          remappedStudioImages,
+        );
+        finalConversationsPlan = streamed.plan;
+        remappedStudioImages = streamed.dedupedStudioImages;
+        conversationsImported = streamed.plan.conversationCount;
+      } else if (convSource.kind === "inline-json") {
+        const streamed = await streamInlineJsonConversationsToStagedDb(
+          convSource.rawConversations,
+          stagedRestoreDbPath,
+          oldIdToNewId,
+          remappedStudioImages,
+        );
+        finalConversationsPlan = streamed.plan;
+        remappedStudioImages = streamed.dedupedStudioImages;
+        conversationsImported = streamed.plan.conversationCount;
+      } else {
+        finalConversationsPlan = convSource.plan;
+        conversationsImported = convSource.plan.conversationCount;
+      }
+    } catch (pass2Err) {
+      // 内联在 pc-backup.json 清单中的 conversations 结构非法属于毒清单，必须直接抛错拒绝，绝不半应用设置！
+      if (convSource.kind === "inline-json") {
+        throw pass2Err;
+      }
+      counters.dbReadError = pass2Err instanceof Error ? pass2Err.message : String(pass2Err);
+      finalConversationsPlan = null;
+      conversationsImported = 0;
+      reportError(
+        "backup",
+        "error",
+        "备份内会话数据库流式重映射失败，仅恢复了设置与其余可用数据",
+        pass2Err,
+        "pc_db_unreadable",
+      );
+    }
   }
 
   let studioPlan: RestoreStudioPlan | null = null;
-  if (scope.effectiveDb && rawGeneratedImages) {
-    let remappedImages = remapGeneratedImagesLedger(rawGeneratedImages, oldIdToNewId);
-    // 兼容早期双写过 chat 图进画室账本的旧备份：若本次有会话数据，按会话消息幂等去重防重影
-    if (finalConversationsPlan) {
-      const chatFileIds = new Set<number>();
-      const chatMsgKeys = new Set<string>();
-      for (const conv of finalConversationsPlan.conversations) {
-        for (const node of conv.messages ?? []) {
-          for (const msg of node.messages ?? []) {
-            chatMsgKeys.add(`${conv.id}\u0000${msg.id}`);
-            collectAllPcFileRefs(msg.parts, chatFileIds);
-          }
-        }
-      }
-      remappedImages = remappedImages.filter((img) => {
-        if (img.origin?.surface !== "chat") return true;
-        if (typeof img.fileId === "number" && img.fileId > 0 && chatFileIds.has(img.fileId)) return false;
-        if (
-          img.origin.conversationId &&
-          img.origin.messageId &&
-          chatMsgKeys.has(`${img.origin.conversationId}\u0000${img.origin.messageId}`)
-        ) {
-          return false;
-        }
-        return true;
-      });
-    } else {
+  if (scope.effectiveDb && remappedStudioImages) {
+    if (!finalConversationsPlan) {
       // 无本次会话替换时由提交器在活库就绪后按需走 pruneDuplicatedChatImagesFromStudioLedger
       void pruneDuplicatedChatImagesFromStudioLedger;
     }
@@ -1224,14 +1600,14 @@ export function buildPcSnapshotRestorePlan(
       typeof incoming.nextGeneratedImageId === "number" ? Math.trunc(incoming.nextGeneratedImageId) : 1,
       liveContext.liveState.nextGeneratedImageId ?? 1,
     );
-    for (const img of remappedImages) {
+    for (const img of remappedStudioImages) {
       const numId = Number(img.id);
       if (Number.isFinite(numId) && numId + 1 > nextGeneratedImageId) {
         nextGeneratedImageId = Math.trunc(numId) + 1;
       }
     }
     studioPlan = {
-      generatedImages: remappedImages,
+      generatedImages: remappedStudioImages,
       imageSessions: rawImageSessions ?? [],
       nextGeneratedImageId,
     };

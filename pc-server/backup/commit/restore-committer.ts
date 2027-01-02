@@ -45,12 +45,9 @@ import {
   flushConvDirtyNow,
   getConversation,
   getConversationsDb,
-  loadAllConversationsFromDb,
-  resetConversationsDbTo,
   snapshotConversationsDbBeforeImport,
 } from "../../conversations";
 import { closeAllEngineInteractions } from "../../conversations/engine-interaction";
-import { snapshotLiveEngineTables } from "../../conversations/engine-entries";
 import {
   abortAllCompressing,
   awaitingApproval,
@@ -62,7 +59,6 @@ import {
 import { pruneDuplicatedChatImagesFromStudioLedger } from "../../conversations/image-projection";
 import { clearAllMessageQueues } from "../../conversations/message-queue";
 import { clearAllOrchestratorTransientState } from "../../conversations/orchestrator";
-import { clearWorkingSet } from "../../conversations/working-set";
 import { enginePluginsChanged, recycleEngineHosts, syncEngineProxyConfig } from "../../engines";
 import { enginePluginUploadsDir, isSafeUploadSpec } from "../../engines/plugins";
 import { extractedTextPath, isExtractableDocument, writeExtractedTextSidecar } from "../../files";
@@ -84,8 +80,6 @@ import {
   statePath,
 } from "../../foundation/paths";
 import type {
-  Conversation,
-  PcEngineTablesRows,
   PcWorkspaceRow,
   State,
   StoredFile,
@@ -123,6 +117,11 @@ import {
   type PcRestoreLiveContext,
 } from "../pc-snapshot/snapshot-import";
 import type { BackupItem, BackupProgressCallback, RestorePlan, RestoreSummary } from "../types";
+import {
+  applyStagedConversationsDbToLive,
+  createLiveConversationsRollbackSnapshot,
+  restoreLiveConversationsFromRollbackSnapshot,
+} from "./staged-conversations-db";
 
 // ── Custom JS 搜索脚本社工安全检测（从旧 import.ts 提炼定型）──────────────────
 
@@ -446,6 +445,7 @@ export async function executeRestoreWithFactory(
         liveState: priorStateSnapshot,
         filesDirPath,
         wallpapersDirPath,
+        onProgress: safeProgress,
       });
 
       // 若工厂产出的 plan 实际 effectiveDb 为 true 而入参 hint 为 false，补推会话代际并补做会话层静默
@@ -454,28 +454,31 @@ export async function executeRestoreWithFactory(
         await quiesceRuntimeForRestore(true, false);
       }
 
-      let priorDbSnapshot: {
-        conversations: Conversation[];
-        workspaces?: PcWorkspaceRow[];
-        engineTables?: PcEngineTablesRows;
-      } | null = null;
-      const liveDb = getConversationsDb();
-      if (plan.conversationsPlan !== null && liveDb) {
-        priorDbSnapshot = {
-          conversations: loadAllConversationsFromDb(liveDb),
-          workspaces: queryLiveWorkspacesFromDb() ?? [],
-          engineTables: snapshotLiveEngineTables(liveDb) ?? { sessions: [], entries: [] },
-        };
-        snapshotConversationsDbBeforeImport();
-      }
-      snapshotStateFileBeforeImport(targetStatePath);
-
       mkdirSync(dataDirPath, { recursive: true });
       const rollbackRoot = join(
         dataDirPath,
         `.restore-rollback-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       );
       mkdirSync(rollbackRoot, { recursive: true });
+
+      const liveDb = getConversationsDb();
+      let liveRollbackDbPath: string | null = null;
+      try {
+        if (plan.conversationsPlan !== null && liveDb) {
+          snapshotConversationsDbBeforeImport();
+          const snapPath = join(rollbackRoot, "live-conversations-rollback.db");
+          createLiveConversationsRollbackSnapshot(liveDb, snapPath);
+          liveRollbackDbPath = snapPath;
+        }
+        snapshotStateFileBeforeImport(targetStatePath);
+      } catch (snapErr) {
+        try {
+          rmSync(rollbackRoot, { recursive: true, force: true });
+        } catch {
+          /* ignore */
+        }
+        throw snapErr;
+      }
 
       const newlyCopiedFilePaths: string[] = [];
       const newlyCreatedWorkspaceDirs: string[] = [];
@@ -671,21 +674,21 @@ export async function executeRestoreWithFactory(
 
       envOptions?.faultInjectionHook?.("after-dirs");
 
-      // 4.3 单事务提交 SQLite 活库（5 张表）+ 清空 workingSet + 自动补建 managed 工作区空目录（修复 D-16）
+      // 4.3 单事务纯 SQL ATTACH 提交 SQLite 活库（零 JS 内存展开）+ 清空 workingSet + 自动补建 managed 工作区空目录（修复 D-16）
       // 严守 4×2 冻结不变式：当 `plan.conversationsPlan === null` (`effectiveDb === false`) 时，
       // 绝不驱逐 `workingSet`，保护后台未受影响的流式会话单实例完整性！
       safeProgress("正在提交会话数据库与工作区...", 88);
       if (plan.conversationsPlan !== null && liveDb) {
-        resetConversationsDbTo(
-          plan.conversationsPlan.conversations,
-          plan.conversationsPlan.workspaces,
-          plan.conversationsPlan.engineTables,
-        );
-        clearWorkingSet();
+        applyStagedConversationsDbToLive(liveDb, plan.conversationsPlan);
       }
 
       if (plan.conversationsPlan !== null) {
-        const activeWorkspaces = plan.conversationsPlan.workspaces ?? queryLiveWorkspacesFromDb() ?? [];
+        const activeWorkspaces =
+          (plan.conversationsPlan.replaceWorkspaces
+            ? plan.conversationsPlan.workspacesForDirEnsure
+            : undefined) ??
+          queryLiveWorkspacesFromDb() ??
+          [];
         if (activeWorkspaces.length > 0) {
           newlyCreatedWorkspaceDirs.push(...ensureRestoredWorkspaceDirectories(activeWorkspaces));
         }
@@ -863,16 +866,12 @@ export async function executeRestoreWithFactory(
           }
         }
 
-        if (priorDbSnapshot && liveDb) {
+        if (liveRollbackDbPath && liveDb && existsSync(liveRollbackDbPath)) {
           bumpConversationRestoreEpoch();
-          resetConversationsDbTo(
-            priorDbSnapshot.conversations,
-            priorDbSnapshot.workspaces,
-            priorDbSnapshot.engineTables,
-          );
-          clearWorkingSet();
-          if (priorDbSnapshot.workspaces && priorDbSnapshot.workspaces.length > 0) {
-            ensureRestoredWorkspaceDirectories(priorDbSnapshot.workspaces);
+          restoreLiveConversationsFromRollbackSnapshot(liveDb, liveRollbackDbPath);
+          const restoredWorkspaces = queryLiveWorkspacesFromDb();
+          if (restoredWorkspaces && restoredWorkspaces.length > 0) {
+            ensureRestoredWorkspaceDirectories(restoredWorkspaces);
           }
         }
 

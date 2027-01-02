@@ -2,3 +2,4 @@
 
 export * from "./export-orchestrator";
 export * from "./restore-committer";
+export * from "./staged-conversations-db";

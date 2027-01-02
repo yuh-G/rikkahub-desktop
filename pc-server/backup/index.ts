@@ -4,10 +4,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../foundation/platform";
 import type { S3Config, WebDavConfig } from "../foundation/types";
-import {
-  readAndroidDbConversationsFallback,
-  restoreAndroidBackupFromZipPath,
-} from "./android-codec/room-reader";
+import { restoreAndroidBackupFromZipPath } from "./android-codec/room-reader";
 import { inspectBackupArchive } from "./archive/inspect";
 import {
   makeCloudBackupFileName,
@@ -49,10 +46,7 @@ export async function restoreBackupFromZipPath(
 ): Promise<RestoreSummary> {
   const inspection = await inspectBackupArchive(zipPath);
   if (inspection.format === "pc-zip") {
-    return restorePcBackupFromZipPath(zipPath, {
-      ...options,
-      fallbackAndroidDbReader: readAndroidDbConversationsFallback,
-    });
+    return restorePcBackupFromZipPath(zipPath, options);
   }
   return restoreAndroidBackupFromZipPath(zipPath, options);
 }

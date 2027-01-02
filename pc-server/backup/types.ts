@@ -5,11 +5,9 @@ import type {
   AssistantMemory,
   AssistantMemoryFile,
   BackupItem,
-  Conversation,
   GeneratedImage,
   GlobalMemoryFile,
   ImageCreationSession,
-  PcEngineTablesRows,
   PcWorkspaceRow,
   PendingMemoryFile,
   StoredFile,
@@ -159,11 +157,31 @@ export type RestoreMemoryPlan =
     };
 
 export interface RestoreConversationsPlan {
-  conversations: Conversation[];
-  /** `undefined` = 旧 format 1 dump 或 Android 导入，保持本机现有 `pc_workspace` 不动。 */
-  workspaces?: PcWorkspaceRow[];
-  /** `undefined` = 旧 format 1/2 dump 或 Android 导入，保留仍有效的现有引擎条目。 */
-  engineTables?: PcEngineTablesRows;
+  /**
+   * - `"replace"`：`PC → PC` 全量替换（清空本机会话与 FTS5，按标志决定是否替换 `pc_workspace` 与引擎表）；
+   * - `"merge"`：`APP → PC` 增量定点合并（未在 `stagedDbPath` 中出现的本机会话、节点、FTS5 与引擎表原地零触碰）。
+   */
+  mode: "replace" | "merge";
+  /** 磁盘暂存 SQLite 数据库绝对路径（位于 `stagingDir` 内，提交后随 `staged.cleanup()` 自动销毁）。 */
+  stagedDbPath: string;
+  /** 本次从备份包导入/覆盖的会话总数（用于 `RestoreSummary.conversationsImported`）。 */
+  conversationCount: number;
+  /**
+   * `true` = 用 `staged.pc_workspace` 全量替换 `main.pc_workspace`（`PC → PC` format 2/3）；
+   * `false` = 保留本机现有 `pc_workspace` 不动（`PC → PC` format 1 老包或 `APP → PC` 合并）。
+   */
+  replaceWorkspaces: boolean;
+  /**
+   * 当 `replaceWorkspaces === true` 时提供工作区元数据，供 Stage 4.3 落库后补建 `managed` 工作区空目录；
+   * `undefined` 时由提交器从活库读取。
+   */
+  workspacesForDirEnsure?: PcWorkspaceRow[];
+  /**
+   * 仅 `mode === "replace"` 时生效：
+   * - `true` = 源备份含引擎表（format 3），清空旧表后整表拷入 `staged.pc_engine_session` & `staged.pc_engine_entry`；
+   * - `false` = 源备份不含引擎表（format 1/2 老包 / 过渡期 `rikka_hub.db` / 内联 JSON），保留活库中仍能锚定在新会话消息上的既有引擎行。
+   */
+  replaceEngineTables: boolean;
 }
 
 export interface RestoreStudioPlan {

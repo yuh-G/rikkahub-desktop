@@ -87,20 +87,31 @@ export function ensureFtsDirectory(db: Database): { directoryRows: number; orpha
   let directoryRows = 0;
   let orphanRows = 0;
   db.transaction(() => {
-    const rows = db.query("SELECT rowid AS id, node_id FROM pc_message_fts").all() as Array<{ id: number; node_id: string | null }>;
-    const liveNodes = new Set((db.query("SELECT id FROM pc_message_node").all() as Array<{ id: string }>).map((row) => row.id));
     // 先摘触发器再清目录，否则清目录会把 FTS 行一起删光
     db.exec("DROP TRIGGER IF EXISTS pc_message_fts_dir_ad; DELETE FROM pc_message_fts_dir");
-    const deleteOrphan = db.query("DELETE FROM pc_message_fts WHERE rowid = ?");
-    const insertDir = db.query("INSERT INTO pc_message_fts_dir (fts_rowid, node_id) VALUES (?, ?)");
-    for (const row of rows) {
-      if (row.node_id && liveNodes.has(row.node_id)) {
-        insertDir.run(row.id, row.node_id);
-        directoryRows += 1;
-      } else {
-        deleteOrphan.run(row.id);
-        orphanRows += 1;
+    const ftsStmt = db.prepare("SELECT rowid AS id, node_id FROM pc_message_fts");
+    const hasLiveNode = db.prepare("SELECT 1 FROM pc_message_node WHERE id = ?");
+    const insertDir = db.prepare("INSERT INTO pc_message_fts_dir (fts_rowid, node_id) VALUES (?, ?)");
+    const deleteOrphan = db.prepare("DELETE FROM pc_message_fts WHERE rowid = ?");
+    const orphanIds: number[] = [];
+    try {
+      for (const row of ftsStmt.iterate() as Iterable<{ id: number; node_id: string | null }>) {
+        if (row.node_id && hasLiveNode.get(row.node_id)) {
+          insertDir.run(row.id, row.node_id);
+          directoryRows += 1;
+        } else {
+          orphanIds.push(row.id);
+          orphanRows += 1;
+        }
       }
+      for (const orphanId of orphanIds) {
+        deleteOrphan.run(orphanId);
+      }
+    } finally {
+      ftsStmt.finalize();
+      hasLiveNode.finalize();
+      insertDir.finalize();
+      deleteOrphan.finalize();
     }
     db.exec(FTS_DIR_TRIGGER_SQL);
   })();
@@ -118,25 +129,42 @@ export function ftsRowCount(db: Database): number {
  * 逐节点 JSON.parse，与启动全量加载同量级，可接受。先删表重建、再只插不删，耗时与条数成正比。
  */
 export function rebuildFtsFromNodeTable(db: Database): number {
-  const nodes = db.query("SELECT id, conversation_id, messages, select_index FROM pc_message_node").all() as Array<{
-    id: string;
-    conversation_id: string;
-    messages: string;
-    select_index: number;
-  }>;
   let rebuilt = 0;
   const txn = db.transaction(() => {
     clearAllFts(db);
-    for (const row of nodes) {
-      let messages: MessageNode["messages"];
-      try {
-        messages = JSON.parse(row.messages);
-      } catch {
-        continue; // 损坏节点跳过：搜索少一条命中优于重建失败
+    const nodeStmt = db.prepare("SELECT id, conversation_id, messages FROM pc_message_node");
+    const insertFts = db.prepare(
+      "INSERT INTO pc_message_fts (text, conversation_id, node_id, message_id) VALUES (?, ?, ?, ?)",
+    );
+    const insertDir = db.prepare(
+      "INSERT OR REPLACE INTO pc_message_fts_dir (fts_rowid, node_id) VALUES (?, ?)",
+    );
+    try {
+      for (const row of nodeStmt.iterate() as Iterable<{
+        id: string;
+        conversation_id: string;
+        messages: string;
+      }>) {
+        let messages: MessageNode["messages"];
+        try {
+          messages = JSON.parse(row.messages);
+        } catch {
+          continue; // 损坏节点跳过：搜索少一条命中优于重建失败
+        }
+        if (!Array.isArray(messages) || messages.length === 0) continue;
+        for (const message of messages) {
+          if (!message?.id) continue;
+          const text = textFromParts(message.parts ?? []);
+          if (!text) continue;
+          const { lastInsertRowid } = insertFts.run(text, row.conversation_id, row.id, message.id);
+          insertDir.run(lastInsertRowid, row.id);
+        }
+        rebuilt += 1;
       }
-      if (!Array.isArray(messages) || messages.length === 0) continue;
-      replaceNodeFts(db, row.conversation_id, { id: row.id, messages, selectIndex: row.select_index });
-      rebuilt += 1;
+    } finally {
+      nodeStmt.finalize();
+      insertFts.finalize();
+      insertDir.finalize();
     }
   });
   txn();

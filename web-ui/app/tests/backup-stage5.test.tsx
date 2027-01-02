@@ -10,6 +10,7 @@ import {
 } from "~/components/settings/data/backup-scope";
 import {
   deriveInitialRestoreSelection,
+  probeLocalBackupPath,
   uint8ToBase64,
 } from "~/components/settings/data/restore-confirm-dialog";
 import { formatS3TargetPreview } from "~/components/settings/data/s3";
@@ -21,7 +22,12 @@ import {
 } from "~/services/backup-refresh";
 import api, { ApiError } from "~/services/api";
 import { useChatInputStore } from "~/stores/app-store";
-import { sanitizeBackupItems, setLocalBackupItems, useBackupTaskStore } from "~/stores/backup-task-store";
+import {
+  patchBackupTask,
+  sanitizeBackupItems,
+  setLocalBackupItems,
+  useBackupTaskStore,
+} from "~/stores/backup-task-store";
 import { useCompressStore } from "~/stores/compress-store";
 import { useContainerTabsStore } from "~/stores/container-tabs-store";
 import { resetConversationStoreForTest, useConversationStore } from "~/stores/conversation-store";
@@ -126,6 +132,54 @@ describe("阶段五：恢复预检切片编码与可用域推导", () => {
     // 用户明确偏好 [] (仅基础设置) → 保持 []
     const derived3 = deriveInitialRestoreSelection([], dbOnlyArchive);
     expect(derived3.selected).toEqual([]);
+  });
+
+  test("Tauri 桌面端直连路径预检 probeLocalBackupPath 与 importStageProgress 状态同步", async () => {
+    const origPost = api.post;
+    let postedUrl = "";
+    let postedBody: unknown = null;
+    api.post = (async (url: string, body?: unknown) => {
+      postedUrl = url;
+      postedBody = body;
+      return {
+        status: "ok",
+        sizeBytes: 10_737_418_240,
+        fileName: "huge-10gb-backup.zip",
+        inspection: {
+          format: "pc-zip",
+          pcManifestVersion: 3,
+          includedItems: ["DATABASE", "FILES"],
+          hasSettings: true,
+          hasDatabase: true,
+          hasFiles: true,
+          entryCount: 420,
+          totalUncompressedBytes: 10_737_418_240,
+          totalCompressedBytes: 10_737_418_240,
+          exportedAt: "2027-01-02T00:00:00.000Z",
+        },
+      };
+    }) as typeof api.post;
+
+    try {
+      const probed = await probeLocalBackupPath("D:\\Backups\\huge-10gb-backup.zip");
+      expect(postedUrl).toBe("data/inspect/from-path");
+      expect(postedBody).toEqual({ sourcePath: "D:\\Backups\\huge-10gb-backup.zip" });
+      expect(probed.sizeBytes).toBe(10_737_418_240);
+      expect(probed.fileName).toBe("huge-10gb-backup.zip");
+      expect(probed.inspection.format).toBe("pc-zip");
+
+      patchBackupTask({
+        importing: true,
+        importStageProgress: { message: "正在流式重映射会话暂存数据库...", percent: 76 },
+      });
+      expect(useBackupTaskStore.getState().importStageProgress).toEqual({
+        message: "正在流式重映射会话暂存数据库...",
+        percent: 76,
+      });
+    } finally {
+      api.post = origPost;
+      patchBackupTask({ importing: false, importPhase: "idle", importProgress: 0, importStageProgress: null });
+    }
   });
 });
 

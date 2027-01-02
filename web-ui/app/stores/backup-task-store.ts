@@ -63,6 +63,8 @@ interface BackupTaskState {
   importing: boolean;
   importPhase: ImportPhase;
   importProgress: number;
+  /** Tauri 本机直读路径 SSE 阶段进度（服务端流式解包/暂存/落库阶段与百分比）。 */
+  importStageProgress: BackupProgressState | null;
   remote: Record<RemoteKind, RemoteTaskState>;
 }
 
@@ -77,6 +79,7 @@ export const useBackupTaskStore = create<BackupTaskState>(() => ({
   importing: false,
   importPhase: "idle",
   importProgress: 0,
+  importStageProgress: null,
   remote: { webdav: IDLE_REMOTE, s3: IDLE_REMOTE },
 }));
 

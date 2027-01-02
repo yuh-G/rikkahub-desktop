@@ -681,31 +681,33 @@ function toPreviewLine(rawText: string): string {
     .slice(0, PREVIEW_MAX_LENGTH);
 }
 
+export function extractSingleNodeAndroidPreview(node: MessageNode | null | undefined): string {
+  if (!node || !Array.isArray(node.messages) || node.messages.length === 0) return "";
+  const idx =
+    typeof node.selectIndex === "number" && node.selectIndex >= 0 && node.selectIndex < node.messages.length
+      ? node.selectIndex
+      : 0;
+  const msg = node.messages[idx];
+  if (!msg) return "";
+  const roleUpper = String(msg.role ?? "").toUpperCase();
+  if ((roleUpper !== "USER" && roleUpper !== "ASSISTANT") || msg.isContextCheckpoint === true) {
+    return "";
+  }
+  const text = (msg.parts ?? [])
+    .filter(
+      (p): p is { type: "text"; text: string } =>
+        isRecord(p) && p.type === "text" && typeof p.text === "string",
+    )
+    .map((p) => p.text)
+    .join("\n");
+  const line = toPreviewLine(text);
+  return line.length > 0 ? replaceLoneSurrogates(line) : "";
+}
+
 export function computeAndroidConversationPreview(nodes: readonly MessageNode[]): string {
   for (let i = nodes.length - 1; i >= 0; i -= 1) {
-    const node = nodes[i];
-    if (!node || !Array.isArray(node.messages) || node.messages.length === 0) continue;
-    const idx =
-      typeof node.selectIndex === "number" && node.selectIndex >= 0 && node.selectIndex < node.messages.length
-        ? node.selectIndex
-        : 0;
-    const msg = node.messages[idx];
-    if (!msg) continue;
-    const roleUpper = String(msg.role ?? "").toUpperCase();
-    if ((roleUpper !== "USER" && roleUpper !== "ASSISTANT") || msg.isContextCheckpoint === true) {
-      continue;
-    }
-    const text = (msg.parts ?? [])
-      .filter(
-        (p): p is { type: "text"; text: string } =>
-          isRecord(p) && p.type === "text" && typeof p.text === "string",
-      )
-      .map((p) => p.text)
-      .join("\n");
-    const line = toPreviewLine(text);
-    if (line.length > 0) {
-      return replaceLoneSurrogates(line);
-    }
+    const line = extractSingleNodeAndroidPreview(nodes[i]);
+    if (line.length > 0) return line;
   }
   return "";
 }
@@ -883,6 +885,59 @@ export function decodeAndroidMessageToPc(
 }
 
 /**
+ * 单槽前瞻折叠纯函数（对齐 `Message.kt:495` `migrateToolNodes`）：
+ * 若 `next` 是远古 `TOOL` 角色结果节点，且 `prev` 含 `ASSISTANT` 角色消息并成功提取出 `tool_result`，
+ * 返回合并后的新节点（游标调用方保持在 `pendingNode` 不立即刷盘，以便继续吸收后续第 2、第 3 个连续 `TOOL` 节点）；
+ * 不可合并时返回 `null`。
+ */
+export function tryFoldLegacyAndroidToolNode(
+  prev: MessageNode,
+  next: MessageNode,
+): MessageNode | null {
+  const isToolNode = next.messages.some((m) => m.role === "TOOL");
+  if (!isToolNode) return null;
+  const hasAssistant = prev.messages.some((m) => m.role === "ASSISTANT");
+  if (!hasAssistant) return null;
+
+  const toolResults = new Map<string, string>();
+  for (const tm of next.messages) {
+    for (const p of tm.parts) {
+      if (
+        isRecord(p) &&
+        (p as { type?: unknown }).type === "tool_result" &&
+        typeof (p as { toolCallId?: unknown }).toolCallId === "string"
+      ) {
+        const contentVal = (p as { content?: unknown }).content;
+        toolResults.set(
+          (p as { toolCallId: string }).toolCallId,
+          typeof contentVal === "string" ? contentVal : JSON.stringify(contentVal ?? ""),
+        );
+      }
+    }
+  }
+  if (toolResults.size === 0) return null;
+
+  return {
+    ...prev,
+    messages: prev.messages.map((am) => {
+      if (am.role !== "ASSISTANT") return am;
+      return {
+        ...am,
+        parts: am.parts.map((part) => {
+          if (part.type === "tool" && part.output.length === 0 && toolResults.has(part.toolCallId)) {
+            return {
+              ...part,
+              output: [{ type: "text", text: toolResults.get(part.toolCallId)! }],
+            };
+          }
+          return part;
+        }),
+      };
+    }),
+  };
+}
+
+/**
  * 迁移远古 Android `TOOL` 角色结果节点至前序 `ASSISTANT` 节点的 `ToolPart.output`（对齐 `Message.kt:495` `migrateToolNodes`）。
  */
 export function mergeLegacyAndroidToolNodes(nodes: MessageNode[]): MessageNode[] {
@@ -893,44 +948,11 @@ export function mergeLegacyAndroidToolNodes(nodes: MessageNode[]): MessageNode[]
   const out: MessageNode[] = [];
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i]!;
-    const isToolNode = node.messages.some((m) => m.role === "TOOL");
-    if (isToolNode && out.length > 0) {
-      const prev = out[out.length - 1]!;
-      const hasAssistant = prev.messages.some((m) => m.role === "ASSISTANT");
-      if (hasAssistant) {
-        const toolResults = new Map<string, string>();
-        for (const tm of node.messages) {
-          for (const p of tm.parts) {
-            if (isRecord(p) && (p as { type?: unknown }).type === "tool_result" && typeof (p as { toolCallId?: unknown }).toolCallId === "string") {
-              const contentVal = (p as { content?: unknown }).content;
-              toolResults.set(
-                (p as { toolCallId: string }).toolCallId,
-                typeof contentVal === "string" ? contentVal : JSON.stringify(contentVal ?? ""),
-              );
-            }
-          }
-        }
-        if (toolResults.size > 0) {
-          out[out.length - 1] = {
-            ...prev,
-            messages: prev.messages.map((am) => {
-              if (am.role !== "ASSISTANT") return am;
-              return {
-                ...am,
-                parts: am.parts.map((part) => {
-                  if (part.type === "tool" && part.output.length === 0 && toolResults.has(part.toolCallId)) {
-                    return {
-                      ...part,
-                      output: [{ type: "text", text: toolResults.get(part.toolCallId)! }],
-                    };
-                  }
-                  return part;
-                }),
-              };
-            }),
-          };
-          continue;
-        }
+    if (out.length > 0) {
+      const folded = tryFoldLegacyAndroidToolNode(out[out.length - 1]!, node);
+      if (folded) {
+        out[out.length - 1] = folded;
+        continue;
       }
     }
     out.push(node);

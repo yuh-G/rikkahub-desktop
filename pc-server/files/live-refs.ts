@@ -7,21 +7,27 @@
 // collectLiveReferencedFileIds 统一裁决——任一持有方仍在引用即保留,杜绝跨域误删。
 
 import { unlinkSync } from "node:fs";
-import { collectPcFileRefs } from "../backup/file-refs";
-import { comparablePhysicalPath } from "../backup/pc-snapshot/file-id-remap";
+import {
+  collectAllPcFileRefs,
+  collectPcFileRefsFromRawJsonColumn,
+  comparablePhysicalPath,
+} from "../backup/pc-snapshot/file-id-remap";
 import { collectConversationReferencedFileIds, flushConvDirtyNow, getConversationsDb } from "../conversations";
 import { collectAllQueuedMessageParts } from "../conversations/message-queue";
 import type { GeneratedImage, MessageNode } from "../foundation/types";
-import { safeJsonStringify } from "../foundation/utils";
 import { saveState, state } from "../persistence/json-store";
 import { purgeCachedImageArtifactsForFile } from "./image-cache";
 import { extractedTextPath } from "./index";
 
-/** 从任意消息 / 节点 / part 结构中提取 `/api/files/<id>/content` 引用(删除前提名候选用)。 */
+/** 从任意消息 / 节点 / part 结构中提取文件引用（覆盖 `/api/files/<id>/content`、`metadata.fileId` 与 `generate_image` 数字字段）。 */
 export function collectMessagePartFileIds(value: unknown): Set<number> {
   const ids = new Set<number>();
   if (value === undefined || value === null) return ids;
-  collectPcFileRefs(typeof value === "string" ? value : safeJsonStringify(value), ids);
+  if (typeof value === "string") {
+    collectPcFileRefsFromRawJsonColumn(value, ids);
+    return ids;
+  }
+  collectAllPcFileRefs(value, ids);
   return ids;
 }
 
@@ -46,10 +52,10 @@ export function collectLiveReferencedFileIds(): Set<number> {
     for (const fid of generatedImageFileIds(image)) keep.add(fid);
   }
   const { files: _files, logs: _logs, stats: _stats, ...holders } = state;
-  collectPcFileRefs(safeJsonStringify(holders), keep);
+  collectAllPcFileRefs(holders, keep);
   const queuedParts = collectAllQueuedMessageParts();
   if (queuedParts.length > 0) {
-    collectPcFileRefs(safeJsonStringify(queuedParts), keep);
+    collectAllPcFileRefs(queuedParts, keep);
   }
   const db = getConversationsDb();
   if (db) {

@@ -203,6 +203,25 @@ export async function probeLocalBackupFile(file: File): Promise<ArchiveInspectio
 }
 
 /**
+ * Tauri 桌面端本机路径零拷贝预检：直接由同机环回服务端只读打开 `sourcePath` 解析中央目录，无需经 WebView2 读取文件字节。
+ */
+export async function probeLocalBackupPath(
+  sourcePath: string,
+): Promise<{ inspection: ArchiveInspection; sizeBytes: number; fileName: string }> {
+  const res = await api.post<{
+    status: "ok";
+    inspection: ArchiveInspection;
+    sizeBytes: number;
+    fileName: string;
+  }>("data/inspect/from-path", { sourcePath }, { timeout: 30_000 });
+  return {
+    inspection: res.inspection,
+    sizeBytes: typeof res.sizeBytes === "number" ? res.sizeBytes : 0,
+    fileName: typeof res.fileName === "string" && res.fileName ? res.fileName : sourcePath,
+  };
+}
+
+/**
  * 远端 WebDAV / S3 备份包 HTTP Range 预检：服务器不支持 Range 时返回 `null`（优雅回退，不阻断恢复）。
  */
 export async function probeRemoteBackupArchive(

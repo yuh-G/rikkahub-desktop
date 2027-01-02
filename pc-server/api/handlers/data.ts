@@ -37,9 +37,11 @@ import {
   createIdleWatchdog,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   exportBackupToPathWithLock,
+  inspectBackupArchive,
   InvalidBackupArchiveError,
   probeCentralDirectoryTail,
   restoreBackupFromZipPath,
+  restoreBackupFromZipPathWithLock,
   s3BackupWithLock,
   s3DeleteBackup,
   s3ListBackups,
@@ -236,6 +238,27 @@ function validateTargetExportZipPath(rawPath: unknown): { ok: true; targetPath: 
     return { ok: false, response: error("Target directory does not exist", 400) };
   }
   return { ok: true, targetPath };
+}
+
+function validateSourceImportZipPath(
+  rawPath: unknown,
+): { ok: true; sourcePath: string; sizeBytes: number } | { ok: false; response: Response } {
+  const sourcePath = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!isAbsolute(sourcePath) || !sourcePath.toLowerCase().endsWith(".zip")) {
+    return { ok: false, response: error("sourcePath must be an absolute path ending in .zip", 400) };
+  }
+  if (isWindowsReservedName(basename(sourcePath))) {
+    return { ok: false, response: error("sourcePath must not be a reserved Windows device name", 400) };
+  }
+  try {
+    const st = statSync(sourcePath);
+    if (!st.isFile()) {
+      return { ok: false, response: error("Source backup file does not exist", 400) };
+    }
+    return { ok: true, sourcePath, sizeBytes: st.size };
+  } catch {
+    return { ok: false, response: error("Source backup file does not exist", 400) };
+  }
 }
 
 async function receiveUploadedBackupToDisk(
@@ -749,6 +772,70 @@ export async function handleDataRoutes(
           error: err instanceof Error ? err.message : String(err),
           ...(err instanceof BackupConflictError ? { code: err.code, errorCode: err.code } : {}),
         });
+      }
+    });
+  }
+
+  // ── Tauri 本机直读路径预检与流式恢复（零 HTTP 环回上传、零双份临时 .zip 落盘、源文件 100% 只读不删）──
+  if (path === "data/inspect/from-path" && request.method === "POST") {
+    if (!isLoopbackRequest(request)) {
+      return error("Forbidden: this endpoint is loopback-only", 403);
+    }
+    const body = await readJson<{ sourcePath?: unknown }>(request).catch(() => null);
+    const validated = validateSourceImportZipPath(body?.sourcePath);
+    if (!validated.ok) return validated.response;
+    try {
+      const inspection = await inspectBackupArchive(validated.sourcePath);
+      return json({
+        status: "ok",
+        inspection,
+        sizeBytes: validated.sizeBytes,
+        fileName: basename(validated.sourcePath),
+      });
+    } catch (err) {
+      return mapBackupRouteError(err, 400);
+    }
+  }
+
+  if (path === "data/import/from-path/stream" && request.method === "POST") {
+    if (!isLoopbackRequest(request)) {
+      return error("Forbidden: this endpoint is loopback-only", 403);
+    }
+    const body = await readJson<{ sourcePath?: unknown; items?: unknown }>(request).catch(() => null);
+    const validated = validateSourceImportZipPath(body?.sourcePath);
+    if (!validated.ok) return validated.response;
+    const requestedItems = parseItemsParam(body?.items);
+    const sourceName = basename(validated.sourcePath);
+
+    return createSafeBackupSseResponse(async (send) => {
+      const importStartedAt = Date.now();
+      try {
+        // 铁律：validated.sourcePath 是用户原始备份包，全程以只读描述符打开，严禁任何分支对其执行删除！
+        const summary = await restoreBackupFromZipPathWithLock("local-restore", validated.sourcePath, {
+          source: `local:${sourceName}`,
+          requestedItems,
+          onProgress: (message, percent) => {
+            send("progress", { message, percent: percent ?? 0 });
+          },
+        });
+        const elapsed = ((Date.now() - importStartedAt) / 1000).toFixed(1);
+        console.log(
+          `[import:from-path] ${summary.format} processed in ${elapsed}s: items=[${summary.appliedItems.join(",")}] settings=${summary.settingsImported} files=${summary.filesImported} skills=${summary.skillsImported} convs=${summary.conversationsImported} dbErr=${summary.dbReadError ?? "none"}`,
+        );
+        send("done", {
+          status: "imported",
+          source: summary.format,
+          format: summary.format,
+          appliedItems: summary.appliedItems,
+          restoredAtTimestamp: summary.restoredAtTimestamp,
+          summary: buildHumanRestoreMessages(summary),
+          warnings: combineRestoreWarnings(summary),
+          settings: stripAuthSecrets(state.settings),
+        });
+      } catch (err) {
+        const elapsed = ((Date.now() - importStartedAt) / 1000).toFixed(1);
+        console.error(`[import:from-path] failed after ${elapsed}s:`, err);
+        send("error", formatBackupSseErrorPayload(err));
       }
     });
   }

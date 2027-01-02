@@ -13,7 +13,7 @@ import type { Conversation, ConversationListDto, JsonValue, Message, MessageNode
 import { clearAllFts, ensureFtsDirectory, ensureMessageFtsTable, ftsRowCount, rebuildFtsFromNodeTable, replaceNodeFts } from "./fts";
 import { reportError } from "../observability/app-errors";
 import { copyEngineEntries, copyEngineTablesInto, ensureEngineEntryTables, pruneOrphanEngineEntries, refillEngineTables, snapshotLiveEngineTables } from "./engine-entries";
-import { collectPcFileRefs } from "../backup/file-refs";
+import { collectPcFileRefsFromRawJsonColumn } from "../backup/pc-snapshot/file-id-remap";
 import { textFromParts } from "../foundation/utils";
 import { readConversationSelection, type ConversationExtensionSelection } from "../assistants/extension-selection";
 
@@ -344,23 +344,35 @@ export function loadAllConversationsFromDb(db: InstanceType<typeof Database>): C
  *  与旧「全库 messages 文本搬进 JS 堆」相比,常驻内存从「全库文本」降到「仅命中行」。
  *  注:Bun 的 SQLite 无 regexp_extract,故抽取仍在 JS——但只在 LIKE 命中的行上做。 */
 export function collectConversationReferencedFileIds(db: InstanceType<typeof Database>, into: Set<number>): void {
-  const rows = db
-    .prepare("SELECT messages FROM pc_message_node WHERE messages LIKE '%/api/files/%'")
-    .all() as { messages: string }[];
-  for (const row of rows) collectPcFileRefs(row.messages, into);
+  const stmt = db.prepare(
+    "SELECT messages FROM pc_message_node WHERE messages LIKE '%/api/files/%' OR messages LIKE '%\"fileId\"%' OR messages LIKE '%generate_image%'",
+  );
+  try {
+    for (const row of stmt.iterate() as Iterable<{ messages: string }>) {
+      collectPcFileRefsFromRawJsonColumn(row.messages, into);
+    }
+  } finally {
+    stmt.finalize();
+  }
 }
 
-/** 指定会话(全部分支)引用过的文件 id——删会话前提名孤儿候选用,同样只把命中 LIKE 的节点搬进 JS。 */
+/** 指定会话(全部分支)引用过的文件 id——删会话前提名孤儿候选用,同样只把命中特征词的节点搬进 JS。 */
 export function collectConversationFileIdsById(
   db: InstanceType<typeof Database>,
   conversationIds: Iterable<string>,
   into: Set<number>,
 ): void {
   const stmt = db.prepare(
-    "SELECT messages FROM pc_message_node WHERE conversation_id = ? AND messages LIKE '%/api/files/%'",
+    "SELECT messages FROM pc_message_node WHERE conversation_id = ? AND (messages LIKE '%/api/files/%' OR messages LIKE '%\"fileId\"%' OR messages LIKE '%generate_image%')",
   );
-  for (const conversationId of conversationIds) {
-    for (const row of stmt.all(conversationId) as { messages: string }[]) collectPcFileRefs(row.messages, into);
+  try {
+    for (const conversationId of conversationIds) {
+      for (const row of stmt.iterate(conversationId) as Iterable<{ messages: string }>) {
+        collectPcFileRefsFromRawJsonColumn(row.messages, into);
+      }
+    }
+  } finally {
+    stmt.finalize();
   }
 }
 

@@ -25,6 +25,7 @@ import { BackupProgress } from "~/components/settings/data/progress";
 import { consumeBackupSse } from "~/components/settings/data/remote";
 import {
   probeLocalBackupFile,
+  probeLocalBackupPath,
   RestoreConfirmDialog,
   type RestoreConfirmTarget,
 } from "~/components/settings/data/restore-confirm-dialog";
@@ -50,6 +51,7 @@ export function BackupSection({
     importing,
     importPhase,
     importProgress,
+    importStageProgress,
     exportLoaded: exportedBytes,
     exportTotal: exportTotalBytes,
     exportStageProgress,
@@ -57,10 +59,11 @@ export function BackupSection({
   const anyBackupBusy = useIsAnyBackupBusy();
   const exportProgress = exportTotalBytes > 0 ? Math.round((exportedBytes / exportTotalBytes) * 100) : 0;
 
-  const [pendingImport, setPendingImport] = React.useState<{
-    file: File;
-    target: RestoreConfirmTarget;
-  } | null>(null);
+  type PendingLocalImport =
+    | { mode: "file"; file: File; target: RestoreConfirmTarget }
+    | { mode: "path"; sourcePath: string; fileName: string; target: RestoreConfirmTarget };
+
+  const [pendingImport, setPendingImport] = React.useState<PendingLocalImport | null>(null);
 
   // 桌面端(Tauri)直接唤起系统保存对话框(移除历史多余的二次确认模态框)，
   // 并通过 `/api/data/export/to-path/stream` SSE 实时展示阶段进度条。
@@ -183,12 +186,79 @@ export function BackupSection({
     }
   };
 
+  const handlePickImportFromTauriPath = async () => {
+    let sourcePath: string | null = null;
+    try {
+      const { open: openPicker } = await import("@tauri-apps/plugin-dialog");
+      const picked = await openPicker({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "Zip", extensions: ["zip"] }],
+      });
+      const candidate = Array.isArray(picked) ? picked[0] : picked;
+      sourcePath = typeof candidate === "string" && candidate.trim() ? candidate.trim() : null;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("settings:data.import_failed"));
+      return;
+    }
+    if (!sourcePath) return;
+
+    const pickedPath = sourcePath;
+    const baseName = pickedPath.replace(/\\/g, "/").split("/").pop() || pickedPath;
+    setPendingImport({
+      mode: "path",
+      sourcePath: pickedPath,
+      fileName: baseName,
+      target: {
+        fileName: baseName,
+        sizeBytes: 0,
+        preferredItems: localItems,
+        inspection: null,
+        probing: true,
+      },
+    });
+    try {
+      const probed = await probeLocalBackupPath(pickedPath);
+      const resolvedName = probed.fileName || baseName;
+      setPendingImport((current) =>
+        current && current.mode === "path" && current.sourcePath === pickedPath
+          ? {
+              mode: "path",
+              sourcePath: pickedPath,
+              fileName: resolvedName,
+              target: {
+                fileName: resolvedName,
+                sizeBytes: probed.sizeBytes,
+                preferredItems: localItems,
+                inspection: probed.inspection,
+                probing: false,
+              },
+            }
+          : current,
+      );
+    } catch (err) {
+      setPendingImport((current) =>
+        current && current.mode === "path" && current.sourcePath === pickedPath ? null : current,
+      );
+      toast.error(err instanceof Error ? err.message : t("settings:data.import_failed"));
+    }
+  };
+
+  const handleTriggerLocalImport = () => {
+    if (isTauriEnvironment()) {
+      void handlePickImportFromTauriPath();
+      return;
+    }
+    importInputRef.current?.click();
+  };
+
   const handleSelectImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
 
     setPendingImport({
+      mode: "file",
       file,
       target: {
         fileName: file.name,
@@ -201,8 +271,9 @@ export function BackupSection({
     try {
       const inspection = await probeLocalBackupFile(file);
       setPendingImport((current) =>
-        current && current.file === file
+        current && current.mode === "file" && current.file === file
           ? {
+              mode: "file",
               file,
               target: {
                 fileName: file.name,
@@ -215,8 +286,61 @@ export function BackupSection({
           : current,
       );
     } catch (err) {
-      setPendingImport((current) => (current && current.file === file ? null : current));
+      setPendingImport((current) =>
+        current && current.mode === "file" && current.file === file ? null : current,
+      );
       toast.error(err instanceof Error ? err.message : t("settings:data.import_failed"));
+    }
+  };
+
+  const applyCompletedImportPayload = async (
+    result: {
+      source?: unknown;
+      format?: unknown;
+      appliedItems?: unknown;
+      restoredAtTimestamp?: unknown;
+      summary?: unknown;
+      warnings?: unknown;
+      settings?: unknown;
+    },
+    fileName: string,
+    chosenItems: BackupItem[],
+  ) => {
+    const format: "pc-zip" | "android-zip" =
+      result.format === "android-zip" || result.source === "android-zip"
+        ? "android-zip"
+        : "pc-zip";
+    await handleBackupRestored({
+      settings: result.settings as Settings | undefined,
+      event: {
+        timestamp:
+          typeof result.restoredAtTimestamp === "number" ? result.restoredAtTimestamp : undefined,
+        source: `local:${fileName}`,
+        format,
+        appliedItems: Array.isArray(result.appliedItems)
+          ? sanitizeBackupItems(result.appliedItems, chosenItems)
+          : chosenItems,
+      },
+    });
+
+    if (format === "android-zip") {
+      const lines = Array.isArray(result.summary)
+        ? result.summary.map((s) => String(s)).filter(Boolean)
+        : [];
+      toast.success(
+        lines.length
+          ? t("settings:data.import_android_lines", { lines: lines.join("；") })
+          : t("settings:data.import_android"),
+      );
+    } else {
+      toast.success(t("settings:data.import_done"));
+    }
+    if (Array.isArray(result.warnings)) {
+      for (const warning of result.warnings) {
+        if (typeof warning === "string" && warning.trim()) {
+          toast.warning(warning, { duration: 15000 });
+        }
+      }
     }
   };
 
@@ -224,9 +348,43 @@ export function BackupSection({
     const active = pendingImport;
     setPendingImport(null);
     if (!active) return;
-    const { file } = active;
 
-    patchBackupTask({ importing: true, importPhase: "uploading", importProgress: 0 });
+    if (active.mode === "path") {
+      patchBackupTask({
+        importing: true,
+        importPhase: "processing",
+        importProgress: 0,
+        importStageProgress: { message: t("settings:data.preparing"), percent: 0 },
+      });
+      try {
+        const data = await consumeBackupSse(
+          "/api/data/import/from-path/stream",
+          (message, percent) => {
+            patchBackupTask({ importStageProgress: { message, percent } });
+          },
+          JSON.stringify({ sourcePath: active.sourcePath, items: chosenItems }),
+        );
+        await applyCompletedImportPayload(data, active.fileName, chosenItems);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : t("settings:data.import_failed"));
+      } finally {
+        patchBackupTask({
+          importing: false,
+          importPhase: "idle",
+          importProgress: 0,
+          importStageProgress: null,
+        });
+      }
+      return;
+    }
+
+    const { file } = active;
+    patchBackupTask({
+      importing: true,
+      importPhase: "uploading",
+      importProgress: 0,
+      importStageProgress: null,
+    });
     try {
       const itemsParam = serializeItemsQueryParam(chosenItems);
       const result = await new Promise<{
@@ -282,35 +440,16 @@ export function BackupSection({
         xhr.send(file);
       });
 
-      await handleBackupRestored({
-        settings: result.settings,
-        event: {
-          timestamp: typeof result.restoredAtTimestamp === "number" ? result.restoredAtTimestamp : undefined,
-          source: `local:${file.name}`,
-          format: result.format ?? (result.source === "android-zip" ? "android-zip" : "pc-zip"),
-          appliedItems: Array.isArray(result.appliedItems)
-            ? sanitizeBackupItems(result.appliedItems, chosenItems)
-            : chosenItems,
-        },
-      });
-
-      if (result.source === "android-zip" || result.format === "android-zip") {
-        const lines = (result.summary ?? []).filter(Boolean);
-        toast.success(
-          lines.length
-            ? t("settings:data.import_android_lines", { lines: lines.join("；") })
-            : t("settings:data.import_android"),
-        );
-      } else {
-        toast.success(t("settings:data.import_done"));
-      }
-      for (const warning of result.warnings ?? []) {
-        toast.warning(warning, { duration: 15000 });
-      }
+      await applyCompletedImportPayload(result, file.name, chosenItems);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("settings:data.import_failed"));
     } finally {
-      patchBackupTask({ importing: false, importPhase: "idle", importProgress: 0 });
+      patchBackupTask({
+        importing: false,
+        importPhase: "idle",
+        importProgress: 0,
+        importStageProgress: null,
+      });
     }
   };
 
@@ -341,7 +480,7 @@ export function BackupSection({
             <Button
               variant="tertiary"
               size="compact"
-              onClick={() => importInputRef.current?.click()}
+              onClick={handleTriggerLocalImport}
               disabled={anyBackupBusy}
             >
               {importing ? <Loader2 className="animate-spin" /> : <Upload />}
@@ -384,18 +523,34 @@ export function BackupSection({
             )
           ) : null}
           {importing ? (
-            <BackupProgress
-              label={
-                importPhase === "uploading"
-                  ? t("settings:data.uploading")
-                  : importPhase === "processing"
-                    ? t("settings:data.extracting")
-                    : t("settings:data.preparing")
-              }
-              detail={importPhase === "uploading" ? t("settings:data.progress_percent", { percent: importProgress }) : undefined}
-              percent={importPhase === "uploading" ? importProgress : null}
-              hint={importPhase === "processing" ? t("settings:data.extract_slow") : undefined}
-            />
+            importStageProgress ? (
+              <BackupProgress
+                label={importStageProgress.message}
+                detail={
+                  importStageProgress.percent > 0
+                    ? t("settings:data.progress_percent", { percent: importStageProgress.percent })
+                    : undefined
+                }
+                percent={importStageProgress.percent > 0 ? importStageProgress.percent : null}
+              />
+            ) : (
+              <BackupProgress
+                label={
+                  importPhase === "uploading"
+                    ? t("settings:data.uploading")
+                    : importPhase === "processing"
+                      ? t("settings:data.extracting")
+                      : t("settings:data.preparing")
+                }
+                detail={
+                  importPhase === "uploading"
+                    ? t("settings:data.progress_percent", { percent: importProgress })
+                    : undefined
+                }
+                percent={importPhase === "uploading" ? importProgress : null}
+                hint={importPhase === "processing" ? t("settings:data.extract_slow") : undefined}
+              />
+            )
           ) : null}
         </SettingsGroup>
 

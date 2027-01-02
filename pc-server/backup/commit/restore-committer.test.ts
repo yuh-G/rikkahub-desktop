@@ -23,7 +23,17 @@ const { allowToolForSession, isToolAllowedForSession, pendingToolApprovalCount, 
   "../../inference-engine/approval-gate"
 );
 const { routeApi } = await import("../../api/router");
+const { markRequestNetworkContext } = await import("../../api/net-context");
 const { appClients } = await import("../../api/sse");
+const {
+  appendEngineEntries,
+  engineVisibleDigest,
+  loadEngineEntries,
+  sealEngineEntries,
+} = await import("../../conversations/engine-entries");
+const { ensureFtsDirectory, searchMessageFts } = await import("../../conversations/fts");
+const { listWorkspaces } = await import("../../workspace");
+const { Database } = await import("bun:sqlite");
 const {
   BackupConflictError,
   getConversationRestoreEpoch,
@@ -575,5 +585,440 @@ describe("并发互斥锁、恢复期 409 写闸门、在途流/队列/审批静
     });
     expect(getRestoreEpoch()).toBeGreaterThan(globalEpochBefore);
     expect(getConversationRestoreEpoch()).toBe(convEpochBefore);
+  });
+});
+
+describe("万轮级 SQLite 游标流式防 OOM、零内存页级回滚边界与 Tauri 本机路径直连恢复", () => {
+  test("12,000 轮节点流式双轨导出与跨机恢复：覆盖裸 metadata.fileId / generate_image Pass-1 防串号、双门禁重封存、工作区检查点物化与 FTS5 精确命中", async () => {
+    resetCleanRuntime();
+    mkdirSync(paths.filesDir, { recursive: true });
+    writeFileSync(join(paths.filesDir, "1.png"), "IMG-URL-REF-1");
+    writeFileSync(join(paths.filesDir, "2.pdf"), "DOC-META-ONLY-REF-2");
+    writeFileSync(join(paths.filesDir, "3.png"), "GENIMG-BARE-REF-3");
+
+    jsonStore.state.files = [
+      { id: 1, path: join(paths.filesDir, "1.png"), fileName: "url.png", mime: "image/png", size: 13 },
+      { id: 2, path: join(paths.filesDir, "2.pdf"), fileName: "meta.pdf", mime: "application/pdf", size: 19 },
+      { id: 3, path: join(paths.filesDir, "3.png"), fileName: "genref.png", mime: "image/png", size: 17 },
+    ];
+    jsonStore.state.nextFileId = 4;
+
+    const liveDb = conversations.getConversationsDb()!;
+    const CONV_10K = "10000000-0000-4000-8000-000000000001";
+    const CONV_2K = "20000000-0000-4000-8000-000000000002";
+    const CUT_MSG_ID = "10000000-0000-4000-8000-000000007999";
+
+    let sealedPreMsg!: Message;
+    const seed12kTxn = liveDb.transaction(() => {
+      const insConv = liveDb.prepare(`
+        INSERT INTO pc_conversation (
+          id, assistant_id, title, system_prompt, suggestions, is_pinned,
+          create_at, update_at, mode_injection_ids, lorebook_ids,
+          workspace_id, workspace_cwd, engine_compactions, extension_selection
+        ) VALUES (?, ?, ?, '', '[]', 0, ?, ?, '[]', '[]', ?, null, ?, null)
+      `);
+      const insNode = liveDb.prepare(
+        "INSERT INTO pc_message_node (id, conversation_id, node_index, messages, select_index) VALUES (?, ?, ?, ?, 0)",
+      );
+
+      insConv.run(
+        CONV_10K,
+        conversations.DEFAULT_ASSISTANT_ID,
+        "万轮长篇工作区会话",
+        1000,
+        9000,
+        "ws-10k",
+        JSON.stringify([
+          {
+            cutMessageId: CUT_MSG_ID,
+            summary: "前 8,000 轮架构推演压缩摘要",
+            tokensBefore: 240000,
+            createdAt: "2027-01-02T10:00:00.000Z",
+          },
+        ]),
+      );
+
+      for (let i = 0; i < 10_000; i += 1) {
+        const nodeId = `11000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+        const msgId =
+          i === 7999
+            ? CUT_MSG_ID
+            : `12000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+        const isUser = i % 2 === 0;
+        let parts: Message["parts"];
+        if (i === 0) {
+          parts = [
+            { type: "text", text: "万轮起点锚定测试串ALPHA" },
+            { type: "image", url: "/api/files/1/content", metadata: { fileId: 1 } },
+          ];
+        } else if (i === 1) {
+          // 刻意构造仅含裸 metadata.fileId (无 /api/files/2/content URL) 的部件，验证陷阱 1 Pass-1 扫描不漏网
+          parts = [
+            { type: "text", text: "纯元数据引用节点" },
+            { type: "text", text: "附件摘要", metadata: { fileId: 2 } },
+          ];
+        } else if (i === 2) {
+          // 刻意构造仅在 generate_image 参数里含裸数字 reference_file_ids: [3] 的工具调用
+          parts = [
+            {
+              type: "tool",
+              toolCallId: "tc-gen-3",
+              toolName: "generate_image",
+              input: JSON.stringify({ prompt: "blueprint", reference_file_ids: [3] }),
+              output: [{ type: "text", text: JSON.stringify({ status: "succeeded" }) }],
+              approvalState: { type: "auto" },
+            },
+          ];
+        } else if (i === 4999) {
+          parts = [
+            { type: "reasoning", reasoning: "中段深度思考" },
+            { type: "text", text: "万轮中段锚定测试串BETA /api/files/1/content" },
+          ];
+        } else if (i === 9999) {
+          parts = [{ type: "text", text: "第一万轮收尾真实预览句子" }];
+        } else {
+          parts = [{ type: "text", text: `turn-${i}-payload` }];
+        }
+
+        const msg: Message = {
+          id: msgId,
+          role: isUser ? "USER" : "ASSISTANT",
+          parts,
+          annotations: [],
+          createdAt: "2027-01-02T00:00:00.000Z",
+          finishedAt: "2027-01-02T00:00:01.000Z",
+          modelId: null,
+          usage: null,
+          translation: null,
+        };
+        if (i === 4999) {
+          sealedPreMsg = msg;
+        }
+        insNode.run(nodeId, CONV_10K, i, JSON.stringify([msg]));
+      }
+
+      insConv.run(
+        CONV_2K,
+        conversations.DEFAULT_ASSISTANT_ID,
+        "两千轮副会话",
+        2000,
+        9500,
+        null,
+        null,
+      );
+      for (let j = 0; j < 2_000; j += 1) {
+        const nodeId = `21000000-0000-4000-8000-${String(j).padStart(12, "0")}`;
+        const msgId = `22000000-0000-4000-8000-${String(j).padStart(12, "0")}`;
+        const text = j === 1999 ? "万轮终点锚定测试串OMEGA" : `sub-turn-${j}`;
+        insNode.run(
+          nodeId,
+          CONV_2K,
+          j,
+          JSON.stringify([
+            {
+              id: msgId,
+              role: j % 2 === 0 ? "USER" : "ASSISTANT",
+              parts: [{ type: "text", text }],
+              annotations: [],
+              createdAt: "2027-01-02T01:00:00.000Z",
+              finishedAt: null,
+              modelId: null,
+              usage: null,
+              translation: null,
+            },
+          ]),
+        );
+      }
+
+      insConv.finalize();
+      insNode.finalize();
+    });
+    seed12kTxn();
+
+    // 写入 4 种 pc_engine_entry 状态：合法封存(含文件引用)、未封存(null)、陈旧失配、孤儿锚定
+    appendEngineEntries(liveDb, CONV_10K, "pi", sealedPreMsg.id, [
+      {
+        format: "pi-session-v3",
+        entryId: "e-sealed-10k",
+        payload: { url: "/api/files/1/content", sig: "keep-sig" },
+      },
+    ]);
+    sealEngineEntries(liveDb, CONV_10K, "pi", sealedPreMsg.id, engineVisibleDigest([sealedPreMsg]));
+
+    const unsealedAnchorId = `12000000-0000-4000-8000-${String(10).padStart(12, "0")}`;
+    appendEngineEntries(liveDb, CONV_10K, "pi", unsealedAnchorId, [
+      { format: "pi-session-v3", entryId: "e-null-10k", payload: { url: "/api/files/1/content" } },
+    ]);
+
+    const staleAnchorId = `12000000-0000-4000-8000-${String(11).padStart(12, "0")}`;
+    appendEngineEntries(
+      liveDb,
+      CONV_10K,
+      "pi",
+      staleAnchorId,
+      [{ format: "pi-session-v3", entryId: "e-stale-10k", payload: { url: "/api/files/1/content" } }],
+      "stale-digest-do-not-forge",
+    );
+
+    appendEngineEntries(
+      liveDb,
+      CONV_10K,
+      "pi",
+      "non-existent-orphan-msg-id",
+      [{ format: "pi-session-v3", entryId: "e-orphan-10k", payload: { orphan: true } }],
+      "orphan-digest",
+    );
+
+    // 1) 执行 12,000 轮双轨流式导出（同步验证 room-v36-builder 磁盘流式建库与检查点逆序预游标）
+    const zip12k = join(scratchDir, "stress-12000-turns.zip");
+    const expRes = await executeBackupExportToPath(zip12k);
+    expect(expRes.warnings).toEqual([]);
+
+    const { withZipReader } = await import("../archive/zip-reader");
+    const extractedRoomDb = join(scratchDir, "stress-12k-rikka_hub.db");
+    await withZipReader(zip12k, async (reader) => {
+      await reader.extractEntryToFile("rikka_hub.db", extractedRoomDb);
+    });
+    const rk = new Database(extractedRoomDb, { readonly: true });
+    try {
+      const roomNodeCount = (rk.prepare("SELECT COUNT(*) AS n FROM message_node").get() as { n: number }).n;
+      // 10,000 + 1 条物化工作区检查点 + 2,000 = 12,001
+      expect(roomNodeCount).toBe(12_001);
+      const previewRow = rk
+        .prepare("SELECT preview FROM ConversationEntity WHERE id = ?")
+        .get(CONV_10K) as { preview: string };
+      expect(previewRow.preview).toBe("第一万轮收尾真实预览句子");
+      expect(rk.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      rk.close(true);
+      rmSync(extractedRoomDb, { force: true });
+    }
+
+    // 2) 目标机预置同号 #1/#2/#3 私有文件（nextFileId = 20），先走 [DATABASE] 仅数据库恢复验证陷阱 1 零串号
+    resetCleanRuntime();
+    mkdirSync(paths.filesDir, { recursive: true });
+    for (const id of [1, 2, 3]) {
+      const p = join(paths.filesDir, `${id}.dat`);
+      writeFileSync(p, `TARGET-PRIVATE-${id}`);
+      jsonStore.state.files.push({
+        id,
+        path: p,
+        fileName: `private-${id}.dat`,
+        mime: "application/octet-stream",
+        size: 16,
+      });
+    }
+    jsonStore.state.nextFileId = 20;
+
+    const dbOnlySummary = await restorePcBackupFromZipPath(zip12k, {
+      requestedItems: ["DATABASE"],
+      skipPluginReinstall: true,
+      skipBackgroundExtraction: true,
+    });
+    expect(dbOnlySummary.conversationsImported).toBe(2);
+    // URL(#1) + 裸 metadata.fileId(#2) + generate_image reference_file_ids(#3) 全部被 Pass-1 捕获并分配 >=20 虚条目！
+    expect(dbOnlySummary.placeholdersCreated).toBe(3);
+
+    // 3) 再走全量恢复 [DATABASE, FILES]，验证 12,000 节点、FTS5 索引目录 1:1 自洽与双门禁摘要
+    const fullSummary = await restorePcBackupFromZipPath(zip12k, {
+      requestedItems: ["DATABASE", "FILES"],
+      skipPluginReinstall: true,
+      skipBackgroundExtraction: true,
+    });
+    expect(fullSummary.conversationsImported).toBe(2);
+    expect(fullSummary.filesImported).toBe(3);
+
+    const targetDb = conversations.getConversationsDb()!;
+    const totalNodes = (targetDb.prepare("SELECT COUNT(*) AS n FROM pc_message_node").get() as { n: number }).n;
+    expect(totalNodes).toBe(12_000);
+    expect(ensureFtsDirectory(targetDb)).toBeNull();
+
+    expect(searchMessageFts(targetDb, "万轮起点锚定测试串ALPHA")[0]?.conversationId).toBe(CONV_10K);
+    expect(searchMessageFts(targetDb, "万轮中段锚定测试串BETA")[0]?.conversationId).toBe(CONV_10K);
+    expect(searchMessageFts(targetDb, "万轮终点锚定测试串OMEGA")[0]?.conversationId).toBe(CONV_2K);
+
+    // 校验 3 类非 URL 引用也已全部重映射为 >= 20 的新 ID
+    const node1Row = targetDb
+      .prepare("SELECT messages FROM pc_message_node WHERE conversation_id = ? AND node_index = 1")
+      .get(CONV_10K) as { messages: string };
+    const node1MetaFid = JSON.parse(node1Row.messages)[0].parts[1].metadata.fileId as number;
+    expect(node1MetaFid).toBeGreaterThanOrEqual(20);
+
+    const node2Row = targetDb
+      .prepare("SELECT messages FROM pc_message_node WHERE conversation_id = ? AND node_index = 2")
+      .get(CONV_10K) as { messages: string };
+    const node2RefFids = JSON.parse(JSON.parse(node2Row.messages)[0].parts[0].input)
+      .reference_file_ids as number[];
+    expect(node2RefFids[0]).toBeGreaterThanOrEqual(20);
+
+    // 校验 pc_engine_entry 双门禁重封存与孤儿剔除
+    const engineGroups = loadEngineEntries(targetDb, CONV_10K, "pi");
+    expect(engineGroups.find((g) => g.anchorMessageId === "non-existent-orphan-msg-id")).toBeUndefined();
+    const sealedNodeRow = targetDb
+      .prepare("SELECT messages FROM pc_message_node WHERE conversation_id = ? AND node_index = 4999")
+      .get(CONV_10K) as { messages: string };
+    const postSealedMsg = JSON.parse(sealedNodeRow.messages)[0] as Message;
+    expect(engineGroups.find((g) => g.anchorMessageId === sealedPreMsg.id)?.digest).toBe(
+      engineVisibleDigest([postSealedMsg]),
+    );
+    expect(engineGroups.find((g) => g.anchorMessageId === unsealedAnchorId)?.digest).toBeNull();
+    expect(engineGroups.find((g) => g.anchorMessageId === staleAnchorId)?.digest).toBe(
+      "stale-digest-do-not-forge",
+    );
+  }, 45_000);
+
+  test("0 会话 + 非空 pc_workspace 基线下的 Stage 6 零内存回滚（绝不误用旧 .pre-import.bak 且完整保住工作区）", async () => {
+    seedMachineState({
+      themeId: "inc-theme",
+      convId: "conv-inc",
+      convTitle: "Incoming",
+      memoryText: "Inc",
+      sharedAvatarBytes: "A",
+      uniqueChatImageBytes: "B",
+      skillName: "sk-inc",
+    });
+    const incZip = join(scratchDir, "empty-conv-ws-rollback.zip");
+    await executeBackupExportToPath(incZip);
+
+    // 构造目标机：先写一条旧会话生成陈旧 .pre-import.bak，随后清空会话但保留 1 个珍贵工作区！
+    resetCleanRuntime();
+    conversations.snapshotConversationsDbBeforeImport();
+    writeFileSync(`${paths.conversationsDbPath}.pre-import.bak`, "STALE-LAST-WEEK-BAK-DO-NOT-READ");
+    conversations.resetConversationsDbTo(
+      [],
+      [
+        {
+          id: "ws-precious-zero-conv",
+          name: "零会话珍贵工作区",
+          type: "managed",
+          root: "",
+          permission_preset: "full_access",
+          trusted_at: 12345,
+          create_at: 12345,
+          update_at: 12345,
+          last_access_at: 12345,
+        },
+      ],
+      { sessions: [], entries: [] },
+    );
+
+    await expect(
+      restorePcBackupFromZipPath(incZip, {
+        skipPluginReinstall: true,
+        skipBackgroundExtraction: true,
+        faultInjectionHook(point) {
+          if (point === "after-db") {
+            throw new Error("Fault after replacing 0-conv + workspace DB");
+          }
+        },
+      }),
+    ).rejects.toThrow("Fault after replacing 0-conv + workspace DB");
+
+    // 回滚后必须精确回到 0 会话 + 原有珍贵工作区完整存活！
+    expect(conversations.countPcConversations(conversations.getConversationsDb()!)).toBe(0);
+    const restoredWs = listWorkspaces();
+    expect(restoredWs).toHaveLength(1);
+    expect(restoredWs[0]?.id).toBe("ws-precious-zero-conv");
+    expect(restoredWs[0]?.permissionPreset).toBe("full_access");
+  });
+
+  test("Tauri 本机路径直连预检与 SSE 恢复路由：严格拦截非环回/反代请求(403)，环回直读恢复零拷贝且 100% 不删用户源 .zip", async () => {
+    seedMachineState({
+      themeId: "tauri-direct-theme",
+      convId: "conv-tauri-direct",
+      convTitle: "Tauri Direct Path Restore",
+      memoryText: "Direct Path Memory",
+      sharedAvatarBytes: "DIRECT-AV",
+      uniqueChatImageBytes: "DIRECT-IMG",
+      skillName: "direct-skill",
+    });
+    const userLocalZip = join(scratchDir, "user-precious-local-backup.zip");
+    await executeBackupExportToPath(userLocalZip);
+    const originalZipSize = readFileSync(userLocalZip).byteLength;
+
+    resetCleanRuntime();
+
+    // 1) 非环回请求与伪造 X-Forwarded-For 的反代请求一律 403 拒绝
+    const remoteInspectReq = new Request("http://127.0.0.1:8710/api/data/inspect/from-path", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sourcePath: userLocalZip }),
+    });
+    markRequestNetworkContext(remoteInspectReq, "192.168.1.50");
+    const remoteInspectRes = await routeApi(
+      remoteInspectReq,
+      new URL("http://127.0.0.1:8710/api/data/inspect/from-path"),
+    );
+    expect(remoteInspectRes.status).toBe(403);
+
+    const proxiedImportReq = new Request("http://127.0.0.1:8710/api/data/import/from-path/stream", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.9",
+      },
+      body: JSON.stringify({ sourcePath: userLocalZip, items: ["DATABASE", "FILES"] }),
+    });
+    markRequestNetworkContext(proxiedImportReq, "127.0.0.1");
+    const proxiedImportRes = await routeApi(
+      proxiedImportReq,
+      new URL("http://127.0.0.1:8710/api/data/import/from-path/stream"),
+    );
+    expect(proxiedImportRes.status).toBe(403);
+
+    // 2) 非 .zip 扩展名路径与 Windows 保留设备名拒绝 (400)
+    const nonZipReq = new Request("http://127.0.0.1:8710/api/data/inspect/from-path", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sourcePath: join(scratchDir, "secret.sqlite") }),
+    });
+    markRequestNetworkContext(nonZipReq, "127.0.0.1");
+    expect(
+      (await routeApi(nonZipReq, new URL("http://127.0.0.1:8710/api/data/inspect/from-path"))).status,
+    ).toBe(400);
+
+    // 3) 合法本机环回预检 + SSE 流式直读恢复
+    const okInspectReq = new Request("http://127.0.0.1:8710/api/data/inspect/from-path", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sourcePath: userLocalZip }),
+    });
+    markRequestNetworkContext(okInspectReq, "127.0.0.1");
+    const okInspectRes = await routeApi(
+      okInspectReq,
+      new URL("http://127.0.0.1:8710/api/data/inspect/from-path"),
+    );
+    expect(okInspectRes.status).toBe(200);
+    const inspectBody = (await okInspectRes.json()) as {
+      status: string;
+      sizeBytes: number;
+      fileName: string;
+      inspection: { format: string; hasDatabase: boolean; hasFiles: boolean };
+    };
+    expect(inspectBody.status).toBe("ok");
+    expect(inspectBody.sizeBytes).toBe(originalZipSize);
+    expect(inspectBody.fileName).toBe("user-precious-local-backup.zip");
+    expect(inspectBody.inspection.format).toBe("pc-zip");
+
+    const okImportReq = new Request("http://127.0.0.1:8710/api/data/import/from-path/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sourcePath: userLocalZip, items: ["DATABASE", "FILES"] }),
+    });
+    markRequestNetworkContext(okImportReq, "127.0.0.1");
+    const okImportRes = await routeApi(
+      okImportReq,
+      new URL("http://127.0.0.1:8710/api/data/import/from-path/stream"),
+    );
+    expect(okImportRes.status).toBe(200);
+    const sseText = await okImportRes.text();
+    expect(sseText).toContain("event: progress");
+    expect(sseText).toContain("event: done");
+    expect(jsonStore.state.settings.themeId).toBe("tauri-direct-theme");
+    expect(conversations.getConversation("conv-tauri-direct")?.title).toBe("Tauri Direct Path Restore");
+
+    // 铁律断言：用户的原始备份 .zip 文件必须 100% 完好留在原处，绝不被误删或截断！
+    expect(existsSync(userLocalZip)).toBe(true);
+    expect(readFileSync(userLocalZip).byteLength).toBe(originalZipSize);
   });
 });

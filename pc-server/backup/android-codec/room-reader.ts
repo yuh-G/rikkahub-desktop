@@ -25,9 +25,9 @@ import { readSelectionPatch } from "../../assistants/extension-selection";
 import {
   DEFAULT_ASSISTANT_ID,
   getConversationsDb,
-  loadConversationNodesFromDb,
+  parseExtensionSelection,
+  safeParseJsonArray,
 } from "../../conversations";
-import { listAllConversationMetas } from "../../conversations/read-queries";
 import { filesDir } from "../../foundation/paths";
 import { tempDir } from "../../foundation/platform";
 import type {
@@ -52,6 +52,7 @@ import {
   executeRestoreWithFactory,
   type RestoreCommitEnvironmentOptions,
 } from "../commit/restore-committer";
+import { StagedConversationsDbWriter } from "../commit/staged-conversations-db";
 import { hashFileSha256 } from "../file-refs";
 import { withBackupLock, type BackupOperationKind } from "../mutex";
 import {
@@ -77,7 +78,7 @@ import {
 } from "../types";
 import { splitSqliteMergedSurrogates } from "./json-migrator";
 import { parseAndroidMemoryFilesToPc, type AndroidMemoryFileRow } from "./memory-bridge";
-import { decodeAndroidMessageToPc, mergeLegacyAndroidToolNodes } from "./message-codec";
+import { decodeAndroidMessageToPc, tryFoldLegacyAndroidToolNode } from "./message-codec";
 import { decodeAndMergeAndroidSettingsIntoPc } from "./settings-contracts";
 import {
   readAndroidSidecar,
@@ -193,8 +194,8 @@ export interface AndroidManagedUploadMeta {
   mimeType: string;
 }
 
-export interface ParsedAndroidRoomDb {
-  conversations: Conversation[];
+export interface StreamedAndroidRoomDbResult {
+  conversationsPlan: RestoreConversationsPlan;
   conversationExtras: Record<string, Record<string, JsonValue>>;
   memories: AssistantMemory[];
   sidecarMemoryFiles: AndroidSidecarMemoryFile[];
@@ -233,11 +234,12 @@ function normalizeStagedAndroidWalAndOpen(stagingDir: string, dbPath: string): D
 }
 
 function hasSqliteTable(db: Database, tableName: string): boolean {
-  return Boolean(
-    db
-      .query("SELECT name FROM sqlite_master WHERE type='table' AND name = ?")
-      .get(tableName),
-  );
+  const stmt = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name = ?");
+  try {
+    return Boolean(stmt.get(tableName));
+  } finally {
+    stmt.finalize();
+  }
 }
 
 function parseNodeMessagesJsonWithSurrogateRepair(
@@ -310,21 +312,29 @@ function readManagedUploadsMetaIfPresent(stagingDir: string, dbPath: string): Ma
   try {
     db = normalizeStagedAndroidWalAndOpen(stagingDir, dbPath);
     if (!hasSqliteTable(db, "managed_files")) return map;
-    const rows = db
-      .query("SELECT relative_path, display_name, mime_type FROM managed_files WHERE folder = 'upload'")
-      .all() as Array<{ relative_path?: unknown; display_name?: unknown; mime_type?: unknown }>;
-    for (const r of rows) {
-      const rel = typeof r.relative_path === "string" ? r.relative_path.replace(/\\/g, "/") : "";
-      const fileName = rel.startsWith("upload/") ? rel.slice("upload/".length) : rel;
-      if (!fileName || fileName.includes("/")) continue;
-      map.set(fileName, {
-        displayName:
-          typeof r.display_name === "string" && r.display_name.trim() ? r.display_name.trim() : fileName,
-        mimeType:
-          typeof r.mime_type === "string" && r.mime_type.trim()
-            ? r.mime_type.trim()
-            : guessMimeFromExt(extname(fileName)),
-      });
+    const stmt = db.prepare(
+      "SELECT relative_path, display_name, mime_type FROM managed_files WHERE folder = 'upload'",
+    );
+    try {
+      for (const r of stmt.iterate() as Iterable<{
+        relative_path?: unknown;
+        display_name?: unknown;
+        mime_type?: unknown;
+      }>) {
+        const rel = typeof r.relative_path === "string" ? r.relative_path.replace(/\\/g, "/") : "";
+        const fileName = rel.startsWith("upload/") ? rel.slice("upload/".length) : rel;
+        if (!fileName || fileName.includes("/")) continue;
+        map.set(fileName, {
+          displayName:
+            typeof r.display_name === "string" && r.display_name.trim() ? r.display_name.trim() : fileName,
+          mimeType:
+            typeof r.mime_type === "string" && r.mime_type.trim()
+              ? r.mime_type.trim()
+              : guessMimeFromExt(extname(fileName)),
+        });
+      }
+    } finally {
+      stmt.finalize();
     }
   } catch {
     /* 库损坏交由正式读库环节统一记入 counters.dbReadError */
@@ -342,115 +352,193 @@ function readManagedUploadsMetaIfPresent(stagingDir: string, dbPath: string): Ma
   return map;
 }
 
-export function readAndroidRoomDatabase(
+/**
+ * 游标流式读取跨代 Android Room 数据库（v1~v36）：
+ * - 会话与消息节点经 `stmt.iterate()` + 单槽前瞻工具折叠累加器直接落入磁盘暂存库 `stagedRestoreDbPath`（O(1) JS 堆）；
+ * - `mode === "merge"` 时按主键单行查询 `liveDb` 同 ID 会话的轻量工作区绑定列（`workspace_id / workspace_cwd / engine_compactions / enginePluginIds`），
+ *   绝不触碰或加载本机其余数万轮未受影响会话！
+ */
+export async function streamAndroidRoomDatabaseToStagedDb(
   stagingDir: string,
   dbPath: string,
+  stagedRestoreDbPath: string,
   androidFilenameToPcId: ReadonlyMap<string, number>,
   counters: RestoreDegradationCounters,
-  allocateUnmappedUploadPlaceholder?: (uploadFileName: string) => number | undefined,
-): ParsedAndroidRoomDb {
+  options?: {
+    liveDb?: Database | null;
+    mode?: "merge" | "replace";
+    allocateUnmappedUploadPlaceholder?: (uploadFileName: string) => number | undefined;
+  },
+): Promise<StreamedAndroidRoomDbResult> {
+  const mode = options?.mode ?? "merge";
+  const liveDb = options?.liveDb ?? null;
+  const allocateUnmappedUploadPlaceholder = options?.allocateUnmappedUploadPlaceholder;
+
   const db = normalizeStagedAndroidWalAndOpen(stagingDir, dbPath);
+  const writer = new StagedConversationsDbWriter(stagedRestoreDbPath);
+  const liveMetaStmt =
+    liveDb && mode === "merge"
+      ? liveDb.prepare(
+          "SELECT workspace_id, workspace_cwd, engine_compactions, extension_selection FROM pc_conversation WHERE id = ?",
+        )
+      : null;
+
   try {
-    const conversations: Conversation[] = [];
     const conversationExtras: Record<string, Record<string, JsonValue>> = {};
 
     if (hasSqliteTable(db, "ConversationEntity")) {
-      const convRows = db
-        .query("SELECT * FROM ConversationEntity ORDER BY update_at DESC")
-        .all() as Record<string, unknown>[];
+      const convStmt = db.prepare("SELECT * FROM ConversationEntity ORDER BY update_at DESC");
       const hasNodeTable = hasSqliteTable(db, "message_node");
       const nodeStmt = hasNodeTable
         ? db.prepare("SELECT * FROM message_node WHERE conversation_id = ? ORDER BY node_index ASC")
         : null;
 
+      const parseStringList = (val: unknown): string[] => {
+        try {
+          const decoded = JSON.parse(typeof val === "string" && val ? val : "[]");
+          return Array.isArray(decoded) ? decoded.map((x) => String(x)) : [];
+        } catch {
+          return [];
+        }
+      };
+
       try {
-        for (const row of convRows) {
+        for (const row of convStmt.iterate() as Iterable<Record<string, unknown>>) {
           const convId = String(row.id ?? "").trim();
           if (!convId) continue;
 
-          let messageNodes: MessageNode[] = [];
-          if (nodeStmt) {
-            const nodeRows = nodeStmt.all(convId) as Record<string, unknown>[];
-            messageNodes = nodeRows
-              .map((nr) => {
-                const rawJson = typeof nr.messages === "string" ? nr.messages : "[]";
-                const rawList = parseNodeMessagesJsonWithSurrogateRepair(rawJson, counters);
-                const messages = rawList
-                  .map((m) =>
-                    decodeAndroidMessageToPc(
-                      m,
-                      androidFilenameToPcId,
-                      allocateUnmappedUploadPlaceholder,
-                    ),
-                  )
-                  .filter((m): m is Message => m !== null);
-                return {
-                  id: String(nr.id ?? Bun.randomUUIDv7()),
-                  messages,
-                  selectIndex: typeof nr.select_index === "number" ? nr.select_index : 0,
-                };
-              })
-              .filter((n) => n.messages.length > 0);
-          }
-
-          // 兼容远古 Room (v1~v14) 内联在 ConversationEntity.nodes 列中的节点列表
-          if (messageNodes.length === 0 && typeof row.nodes === "string" && row.nodes.trim() && row.nodes.trim() !== "[]") {
-            const inlineNodes = parseNodeMessagesJsonWithSurrogateRepair(row.nodes, counters);
-            messageNodes = inlineNodes
-              .filter(isRecord)
-              .map((nr) => {
-                const rawMsgs = Array.isArray(nr.messages) ? nr.messages : [];
-                const messages = rawMsgs
-                  .map((m) =>
-                    decodeAndroidMessageToPc(
-                      m,
-                      androidFilenameToPcId,
-                      allocateUnmappedUploadPlaceholder,
-                    ),
-                  )
-                  .filter((m): m is Message => m !== null);
-                return {
-                  id: typeof nr.id === "string" && nr.id ? nr.id : Bun.randomUUIDv7(),
-                  messages,
-                  selectIndex: typeof nr.selectIndex === "number" ? nr.selectIndex : 0,
-                };
-              })
-              .filter((n) => n.messages.length > 0);
-          }
-
-          messageNodes = mergeLegacyAndroidToolNodes(messageNodes);
-
-          const parseStringList = (val: unknown): string[] => {
-            try {
-              const decoded = JSON.parse(typeof val === "string" && val ? val : "[]");
-              return Array.isArray(decoded) ? decoded.map((x) => String(x)) : [];
-            } catch {
-              return [];
-            }
-          };
-
-          const { extensionSelection, extra } = extractConversationSelectionAndExtras(row);
+          const { extensionSelection: incomingSelection, extra } =
+            extractConversationSelectionAndExtras(row);
           if (extra) {
             conversationExtras[convId] = extra;
           }
 
-          conversations.push({
+          let workspaceId: string | null = null;
+          let workspaceCwd: string | null = null;
+          let engineCompactions: JsonValue[] | null = null;
+          let mergedSelection = incomingSelection;
+
+          if (liveMetaStmt) {
+            const liveRow = liveMetaStmt.get(convId) as {
+              workspace_id?: string | null;
+              workspace_cwd?: string | null;
+              engine_compactions?: string | null;
+              extension_selection?: string | null;
+            } | null;
+            if (liveRow) {
+              workspaceId = liveRow.workspace_id ?? null;
+              workspaceCwd = liveRow.workspace_cwd ?? null;
+              engineCompactions = safeParseJsonArray(liveRow.engine_compactions);
+              const liveSelection = parseExtensionSelection(liveRow.extension_selection);
+              const preservedPluginIds = liveSelection?.enginePluginIds;
+              if (preservedPluginIds && preservedPluginIds.length > 0) {
+                mergedSelection = {
+                  mcpServers: incomingSelection?.mcpServers ?? liveSelection?.mcpServers ?? [],
+                  enabledSkills:
+                    incomingSelection?.enabledSkills ?? liveSelection?.enabledSkills ?? [],
+                  enginePluginIds: preservedPluginIds,
+                };
+              }
+            }
+          }
+
+          writer.writeConversationHeader({
             id: convId,
             assistantId: String(row.assistant_id ?? DEFAULT_ASSISTANT_ID) || DEFAULT_ASSISTANT_ID,
             systemPrompt: row.custom_system_prompt ? String(row.custom_system_prompt) : null,
             title: String(row.title ?? ""),
-            messages: messageNodes,
             chatSuggestions: parseStringList(row.suggestions),
             isPinned: row.is_pinned === 1 || row.is_pinned === true,
             createAt: Number(row.create_at ?? Date.now()),
             updateAt: Number(row.update_at ?? Date.now()),
             modeInjectionIds: parseStringList(row.mode_injection_ids),
             lorebookIds: parseStringList(row.lorebook_ids),
-            extensionSelection,
+            workspaceId,
+            workspaceCwd,
+            engineCompactions,
+            extensionSelection: mergedSelection,
           });
+
+          let pendingNode: MessageNode | null = null;
+          let nodeIdx = 0;
+          let sawTableNodes = false;
+
+          const feedDecodedNode = async (currNode: MessageNode) => {
+            if (currNode.messages.length === 0) return;
+            if (pendingNode === null) {
+              pendingNode = currNode;
+              return;
+            }
+            const folded = tryFoldLegacyAndroidToolNode(pendingNode, currNode);
+            if (folded) {
+              pendingNode = folded;
+              return;
+            }
+            writer.writeDecodedNode(convId, nodeIdx++, pendingNode);
+            await writer.yieldIfBatchFull();
+            pendingNode = currNode;
+          };
+
+          if (nodeStmt) {
+            for (const nr of nodeStmt.iterate(convId) as Iterable<Record<string, unknown>>) {
+              const rawJson = typeof nr.messages === "string" ? nr.messages : "[]";
+              const rawList = parseNodeMessagesJsonWithSurrogateRepair(rawJson, counters);
+              const messages = rawList
+                .map((m) =>
+                  decodeAndroidMessageToPc(
+                    m,
+                    androidFilenameToPcId,
+                    allocateUnmappedUploadPlaceholder,
+                  ),
+                )
+                .filter((m): m is Message => m !== null);
+              if (messages.length > 0) sawTableNodes = true;
+              await feedDecodedNode({
+                id: String(nr.id ?? Bun.randomUUIDv7()),
+                messages,
+                selectIndex: typeof nr.select_index === "number" ? nr.select_index : 0,
+              });
+            }
+          }
+
+          // 兼容远古 Room (v1~v14) 内联在 ConversationEntity.nodes 列中的节点列表
+          if (
+            !sawTableNodes &&
+            typeof row.nodes === "string" &&
+            row.nodes.trim() &&
+            row.nodes.trim() !== "[]"
+          ) {
+            const inlineNodes = parseNodeMessagesJsonWithSurrogateRepair(row.nodes, counters);
+            for (const nr of inlineNodes) {
+              if (!isRecord(nr)) continue;
+              const rawMsgs = Array.isArray(nr.messages) ? nr.messages : [];
+              const messages = rawMsgs
+                .map((m) =>
+                  decodeAndroidMessageToPc(
+                    m,
+                    androidFilenameToPcId,
+                    allocateUnmappedUploadPlaceholder,
+                  ),
+                )
+                .filter((m): m is Message => m !== null);
+              await feedDecodedNode({
+                id: typeof nr.id === "string" && nr.id ? nr.id : Bun.randomUUIDv7(),
+                messages,
+                selectIndex: typeof nr.selectIndex === "number" ? nr.selectIndex : 0,
+              });
+            }
+          }
+
+          if (pendingNode !== null) {
+            writer.writeDecodedNode(convId, nodeIdx++, pendingNode);
+            await writer.yieldIfBatchFull();
+            pendingNode = null;
+          }
+          await writer.yieldIfBatchFull();
         }
       } finally {
         nodeStmt?.finalize();
+        convStmt.finalize();
       }
     }
 
@@ -459,60 +547,74 @@ export function readAndroidRoomDatabase(
     const sidecarMemoryFiles: AndroidSidecarMemoryFile[] = [];
 
     if (hasSqliteTable(db, "memory_file")) {
-      const memFileRows = db
-        .query("SELECT assistant_id, path, content, updated_at FROM memory_file")
-        .all() as Array<{
-        assistant_id?: unknown;
-        path?: unknown;
-        content?: unknown;
-        updated_at?: unknown;
-      }>;
-      const normalizedRows: AndroidMemoryFileRow[] = memFileRows
-        .filter((r) => typeof r.path === "string" && typeof r.content === "string")
-        .map((r) => ({
-          assistantId:
-            typeof r.assistant_id === "string" && r.assistant_id.trim()
-              ? r.assistant_id.trim()
-              : GLOBAL_MEMORY_ID,
-          path: String(r.path),
-          content: String(r.content),
-          updatedAt:
-            typeof r.updated_at === "number" && Number.isFinite(r.updated_at)
-              ? r.updated_at
-              : Date.now(),
-        }));
+      const memStmt = db.prepare("SELECT assistant_id, path, content, updated_at FROM memory_file");
+      const normalizedRows: AndroidMemoryFileRow[] = [];
+      try {
+        for (const r of memStmt.iterate() as Iterable<{
+          assistant_id?: unknown;
+          path?: unknown;
+          content?: unknown;
+          updated_at?: unknown;
+        }>) {
+          if (typeof r.path !== "string" || typeof r.content !== "string") continue;
+          normalizedRows.push({
+            assistantId:
+              typeof r.assistant_id === "string" && r.assistant_id.trim()
+                ? r.assistant_id.trim()
+                : GLOBAL_MEMORY_ID,
+            path: String(r.path),
+            content: String(r.content),
+            updatedAt:
+              typeof r.updated_at === "number" && Number.isFinite(r.updated_at)
+                ? r.updated_at
+                : Date.now(),
+          });
+        }
+      } finally {
+        memStmt.finalize();
+      }
       const parsedMem = parseAndroidMemoryFilesToPc(normalizedRows);
       memories.push(...parsedMem.memories);
       sidecarMemoryFiles.push(...parsedMem.sidecarFiles);
     }
 
     if (hasSqliteTable(db, "MemoryEntity")) {
-      const legacyMemRows = db
-        .query("SELECT assistant_id, content FROM MemoryEntity ORDER BY id ASC")
-        .all() as Array<{ assistant_id?: unknown; content?: unknown }>;
+      const legacyStmt = db.prepare("SELECT assistant_id, content FROM MemoryEntity ORDER BY id ASC");
       const now = Date.now();
       let seq = memories.length + 1;
-      for (const r of legacyMemRows) {
-        const content = typeof r.content === "string" ? r.content.trim() : "";
-        if (!content) continue;
-        memories.push({
-          id: seq++,
-          assistantId:
-            typeof r.assistant_id === "string" && r.assistant_id.trim()
-              ? r.assistant_id.trim()
-              : GLOBAL_MEMORY_ID,
-          content,
-          createdAt: now,
-          updatedAt: now,
-        });
+      try {
+        for (const r of legacyStmt.iterate() as Iterable<{
+          assistant_id?: unknown;
+          content?: unknown;
+        }>) {
+          const content = typeof r.content === "string" ? r.content.trim() : "";
+          if (!content) continue;
+          memories.push({
+            id: seq++,
+            assistantId:
+              typeof r.assistant_id === "string" && r.assistant_id.trim()
+                ? r.assistant_id.trim()
+                : GLOBAL_MEMORY_ID,
+            content,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      } finally {
+        legacyStmt.finalize();
       }
     }
 
     // 采集全部 10 张扩展表进入结构化旁车
     const readSidecarTable = (tableName: string): Record<string, JsonValue>[] | undefined => {
       if (!hasSqliteTable(db, tableName)) return undefined;
-      const rows = db.query(`SELECT * FROM \`${tableName}\``).all() as Record<string, JsonValue>[];
-      return rows.length > 0 ? rows : undefined;
+      const stmt = db.prepare(`SELECT * FROM \`${tableName}\``);
+      try {
+        const rows = stmt.all() as Record<string, JsonValue>[];
+        return rows.length > 0 ? rows : undefined;
+      } finally {
+        stmt.finalize();
+      }
     };
 
     const sidecarTables: AndroidSidecarTables = {};
@@ -539,33 +641,53 @@ export function readAndroidRoomDatabase(
 
     const managedUploadsByFileName = new Map<string, AndroidManagedUploadMeta>();
     if (hasSqliteTable(db, "managed_files")) {
-      const rows = db
-        .query("SELECT relative_path, display_name, mime_type FROM managed_files WHERE folder = 'upload'")
-        .all() as Array<{ relative_path?: unknown; display_name?: unknown; mime_type?: unknown }>;
-      for (const r of rows) {
-        const rel = typeof r.relative_path === "string" ? r.relative_path.replace(/\\/g, "/") : "";
-        const fileName = rel.startsWith("upload/") ? rel.slice("upload/".length) : rel;
-        if (!fileName || fileName.includes("/")) continue;
-        managedUploadsByFileName.set(fileName, {
-          displayName:
-            typeof r.display_name === "string" && r.display_name.trim() ? r.display_name.trim() : fileName,
-          mimeType:
-            typeof r.mime_type === "string" && r.mime_type.trim()
-              ? r.mime_type.trim()
-              : guessMimeFromExt(extname(fileName)),
-        });
+      const stmt = db.prepare(
+        "SELECT relative_path, display_name, mime_type FROM managed_files WHERE folder = 'upload'",
+      );
+      try {
+        for (const r of stmt.iterate() as Iterable<{
+          relative_path?: unknown;
+          display_name?: unknown;
+          mime_type?: unknown;
+        }>) {
+          const rel = typeof r.relative_path === "string" ? r.relative_path.replace(/\\/g, "/") : "";
+          const fileName = rel.startsWith("upload/") ? rel.slice("upload/".length) : rel;
+          if (!fileName || fileName.includes("/")) continue;
+          managedUploadsByFileName.set(fileName, {
+            displayName:
+              typeof r.display_name === "string" && r.display_name.trim() ? r.display_name.trim() : fileName,
+            mimeType:
+              typeof r.mime_type === "string" && r.mime_type.trim()
+                ? r.mime_type.trim()
+                : guessMimeFromExt(extname(fileName)),
+          });
+        }
+      } finally {
+        stmt.finalize();
       }
     }
 
+    const finalized = writer.finalizeAndClose();
+
     return {
-      conversations,
+      conversationsPlan: {
+        mode,
+        stagedDbPath: finalized.stagedDbPath,
+        conversationCount: finalized.conversationCount,
+        replaceWorkspaces: false,
+        replaceEngineTables: false,
+      },
       conversationExtras,
       memories,
       sidecarMemoryFiles,
       sidecarTables,
       managedUploadsByFileName,
     };
+  } catch (err) {
+    writer.close();
+    throw err;
   } finally {
+    liveMetaStmt?.finalize();
     try {
       db.close(true);
     } catch {
@@ -579,15 +701,22 @@ export function readAndroidRoomDatabase(
 }
 
 /**
- * 供 `snapshot-import.ts` 注入的过渡期 `pc-zip` 内 `rikka_hub.db` 读取回退器。
+ * 供显式自定义回退调用的过渡期 `pc-zip` 内 `rikka_hub.db` 流式读取器。
  */
-export function readAndroidDbConversationsFallback(
+export async function readAndroidDbConversationsFallback(
   dbPath: string,
   stagingDir: string,
   counters: RestoreDegradationCounters,
-): RestoreConversationsPlan {
-  const parsed = readAndroidRoomDatabase(stagingDir, dbPath, new Map(), counters);
-  return { conversations: parsed.conversations };
+): Promise<RestoreConversationsPlan> {
+  const staged = await streamAndroidRoomDatabaseToStagedDb(
+    stagingDir,
+    dbPath,
+    join(stagingDir, "fallback-staged-restore.db"),
+    new Map(),
+    counters,
+    { mode: "replace" },
+  );
+  return staged.conversationsPlan;
 }
 
 function countSkillDirectories(skillsDirPath: string): number {
@@ -610,10 +739,10 @@ function countSkillDirectories(skillsDirPath: string): number {
 /**
  * 阶段 B：基于已提取的 `StagedAndroidBackup` 与当前冻结的 `PcRestoreLiveContext` 构造纯数据不可变 `RestorePlan`。
  */
-export function buildAndroidRestorePlan(
+export async function buildAndroidRestorePlan(
   staged: StagedAndroidBackup,
   liveContext: PcRestoreLiveContext & { sidecarFilePath?: string },
-): RestorePlan {
+): Promise<RestorePlan> {
   const { scope, stagingDir, rawSettings } = staged;
   const filesDirPath = liveContext.filesDirPath ?? filesDir;
   const counters = newRestoreDegradationCounters();
@@ -791,68 +920,21 @@ export function buildAndroidRestorePlan(
           }
         : undefined;
 
-      const parsedDb = readAndroidRoomDatabase(
+      liveContext.onProgress?.("正在流式解码 APP 端会话暂存库...", 76);
+      const parsedDb = await streamAndroidRoomDatabaseToStagedDb(
         stagingDir,
         stagedDbPath,
+        join(stagingDir, "android-staged-restore.db"),
         androidFilenameToPcId,
         counters,
-        allocateAndroidUploadPlaceholder,
+        {
+          liveDb: getConversationsDb(),
+          mode: "merge",
+          allocateUnmappedUploadPlaceholder: allocateAndroidUploadPlaceholder,
+        },
       );
-      conversationsImported = parsedDb.conversations.length;
-
-      // 将会话按 ID 合并入本机活库会话（同 ID 覆盖消息但完整保留本机工作区绑定与压缩记录，保留本机独有会话，按 updateAt 倒序）
-      const liveDb = getConversationsDb();
-      const liveMetas = liveDb ? listAllConversationMetas(liveDb) : [];
-      const incomingById = new Map<string, Conversation>();
-      for (const conv of parsedDb.conversations) {
-        incomingById.set(conv.id, conv);
-      }
-
-      const mergedConversations: Conversation[] = [];
-      const seenConvIds = new Set<string>();
-      for (const meta of liveMetas) {
-        seenConvIds.add(meta.id);
-        if (incomingById.has(meta.id)) {
-          const incoming = incomingById.get(meta.id)!;
-          const preservedPluginIds = meta.extensionSelection?.enginePluginIds;
-          const mergedSelection =
-            preservedPluginIds && preservedPluginIds.length > 0
-              ? {
-                  mcpServers:
-                    incoming.extensionSelection?.mcpServers ??
-                    meta.extensionSelection?.mcpServers ??
-                    [],
-                  enabledSkills:
-                    incoming.extensionSelection?.enabledSkills ??
-                    meta.extensionSelection?.enabledSkills ??
-                    [],
-                  enginePluginIds: preservedPluginIds,
-                }
-              : incoming.extensionSelection;
-          mergedConversations.push({
-            ...incoming,
-            ...(meta.workspaceId ? { workspaceId: meta.workspaceId } : {}),
-            ...(meta.workspaceCwd ? { workspaceCwd: meta.workspaceCwd } : {}),
-            ...(meta.engineCompactions?.length ? { engineCompactions: meta.engineCompactions } : {}),
-            ...(mergedSelection ? { extensionSelection: mergedSelection } : {}),
-          });
-        } else {
-          mergedConversations.push({
-            ...meta,
-            messages: liveDb ? loadConversationNodesFromDb(liveDb, meta.id) : [],
-          });
-        }
-      }
-      for (const conv of parsedDb.conversations) {
-        if (!seenConvIds.has(conv.id)) {
-          mergedConversations.push(conv);
-        }
-      }
-      mergedConversations.sort((a, b) => b.updateAt - a.updateAt);
-      conversationsPlan = {
-        conversations: mergedConversations,
-        // Android 导入不覆盖本机 pc_workspace 与 pc_engine_entry
-      };
+      conversationsPlan = parsedDb.conversationsPlan;
+      conversationsImported = parsedDb.conversationsPlan.conversationCount;
 
       if (parsedDb.memories.length > 0) {
         memoryPlan = {
