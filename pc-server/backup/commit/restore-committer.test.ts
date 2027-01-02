@@ -1,7 +1,7 @@
 // backup/commit/restore-committer.test.ts — 第 4 层 6 阶段热状态移植提交器：16 组合选择性矩阵、防串号/裂图治愈、并发闸门与故障注入全量回滚单测
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,7 +10,7 @@ process.env.RIKKAHUB_PC_DATA_DIR = isolatedDataDir;
 
 const paths = await import("../../foundation/paths");
 const jsonStore = await import("../../persistence/json-store");
-const { defaultState } = await import("../../app-config/defaults");
+const { defaultSettings, defaultState } = await import("../../app-config/defaults");
 const conversations = await import("../../conversations");
 const { memoryStore } = await import("../../memory");
 const { resolveWallpapersDir } = await import("../../files/wallpapers");
@@ -42,6 +42,7 @@ const {
   withRestoreCommitGate,
 } = await import("../mutex");
 const { inspectBackupArchive } = await import("../archive/inspect");
+const { ZipWriter } = await import("../archive/zip-writer");
 const { executeBackupExportToPath, exportBackupToPathWithLock } = await import("./export-orchestrator");
 const { restorePcBackupFromZipPath, restorePcBackupFromZipPathWithLock } = await import("./restore-committer");
 
@@ -1182,5 +1183,220 @@ describe("万轮级 SQLite 游标流式防 OOM、零内存页级回滚边界与 
     expect(okSummary.dbReadError).toBeNull();
     expect(okSummary.conversationsImported).toBe(1);
     expect(conversations.getConversation("conv-malformed")?.title).toBe("Surviving Legacy Conv");
+  });
+
+  test("PR #99 对抗回归：坏库降级与仅设置缺字节导入均在 Stage A 收敛——不中断在途生成、不串号本机附件、不拷贝孤儿聊天附件", async () => {
+    resetCleanRuntime();
+    const localFilePath = join(paths.filesDir, "1.txt");
+    mkdirSync(paths.filesDir, { recursive: true });
+    writeFileSync(localFilePath, "old-local-bytes");
+    jsonStore.state.files = [
+      { id: 1, path: localFilePath, fileName: "source.txt", mime: "text/plain", size: 15 },
+    ];
+    jsonStore.state.nextFileId = 2;
+    conversations.resetConversationsDbTo([
+      {
+        id: "conv-keep-local",
+        assistantId: conversations.DEFAULT_ASSISTANT_ID,
+        systemPrompt: null,
+        title: "Keep Local Chat",
+        messages: [
+          {
+            id: "node-local-1",
+            selectIndex: 0,
+            messages: [
+              {
+                id: "msg-local-1",
+                role: "USER",
+                createdAt: "2027-01-02T00:00:00.000Z",
+                finishedAt: "2027-01-02T00:00:00.000Z",
+                modelId: null,
+                usage: null,
+                translation: null,
+                annotations: [],
+                parts: [
+                  {
+                    type: "document",
+                    url: "/api/files/1/content",
+                    fileName: "source.txt",
+                    mime: "text/plain",
+                    metadata: { fileId: 1 },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        chatSuggestions: [],
+        isPinned: false,
+        createAt: 100,
+        updateAt: 200,
+        modeInjectionIds: [],
+        lorebookIds: [],
+      },
+    ]);
+
+    // 挂载一条正在流式回复的在途生成控制器
+    const streamCtrl = new AbortController();
+    generating.set("conv-keep-local", streamCtrl);
+
+    try {
+      // 1) 导入 pc_conversations.db 损坏的桌面备份：含头像附件 (id=1) 与属于损坏聊天的孤儿附件 (id=2)
+      const degradedZip = join(scratchDir, "pc-corrupt-db-fallback.zip");
+      const zw1 = new ZipWriter(degradedZip);
+      const nextCfg = defaultSettings();
+      nextCfg.displaySetting.userAvatar = { type: "url", url: "/api/files/1/content" };
+      zw1.addJson("pc-backup.json", {
+        version: 3,
+        app: "RikkaHub PC",
+        exportedAt: new Date().toISOString(),
+        includedItems: ["DATABASE", "FILES"],
+        state: {
+          settings: nextCfg,
+          files: [
+            { id: 1, path: "", fileName: "avatar.txt", backupName: "avatar.txt", mime: "text/plain", size: 10 },
+            { id: 2, path: "", fileName: "chat-orphan.txt", backupName: "chat-orphan.txt", mime: "text/plain", size: 12 },
+          ],
+        },
+      });
+      zw1.addText("pc_conversations.db", "not a sqlite database");
+      zw1.addText("upload/avatar.txt", "new-avatar");
+      zw1.addText("upload/chat-orphan.txt", "orphan-bytes");
+      zw1.finalize();
+
+      const summary = await restorePcBackupFromZipPath(degradedZip, {
+        skipPluginReinstall: true,
+        skipBackgroundExtraction: true,
+      });
+
+      // Stage A 提前捕获坏库并降级 effectiveDb=false：在途生成绝不被中断！
+      expect(streamCtrl.signal.aborted).toBe(false);
+      expect(generating.get("conv-keep-local")).toBe(streamCtrl);
+      expect(summary.dbReadError).toBeTruthy();
+      expect(summary.appliedItems).toEqual(["FILES"]);
+
+      // 本机保留会话及其原 1 号附件完好无损
+      const keptConv = conversations.getConversation("conv-keep-local");
+      expect(keptConv?.title).toBe("Keep Local Chat");
+      const keptEntry = jsonStore.state.files.find((f) => f.id === 1);
+      expect(keptEntry?.path).toBe(localFilePath);
+      expect(readFileSync(keptEntry!.path, "utf8")).toBe("old-local-bytes");
+
+      // 新头像被重映射到全新 ID（不覆盖 #1），且属于损坏会话的 chat-orphan.txt 绝不落入 filesDir
+      const avatarUrl = (jsonStore.state.settings.displaySetting.userAvatar as { url?: string })?.url ?? "";
+      expect(avatarUrl).not.toBe("/api/files/1/content");
+      const avatarId = Number(/^\/api\/files\/(\d+)\/content$/.exec(avatarUrl)?.[1]);
+      expect(avatarId).toBeGreaterThanOrEqual(2);
+      const avatarEntry = jsonStore.state.files.find((f) => f.id === avatarId);
+      expect(readFileSync(avatarEntry!.path, "utf8")).toBe("new-avatar");
+      const allDiskContents = readdirSync(paths.filesDir)
+        .filter((n) => n.endsWith(".txt"))
+        .map((n) => readFileSync(join(paths.filesDir, n), "utf8"));
+      expect(allDiskContents).not.toContain("orphan-bytes");
+
+      // 2) 导入缺头像字节的仅设置备份：必须分配空路径虚条目并推进 nextFileId，绝不命中本机 #1 或后续新上传
+      const missingAvatarZip = join(scratchDir, "pc-missing-avatar.zip");
+      const zw2 = new ZipWriter(missingAvatarZip);
+      const cfg2 = defaultSettings();
+      cfg2.displaySetting.userAvatar = { type: "url", url: "/api/files/1/content" };
+      zw2.addJson("pc-backup.json", {
+        version: 3,
+        app: "RikkaHub PC",
+        exportedAt: new Date().toISOString(),
+        includedItems: [],
+        state: {
+          settings: cfg2,
+          files: [{ id: 1, path: "", fileName: "missing.txt", mime: "text/plain", size: 5 }],
+        },
+      });
+      zw2.finalize();
+
+      await restorePcBackupFromZipPath(missingAvatarZip, {
+        skipPluginReinstall: true,
+        skipBackgroundExtraction: true,
+      });
+      const danglingUrl = (jsonStore.state.settings.displaySetting.userAvatar as { url?: string })?.url ?? "";
+      const danglingId = Number(/^\/api\/files\/(\d+)\/content$/.exec(danglingUrl)?.[1]);
+      expect(danglingId).toBeGreaterThan(avatarId);
+      const placeholderEntry = jsonStore.state.files.find((f) => f.id === danglingId);
+      expect(placeholderEntry?.path).toBe("");
+      expect(jsonStore.state.nextFileId).toBeGreaterThan(danglingId);
+      expect(streamCtrl.signal.aborted).toBe(false);
+    } finally {
+      generating.delete("conv-keep-local");
+    }
+  });
+
+  test("PR #100 对抗回归：无关 ZIP、伪装 settings.json、孤立损坏或异源 rikka_hub.db 均在写闸门外 400 拒绝——不中断生成、不覆写快照、不发恢复报告", async () => {
+    resetCleanRuntime();
+    const preImportBak = `${paths.statePath}.pre-import.bak`;
+    writeFileSync(preImportBak, "keep-prior-snapshot");
+    const streamCtrl = new AbortController();
+    generating.set("conv-live-gen", streamCtrl);
+
+    // 构造一个合法 SQLite 但属于其他软件（无 ConversationEntity）的伪装库
+    const foreignSqlitePath = join(scratchDir, "cookies-foreign.sqlite");
+    const foreignDb = new Database(foreignSqlitePath);
+    foreignDb.exec("CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT)");
+    foreignDb.close();
+
+    try {
+      const makeInvalidZip = (
+        name: string,
+        populate: (zw: InstanceType<typeof ZipWriter>) => Promise<void> | void,
+      ) => {
+        const p = join(scratchDir, name);
+        return (async () => {
+          const zw = new ZipWriter(p);
+          await populate(zw);
+          zw.finalize();
+          return p;
+        })();
+      };
+
+      const badArchives: Array<{ zip: string; expectedCode: string }> = [
+        {
+          zip: await makeInvalidZip("bad-note.zip", (zw) => {
+            zw.addText("note.txt", "hello");
+          }),
+          expectedCode: "not_a_rikkahub_backup",
+        },
+        {
+          zip: await makeInvalidZip("bad-unrelated-settings.zip", (zw) => {
+            zw.addJson("settings.json", { unrelatedApp: true });
+          }),
+          expectedCode: "not_a_rikkahub_backup",
+        },
+        {
+          zip: await makeInvalidZip("bad-corrupt-only-db.zip", (zw) => {
+            zw.addText("rikka_hub.db", "not SQLite");
+          }),
+          expectedCode: "invalid_backup_database",
+        },
+        {
+          zip: await makeInvalidZip("bad-foreign-sqlite.zip", async (zw) => {
+            await zw.addFile("rikka_hub.db", foreignSqlitePath);
+          }),
+          expectedCode: "invalid_backup_database",
+        },
+      ];
+
+      const { restoreBackupFromZipPath } = await import("../index");
+      for (const item of badArchives) {
+        await expect(
+          restoreBackupFromZipPath(item.zip, {
+            skipPluginReinstall: true,
+            skipBackgroundExtraction: true,
+          }),
+        ).rejects.toMatchObject({ code: item.expectedCode });
+
+        expect(streamCtrl.signal.aborted).toBe(false);
+        expect(generating.get("conv-live-gen")).toBe(streamCtrl);
+        expect(readFileSync(preImportBak, "utf8")).toBe("keep-prior-snapshot");
+        expect(jsonStore.state.settings.lastRestoreReport).toBeUndefined();
+      }
+    } finally {
+      generating.delete("conv-live-gen");
+    }
   });
 });

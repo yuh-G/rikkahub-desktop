@@ -466,6 +466,15 @@
     "manual_download_hint": "In-app download isn't available for this platform. Grab the release from GitHub."
   },
   "errors": {
+    "legacy_json_unsupported": "Single-file JSON backups from before v1.5.0 are no longer supported. Import a .zip backup exported from Desktop v1.5.0+ or the mobile app.",
+    "not_a_zip": "The selected file is not a valid .zip backup archive",
+    "not_a_rikkahub_backup": "No restorable RikkaHub backup data found. Please check the selected .zip file.",
+    "invalid_backup_settings": "The backup settings manifest is missing, uninitialized, or corrupted",
+    "invalid_backup_database": "Could not read the conversation database in the backup archive",
+    "archive_corrupt": "The .zip backup archive is corrupted or failed integrity checks",
+    "unsafe_archive_path": "The backup archive contains unsafe file paths and was rejected",
+    "backup_in_progress": "Another backup or restore task is already in progress. Please try again shortly.",
+    "restore_in_progress": "A backup restore is currently in progress. Please wait for it to finish.",
     "network_unreachable": "Cannot reach the local service. Please retry shortly; restart the app if this persists",
     "load_conversations_failed": "Failed to load conversations",
     "read_image_failed": "Failed to read image",

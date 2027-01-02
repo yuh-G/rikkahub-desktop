@@ -37,9 +37,13 @@ import {
   ANDROID_LOCAL_TOOL_OPTIONS,
   ANDROID_MCP_SERVER_TYPES,
   ANDROID_REASONING_LEVELS,
+  ANDROID_RECOGNIZED_BACKUP_SETTINGS_KEYS,
   ANDROID_SEARCH_SERVICE_TYPES,
+  ANDROID_SETTINGS_PROPERTY_REGISTRY,
   ANDROID_TTS_PROVIDER_TYPES,
+  isRecognizedAndroidSettingsObject,
   PC_ONLY_SEARCH_SERVICE_TYPES,
+  type AndroidPropertySpec,
 } from "../../foundation/types/android-contract";
 import type { Settings } from "../../foundation/types/settings";
 import { isRecord, mergeById, uniqueStrings } from "../../foundation/utils";
@@ -246,69 +250,13 @@ export const SETTINGS_FIELD_CONTRACTS: { readonly [K in keyof Settings]: TopLeve
   pluginMarketSources: { pcKey: "pluginMarketSources", policy: "pc_only_strip" },
 };
 
-// ── Android `Settings.kt` 全字段注册表（由 `android-contract-sync.test.ts` 机械核对）──
+// ── Android `Settings.kt` 全字段注册表（单源位于 `foundation/types/android-contract.ts`，由 `android-contract-sync.test.ts` 机械核对）──
 
-export interface AndroidPropertySpec {
-  readonly kind: "transient" | "shared" | "sidecar" | "isolated" | "renamed";
-  readonly nullable: boolean;
-}
-
-export const ANDROID_SETTINGS_PROPERTY_REGISTRY: Readonly<Record<string, AndroidPropertySpec>> = {
-  init: { kind: "transient", nullable: false },
-  dynamicColor: { kind: "shared", nullable: false },
-  themeId: { kind: "shared", nullable: false },
-  customThemes: { kind: "sidecar", nullable: false },
-  developerMode: { kind: "shared", nullable: false },
-  displaySetting: { kind: "shared", nullable: false },
-  networkSetting: { kind: "sidecar", nullable: false },
-  favoriteModels: { kind: "shared", nullable: false },
-  chatModelId: { kind: "shared", nullable: false },
-  fastModelId: { kind: "shared", nullable: false },
-  fastModelReasoningLevel: { kind: "sidecar", nullable: false },
-  memoryModelId: { kind: "sidecar", nullable: true },
-  memoryModelReasoningLevel: { kind: "sidecar", nullable: false },
-  imageGenerationModelId: { kind: "isolated", nullable: false },
-  enableAutoTitle: { kind: "renamed", nullable: false },
-  enableToolAutoApproval: { kind: "sidecar", nullable: false },
-  titlePrompt: { kind: "shared", nullable: false },
-  translateModeId: { kind: "shared", nullable: false },
-  translatePrompt: { kind: "shared", nullable: false },
-  translateThinkingBudget: { kind: "shared", nullable: false },
-  translateTargetLanguage: { kind: "sidecar", nullable: false },
-  enableSuggestion: { kind: "shared", nullable: false },
-  suggestionPrompt: { kind: "shared", nullable: false },
-  enableAutoCompress: { kind: "sidecar", nullable: false },
-  autoCompressThreshold: { kind: "sidecar", nullable: false },
-  ocrModelId: { kind: "shared", nullable: false },
-  ocrPrompt: { kind: "shared", nullable: false },
-  assistantId: { kind: "shared", nullable: false },
-  providers: { kind: "shared", nullable: false },
-  chatGPTRegistrations: { kind: "sidecar", nullable: false },
-  assistants: { kind: "shared", nullable: false },
-  assistantTags: { kind: "shared", nullable: false },
-  searchServices: { kind: "shared", nullable: false },
-  searchCommonOptions: { kind: "shared", nullable: false },
-  searchServiceSelected: { kind: "shared", nullable: false },
-  mcpServers: { kind: "shared", nullable: false },
-  webDavConfig: { kind: "shared", nullable: false },
-  s3Config: { kind: "shared", nullable: false },
-  uploadS3Config: { kind: "sidecar", nullable: false },
-  mediaGenerationProviders: { kind: "sidecar", nullable: false },
-  ttsProviders: { kind: "shared", nullable: false },
-  selectedTTSProviderId: { kind: "shared", nullable: false },
-  defaultTTSPlaybackSpeed: { kind: "sidecar", nullable: false },
-  asrProviders: { kind: "shared", nullable: false },
-  selectedASRProviderId: { kind: "shared", nullable: true },
-  modeInjections: { kind: "shared", nullable: false },
-  lorebooks: { kind: "shared", nullable: false },
-  quickMessages: { kind: "shared", nullable: false },
-  webServerEnabled: { kind: "sidecar", nullable: false },
-  webServerPort: { kind: "sidecar", nullable: false },
-  webServerJwtEnabled: { kind: "isolated", nullable: false },
-  webServerAccessPassword: { kind: "sidecar", nullable: false },
-  webServerLocalhostOnly: { kind: "sidecar", nullable: false },
-  backupReminderConfig: { kind: "sidecar", nullable: false },
-  sponsorAlertDismissedAt: { kind: "sidecar", nullable: false },
+export {
+  ANDROID_RECOGNIZED_BACKUP_SETTINGS_KEYS,
+  ANDROID_SETTINGS_PROPERTY_REGISTRY,
+  isRecognizedAndroidSettingsObject,
+  type AndroidPropertySpec,
 };
 
 export const ANDROID_DISPLAY_SETTING_PROPERTY_REGISTRY: Readonly<Record<string, AndroidPropertySpec>> = {

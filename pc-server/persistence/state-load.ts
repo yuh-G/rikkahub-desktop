@@ -3,7 +3,7 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
-import type { AssistantMemoryFile, Conversation, GlobalMemoryFile, JsonValue, Provider, State, StoredFile, WriteStrategy } from "../foundation/types";
+import type { AssistantMemoryFile, Conversation, GlobalMemoryFile, JsonValue, Message, Provider, State, StoredFile, WriteStrategy } from "../foundation/types";
 import { normalizeWideLayoutMarginOrDefault } from "../foundation/chat-layout";
 import { getStringArray, isRecord, mergeById, uniqueStrings } from "../foundation/utils";
 import { normalizeDeletedPositions } from "../foundation/list-insert";
@@ -38,8 +38,16 @@ import { claudePromptCachingDefault } from "../model-providers/prompt-cache-defa
 import { normalizeTtsProviders } from "../media/tts";
 import { normalizeAsrProviders } from "../media/asr";
 import { normalizeS3Config, normalizeWebDavConfig } from "../app-config/backup-config";
-import { hashFileSha256, rewriteAndroidFileUrlsDeep, rewritePcFileUrlsDeep } from "../backup/file-refs";
-import { writeExtractedTextSidecar } from "../files/index";
+import { hashFileSha256, rewriteAndroidFileUrlsDeep } from "../backup/file-refs";
+import {
+  comparablePhysicalPath,
+  remapGeneratedImagesLedger,
+  remapJsonTextPayload,
+  remapPcFileRefsInJson,
+} from "../backup/pc-snapshot/file-id-remap";
+import { engineVisibleDigest } from "../conversations/engine-entries";
+import { extractedTextPath, writeExtractedTextSidecar } from "../files/index";
+import { purgeCachedImageArtifactsForFile } from "../files/image-cache";
 import { rebuildFtsFromNodeTable } from "../conversations/fts";
 import { normalizeRequestStats } from "../api/logs";
 import {
@@ -794,7 +802,7 @@ export const FILE_DEDUP_MIGRATION = "file-dedup-2.0";
  *  (仅当该路径不再被任何保留条目使用)。改写先于删除:任意点崩溃后重跑,分组与映射由
  *  当前内容重新推导,天然幂等。活库未打开、或会话仍在 state.json(SQLite 迁移未完成)时
  *  本次跳过且不写标记,下次启动重试。 */
-async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
+export async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
   const appliedMigrations = Array.isArray(stateObj.appliedMigrations) ? stateObj.appliedMigrations : [];
   if (appliedMigrations.includes(FILE_DEDUP_MIGRATION)) return;
   if (Array.isArray(stateObj.conversations)) return;
@@ -848,67 +856,281 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
       }
     }
     if (idMap.size > 0) {
-      // 改写活库节点(单事务);URL 引用形态全系统唯一,直接对节点 JSON 文本做正则替换。
-      const rows = db.prepare("SELECT id, messages FROM pc_message_node").all() as { id: string; messages: string }[];
-      const update = db.prepare("UPDATE pc_message_node SET messages = ? WHERE id = ?");
+      // 单事务 O(1) JS 堆游标流式重映射（复用全栈单源 7 站点重映射器 + 工作区引擎表双门禁 digest 重封存）：
+      // 先用只读游标将实际发生变化的记录写入 SQLite TEMP 补丁表，再集中 UPDATE 落表，零游标边读边改冲突、零全库 `.all()` 内存暴涨。
       let changedNodes = 0;
-      db.exec("BEGIN");
+      let resealedEntries = 0;
+      db.exec("BEGIN IMMEDIATE");
       try {
-        for (const row of rows) {
-          const rewritten = rewritePcFileUrlsDeep(row.messages, idMap) as string;
-          if (rewritten !== row.messages) {
-            update.run(rewritten, row.id);
-            changedNodes++;
+        db.exec(`
+          CREATE TEMP TABLE _dedup_conv_patch (
+            id TEXT PRIMARY KEY,
+            system_prompt TEXT,
+            suggestions TEXT NOT NULL
+          );
+          CREATE TEMP TABLE _dedup_node_patch (
+            id TEXT PRIMARY KEY,
+            messages TEXT NOT NULL
+          );
+          CREATE TEMP TABLE _dedup_anchor_digest (
+            conversation_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            pre_digest TEXT NOT NULL,
+            post_digest TEXT NOT NULL,
+            PRIMARY KEY (conversation_id, message_id)
+          );
+          CREATE TEMP TABLE _dedup_sess_patch (
+            conversation_id TEXT NOT NULL,
+            engine TEXT NOT NULL,
+            header TEXT NOT NULL,
+            PRIMARY KEY (conversation_id, engine)
+          );
+          CREATE TEMP TABLE _dedup_entry_patch (
+            conversation_id TEXT NOT NULL,
+            engine TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            payload TEXT NOT NULL,
+            digest TEXT,
+            PRIMARY KEY (conversation_id, engine, seq)
+          );
+        `);
+
+        const insConvPatch = db.prepare(
+          "INSERT OR REPLACE INTO _dedup_conv_patch (id, system_prompt, suggestions) VALUES (?, ?, ?)",
+        );
+        const convStmt = db.prepare("SELECT id, system_prompt, suggestions FROM pc_conversation");
+        try {
+          for (const row of convStmt.iterate() as Iterable<{
+            id: string;
+            system_prompt: string | null;
+            suggestions: string;
+          }>) {
+            const nextPrompt = row.system_prompt ? remapPcFileRefsInJson(row.system_prompt, idMap) : row.system_prompt;
+            const nextSuggestions = row.suggestions ? remapJsonTextPayload(row.suggestions, idMap) : row.suggestions;
+            if (nextPrompt !== row.system_prompt || nextSuggestions !== row.suggestions) {
+              insConvPatch.run(row.id, nextPrompt, nextSuggestions);
+            }
+          }
+        } finally {
+          convStmt.finalize();
+          insConvPatch.finalize();
+        }
+
+        const insNodePatch = db.prepare(
+          "INSERT OR REPLACE INTO _dedup_node_patch (id, messages) VALUES (?, ?)",
+        );
+        const insAnchorDigest = db.prepare(
+          "INSERT OR REPLACE INTO _dedup_anchor_digest (conversation_id, message_id, pre_digest, post_digest) VALUES (?, ?, ?, ?)",
+        );
+        const nodeStmt = db.prepare("SELECT id, conversation_id, messages FROM pc_message_node");
+        try {
+          for (const row of nodeStmt.iterate() as Iterable<{
+            id: string;
+            conversation_id: string;
+            messages: string;
+          }>) {
+            const raw = row.messages;
+            if (
+              !raw ||
+              (!raw.includes("/api/files/") &&
+                !raw.includes("fileId") &&
+                !raw.includes("generate_image"))
+            ) {
+              continue;
+            }
+            let nextRaw = raw;
+            try {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed)) {
+                let nodeChanged = false;
+                const nextMsgs = (parsed as Message[]).map((preMsg) => {
+                  const postMsg = remapPcFileRefsInJson(preMsg, idMap);
+                  if (postMsg !== preMsg) {
+                    nodeChanged = true;
+                    if (typeof postMsg?.id === "string" && postMsg.id) {
+                      try {
+                        const preD = engineVisibleDigest([preMsg]);
+                        const postD = engineVisibleDigest([postMsg]);
+                        if (preD !== postD) {
+                          insAnchorDigest.run(row.conversation_id, postMsg.id, preD, postD);
+                        }
+                      } catch {
+                        /* 畸形历史消息不阻断去重 */
+                      }
+                    }
+                  }
+                  return postMsg;
+                });
+                if (nodeChanged) {
+                  nextRaw = JSON.stringify(nextMsgs);
+                }
+              } else {
+                nextRaw = remapJsonTextPayload(raw, idMap);
+              }
+            } catch {
+              nextRaw = remapJsonTextPayload(raw, idMap);
+            }
+            if (nextRaw !== raw) {
+              insNodePatch.run(row.id, nextRaw);
+              changedNodes += 1;
+            }
+          }
+        } finally {
+          nodeStmt.finalize();
+          insNodePatch.finalize();
+          insAnchorDigest.finalize();
+        }
+
+        const hasEngineTables =
+          Boolean(db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pc_engine_session'").get()) &&
+          Boolean(db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pc_engine_entry'").get());
+        if (hasEngineTables) {
+          const insSessPatch = db.prepare(
+            "INSERT OR REPLACE INTO _dedup_sess_patch (conversation_id, engine, header) VALUES (?, ?, ?)",
+          );
+          const sessStmt = db.prepare("SELECT conversation_id, engine, header FROM pc_engine_session");
+          try {
+            for (const row of sessStmt.iterate() as Iterable<{
+              conversation_id: string;
+              engine: string;
+              header: string;
+            }>) {
+              const nextHeader = remapJsonTextPayload(row.header, idMap);
+              if (nextHeader !== row.header) {
+                insSessPatch.run(row.conversation_id, row.engine, nextHeader);
+              }
+            }
+          } finally {
+            sessStmt.finalize();
+            insSessPatch.finalize();
+          }
+
+          const lookupAnchor = db.prepare(
+            "SELECT pre_digest, post_digest FROM _dedup_anchor_digest WHERE conversation_id = ? AND message_id = ?",
+          );
+          const insEntryPatch = db.prepare(
+            "INSERT OR REPLACE INTO _dedup_entry_patch (conversation_id, engine, seq, payload, digest) VALUES (?, ?, ?, ?, ?)",
+          );
+          const entryStmt = db.prepare(
+            "SELECT conversation_id, engine, seq, anchor_message_id, payload, digest FROM pc_engine_entry",
+          );
+          try {
+            for (const row of entryStmt.iterate() as Iterable<{
+              conversation_id: string;
+              engine: string;
+              seq: number;
+              anchor_message_id: string;
+              payload: string;
+              digest: string | null;
+            }>) {
+              const nextPayload = remapJsonTextPayload(row.payload, idMap);
+              let nextDigest = row.digest;
+              if (row.digest !== null) {
+                const anchor = lookupAnchor.get(row.conversation_id, row.anchor_message_id) as {
+                  pre_digest: string;
+                  post_digest: string;
+                } | null;
+                if (anchor && row.digest === anchor.pre_digest) {
+                  nextDigest = anchor.post_digest;
+                  if (nextDigest !== row.digest) resealedEntries += 1;
+                }
+              }
+              if (nextPayload !== row.payload || nextDigest !== row.digest) {
+                insEntryPatch.run(row.conversation_id, row.engine, row.seq, nextPayload, nextDigest);
+              }
+            }
+          } finally {
+            entryStmt.finalize();
+            lookupAnchor.finalize();
+            insEntryPatch.finalize();
           }
         }
+
+        db.exec(`
+          UPDATE pc_conversation
+          SET system_prompt = p.system_prompt, suggestions = p.suggestions
+          FROM _dedup_conv_patch p
+          WHERE pc_conversation.id = p.id;
+
+          UPDATE pc_message_node
+          SET messages = p.messages
+          FROM _dedup_node_patch p
+          WHERE pc_message_node.id = p.id;
+        `);
+        if (hasEngineTables) {
+          db.exec(`
+            UPDATE pc_engine_session
+            SET header = p.header
+            FROM _dedup_sess_patch p
+            WHERE pc_engine_session.conversation_id = p.conversation_id
+              AND pc_engine_session.engine = p.engine;
+
+            UPDATE pc_engine_entry
+            SET payload = p.payload, digest = p.digest
+            FROM _dedup_entry_patch p
+            WHERE pc_engine_entry.conversation_id = p.conversation_id
+              AND pc_engine_entry.engine = p.engine
+              AND pc_engine_entry.seq = p.seq;
+          `);
+        }
+
+        db.exec(`
+          DROP TABLE IF EXISTS _dedup_conv_patch;
+          DROP TABLE IF EXISTS _dedup_node_patch;
+          DROP TABLE IF EXISTS _dedup_anchor_digest;
+          DROP TABLE IF EXISTS _dedup_sess_patch;
+          DROP TABLE IF EXISTS _dedup_entry_patch;
+        `);
         db.exec("COMMIT");
       } catch (txErr) {
-        db.exec("ROLLBACK");
+        try {
+          if (db.inTransaction) db.exec("ROLLBACK");
+        } catch {
+          /* ignore */
+        }
+        try {
+          db.exec(`
+            DROP TABLE IF EXISTS _dedup_conv_patch;
+            DROP TABLE IF EXISTS _dedup_node_patch;
+            DROP TABLE IF EXISTS _dedup_anchor_digest;
+            DROP TABLE IF EXISTS _dedup_sess_patch;
+            DROP TABLE IF EXISTS _dedup_entry_patch;
+          `);
+        } catch {
+          /* ignore */
+        }
         throw txErr;
       }
       if (changedNodes > 0) rebuildFtsFromNodeTable(db);
-      stateObj.settings = rewritePcFileUrlsDeep(
-        stateObj.settings as unknown as JsonValue,
-        idMap,
-      ) as unknown as typeof stateObj.settings;
+      stateObj.settings = remapPcFileRefsInJson(stateObj.settings, idMap);
       if (Array.isArray(stateObj.generatedImages)) {
-        const rewritten = rewritePcFileUrlsDeep(
-          stateObj.generatedImages as unknown as JsonValue,
-          idMap,
-        ) as unknown as typeof stateObj.generatedImages;
-        stateObj.generatedImages = rewritten.map((img) => {
-          const nextFileId =
-            typeof img.fileId === "number" && idMap.has(img.fileId)
-              ? idMap.get(img.fileId)!
-              : img.fileId;
-          const nextSourceIds = Array.isArray(img.sourceFileIds)
-            ? img.sourceFileIds.map((sid) => (idMap.has(sid) ? idMap.get(sid)! : sid))
-            : [];
-          const nextMaskId =
-            typeof img.maskFileId === "number" && idMap.has(img.maskFileId)
-              ? idMap.get(img.maskFileId)!
-              : img.maskFileId;
-          return {
-            ...img,
-            fileId: nextFileId,
-            sourceFileIds: nextSourceIds,
-            sourcePaths: nextSourceIds.length ? nextSourceIds.join(",") : "",
-            ...(nextMaskId !== undefined ? { maskFileId: nextMaskId } : {}),
-          };
-        });
+        stateObj.generatedImages = remapGeneratedImagesLedger(stateObj.generatedImages, idMap);
       }
       const dupIds = new Set(idMap.keys());
       stateObj.files = stateObj.files.filter((f) => !dupIds.has(f.id));
-      // 物理清理:保留条目仍在用的路径绝不删(同路径多条目的防御)。
-      const keptPaths = new Set<string>();
+      // 物理清理:使用跨平台归一化路径比对，保留条目仍在用的路径绝不删；同时迁移/清理文档提取旁车与缩略图缓存。
+      const keptComparablePaths = new Set<string>();
       for (const group of bySize.values()) {
         for (const item of group) {
-          if (!dupIds.has(item.f.id)) keptPaths.add(item.path);
+          if (!dupIds.has(item.f.id)) keptComparablePaths.add(comparablePhysicalPath(item.path));
         }
       }
       let removedFiles = 0;
       for (const dup of dupItems) {
-        if (keptPaths.has(dup.path)) continue;
+        const keptId = idMap.get(dup.f.id);
+        const dupTxt = extractedTextPath(dup.f.id);
+        if (keptId !== undefined && existsSync(dupTxt)) {
+          const keptTxt = extractedTextPath(keptId);
+          try {
+            if (!existsSync(keptTxt)) copyFileSync(dupTxt, keptTxt);
+            unlinkSync(dupTxt);
+          } catch {
+            /* ignore */
+          }
+        }
+        const exclusiveDeadPath = !keptComparablePaths.has(comparablePhysicalPath(dup.path));
+        purgeCachedImageArtifactsForFile(dup.f.id, exclusiveDeadPath ? dup.path : null);
+        if (!exclusiveDeadPath) continue;
         try {
           unlinkSync(dup.path);
           removedFiles++;
@@ -916,7 +1138,9 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
           console.warn("[file-dedup] 物理文件删除失败(条目已归并,不影响正确性)", dup.path, rmErr);
         }
       }
-      console.log(`[file-dedup] 归并 ${idMap.size} 个重复附件条目,改写 ${changedNodes} 个消息节点,清理 ${removedFiles} 个物理文件`);
+      console.log(
+        `[file-dedup] 归并 ${idMap.size} 个重复附件条目,改写 ${changedNodes} 个消息节点,重封存 ${resealedEntries} 条引擎快照,清理 ${removedFiles} 个物理文件`,
+      );
     }
     stateObj.appliedMigrations = [...(Array.isArray(stateObj.appliedMigrations) ? stateObj.appliedMigrations : []), FILE_DEDUP_MIGRATION];
     writeSlimStateJsonSyncForMemory(stateObj);

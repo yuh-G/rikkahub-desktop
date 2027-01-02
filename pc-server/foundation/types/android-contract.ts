@@ -156,6 +156,105 @@ export const ANDROID_INPUT_SCHEMA_TYPES: ReadonlySet<string> = new Set([
   "object",
 ]);
 
+// ── Android `Settings.kt` 全字段注册表（由 `backup/android-contract-sync.test.ts` 机械核对）──
+
+export interface AndroidPropertySpec {
+  readonly kind: "transient" | "shared" | "sidecar" | "isolated" | "renamed";
+  readonly nullable: boolean;
+}
+
+export const ANDROID_SETTINGS_PROPERTY_REGISTRY: Readonly<Record<string, AndroidPropertySpec>> = {
+  init: { kind: "transient", nullable: false },
+  dynamicColor: { kind: "shared", nullable: false },
+  themeId: { kind: "shared", nullable: false },
+  customThemes: { kind: "sidecar", nullable: false },
+  developerMode: { kind: "shared", nullable: false },
+  displaySetting: { kind: "shared", nullable: false },
+  networkSetting: { kind: "sidecar", nullable: false },
+  favoriteModels: { kind: "shared", nullable: false },
+  chatModelId: { kind: "shared", nullable: false },
+  fastModelId: { kind: "shared", nullable: false },
+  fastModelReasoningLevel: { kind: "sidecar", nullable: false },
+  memoryModelId: { kind: "sidecar", nullable: true },
+  memoryModelReasoningLevel: { kind: "sidecar", nullable: false },
+  imageGenerationModelId: { kind: "isolated", nullable: false },
+  enableAutoTitle: { kind: "renamed", nullable: false },
+  enableToolAutoApproval: { kind: "sidecar", nullable: false },
+  titlePrompt: { kind: "shared", nullable: false },
+  translateModeId: { kind: "shared", nullable: false },
+  translatePrompt: { kind: "shared", nullable: false },
+  translateThinkingBudget: { kind: "shared", nullable: false },
+  translateTargetLanguage: { kind: "sidecar", nullable: false },
+  enableSuggestion: { kind: "shared", nullable: false },
+  suggestionPrompt: { kind: "shared", nullable: false },
+  enableAutoCompress: { kind: "sidecar", nullable: false },
+  autoCompressThreshold: { kind: "sidecar", nullable: false },
+  ocrModelId: { kind: "shared", nullable: false },
+  ocrPrompt: { kind: "shared", nullable: false },
+  assistantId: { kind: "shared", nullable: false },
+  providers: { kind: "shared", nullable: false },
+  chatGPTRegistrations: { kind: "sidecar", nullable: false },
+  assistants: { kind: "shared", nullable: false },
+  assistantTags: { kind: "shared", nullable: false },
+  searchServices: { kind: "shared", nullable: false },
+  searchCommonOptions: { kind: "shared", nullable: false },
+  searchServiceSelected: { kind: "shared", nullable: false },
+  mcpServers: { kind: "shared", nullable: false },
+  webDavConfig: { kind: "shared", nullable: false },
+  s3Config: { kind: "shared", nullable: false },
+  uploadS3Config: { kind: "sidecar", nullable: false },
+  mediaGenerationProviders: { kind: "sidecar", nullable: false },
+  ttsProviders: { kind: "shared", nullable: false },
+  selectedTTSProviderId: { kind: "shared", nullable: false },
+  defaultTTSPlaybackSpeed: { kind: "sidecar", nullable: false },
+  asrProviders: { kind: "shared", nullable: false },
+  selectedASRProviderId: { kind: "shared", nullable: true },
+  modeInjections: { kind: "shared", nullable: false },
+  lorebooks: { kind: "shared", nullable: false },
+  quickMessages: { kind: "shared", nullable: false },
+  webServerEnabled: { kind: "sidecar", nullable: false },
+  webServerPort: { kind: "sidecar", nullable: false },
+  webServerJwtEnabled: { kind: "isolated", nullable: false },
+  webServerAccessPassword: { kind: "sidecar", nullable: false },
+  webServerLocalhostOnly: { kind: "sidecar", nullable: false },
+  backupReminderConfig: { kind: "sidecar", nullable: false },
+  sponsorAlertDismissedAt: { kind: "sidecar", nullable: false },
+};
+
+/**
+ * 单源自动派生的 Android `settings.json` 合法顶层键全集：
+ * - 当前 `Settings.kt` 55 项注册表属性；
+ * - `BackupManager.encodeSettings` 显式注入的 `"launchCount"`（BackupManager.kt:206）；
+ * - 早期 Android `Settings` 历史废弃字段 `"titleModelId"` / `"suggestionModelId"`。
+ */
+export const ANDROID_RECOGNIZED_BACKUP_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(ANDROID_SETTINGS_PROPERTY_REGISTRY),
+  "launchCount",
+  "titleModelId",
+  "suggestionModelId",
+]);
+
+/**
+ * 校验解析后的 `settings.json` 对象是否确属 RikkaHub Android 备份配置（且非未初始化态）。
+ */
+export function isRecognizedAndroidSettingsObject(
+  value: unknown,
+): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  if (obj.init === true) {
+    return false;
+  }
+  for (const key of Object.keys(obj)) {
+    if (ANDROID_RECOGNIZED_BACKUP_SETTINGS_KEYS.has(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // ── PC-only 判别符导出过滤黑名单（与上方 ANDROID_* 严格不相交，由哨兵单测锁死）──────────
 
 export const PC_ONLY_SEARCH_SERVICE_TYPES: ReadonlySet<string> = new Set<string>();

@@ -9,6 +9,7 @@
 
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { normalizeBackupItems } from "../../app-config/backup-config";
+import { isRecognizedAndroidSettingsObject } from "../../foundation/types/android-contract";
 import { isRecord } from "../../foundation/utils";
 import type { ArchiveInspection, BackupItem } from "../types";
 import { isFilesDomainEntry } from "./path-safety";
@@ -21,11 +22,18 @@ import {
   type ZipArchiveEntry,
 } from "./zip-reader";
 
+export type InvalidBackupArchiveErrorCode =
+  | "legacy_json_unsupported"
+  | "not_a_zip"
+  | "not_a_rikkahub_backup"
+  | "invalid_backup_settings"
+  | "invalid_backup_database";
+
 export class InvalidBackupArchiveError extends Error {
-  readonly code: "legacy_json_unsupported" | "not_a_zip" | "not_a_rikkahub_backup";
+  readonly code: InvalidBackupArchiveErrorCode;
 
   constructor(
-    code: "legacy_json_unsupported" | "not_a_zip" | "not_a_rikkahub_backup",
+    code: InvalidBackupArchiveErrorCode,
     message: string,
   ) {
     super(message);
@@ -119,19 +127,85 @@ export function classifyArchiveEntries(
 }
 
 /**
- * 结合 `pc-backup.json` 内容细化桌面端备份包预检信息（精确支持 v3 `includedItems` 与 v2 旧包）。
+ * 权威校验并解析桌面端 `pc-backup.json` 清单文本：
+ * - JSON 语法损坏、根节点非对象、缺失有效 `settings` 对象时立即抛 `InvalidBackupArchiveError("invalid_backup_settings")`，
+ *   绝不在预检期静默吞错或回退为 Android 备份。
+ */
+export function parseValidPcBackupManifestText(
+  manifestRawText: string,
+): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(manifestRawText);
+  } catch {
+    throw new InvalidBackupArchiveError(
+      "invalid_backup_settings",
+      "桌面端备份清单 (pc-backup.json) JSON 格式已损坏，无法恢复",
+    );
+  }
+  if (!isRecord(parsed)) {
+    throw new InvalidBackupArchiveError(
+      "invalid_backup_settings",
+      "桌面端备份清单 (pc-backup.json) 结构无效，根节点必须为 JSON 对象",
+    );
+  }
+  const incoming = isRecord(parsed.state) ? parsed.state : parsed;
+  if (!isRecord(incoming.settings)) {
+    throw new InvalidBackupArchiveError(
+      "invalid_backup_settings",
+      "桌面端备份清单 (pc-backup.json) 缺少有效的 settings 设置数据",
+    );
+  }
+  return parsed;
+}
+
+/**
+ * 权威校验并解析 APP 端 `settings.json` 清单文本：
+ * - JSON 语法损坏或非对象（如 `[]`）→ `invalid_backup_settings`；
+ * - 未完成初始化（`init === true`，对齐 Android `BackupManager.kt:150`）→ `invalid_backup_settings`；
+ * - 不含任何已知 RikkaHub Android 设置属性（如第三方软件同名 `settings.json`）→ `not_a_rikkahub_backup`。
+ */
+export function parseValidAndroidSettingsJsonText(
+  settingsRawText: string,
+): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(settingsRawText);
+  } catch {
+    throw new InvalidBackupArchiveError(
+      "invalid_backup_settings",
+      "APP 备份设置文件 (settings.json) JSON 格式已损坏，无法恢复",
+    );
+  }
+  if (!isRecord(parsed)) {
+    throw new InvalidBackupArchiveError(
+      "invalid_backup_settings",
+      "APP 备份设置文件 (settings.json) 结构无效，根节点必须为 JSON 对象",
+    );
+  }
+  if (parsed.init === true) {
+    throw new InvalidBackupArchiveError(
+      "invalid_backup_settings",
+      "该备份包含尚未完成初始化的 APP 设置，无法用于恢复",
+    );
+  }
+  if (!isRecognizedAndroidSettingsObject(parsed)) {
+    throw new InvalidBackupArchiveError(
+      "not_a_rikkahub_backup",
+      "该 ZIP 内的 settings.json 不属于 RikkaHub 备份归档，请检查所选文件",
+    );
+  }
+  return parsed;
+}
+
+/**
+ * 结合 `pc-backup.json` 内容严格校验并细化桌面端备份包预检信息（精确支持 v3 `includedItems` 与 v2 旧包）。
  */
 function refineInspectionWithPcManifest(
   base: ArchiveInspection,
   manifestRawText: string,
 ): ArchiveInspection {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(manifestRawText);
-  } catch {
-    return base;
-  }
-  if (!isRecord(parsed)) return base;
+  const parsed = parseValidPcBackupManifestText(manifestRawText);
 
   const versionNum = Number(parsed.version);
   const pcManifestVersion = Number.isFinite(versionNum) && versionNum >= 1 ? Math.trunc(versionNum) : 2;
@@ -181,7 +255,7 @@ function refineInspectionWithPcManifest(
 }
 
 /**
- * 预检本地磁盘上的 `.zip` 备份包（毫秒级：仅读中央目录与 `pc-backup.json`，不触碰媒体与 `.db`）。
+ * 预检本地磁盘上的 `.zip` 备份包（毫秒级：仅读中央目录与清单 JSON，不触碰媒体与 `.db`）。
  */
 export async function inspectBackupArchive(zipPath: string): Promise<ArchiveInspection> {
   const fd = openSync(zipPath, "r");
@@ -202,11 +276,25 @@ export async function inspectBackupArchive(zipPath: string): Promise<ArchiveInsp
     const base = classifyArchiveEntries(reader.entries());
     if (base.format === "pc-zip" && reader.hasEntry("pc-backup.json")) {
       const manifestEntry = reader.getEntry("pc-backup.json");
-      // 仅在 pc-backup.json <= 64 MiB 时解析头部细化元数据
-      if (manifestEntry && manifestEntry.uncompressedSize <= 64 * 1024 * 1024) {
-        const text = reader.readEntryText(manifestEntry);
-        return refineInspectionWithPcManifest(base, text);
+      if (!manifestEntry || manifestEntry.uncompressedSize > 64 * 1024 * 1024) {
+        throw new InvalidBackupArchiveError(
+          "invalid_backup_settings",
+          "桌面端备份清单 (pc-backup.json) 体积异常超限，无法恢复",
+        );
       }
+      const text = reader.readEntryText(manifestEntry);
+      return refineInspectionWithPcManifest(base, text);
+    }
+    if (base.format === "android-zip" && reader.hasEntry("settings.json")) {
+      const settingsEntry = reader.getEntry("settings.json");
+      if (!settingsEntry || settingsEntry.uncompressedSize > 64 * 1024 * 1024) {
+        throw new InvalidBackupArchiveError(
+          "invalid_backup_settings",
+          "APP 备份设置文件 (settings.json) 体积异常超限，无法恢复",
+        );
+      }
+      const text = reader.readEntryText(settingsEntry);
+      parseValidAndroidSettingsJsonText(text);
     }
     return base;
   });
@@ -259,15 +347,18 @@ export function classifyAndRefineFromSlices(
       preliminaryInspection: ArchiveInspection;
     } {
   const base = classifyArchiveEntries(entries);
-  if (base.format !== "pc-zip") {
+  const targetManifestName = base.format === "pc-zip" ? "pc-backup.json" : "settings.json";
+  const manifestEntry = entries.find((e) => e.name === targetManifestName);
+  if (!manifestEntry) {
     return { complete: true, inspection: base };
   }
-  const manifestEntry = entries.find((e) => e.name === "pc-backup.json");
-  if (
-    !manifestEntry ||
-    manifestEntry.compressedSize > MAX_PROBE_MANIFEST_COMPRESSED_BYTES ||
-    manifestEntry.uncompressedSize > 64 * 1024 * 1024
-  ) {
+  if (manifestEntry.uncompressedSize > 64 * 1024 * 1024) {
+    throw new InvalidBackupArchiveError(
+      "invalid_backup_settings",
+      `备份清单 (${targetManifestName}) 体积异常超限，无法恢复`,
+    );
+  }
+  if (manifestEntry.compressedSize > MAX_PROBE_MANIFEST_COMPRESSED_BYTES) {
     return { complete: true, inspection: base };
   }
 
@@ -279,13 +370,20 @@ export function classifyAndRefineFromSlices(
     ) {
       const attempt = tryExtractEntryTextFromRawSlice(manifestEntry, slice.bytes, slice.offset);
       if (attempt.status === "ok") {
-        return {
-          complete: true,
-          inspection: refineInspectionWithPcManifest(base, attempt.text),
-        };
+        if (base.format === "pc-zip") {
+          return {
+            complete: true,
+            inspection: refineInspectionWithPcManifest(base, attempt.text),
+          };
+        }
+        parseValidAndroidSettingsJsonText(attempt.text);
+        return { complete: true, inspection: base };
       }
       if (attempt.status === "invalid") {
-        return { complete: true, inspection: base };
+        throw new InvalidBackupArchiveError(
+          "invalid_backup_settings",
+          `备份清单 (${targetManifestName}) 数据块已损坏，无法解压读取`,
+        );
       }
       const clampedLen = Math.min(
         attempt.requiredLength,

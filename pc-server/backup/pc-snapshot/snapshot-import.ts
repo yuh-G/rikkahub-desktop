@@ -60,7 +60,11 @@ import {
   tryFoldLegacyAndroidToolNode,
 } from "../android-codec/message-codec";
 import { normalizeAndroidSidecar } from "../android-codec/sidecar-store";
-import { inspectBackupArchive } from "../archive/inspect";
+import {
+  inspectBackupArchive,
+  InvalidBackupArchiveError,
+  parseValidPcBackupManifestText,
+} from "../archive/inspect";
 import { isFilesDomainEntry } from "../archive/path-safety";
 import { withZipReader, type ZipArchiveEntry } from "../archive/zip-reader";
 import { StagedConversationsDbWriter } from "../commit/staged-conversations-db";
@@ -107,6 +111,10 @@ export interface StagedPcSnapshot {
   readonly inspection: ArchiveInspection;
   readonly scope: EffectiveRestoreScope;
   readonly rawManifest: Record<string, unknown>;
+  /** Stage A（写闸门外）全表 B-tree 游标校验预采集的会话域文件引用集合（写闸门内零重复 Pass 1 扫描）。 */
+  readonly preScannedDbFileRefs?: ReadonlySet<number>;
+  /** Stage A（写闸门外）探测到会话库损坏并自动收敛为 `effectiveDb = false` 时的错误原因。 */
+  readonly stagedDbReadError?: string | null;
   cleanup(): void;
 }
 
@@ -164,36 +172,108 @@ export function buildRestoreWarnings(counters: RestoreDegradationCounters): stri
   return warnings;
 }
 
-function shouldExtractPcEntry(
-  entry: ZipArchiveEntry,
-  scope: EffectiveRestoreScope,
-  selectedGlobalAgentEntry: string | null,
-): boolean {
-  const name = entry.name;
-  if (name === "pc-backup.json" || name === "settings.json") return false;
-  if ((GLOBAL_AGENTS_CANDIDATES as readonly string[]).includes(name)) {
-    return selectedGlobalAgentEntry !== null && name === selectedGlobalAgentEntry;
-  }
-
-  if (
+function isPcDatabaseArchiveEntry(name: string): boolean {
+  return (
     name === "pc_conversations.db" ||
     name === "rikka_hub.db" ||
     name === "rikka_hub-wal" ||
     name === "rikka_hub.db-wal"
-  ) {
-    return scope.effectiveDb;
+  );
+}
+
+function validateInlineConversationsStructure(
+  rawConversations: readonly unknown[],
+  referencedOldIds?: Set<number>,
+): void {
+  for (const item of rawConversations) {
+    if (!isRecord(item) || typeof item.id !== "string" || !item.id.trim()) {
+      throw new InvalidBackupArchiveError(
+        "invalid_backup_database",
+        "Invalid inline conversation in pc-backup.json: conversation.id must be a non-empty string",
+      );
+    }
+    if (item.title !== undefined && item.title !== null && typeof item.title !== "string") {
+      throw new InvalidBackupArchiveError(
+        "invalid_backup_database",
+        "Invalid inline conversation in pc-backup.json: conversation.title must be a string",
+      );
+    }
+    if (
+      item.assistantId !== undefined &&
+      item.assistantId !== null &&
+      typeof item.assistantId !== "string"
+    ) {
+      throw new InvalidBackupArchiveError(
+        "invalid_backup_database",
+        "Invalid inline conversation in pc-backup.json: conversation.assistantId must be a string",
+      );
+    }
+    if (referencedOldIds) {
+      collectAllPcFileRefs(item, referencedOldIds);
+    }
+  }
+}
+
+function shouldExtractPcNonDbEntry(
+  entry: ZipArchiveEntry,
+  scope: EffectiveRestoreScope,
+  selectedGlobalAgentEntry: string | null,
+  dbFallbackAllowedUploads: {
+    readonly uploadNames: ReadonlySet<string>;
+    readonly referencedIds: ReadonlySet<number>;
+  } | null,
+): boolean {
+  const name = entry.name;
+  if (name === "pc-backup.json" || name === "settings.json" || isPcDatabaseArchiveEntry(name)) {
+    return false;
+  }
+  if ((GLOBAL_AGENTS_CANDIDATES as readonly string[]).includes(name)) {
+    return selectedGlobalAgentEntry !== null && name === selectedGlobalAgentEntry;
   }
 
   if (isFilesDomainEntry(name)) {
-    return scope.effectiveFiles;
+    if (!scope.effectiveFiles) return false;
+    // 坏库降级保护：当会话库在 Stage A 判定损坏而降级为仅恢复设置时，
+    // 跳过解压归属于损坏会话的孤儿聊天附件与提取旁车，仅提取设置实际引用的附件。
+    if (dbFallbackAllowedUploads) {
+      if (name.startsWith("upload/")) {
+        const subName = name.slice("upload/".length);
+        return dbFallbackAllowedUploads.uploadNames.has(subName);
+      }
+      if (name.startsWith("pc-extracted/")) {
+        const m = /^pc-extracted\/(\d+)\.extracted\.txt$/.exec(name);
+        return Boolean(m && dbFallbackAllowedUploads.referencedIds.has(Number(m[1])));
+      }
+    }
+    return true;
   }
 
   return false;
 }
 
+function buildSettingsOnlyAllowedUploads(
+  incoming: Record<string, unknown>,
+): {
+  uploadNames: Set<string>;
+  referencedIds: Set<number>;
+} {
+  const referencedIds = collectAllPcFileRefs(incoming.settings);
+  const uploadNames = new Set<string>();
+  const incomingFiles = Array.isArray(incoming.files) ? incoming.files : [];
+  for (const meta of incomingFiles) {
+    if (!isRecord(meta) || typeof meta.id !== "number" || !referencedIds.has(meta.id)) continue;
+    if (isSafeSingleFileName(meta.backupName)) uploadNames.add(meta.backupName);
+    if (isSafeSingleFileName(meta.fileName)) uploadNames.add(meta.fileName);
+  }
+  return { uploadNames, referencedIds };
+}
+
 /**
  * 阶段 A：预检并按有效恢复作用域流式提取 `pc-zip` 所需文件至独立临时目录。
- * 全程不触碰 `pc-data/` 与任何运行时内存状态。
+ * - 全程在写闸门外执行，绝不触碰 `pc-data/` 与任何运行时内存状态；
+ * - 若请求包含 `DATABASE`，先单抽 `.db` 并执行全表 B-tree 游标校验与文件引用预采集：
+ *   1) 正常库：写闸门内直接复用 `preScannedDbFileRefs`，省去整遍 Pass 1 扫描；
+ *   2) 损坏库：在进入写闸门前即干净降级为 `effectiveDb = false`（零在途流式对话误杀），且后续解压自动跳过孤儿聊天附件。
  */
 export async function stagePcSnapshotFromZip(
   zipPath: string,
@@ -201,6 +281,7 @@ export async function stagePcSnapshotFromZip(
     source?: string;
     requestedItems?: readonly BackupItem[] | readonly string[] | null;
     stagingRootDir?: string;
+    hasCustomFallbackDbReader?: boolean;
     onProgress?: BackupProgressCallback;
   },
 ): Promise<StagedPcSnapshot> {
@@ -208,46 +289,127 @@ export async function stagePcSnapshotFromZip(
   if (inspection.format !== "pc-zip") {
     throw new Error(`Expected pc-zip backup archive, got ${inspection.format}`);
   }
-  const scope = computeEffectiveRestoreScope(options?.requestedItems, inspection);
+  let scope = computeEffectiveRestoreScope(options?.requestedItems, inspection);
   const stagingDir =
     options?.stagingRootDir ??
     join(tempDir(), `rikkahub-pc-stage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(stagingDir, { recursive: true });
 
   let rawManifest: Record<string, unknown> | null = null;
+  let preScannedDbFileRefs: Set<number> | undefined;
+  let stagedDbReadError: string | null = null;
+
   try {
     await withZipReader(zipPath, async (reader) => {
       if (!reader.hasEntry("pc-backup.json")) {
-        throw new Error("Invalid PC backup archive: missing pc-backup.json");
-      }
-      const manifestText = reader.readEntryText("pc-backup.json");
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(manifestText);
-      } catch (err) {
-        throw new Error(
-          `Invalid pc-backup.json: ${err instanceof Error ? err.message : String(err)}`,
+        throw new InvalidBackupArchiveError(
+          "invalid_backup_settings",
+          "桌面端备份归档缺少 pc-backup.json 清单文件",
         );
       }
-      if (!isRecord(parsed)) {
-        throw new Error("Invalid pc-backup.json: root must be a JSON object");
-      }
-      const incoming = isRecord(parsed.state) ? parsed.state : parsed;
-      if (!isRecord(incoming.settings)) {
-        throw new Error("Invalid pc-backup.json: missing state.settings");
-      }
+      const parsed = parseValidPcBackupManifestText(reader.readEntryText("pc-backup.json"));
+      const incoming = (isRecord(parsed.state) ? parsed.state : parsed) as Record<string, unknown>;
       rawManifest = parsed;
+
+      let dbFallbackAllowedUploads: {
+        uploadNames: Set<string>;
+        referencedIds: Set<number>;
+      } | null = null;
+
+      if (scope.effectiveDb) {
+        if (Array.isArray(incoming.conversations)) {
+          const refs = new Set<number>();
+          validateInlineConversationsStructure(incoming.conversations, refs);
+          preScannedDbFileRefs = refs;
+        } else {
+          options?.onProgress?.("正在校验备份会话数据库完整性...", 12);
+          await reader.extractMatchingToDirectory(stagingDir, {
+            filter: (entry) => isPcDatabaseArchiveEntry(entry.name),
+            sanitizeWindowsReserved: true,
+          });
+
+          const pcDumpPath = join(stagingDir, "pc_conversations.db");
+          const rikkaDbPath = join(stagingDir, "rikka_hub.db");
+          if (existsSync(pcDumpPath)) {
+            try {
+              const refs = new Set<number>();
+              await scanPcConversationsDumpFileRefs(pcDumpPath, refs);
+              preScannedDbFileRefs = refs;
+            } catch (dumpErr) {
+              stagedDbReadError = dumpErr instanceof Error ? dumpErr.message : String(dumpErr);
+              reportError(
+                "backup",
+                "error",
+                "备份内桌面端会话库读取失败，仅恢复了设置与其余可用数据",
+                dumpErr,
+                "pc_db_unreadable",
+              );
+            }
+          } else if (existsSync(rikkaDbPath) && !options?.hasCustomFallbackDbReader) {
+            try {
+              const backupNameToOldId = new Map<string, number>();
+              const rawFiles = Array.isArray(incoming.files) ? incoming.files : [];
+              for (const meta of rawFiles) {
+                if (!isRecord(meta) || typeof meta.id !== "number" || meta.id <= 0) continue;
+                const bName = isSafeSingleFileName(meta.backupName)
+                  ? meta.backupName
+                  : isSafeSingleFileName(meta.fileName)
+                    ? meta.fileName
+                    : null;
+                if (bName && !backupNameToOldId.has(bName)) {
+                  backupNameToOldId.set(bName, meta.id);
+                }
+              }
+              const refs = new Set<number>();
+              await scanTransitionalRikkaHubDbRefs(stagingDir, rikkaDbPath, backupNameToOldId, refs);
+              preScannedDbFileRefs = refs;
+            } catch (dbErr) {
+              stagedDbReadError = dbErr instanceof Error ? dbErr.message : String(dbErr);
+              reportError(
+                "backup",
+                "error",
+                "备份内会话数据库读取失败，仅恢复了设置与其余可用数据",
+                dbErr,
+                "android_db_unreadable",
+              );
+            }
+          }
+
+          if (stagedDbReadError !== null) {
+            for (const f of ["pc_conversations.db", "rikka_hub.db", "rikka_hub-wal", "rikka_hub.db-wal"]) {
+              try {
+                rmSync(join(stagingDir, f), { force: true });
+              } catch {
+                /* ignore */
+              }
+            }
+            scope = {
+              requested: scope.requested,
+              effectiveDb: false,
+              effectiveFiles: scope.effectiveFiles,
+              appliedItems: scope.effectiveFiles ? ["FILES"] : [],
+            };
+            dbFallbackAllowedUploads = buildSettingsOnlyAllowedUploads(incoming);
+          }
+        }
+      }
 
       const selectedGlobalAgentEntry =
         GLOBAL_AGENTS_CANDIDATES.find((candidate) => reader.hasEntry(candidate)) ?? null;
 
-      options?.onProgress?.("正在校验并提取备份归档...", 15);
+      options?.onProgress?.("正在校验并提取备份归档...", 18);
       await reader.extractMatchingToDirectory(stagingDir, {
-        filter: (entry) => shouldExtractPcEntry(entry, scope, selectedGlobalAgentEntry),
+        filter: (entry) =>
+          shouldExtractPcNonDbEntry(
+            entry,
+            scope,
+            selectedGlobalAgentEntry,
+            dbFallbackAllowedUploads,
+          ),
         sanitizeWindowsReserved: true,
         onProgress: (extracted, total) => {
           if (total > 0) {
-            const pct = 15 + Math.round((extracted / total) * 55);
+            const pct = 18 + Math.round((extracted / total) * 52);
             options?.onProgress?.(`正在解压数据 (${Math.round((extracted / total) * 100)}%)...`, pct);
           }
         },
@@ -268,6 +430,8 @@ export async function stagePcSnapshotFromZip(
     inspection,
     scope,
     rawManifest: rawManifest!,
+    ...(preScannedDbFileRefs !== undefined ? { preScannedDbFileRefs } : {}),
+    ...(stagedDbReadError !== null ? { stagedDbReadError } : {}),
     cleanup() {
       try {
         rmSync(stagingDir, { recursive: true, force: true });
@@ -313,8 +477,9 @@ function hasTableInSqlite(db: Database, tableName: string): boolean {
 }
 
 /**
- * Pass 1：以只读游标轻量校验 `pc_conversations.db` 可读性并收集全部 `oldFileId` 引用（含 URL、`metadata.fileId` 与 `generate_image` 数字字段）。
- * 峰值内存 = 1 行字符串（几十 KB），零全库对象展开。
+ * 全表 B-tree 游标校验与文件引用预扫描：
+ * 以只读游标完整遍历 `pc_workspace`、`pc_conversation`、`pc_message_node`、`pc_engine_session`、`pc_engine_entry`
+ * 触达 Pass 2 将读取的全部数据页与索引页，并在 O(1) 内存（单行几十 KB）下收集全部 `oldFileId` 引用。
  */
 async function scanPcConversationsDumpFileRefs(
   dumpPath: string,
@@ -322,8 +487,24 @@ async function scanPcConversationsDumpFileRefs(
 ): Promise<void> {
   const db = new Database(dumpPath, { readonly: true });
   try {
-    const convStmt = db.prepare("SELECT system_prompt, suggestions FROM pc_conversation");
+    if (!hasTableInSqlite(db, "pc_conversation") || !hasTableInSqlite(db, "pc_message_node")) {
+      throw new Error("Missing core pc_conversation or pc_message_node table in pc_conversations.db");
+    }
+
     let step = 0;
+    if (hasTableInSqlite(db, "pc_workspace")) {
+      const wsStmt = db.prepare("SELECT * FROM pc_workspace");
+      try {
+        for (const _ws of wsStmt.iterate()) {
+          step += 1;
+          if (step % 800 === 0) await Bun.sleep(0);
+        }
+      } finally {
+        wsStmt.finalize();
+      }
+    }
+
+    const convStmt = db.prepare("SELECT * FROM pc_conversation ORDER BY create_at DESC, id DESC");
     try {
       for (const row of convStmt.iterate() as Iterable<{
         system_prompt?: string | null;
@@ -338,7 +519,9 @@ async function scanPcConversationsDumpFileRefs(
       convStmt.finalize();
     }
 
-    const nodeStmt = db.prepare("SELECT messages FROM pc_message_node");
+    const nodeStmt = db.prepare(
+      "SELECT id, conversation_id, node_index, messages, select_index FROM pc_message_node",
+    );
     try {
       for (const row of nodeStmt.iterate() as Iterable<{ messages: string }>) {
         collectPcFileRefsFromRawJsonColumn(row.messages, referencedOldIds);
@@ -351,10 +534,13 @@ async function scanPcConversationsDumpFileRefs(
 
     if (hasTableInSqlite(db, "pc_engine_session") && hasTableInSqlite(db, "pc_engine_entry")) {
       const sessStmt = db.prepare(
-        "SELECT header FROM pc_engine_session WHERE conversation_id IN (SELECT id FROM pc_conversation)",
+        "SELECT conversation_id, engine, format, header FROM pc_engine_session",
       );
       try {
-        for (const row of sessStmt.iterate() as Iterable<{ header: string }>) {
+        for (const row of sessStmt.iterate() as Iterable<{
+          conversation_id: string;
+          header: string;
+        }>) {
           collectPcFileRefsFromRawJsonColumn(row.header, referencedOldIds);
           step += 1;
           if (step % 800 === 0) await Bun.sleep(0);
@@ -363,13 +549,19 @@ async function scanPcConversationsDumpFileRefs(
         sessStmt.finalize();
       }
 
-      // 仅扫描已封存（digest IS NOT NULL）且所属会话存活的引擎条目，避免未封存中断轮次残留已回收 fileId 产生幽灵虚条目
+      // 遍历全部行以校验 B-tree 数据页完整性，但仅从已封存（digest IS NOT NULL）且所属会话存活的条目收集文件引用
       const entryStmt = db.prepare(
-        "SELECT payload FROM pc_engine_entry WHERE digest IS NOT NULL AND conversation_id IN (SELECT id FROM pc_conversation)",
+        "SELECT e.payload, e.digest, (c.id IS NOT NULL) AS has_conv FROM pc_engine_entry e LEFT JOIN pc_conversation c ON c.id = e.conversation_id",
       );
       try {
-        for (const row of entryStmt.iterate() as Iterable<{ payload: string }>) {
-          collectPcFileRefsFromRawJsonColumn(row.payload, referencedOldIds);
+        for (const row of entryStmt.iterate() as Iterable<{
+          payload: string;
+          digest: string | null;
+          has_conv: number;
+        }>) {
+          if (row.digest !== null && row.has_conv) {
+            collectPcFileRefsFromRawJsonColumn(row.payload, referencedOldIds);
+          }
           step += 1;
           if (step % 800 === 0) await Bun.sleep(0);
         }
@@ -582,7 +774,7 @@ async function scanTransitionalRikkaHubDbRefs(
       throw new Error("Missing ConversationEntity table in transitional rikka_hub.db");
     }
     let step = 0;
-    const convStmt = db.prepare("SELECT custom_system_prompt, nodes FROM ConversationEntity");
+    const convStmt = db.prepare("SELECT * FROM ConversationEntity");
     try {
       for (const row of convStmt.iterate() as Iterable<{
         custom_system_prompt?: unknown;
@@ -602,7 +794,7 @@ async function scanTransitionalRikkaHubDbRefs(
     }
 
     if (hasTableInSqlite(db, "message_node")) {
-      const nodeStmt = db.prepare("SELECT messages FROM message_node");
+      const nodeStmt = db.prepare("SELECT * FROM message_node");
       try {
         for (const row of nodeStmt.iterate() as Iterable<{ messages?: unknown }>) {
           if (typeof row.messages === "string") {
@@ -1017,21 +1209,62 @@ function isSafeSingleFileName(raw: unknown): raw is string {
 
 /**
  * 阶段 B：基于已提取的 `StagedPcSnapshot` 与当前冻结的 `PcRestoreLiveContext` 构造纯数据不可变 `RestorePlan`。
- * 全程零全局副作用，可直接单测或交由 `restore-committer` 原子执行。
+ * - 全程零全局副作用，可直接单测或交由 `restore-committer` 原子执行；
+ * - 坏库降级代数收敛不变式：无论 Stage A、Pass 1 还是 Pass 2 发生会话库读取失败，统一严格收敛到
+ *   纯粹的 `effectiveDb = false` 状态机分支（本机会话、`state.files`、画室与记忆 100% 同步冻结一致，
+ *   仅映射并落盘 `settings` 实际引用的附件），从结构上彻底根除文件账本与会话库脑裂。
  */
 export async function buildPcSnapshotRestorePlan(
   staged: StagedPcSnapshot,
   liveContext: PcRestoreLiveContext,
 ): Promise<RestorePlan> {
-  const { scope, stagingDir, rawManifest } = staged;
+  return buildPcSnapshotRestorePlanWithScope(
+    staged,
+    liveContext,
+    staged.scope,
+    staged.stagedDbReadError ?? null,
+    false,
+  );
+}
+
+async function buildPcSnapshotRestorePlanWithScope(
+  staged: StagedPcSnapshot,
+  liveContext: PcRestoreLiveContext,
+  activeScope: EffectiveRestoreScope,
+  initialDbReadError: string | null,
+  ignoreStageAPreScan: boolean,
+): Promise<RestorePlan> {
+  const { stagingDir, rawManifest } = staged;
   const filesDirPath = liveContext.filesDirPath ?? filesDir;
   const wallpapersDirPath = liveContext.wallpapersDirPath ?? resolveWallpapersDir();
   const counters = newRestoreDegradationCounters();
+  if (initialDbReadError) {
+    counters.dbReadError = initialDbReadError;
+  }
+
+  const degradeToFrozenDbPlan = (dbErrMessage: string): Promise<RestorePlan> => {
+    const degradedScope: EffectiveRestoreScope = {
+      requested: activeScope.requested,
+      effectiveDb: false,
+      effectiveFiles: activeScope.effectiveFiles,
+      appliedItems: activeScope.effectiveFiles ? ["FILES"] : [],
+    };
+    return buildPcSnapshotRestorePlanWithScope(
+      staged,
+      liveContext,
+      degradedScope,
+      dbErrMessage,
+      true,
+    );
+  };
 
   const incoming = (isRecord(rawManifest.state) ? rawManifest.state : rawManifest) as Partial<State> &
     Record<string, unknown>;
   if (!isRecord(incoming.settings)) {
-    throw new Error("Invalid pc-backup.json: missing state.settings");
+    throw new InvalidBackupArchiveError(
+      "invalid_backup_settings",
+      "桌面端备份清单 (pc-backup.json) 缺少有效的 settings 设置数据",
+    );
   }
 
   // 1) 归一化设置与迁移标记（纯函数：不触碰全局 state，完整保留 Model 负向模态墓碑）
@@ -1042,10 +1275,10 @@ export async function buildPcSnapshotRestorePlan(
   const normalizedTempState = normalizeState({
     settings: structuredClone(incoming.settings) as Settings,
     appliedMigrations: seededMigrations,
-    generatedImages: scope.effectiveDb && Array.isArray(incoming.generatedImages)
+    generatedImages: activeScope.effectiveDb && Array.isArray(incoming.generatedImages)
       ? (structuredClone(incoming.generatedImages) as GeneratedImage[])
       : [],
-    imageSessions: scope.effectiveDb && Array.isArray(incoming.imageSessions)
+    imageSessions: activeScope.effectiveDb && Array.isArray(incoming.imageSessions)
       ? (structuredClone(incoming.imageSessions) as ImageCreationSession[])
       : [],
   });
@@ -1072,8 +1305,10 @@ export async function buildPcSnapshotRestorePlan(
     }
   }
 
-  // 2) & 3) DATABASE 域第一遍轻量游标扫描（校验数据库可读性 + O(1) 内存收集全部 referencedOldIds）
+  // 2) & 3) DATABASE 域引用汇总（优先直接复用 Stage A 写闸门外全表 B-tree 预扫描结果，零重复扫描）
   const referencedOldIds = collectAllPcFileRefs(normalizedTempState.settings);
+  const canReuseStageAPreScan = !ignoreStageAPreScan && staged.preScannedDbFileRefs !== undefined;
+
   type PcConversationStreamSource =
     | { kind: "inline-json"; rawConversations: unknown[] }
     | { kind: "pc-dump"; dumpPath: string }
@@ -1086,30 +1321,38 @@ export async function buildPcSnapshotRestorePlan(
   let rawImageSessions: ImageCreationSession[] | null = null;
   let androidSidecarAction: RestorePlan["androidSidecarAction"] = { kind: "keep" };
 
-  if (scope.effectiveDb) {
-    liveContext.onProgress?.("正在扫描备份会话与文件引用...", 74);
+  if (activeScope.effectiveDb) {
     if (Array.isArray(incoming.conversations)) {
-      for (const item of incoming.conversations) {
-        collectAllPcFileRefs(item, referencedOldIds);
+      if (canReuseStageAPreScan) {
+        validateInlineConversationsStructure(incoming.conversations);
+        for (const id of staged.preScannedDbFileRefs!) referencedOldIds.add(id);
+      } else {
+        validateInlineConversationsStructure(incoming.conversations, referencedOldIds);
       }
       convSource = { kind: "inline-json", rawConversations: incoming.conversations };
     } else {
       const pcDumpPath = join(stagingDir, "pc_conversations.db");
       const rikkaDbPath = join(stagingDir, "rikka_hub.db");
       if (existsSync(pcDumpPath)) {
-        try {
-          await scanPcConversationsDumpFileRefs(pcDumpPath, referencedOldIds);
+        if (canReuseStageAPreScan) {
+          for (const id of staged.preScannedDbFileRefs!) referencedOldIds.add(id);
           convSource = { kind: "pc-dump", dumpPath: pcDumpPath };
-        } catch (dumpErr) {
-          counters.dbReadError = dumpErr instanceof Error ? dumpErr.message : String(dumpErr);
-          convSource = null;
-          reportError(
-            "backup",
-            "error",
-            "备份内桌面端会话库读取失败，仅恢复了设置与其余可用数据",
-            dumpErr,
-            "pc_db_unreadable",
-          );
+        } else {
+          liveContext.onProgress?.("正在扫描备份会话与文件引用...", 74);
+          try {
+            await scanPcConversationsDumpFileRefs(pcDumpPath, referencedOldIds);
+            convSource = { kind: "pc-dump", dumpPath: pcDumpPath };
+          } catch (dumpErr) {
+            const errMsg = dumpErr instanceof Error ? dumpErr.message : String(dumpErr);
+            reportError(
+              "backup",
+              "error",
+              "备份内桌面端会话库读取失败，仅恢复了设置与其余可用数据",
+              dumpErr,
+              "pc_db_unreadable",
+            );
+            return degradeToFrozenDbPlan(errMsg);
+          }
         }
       } else if (existsSync(rikkaDbPath)) {
         try {
@@ -1120,7 +1363,11 @@ export async function buildPcSnapshotRestorePlan(
               counters,
             );
             convSource = { kind: "custom-fallback", plan: customPlan };
+          } else if (canReuseStageAPreScan) {
+            for (const id of staged.preScannedDbFileRefs!) referencedOldIds.add(id);
+            convSource = { kind: "transitional-rikka", dbPath: rikkaDbPath };
           } else {
+            liveContext.onProgress?.("正在扫描备份会话与文件引用...", 74);
             await scanTransitionalRikkaHubDbRefs(
               stagingDir,
               rikkaDbPath,
@@ -1130,8 +1377,7 @@ export async function buildPcSnapshotRestorePlan(
             convSource = { kind: "transitional-rikka", dbPath: rikkaDbPath };
           }
         } catch (dbErr) {
-          counters.dbReadError = dbErr instanceof Error ? dbErr.message : String(dbErr);
-          convSource = null;
+          const errMsg = dbErr instanceof Error ? dbErr.message : String(dbErr);
           reportError(
             "backup",
             "error",
@@ -1139,6 +1385,7 @@ export async function buildPcSnapshotRestorePlan(
             dbErr,
             "android_db_unreadable",
           );
+          return degradeToFrozenDbPlan(errMsg);
         }
       }
     }
@@ -1219,7 +1466,7 @@ export async function buildPcSnapshotRestorePlan(
     return placeholderId;
   };
 
-  if (!scope.effectiveFiles) {
+  if (!activeScope.effectiveFiles) {
     // ── 分支 A：[true, false] 与 [false, false]（本机 FILES 域 100% 冻结！）──
     nextFiles = liveContext.liveState.files.map((f) => ({ ...f }));
 
@@ -1268,8 +1515,11 @@ export async function buildPcSnapshotRestorePlan(
       }
       allocatePlaceholder(oldId, meta);
     }
-  } else if (!scope.effectiveDb) {
+  } else if (!activeScope.effectiveDb) {
     // ── 分支 B：[false, true]（设置 + 文件资产：保留本机账本，优先原地治愈虚条目 + 追加新文件）──
+    // 若由坏库降级触发（isDbFailureFallback === true），严格仅登记与拷贝被新 `settings` 实际引用的附件，
+    // 绝不把归属于损坏会话库的整包聊天附件复制进 `pc-data/files/` 变成孤儿！
+    const isDbFailureFallback = counters.dbReadError !== null;
     nextFiles = liveContext.liveState.files.map((f) => ({ ...f }));
     const nextFileIndexById = new Map<number, number>(nextFiles.map((f, idx) => [f.id, idx] as const));
     const healedPlaceholderIds = new Set<number>();
@@ -1364,6 +1614,9 @@ export async function buildPcSnapshotRestorePlan(
 
     if (existsSync(uploadDir)) {
       for (const meta of incomingFilesMeta) {
+        if (isDbFailureFallback && (typeof meta.id !== "number" || !referencedOldIds.has(meta.id))) {
+          continue;
+        }
         const rawName = isSafeSingleFileName(meta.backupName)
           ? meta.backupName
           : isSafeSingleFileName(meta.fileName)
@@ -1375,9 +1628,9 @@ export async function buildPcSnapshotRestorePlan(
           oldIdToNewId.set(meta.id, resolvedId);
         }
       }
-      // 仅对 v1.5.0~v9 的 v2 老包兜底扫描未在 state.files 登记的裸 upload/ 条目；
-      // v3 双轨包在 state.files 中权威枚举全部 PC 附件，其余 upload/<stem>_c<k>.<ext> 为 Android 独立持有域副本，跳过防膨胀。
-      if (!(Number(rawManifest.version) >= 3)) {
+      // 仅对正常用户主动选择 `[false, true]` 的 v1.5.0~v9 v2 老包兜底扫描未在 state.files 登记的裸 upload/ 条目；
+      // 坏库降级模式（isDbFailureFallback）与 v3 双轨包均绝不扫描未引用裸文件防孤儿膨胀。
+      if (!isDbFailureFallback && !(Number(rawManifest.version) >= 3)) {
         for (const entry of readdirSync(uploadDir)) {
           if (claimedUploadEntries.has(entry) || !isSafeSingleFileName(entry)) continue;
           processUploadItem(entry, undefined);
@@ -1401,14 +1654,8 @@ export async function buildPcSnapshotRestorePlan(
     }
   } else {
     // ── 分支 C：[true, true]（全量 PC → PC 替换：重建干净账本 + 同内容本机实体零拷贝复用）──
-    // 注意：若上方会话库读取失败（convSource === null），本机旧会话将被保留，
-    // 此时必须保留本机现有 files 账本以免把保留下来的本机会话图片误删！
-    const preserveLocalFilesDueToDbFailure =
-      convSource === null && staged.inspection.hasDatabase;
-    nextFiles = preserveLocalFilesDueToDbFailure
-      ? liveContext.liveState.files.map((f) => ({ ...f }))
-      : [];
-    const usedLedgerIds = new Set<number>(nextFiles.map((f) => f.id));
+    nextFiles = [];
+    const usedLedgerIds = new Set<number>();
     const uploadDir = join(stagingDir, "upload");
     const claimedUploadEntries = new Set<string>();
     const newIdByStagedName = new Map<string, number>();
@@ -1529,7 +1776,7 @@ export async function buildPcSnapshotRestorePlan(
   // 5) Pass 2：执行全栈 7 处引用流式重映射 + pc_engine_entry 双门禁条件重封存（写入磁盘暂存库 pc-staged-restore.db）
   const nextSettings = remapPcFileRefsInJson(normalizedTempState.settings, oldIdToNewId);
   let remappedStudioImages =
-    scope.effectiveDb && rawGeneratedImages
+    activeScope.effectiveDb && rawGeneratedImages
       ? remapGeneratedImagesLedger(rawGeneratedImages, oldIdToNewId)
       : null;
 
@@ -1578,13 +1825,16 @@ export async function buildPcSnapshotRestorePlan(
         conversationsImported = convSource.plan.conversationCount;
       }
     } catch (pass2Err) {
+      try {
+        rmSync(stagedRestoreDbPath, { force: true });
+      } catch {
+        /* ignore */
+      }
       // 内联在 pc-backup.json 清单中的 conversations 结构非法属于毒清单，必须直接抛错拒绝，绝不半应用设置！
       if (convSource.kind === "inline-json") {
         throw pass2Err;
       }
-      counters.dbReadError = pass2Err instanceof Error ? pass2Err.message : String(pass2Err);
-      finalConversationsPlan = null;
-      conversationsImported = 0;
+      const errMsg = pass2Err instanceof Error ? pass2Err.message : String(pass2Err);
       reportError(
         "backup",
         "error",
@@ -1592,13 +1842,14 @@ export async function buildPcSnapshotRestorePlan(
         pass2Err,
         "pc_db_unreadable",
       );
+      // 严禁带着已清空的 Branch C `nextFiles` 半途继续！完整重新收敛回 `effectiveDb = false` 状态机分支，彻底消除脑裂。
+      return degradeToFrozenDbPlan(errMsg);
     }
   }
 
   let studioPlan: RestoreStudioPlan | null = null;
-  if (scope.effectiveDb && remappedStudioImages) {
+  if (activeScope.effectiveDb && remappedStudioImages) {
     if (!finalConversationsPlan) {
-      // 无本次会话替换时由提交器在活库就绪后按需走 pruneDuplicatedChatImagesFromStudioLedger
       void pruneDuplicatedChatImagesFromStudioLedger;
     }
 
@@ -1629,7 +1880,7 @@ export async function buildPcSnapshotRestorePlan(
   let mediaCreationAction: RestoreFilesDomainPlan["mediaCreationAction"] = { kind: "keep" };
   let engineUploadsAction: RestoreEngineUploadsAction = { kind: "keep" };
 
-  if (scope.effectiveFiles) {
+  if (activeScope.effectiveFiles) {
     const scannedSkills = scanStagedSkillsAction(stagingDir, rawManifest.skills);
     skillsAction = scannedSkills.action;
     skillsImported = scannedSkills.count;
@@ -1655,17 +1906,14 @@ export async function buildPcSnapshotRestorePlan(
     engineUploadsAction = scanStagedEngineUploadsAction(stagingDir);
   }
 
-  const allowOrphanFileGc =
-    scope.effectiveDb &&
-    scope.effectiveFiles &&
-    !(staged.inspection.hasDatabase && finalConversationsPlan === null);
+  const allowOrphanFileGc = activeScope.effectiveDb && activeScope.effectiveFiles;
 
   const warnings = buildRestoreWarnings(counters);
 
   return {
     source: staged.source,
     format: "pc-zip",
-    scope,
+    scope: activeScope,
     settingsImported: true,
     nextSettings,
     appliedMigrations: normalizedTempState.appliedMigrations ?? seededMigrations,

@@ -466,6 +466,15 @@
     "manual_download_hint": "当前环境不支持应用内直连下载，请前往 GitHub Release 页面获取安装包。"
   },
   "errors": {
+    "legacy_json_unsupported": "不再支持 v1.5.0 之前的单文件 JSON 旧备份，请导入 v1.5.0 及以上桌面端或 APP 端导出的 .zip 备份包",
+    "not_a_zip": "所选文件不是有效的 .zip 备份归档",
+    "not_a_rikkahub_backup": "未识别到可恢复的 RikkaHub 备份数据，请检查所选 .zip 文件",
+    "invalid_backup_settings": "备份包内的设置清单缺失、尚未完成初始化或格式已损坏",
+    "invalid_backup_database": "无法读取备份包内的会话数据库，归档可能已损坏",
+    "archive_corrupt": "ZIP 备份归档已损坏或校验失败，无法恢复",
+    "unsafe_archive_path": "备份归档包含不安全的文件路径，已拒绝恢复",
+    "backup_in_progress": "当前已有备份或恢复任务正在进行，请稍候再试",
+    "restore_in_progress": "正在执行备份恢复，请等待当前恢复完成",
     "network_unreachable": "无法连接到本地服务，请稍候重试；若持续出现请重启应用",
     "load_conversations_failed": "加载会话失败",
     "read_image_failed": "读取图片失败",

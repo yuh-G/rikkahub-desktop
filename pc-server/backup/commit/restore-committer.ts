@@ -1052,6 +1052,7 @@ export async function restorePcBackupFromZipPath(
   const staged = await stagePcSnapshotFromZip(zipPath, {
     source: options?.source,
     requestedItems: options?.requestedItems,
+    hasCustomFallbackDbReader: Boolean(options?.fallbackAndroidDbReader),
     onProgress: options?.onProgress,
   });
   try {

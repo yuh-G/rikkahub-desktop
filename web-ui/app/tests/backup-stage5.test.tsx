@@ -473,4 +473,62 @@ describe("阶段五：10 路零 F5 热刷新协调器", () => {
     // 即使第二次调用命中 800ms 去重窗口，新 settings 中已不存在的 old-removed-model 也必须被清理为 null！
     expect(useImageStudioStore.getState().studioModelOverrideId).toBeNull();
   });
+
+  test("probeRemoteBackupArchive 精确透出致命非法归档错误码，对普通 Range 不支持优雅回退 null，且中英文错误字典全覆盖", async () => {
+    const { probeRemoteBackupArchive, FATAL_INVALID_ARCHIVE_ERROR_CODES } = await import(
+      "~/components/settings/data/restore-confirm-dialog"
+    );
+    const { extractErrorMessage } = await import("~/lib/error");
+    const i18nMod = (await import("~/i18n")).default;
+    const origPost = api.post.bind(api);
+
+    try {
+      // 1) Range 预检确凿判定远端包非法（如第三方软件伪装包 / 清单损坏）：直接抛出 ApiError 供 UI 即刻拦截，绝不回退下载
+      api.post = (async () => {
+        throw new ApiError("fallback msg", 400, "not_a_rikkahub_backup");
+      }) as typeof api.post;
+
+      await expect(
+        probeRemoteBackupArchive("webdav", {
+          href: "/dav/fake.zip",
+          displayName: "fake.zip",
+          size: 2048,
+          lastModified: "",
+        }),
+      ).rejects.toMatchObject({ errorCode: "not_a_rikkahub_backup" });
+
+      // 2) 网盘不支持 Range 或普通 502 网络错误：优雅返回 null 允许继续恢复
+      api.post = (async () => {
+        throw new ApiError("Upstream 502", 502);
+      }) as typeof api.post;
+
+      const fallbackRes = await probeRemoteBackupArchive("s3", {
+        href: "backups/valid.zip",
+        displayName: "valid.zip",
+        size: 4096,
+        lastModified: "",
+      });
+      expect(fallbackRes).toBeNull();
+
+      // 3) 全部致命归档错误码在 zh-CN 与 en-US 下均拥有非回退本地化译文
+      const prevLang = i18nMod.language;
+      try {
+        await i18nMod.changeLanguage("en-US");
+        for (const code of FATAL_INVALID_ARCHIVE_ERROR_CODES) {
+          const msg = extractErrorMessage({ errorCode: code }, "FALLBACK_UNUSED");
+          expect(msg).not.toBe("FALLBACK_UNUSED");
+          expect(/[A-Za-z]/.test(msg)).toBe(true);
+        }
+        await i18nMod.changeLanguage("zh-CN");
+        for (const code of FATAL_INVALID_ARCHIVE_ERROR_CODES) {
+          const msg = extractErrorMessage({ errorCode: code }, "FALLBACK_UNUSED");
+          expect(msg).not.toBe("FALLBACK_UNUSED");
+        }
+      } finally {
+        await i18nMod.changeLanguage(prevLang || "zh-CN");
+      }
+    } finally {
+      api.post = origPost;
+    }
+  });
 });

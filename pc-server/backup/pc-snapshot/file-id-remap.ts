@@ -34,6 +34,25 @@ import { state as globalLiveState } from "../../persistence/json-store";
 import { hashFileSha256 } from "../file-refs";
 
 const PC_FILE_URL_RE = /\/api\/files\/(\d+)\/content(?![A-Za-z0-9_-])/g;
+const SINGLE_PC_FILE_URL_RE = /\/api\/files\/(\d+)\/content(?![A-Za-z0-9_-])/;
+
+/**
+ * 判断父对象中的 `metadata.fileId` 是否属于当前对象承载的本地 `StoredFile` 引用：
+ * - 父对象无 `url` 字符串或 `url` 为空串（纯附件元数据/草稿态）：属于本地附件引用；
+ * - 父对象同级含 `url` 字符串：仅当 `url` 本身指向同编号的 `/api/files/<rawFid>/content` 时才归属本地附件，
+ *   避免将外部链接（如 `https://example.org/doc`）或第三方 MCP 工具载荷里的同名字段误判为本地文件编号。
+ */
+function shouldTrackSiblingMetadataFileId(
+  parentObj: Record<string, unknown>,
+  rawFid: number,
+): boolean {
+  if (typeof parentObj.url !== "string") return true;
+  const trimmedUrl = parentObj.url.trim();
+  if (trimmedUrl.length === 0) return true;
+  const m = SINGLE_PC_FILE_URL_RE.exec(trimmedUrl);
+  if (!m) return false;
+  return Number(m[1]) === rawFid;
+}
 
 function parsePositiveIntId(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
@@ -207,7 +226,9 @@ export function collectAllPcFileRefs(value: unknown, into: Set<number> = new Set
   if (isRecord(value)) {
     if (isRecord(value.metadata)) {
       const metaFileId = parsePositiveIntId(value.metadata.fileId);
-      if (metaFileId !== null) into.add(metaFileId);
+      if (metaFileId !== null && shouldTrackSiblingMetadataFileId(value, metaFileId)) {
+        into.add(metaFileId);
+      }
     }
     if (isGenerateImageToolContainer(value)) {
       if (typeof value.input === "string") {
@@ -372,7 +393,11 @@ export function remapPcFileRefsInJson<T>(value: T, idMap: ReadonlyMap<number, nu
       if (k === "metadata" && isRecord(v)) {
         const nextMeta = remapPcFileRefsInJson(v, idMap);
         const rawFid = parsePositiveIntId(nextMeta.fileId);
-        if (rawFid !== null && idMap.has(rawFid)) {
+        if (
+          rawFid !== null &&
+          idMap.has(rawFid) &&
+          shouldTrackSiblingMetadataFileId(value, rawFid)
+        ) {
           const mappedFid = idMap.get(rawFid)!;
           if (mappedFid !== rawFid) {
             out[k] = { ...nextMeta, fileId: mappedFid };

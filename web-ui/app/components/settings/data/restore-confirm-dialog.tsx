@@ -39,10 +39,12 @@ const LOCAL_TAIL_PROBE_BYTES = 128 * 1024;
 const MAX_FALLBACK_CD_SLICE_BYTES = 32 * 1024 * 1024;
 const MAX_FALLBACK_MANIFEST_SLICE_BYTES = 4 * 1024 * 1024;
 
-const FATAL_INVALID_ARCHIVE_ERROR_CODES: ReadonlySet<string> = new Set([
+export const FATAL_INVALID_ARCHIVE_ERROR_CODES: ReadonlySet<string> = new Set([
   "legacy_json_unsupported",
   "not_a_zip",
   "not_a_rikkahub_backup",
+  "invalid_backup_settings",
+  "invalid_backup_database",
   "archive_corrupt",
   "unsafe_archive_path",
 ]);
@@ -222,7 +224,10 @@ export async function probeLocalBackupPath(
 }
 
 /**
- * 远端 WebDAV / S3 备份包 HTTP Range 预检：服务器不支持 Range 时返回 `null`（优雅回退，不阻断恢复）。
+ * 远端 WebDAV / S3 备份包 HTTP Range 预检：
+ * - 服务器不支持 Range 或瞬时网络异常时返回 `null`（优雅回退，不阻断恢复）；
+ * - 若 Range 预检已成功读取归档并确凿判定为非法/伪装/损坏归档（`FATAL_INVALID_ARCHIVE_ERROR_CODES`），
+ *   直接向上抛出结构化 `ApiError`，毫秒级拦截而绝不盲目下载数 GB 无效文件。
  */
 export async function probeRemoteBackupArchive(
   kind: RemoteKind,
@@ -239,7 +244,10 @@ export async function probeRemoteBackupArchive(
       { timeout: 20_000 },
     );
     return res.inspection ?? null;
-  } catch {
+  } catch (err) {
+    if (err instanceof ApiError && err.errorCode && FATAL_INVALID_ARCHIVE_ERROR_CODES.has(err.errorCode)) {
+      throw err;
+    }
     return null;
   }
 }

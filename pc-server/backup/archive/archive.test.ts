@@ -567,7 +567,7 @@ describe("remote-storage.ts: S3 & WebDAV streaming, bucket root, XML unescaping,
   test("WebDAV multi-level MKCOL auto-creation, upload, list, Range probe, download, and delete", async () => {
     const sampleZip = join(workDir, "dav-sample.zip");
     const zw = new ZipWriter(sampleZip);
-    zw.addJson("settings.json", { app: "android" });
+    zw.addJson("settings.json", { launchCount: 1 });
     zw.addBuffer("rikka_hub.db", Buffer.from("SQLite format 3\0room36"));
     zw.finalize();
 
@@ -818,5 +818,86 @@ describe("remote-storage.ts: S3 & WebDAV streaming, bucket root, XML unescaping,
     );
     expect(signed.headers.host).toBe("my-bucket.oss-cn-hangzhou.aliyuncs.com");
     expect(signed.headers.Authorization).toContain("Credential=ak-test/");
+  });
+
+  test("Adversarial preflight gate: rejects unrelated ZIPs, empty upload/ dirs, third-party settings.json, uninitialized APP settings, and broken pc-backup.json in dual-track ZIPs", async () => {
+    const makeZip = (name: string, populate: (zw: ZipWriter) => void): string => {
+      const p = join(workDir, name);
+      const zw = new ZipWriter(p);
+      populate(zw);
+      zw.finalize();
+      return p;
+    };
+
+    const probeBoth = async (zipPath: string) => {
+      const inspected = await inspectBackupArchive(zipPath);
+      const raw = readFileSync(zipPath);
+      const tail = probeCentralDirectoryTail(
+        raw.subarray(0, Math.min(65536, raw.length)),
+        raw,
+        raw.length,
+      );
+      expect(tail.complete).toBe(true);
+      return inspected;
+    };
+
+    // 1. 普通无关 ZIP
+    const noteZip = makeZip("unrelated-note.zip", (zw) => zw.addText("note.txt", "hello"));
+    await expect(inspectBackupArchive(noteZip)).rejects.toMatchObject({
+      code: "not_a_rikkahub_backup",
+    });
+
+    // 2. 非对象 settings.json ([])
+    const arraySettingsZip = makeZip("array-settings.zip", (zw) =>
+      zw.addText("settings.json", "[]"),
+    );
+    await expect(inspectBackupArchive(arraySettingsZip)).rejects.toMatchObject({
+      code: "invalid_backup_settings",
+    });
+
+    // 3. 未初始化的 APP settings.json (init: true，对齐 BackupManager.kt:150)
+    const uninitSettingsZip = makeZip("uninit-settings.zip", (zw) =>
+      zw.addJson("settings.json", { init: true, launchCount: 0 }),
+    );
+    await expect(inspectBackupArchive(uninitSettingsZip)).rejects.toMatchObject({
+      code: "invalid_backup_settings",
+    });
+
+    // 4. 第三方软件同名 settings.json（即使同时含 upload/ 目录也必须在预检期拒绝）
+    const thirdPartyZip = makeZip("third-party-app.zip", (zw) => {
+      zw.addJson("settings.json", { unrelatedApp: true, windowZoom: 1.2 });
+      zw.addText("upload/logo.txt", "not rikkahub");
+    });
+    await expect(inspectBackupArchive(thirdPartyZip)).rejects.toMatchObject({
+      code: "not_a_rikkahub_backup",
+    });
+    const thirdPartyBytes = readFileSync(thirdPartyZip);
+    expect(() =>
+      probeCentralDirectoryTail(thirdPartyBytes, thirdPartyBytes, thirdPartyBytes.length),
+    ).toThrow(/settings\.json/);
+
+    // 5. 双轨包中 pc-backup.json 缺失 settings 或语法损坏时，绝不静默退化为 android-zip
+    const brokenDualEmptyObj = makeZip("broken-dual-empty.zip", (zw) => {
+      zw.addText("pc-backup.json", "{}");
+      zw.addJson("settings.json", { enableSuggestion: false });
+    });
+    await expect(inspectBackupArchive(brokenDualEmptyObj)).rejects.toMatchObject({
+      code: "invalid_backup_settings",
+    });
+    const brokenDualSyntax = makeZip("broken-dual-syntax.zip", (zw) => {
+      zw.addText("pc-backup.json", "{");
+      zw.addJson("settings.json", { enableSuggestion: false });
+    });
+    await expect(inspectBackupArchive(brokenDualSyntax)).rejects.toMatchObject({
+      code: "invalid_backup_settings",
+    });
+
+    // 6. 合法独立 Android settings.json（含任意已知 Settings.kt 属性或 launchCount）正常通过双通道预检
+    const validAppOnly = makeZip("valid-app-only.zip", (zw) => {
+      zw.addJson("settings.json", { customThemes: [{ id: "t1" }] });
+    });
+    const appInspected = await probeBoth(validAppOnly);
+    expect(appInspected.format).toBe("android-zip");
+    expect(appInspected.hasSettings).toBe(true);
   });
 });

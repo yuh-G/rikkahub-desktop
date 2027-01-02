@@ -9,7 +9,8 @@ import { Check, Download, Loader2, RefreshCw, Trash2, Upload } from "lucide-reac
 import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import i18n from "~/i18n";
-import api, { appendWebAuthQuery, notifyWebAuthRequired } from "~/services/api";
+import { extractErrorMessage } from "~/lib/error";
+import api, { ApiError, appendWebAuthQuery, notifyWebAuthRequired } from "~/services/api";
 import { handleBackupRestored, onBackupRestored } from "~/services/backup-refresh";
 import {
   patchRemoteTask,
@@ -24,6 +25,7 @@ import type { BackupItem, Settings } from "~/types";
 import { SettingsEmpty, SettingsRow, SettingsRows } from "~/components/settings/shared";
 import { BackupProgress } from "~/components/settings/data/progress";
 import {
+  FATAL_INVALID_ARCHIVE_ERROR_CODES,
   probeRemoteBackupArchive,
   RestoreConfirmDialog,
   type RestoreConfirmTarget,
@@ -85,10 +87,12 @@ const REMOTE_BACKUP_KINDS: Record<RemoteKind, RemoteBackupKindSpec> = {
 function parseServerErrorText(rawText: string, status: number): string {
   if (!rawText) return `HTTP ${status}`;
   try {
-    const parsed = JSON.parse(rawText) as { error?: string };
-    if (typeof parsed.error === "string" && parsed.error.trim()) {
-      return parsed.error.trim();
-    }
+    const parsed = JSON.parse(rawText) as { error?: string; errorCode?: string };
+    const fallback =
+      typeof parsed.error === "string" && parsed.error.trim()
+        ? parsed.error.trim()
+        : `HTTP ${status}`;
+    return extractErrorMessage(parsed, fallback);
   } catch {
     /* keep raw text */
   }
@@ -144,7 +148,7 @@ export async function consumeBackupSse(
       } else if (eventName === "done") {
         return data;
       } else if (eventName === "error") {
-        throw new Error(String(data.error ?? i18n.t("settings:data.op_failed")));
+        throw new Error(extractErrorMessage(data, String(data.error ?? i18n.t("settings:data.op_failed"))));
       }
     }
   }
@@ -192,7 +196,7 @@ export function RemoteBackupPanel({
     try {
       await action();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t(failedKey));
+      toast.error(extractErrorMessage(error, t(failedKey)));
     } finally {
       patchRemoteTask(kind, withProgress ? { busy: "", progress: null } : { busy: "" });
     }
@@ -294,8 +298,19 @@ export function RemoteBackupPanel({
             }
           : current,
       );
-    } catch {
+    } catch (err) {
       if (probeSeqRef.current !== seq) return;
+      if (
+        err instanceof ApiError &&
+        err.errorCode &&
+        FATAL_INVALID_ARCHIVE_ERROR_CODES.has(err.errorCode)
+      ) {
+        setPendingRestore((current) =>
+          current && current.item.displayName === item.displayName ? null : current,
+        );
+        toast.error(extractErrorMessage(err, t(keys.restoreFailed)));
+        return;
+      }
       setPendingRestore((current) =>
         current && current.item.displayName === item.displayName
           ? {

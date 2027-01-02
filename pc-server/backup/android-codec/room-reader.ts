@@ -45,7 +45,11 @@ import {
   applySingleDefaultAssistantMigration,
   normalizeState,
 } from "../../persistence/state-load";
-import { inspectBackupArchive } from "../archive/inspect";
+import {
+  inspectBackupArchive,
+  InvalidBackupArchiveError,
+  parseValidAndroidSettingsJsonText,
+} from "../archive/inspect";
 import { ANDROID_ATTACHMENT_FOLDERS } from "../archive/path-safety";
 import { withZipReader, type ZipArchiveEntry } from "../archive/zip-reader";
 import {
@@ -93,31 +97,135 @@ export interface StagedAndroidBackup {
   readonly inspection: ArchiveInspection;
   readonly scope: EffectiveRestoreScope;
   readonly rawSettings: Record<string, unknown> | null;
+  /** Stage A（写闸门外）探测到 `rikka_hub.db` 损坏且包内带合法 `settings.json` 时自动收敛为 `effectiveDb = false` 的错误文本。 */
+  readonly stagedDbReadError?: string | null;
   cleanup(): void;
 }
 
-function shouldExtractAndroidEntry(entry: ZipArchiveEntry, scope: EffectiveRestoreScope): boolean {
-  const name = entry.name;
-  if (name === "settings.json") return false;
-  // 严禁解压跨架构 ARM64 SQLite -shm 共享内存文件（SQLite 按需自动重建）
-  if (name === "rikka_hub-shm" || name === "rikka_hub.db-shm") return false;
+const ANDROID_UPLOAD_REF_IN_SETTINGS_RE = /(?:^|[/\\])upload[/\\]([^/\\?#"'\s\\)]+)/g;
 
-  if (name === "rikka_hub.db" || name === "rikka_hub-wal" || name === "rikka_hub.db-wal") {
-    return scope.effectiveDb;
+function collectAndroidSettingsUploadFileNames(
+  value: unknown,
+  into: Set<string> = new Set<string>(),
+): Set<string> {
+  if (typeof value === "string") {
+    if (!value.includes("upload")) return into;
+    for (const m of value.matchAll(ANDROID_UPLOAD_REF_IN_SETTINGS_RE)) {
+      const name = m[1]!;
+      into.add(name);
+      if (name.includes("%")) {
+        try {
+          into.add(decodeURIComponent(name));
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return into;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectAndroidSettingsUploadFileNames(item, into);
+    return into;
+  }
+  if (isRecord(value)) {
+    for (const child of Object.values(value)) collectAndroidSettingsUploadFileNames(child, into);
+  }
+  return into;
+}
+
+function isAndroidDatabaseArchiveEntry(name: string): boolean {
+  return name === "rikka_hub.db" || name === "rikka_hub-wal" || name === "rikka_hub.db-wal";
+}
+
+function shouldExtractAndroidNonDbEntry(
+  entry: ZipArchiveEntry,
+  scope: EffectiveRestoreScope,
+  dbFallbackAllowedUploadNames: ReadonlySet<string> | null,
+): boolean {
+  const name = entry.name;
+  if (
+    name === "settings.json" ||
+    name === "rikka_hub-shm" ||
+    name === "rikka_hub.db-shm" ||
+    isAndroidDatabaseArchiveEntry(name)
+  ) {
+    return false;
   }
 
   const slashIdx = name.indexOf("/");
   if (slashIdx > 0) {
     const folder = name.slice(0, slashIdx);
     if ((ANDROID_ATTACHMENT_FOLDERS as readonly string[]).includes(folder)) {
-      return scope.effectiveFiles;
+      if (!scope.effectiveFiles) return false;
+      if (dbFallbackAllowedUploadNames && folder === "upload") {
+        const subName = name.slice("upload/".length);
+        return dbFallbackAllowedUploadNames.has(subName);
+      }
+      return true;
     }
   }
   return false;
 }
 
 /**
- * 阶段 A：预检并按有效作用域流式提取 `android-zip` 所需条目至独立临时目录。
+ * Stage A（写闸门外）对已提取的 `rikka_hub.db` 归并 WAL、验证 Room 核心表 `ConversationEntity` 存在性（拦截异源伪装 SQLite）
+ * 并以只读游标遍历全表 B-tree 数据页，确保任何数据页损坏均在进入写闸门前 100% 暴露。
+ */
+async function verifyStagedAndroidRoomDatabase(stagingDir: string, dbPath: string): Promise<void> {
+  const db = normalizeStagedAndroidWalAndOpen(stagingDir, dbPath);
+  try {
+    if (!hasSqliteTable(db, "ConversationEntity")) {
+      throw new Error("Missing ConversationEntity table in rikka_hub.db");
+    }
+    const tablesToVerify = [
+      "ConversationEntity",
+      "message_node",
+      "memory_file",
+      "MemoryEntity",
+      "managed_files",
+      "conversation_folder",
+      "favorites",
+      "memory_consolidation",
+      "media_creation_session",
+      "media_creation_node",
+      "media_creation_record",
+      "workspaces",
+      "GenMediaEntity",
+      "translation_history",
+      "usage_record",
+    ];
+    let step = 0;
+    for (const tbl of tablesToVerify) {
+      if (!hasSqliteTable(db, tbl)) continue;
+      const stmt = db.prepare(`SELECT * FROM \`${tbl}\``);
+      try {
+        for (const _row of stmt.iterate()) {
+          step += 1;
+          if (step % 800 === 0) await Bun.sleep(0);
+        }
+      } finally {
+        stmt.finalize();
+      }
+    }
+  } finally {
+    try {
+      db.close(true);
+    } catch {
+      try {
+        db.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/**
+ * 阶段 A：预检并按有效作用域流式提取 `android-zip` 所需条目至独立临时目录（全程位于写闸门外）。
+ * - 严格通过 `parseValidAndroidSettingsJsonText` 校验 `settings.json`；
+ * - 先单抽 `rikka_hub.db` 并执行全表 B-tree 游标校验：
+ *   1) 若无合法 `settings.json` 且数据库损坏/异源（0 有效设置可恢复），直接在写闸门外抛 `400 invalid_backup_database`；
+ *   2) 若有合法 `settings.json` 而数据库损坏，在写闸门外收敛为 `effectiveDb = false` 并跳过孤儿聊天附件，绝不误杀在途流式对话。
  */
 export async function stageAndroidBackupFromZip(
   zipPath: string,
@@ -132,31 +240,74 @@ export async function stageAndroidBackupFromZip(
   if (inspection.format !== "android-zip") {
     throw new Error(`Expected android-zip backup archive, got ${inspection.format}`);
   }
-  const scope = computeEffectiveRestoreScope(options?.requestedItems, inspection);
+  let scope = computeEffectiveRestoreScope(options?.requestedItems, inspection);
   const stagingDir =
     options?.stagingRootDir ??
     join(tempDir(), `rikkahub-app-stage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(stagingDir, { recursive: true });
 
   let rawSettings: Record<string, unknown> | null = null;
+  let stagedDbReadError: string | null = null;
+
   try {
     await withZipReader(zipPath, async (reader) => {
       if (reader.hasEntry("settings.json")) {
         const text = reader.readEntryText("settings.json");
-        const parsed = JSON.parse(text);
-        if (!isRecord(parsed)) {
-          throw new Error("Invalid Android settings.json: root must be a JSON object");
-        }
-        rawSettings = parsed;
+        rawSettings = parseValidAndroidSettingsJsonText(text);
       }
 
-      options?.onProgress?.("正在校验并提取 APP 端备份归档...", 15);
+      let dbFallbackAllowedUploadNames: Set<string> | null = null;
+      if (scope.effectiveDb) {
+        options?.onProgress?.("正在校验 APP 端会话数据库完整性...", 12);
+        await reader.extractMatchingToDirectory(stagingDir, {
+          filter: (entry) => isAndroidDatabaseArchiveEntry(entry.name),
+          sanitizeWindowsReserved: true,
+        });
+        const stagedDbFile = join(stagingDir, "rikka_hub.db");
+        if (existsSync(stagedDbFile)) {
+          try {
+            await verifyStagedAndroidRoomDatabase(stagingDir, stagedDbFile);
+          } catch (dbErr) {
+            for (const f of ["rikka_hub.db", "rikka_hub-wal", "rikka_hub.db-wal", "rikka_hub-shm", "rikka_hub.db-shm"]) {
+              try {
+                rmSync(join(stagingDir, f), { force: true });
+              } catch {
+                /* ignore */
+              }
+            }
+            if (!rawSettings) {
+              throw new InvalidBackupArchiveError(
+                "invalid_backup_database",
+                "无法读取备份中的 APP 端会话数据库 (rikka_hub.db)，归档已损坏或不是有效的 RikkaHub 数据库",
+              );
+            }
+            stagedDbReadError = dbErr instanceof Error ? dbErr.message : String(dbErr);
+            reportError(
+              "backup",
+              "error",
+              "APP 端会话数据库 (rikka_hub.db) 读取失败，已降级为仅恢复设置与可用资产",
+              dbErr,
+              "android_db_unreadable",
+            );
+            scope = {
+              requested: scope.requested,
+              effectiveDb: false,
+              effectiveFiles: scope.effectiveFiles,
+              appliedItems: scope.effectiveFiles ? ["FILES"] : [],
+            };
+            dbFallbackAllowedUploadNames = collectAndroidSettingsUploadFileNames(rawSettings);
+          }
+        }
+      }
+
+      options?.onProgress?.("正在校验并提取 APP 端备份归档...", 18);
       await reader.extractMatchingToDirectory(stagingDir, {
-        filter: (entry) => shouldExtractAndroidEntry(entry, scope),
+        filter: (entry) =>
+          shouldExtractAndroidNonDbEntry(entry, scope, dbFallbackAllowedUploadNames),
         sanitizeWindowsReserved: true,
         onProgress: (extracted, total) => {
           if (total > 0) {
-            const pct = 15 + Math.round((extracted / total) * 55);
+            const pct = 18 + Math.round((extracted / total) * 52);
             options?.onProgress?.(`正在解压数据 (${Math.round((extracted / total) * 100)}%)...`, pct);
           }
         },
@@ -177,6 +328,7 @@ export async function stageAndroidBackupFromZip(
     inspection,
     scope,
     rawSettings,
+    ...(stagedDbReadError !== null ? { stagedDbReadError } : {}),
     cleanup() {
       try {
         rmSync(stagingDir, { recursive: true, force: true });
@@ -386,7 +538,11 @@ export async function streamAndroidRoomDatabaseToStagedDb(
   try {
     const conversationExtras: Record<string, Record<string, JsonValue>> = {};
 
-    if (hasSqliteTable(db, "ConversationEntity")) {
+    if (!hasSqliteTable(db, "ConversationEntity")) {
+      throw new Error("Missing ConversationEntity table in rikka_hub.db");
+    }
+
+    {
       const convStmt = db.prepare("SELECT * FROM ConversationEntity ORDER BY update_at DESC");
       const hasNodeTable = hasSqliteTable(db, "message_node");
       const nodeStmt = hasNodeTable
@@ -748,6 +904,9 @@ export async function buildAndroidRestorePlan(
   const { scope, stagingDir, rawSettings } = staged;
   const filesDirPath = liveContext.filesDirPath ?? filesDir;
   const counters = newRestoreDegradationCounters();
+  if (staged.stagedDbReadError) {
+    counters.dbReadError = staged.stagedDbReadError;
+  }
   const priorSidecar = readAndroidSidecar(liveContext.sidecarFilePath);
 
   // 1) FILES 域：`upload/*` 内容指纹去重 / 虚条目治愈 / 新文件单调分配
@@ -765,10 +924,20 @@ export async function buildAndroidRestorePlan(
       ? readManagedUploadsMetaIfPresent(stagingDir, stagedDbPath)
       : new Map<string, AndroidManagedUploadMeta>();
 
+  const fallbackAllowedUploads =
+    counters.dbReadError !== null && rawSettings !== null
+      ? collectAndroidSettingsUploadFileNames(rawSettings)
+      : null;
+
   const stagedUploadDir = join(stagingDir, "upload");
   if (scope.effectiveFiles && existsSync(stagedUploadDir)) {
     const entries = readdirSync(stagedUploadDir, { withFileTypes: true })
-      .filter((e) => e.isFile() && !e.isSymbolicLink())
+      .filter(
+        (e) =>
+          e.isFile() &&
+          !e.isSymbolicLink() &&
+          (!fallbackAllowedUploads || fallbackAllowedUploads.has(e.name)),
+      )
       .sort((a, b) => a.name.localeCompare(b.name));
 
     for (const entry of entries) {
@@ -971,6 +1140,12 @@ export async function buildAndroidRestorePlan(
       baseSidecar.tables = parsedDb.sidecarTables;
       nextSidecar = baseSidecar;
     } catch (err) {
+      if (!rawSettings) {
+        throw new InvalidBackupArchiveError(
+          "invalid_backup_database",
+          "无法读取备份中的 APP 端会话数据库 (rikka_hub.db)，归档已损坏或不是有效的 RikkaHub 数据库",
+        );
+      }
       counters.dbReadError = err instanceof Error ? err.message : String(err);
       conversationsPlan = null;
       reportError(

@@ -9,6 +9,7 @@ import { Button } from "~/components/ui/button";
 import { Notice } from "~/components/ui/notice";
 import api, { appendWebAuthQuery, notifyWebAuthRequired } from "~/services/api";
 import { handleBackupRestored } from "~/services/backup-refresh";
+import { extractErrorMessage } from "~/lib/error";
 import { isTauriEnvironment } from "~/lib/system-info";
 import { patchSettingsLocal } from "~/lib/settings-patch";
 import {
@@ -183,7 +184,7 @@ export function BackupSection({
       }
     } catch (error) {
       toast.dismiss(prepToast);
-      toast.error(error instanceof Error ? error.message : t("settings:data.export_failed"));
+      toast.error(extractErrorMessage(error, t("settings:data.export_failed")));
     } finally {
       patchBackupTask({ exporting: false, exportLoaded: 0, exportTotal: 0 });
     }
@@ -243,7 +244,7 @@ export function BackupSection({
       setPendingImport((current) =>
         current && current.mode === "path" && current.sourcePath === pickedPath ? null : current,
       );
-      toast.error(err instanceof Error ? err.message : t("settings:data.import_failed"));
+      toast.error(extractErrorMessage(err, t("settings:data.import_failed")));
     }
   };
 
@@ -292,7 +293,7 @@ export function BackupSection({
       setPendingImport((current) =>
         current && current.mode === "file" && current.file === file ? null : current,
       );
-      toast.error(err instanceof Error ? err.message : t("settings:data.import_failed"));
+      toast.error(extractErrorMessage(err, t("settings:data.import_failed")));
     }
   };
 
@@ -369,7 +370,7 @@ export function BackupSection({
         );
         await applyCompletedImportPayload(data, active.fileName, chosenItems);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : t("settings:data.import_failed"));
+        toast.error(extractErrorMessage(error, t("settings:data.import_failed")));
       } finally {
         patchBackupTask({
           importing: false,
@@ -429,8 +430,8 @@ export function BackupSection({
           } else {
             let serverError = `HTTP ${xhr.status}`;
             try {
-              const parsed = JSON.parse(xhr.responseText) as { error?: string };
-              if (parsed.error) serverError = parsed.error;
+              const parsed = JSON.parse(xhr.responseText) as { error?: string; errorCode?: string };
+              serverError = extractErrorMessage(parsed, parsed.error || serverError);
             } catch {
               /* keep status code */
             }
@@ -445,7 +446,7 @@ export function BackupSection({
 
       await applyCompletedImportPayload(result, file.name, chosenItems);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("settings:data.import_failed"));
+      toast.error(extractErrorMessage(error, t("settings:data.import_failed")));
     } finally {
       patchBackupTask({
         importing: false,

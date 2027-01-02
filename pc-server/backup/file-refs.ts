@@ -56,20 +56,3 @@ export function rewriteAndroidFileUrlsDeep(value: JsonValue, map: Map<string, nu
   }
   return value;
 }
-
-/** 深改写任意 JSON 值中的 /api/files/<id>/content 引用;map 未命中的 id 原样保留。 */
-export function rewritePcFileUrlsDeep(value: JsonValue, idMap: Map<number, number>): JsonValue {
-  if (typeof value === "string") {
-    return value.replace(PC_FILE_URL_RE, (whole, idStr: string) => {
-      const mapped = idMap.get(Number(idStr));
-      return mapped === undefined ? whole : `/api/files/${mapped}/content`;
-    });
-  }
-  if (Array.isArray(value)) return value.map((v) => rewritePcFileUrlsDeep(v, idMap));
-  if (value && typeof value === "object") {
-    const out: Record<string, JsonValue> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = rewritePcFileUrlsDeep(v as JsonValue, idMap);
-    return out;
-  }
-  return value;
-}
