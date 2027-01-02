@@ -9,7 +9,7 @@ process.env.RIKKAHUB_PC_DATA_DIR = tempDir;
 
 const { handleMediaRoutes } = await import("../api/handlers/media");
 const { defaultState } = await import("../app-config/defaults");
-const { adaptGenerateImageToolPartForAndroid } = await import("../backup/export");
+const { adaptGenerateImageToolPartForAndroid } = await import("../backup");
 const conversations = await import("./index");
 const { deleteConversationsById } = await import("./helpers");
 const {

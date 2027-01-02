@@ -8,7 +8,7 @@ process.env.RIKKAHUB_PC_DATA_DIR = mkdtempSync(join(tmpdir(), "rkh-task-notif-te
 import { defaultSettings } from "../app-config/defaults";
 import { updateSettings } from "../app-config";
 import { appClients } from "../api/sse";
-import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../backup/export";
+import { buildNativeExportSettings, encodeSettingsForAndroid } from "../backup";
 import type { Assistant, Conversation, Message, State } from "../foundation/types";
 import { setState, state } from "../persistence/json-store";
 import {
@@ -65,17 +65,16 @@ describe("task-notification 统一桌面提醒域（终局 + 待用户审批/选
     expect(defaults.displaySetting.notifyOnTaskComplete).toBe(true);
 
     const custom = {
-      assistants: [],
-      modeInjections: [],
+      ...defaults,
       displaySetting: {
         ...defaults.displaySetting,
         notifyOnTaskComplete: false,
       },
     };
-    const androidOut = rewriteAvatarsInSettings(custom, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+    const androidOut = encodeSettingsForAndroid(custom);
     expect((androidOut.displaySetting as Record<string, unknown>).notifyOnTaskComplete).toBeUndefined();
 
-    const pcOut = rewriteAvatarsInSettings(custom, PC_AVATAR_TYPE_TO_ANDROID, "to-pc");
+    const pcOut = buildNativeExportSettings(custom);
     expect((pcOut.displaySetting as Record<string, unknown>).notifyOnTaskComplete).toBe(false);
   });
 

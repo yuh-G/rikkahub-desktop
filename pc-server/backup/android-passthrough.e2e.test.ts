@@ -1,77 +1,25 @@
-// 产品决策②回归:安卓独有 settings 字段经 "APP→PC 导入→PC 使用→PC 导出" 全链路原样透传。
-// 依据:导入合并以 ...app 为基底(import.ts 七层策略第 1 条),PC 全部写路径为展开合并,
-// normalizeState/导出清洗同为展开——本测试把这条契约锁死,防未来某处改成逐字段重建时静默丢字段。
-// APP 端导入 PC 备份是全量替换语义,PC 若不携带这些字段,用户"手机→PC→手机"一轮后设置归零。
+// 产品决策② + 第六章 §6.1 结构化旁车回归:
+//   安卓独有 settings 字段经 "APP→PC 导入(存入 android-sidecar.json,不污染运行时 settings)
+//   → PC 使用 → PC 导出" 全链路原样无损带回,且 titleGenerationEnabled ↔ enableAutoTitle 双向对齐,
+//   悬空模型 UUID 被安全拦截(D-4),真实合并模型 UUID 正常采纳。
 import { waitForServerReady } from "../test-utils/e2e-server";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { readZipEntries } from "../files/index";
+import { buildZip } from "../test-utils/build-zip";
 
 const serverEntry = join(import.meta.dir, "..", "server.ts");
-/** 出厂默认助手(两端共享的固定 id)。 */
 const SHARED_ASSISTANT_ID = "0950e2dc-9bd5-4801-afa3-aa887aa36b4e";
 const DEEPSEEK_SERVICE_ID = "9d5e0a1b-2c3d-4e5f-8a9b-0c1d2e3f4a5b";
+const APP_PROVIDER_ID = "77777777-2222-4333-8444-555555555555";
+const APP_FAST_MODEL_ID = "88888888-2222-4333-8444-555555555555";
+const DANGLING_MODEL_ID = "99999999-2222-4333-8444-555555555555";
 
-// ── 合法 zip 构造器(带真 CRC32;PowerShell/unzip 解压前校验,zip-structure 的 CRC=0 版不够)──
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf: Buffer): number {
-  let c = 0xffffffff;
-  for (const byte of buf) c = CRC_TABLE[(c ^ byte) & 0xff]! ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function buildStoredZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
-  const localChunks: Buffer[] = [];
-  const centralChunks: Buffer[] = [];
-  let offset = 0;
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, "utf8");
-    const checksum = crc32(entry.data);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt32LE(checksum, 14);
-    local.writeUInt32LE(entry.data.length, 18);
-    local.writeUInt32LE(entry.data.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    localChunks.push(local, nameBuf, entry.data);
-
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt32LE(checksum, 16);
-    central.writeUInt32LE(entry.data.length, 20);
-    central.writeUInt32LE(entry.data.length, 24);
-    central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt32LE(offset, 42);
-    centralChunks.push(central, nameBuf);
-    offset += 30 + nameBuf.length + entry.data.length;
-  }
-  const centralDir = Buffer.concat(centralChunks);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralDir.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  return Buffer.concat([...localChunks, centralDir, eocd]);
-}
-
-describe("安卓独有字段透传(产品决策②)", () => {
-  test("APP zip 导入 → /settings 可见 → PC 导出 zip 的 settings.json 原样携带", async () => {
+describe("安卓独有字段结构化旁车保真与双向契约(第六章 §6.1)", () => {
+  test("APP zip 导入 → 运行时 /api/settings 干净无污染 + android-sidecar.json 落盘 → PC 导出 settings.json 原样带回", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rkh-passthrough-e2e-"));
     const proc = Bun.spawn(["bun", serverEntry, "--port", "18260", "--no-open"], {
       env: { ...process.env, RIKKAHUB_PC_DATA_DIR: dataDir, RIKKAHUB_ANALYTICS: "0" },
@@ -82,14 +30,14 @@ describe("安卓独有字段透传(产品决策②)", () => {
       const port = await waitForServerReady(proc);
       const base = `http://127.0.0.1:${port}`;
 
-      // 桌面端独有的本机路径字段(工作区引擎插件清单):导入 APP 备份后保桌面端的值,导出给 APP 时剥离。
+      // 桌面端独有的本机路径字段与插件绑定:导入 APP 备份后保桌面端的值,导出给 APP 时剥离
       const pluginPathsRes = await fetch(`${base}/api/settings/dev/pi-plugin-paths`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ paths: [dataDir] }),
       });
       expect(pluginPathsRes.status).toBe(200);
-      // 插件记录 + 助手绑定(桌面端独有):同 id 的助手在 APP 备份里也有,导入后绑定仍是桌面端的。
+
       const localPlugin = join(dataDir, "demo-plugin");
       mkdirSync(localPlugin, { recursive: true });
       writeFileSync(join(localPlugin, "index.js"), "export default function () {}\n");
@@ -101,6 +49,7 @@ describe("安卓独有字段透传(产品决策②)", () => {
       expect(installRes.status).toBe(200);
       const pluginId = ((await installRes.json()) as { plugin: { id: string } }).plugin.id;
       expect(pluginId).toBe("pi:demo-plugin");
+
       const bindRes = await fetch(`${base}/api/settings/assistant/plugins`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -108,32 +57,56 @@ describe("安卓独有字段透传(产品决策②)", () => {
       });
       expect(bindRes.status).toBe(200);
 
-      // 安卓 settings.json:PC 类型系统不认识的顶层字段 + 助手内字段
       const androidSettings = {
-        fastModelId: "android-fast-model-uuid",
-        // APP 原生开关(手机端关掉了聊天建议):PC 未定制(出厂默认 true)→ 合并采纳 APP 值。
-        // titleGenerationEnabled 是 PC 先行字段,APP 备份没有 → 必须保 PC(默认 true)。
+        fastModelId: APP_FAST_MODEL_ID,
+        ocrModelId: DANGLING_MODEL_ID, // 悬空 UUID:合并后不存在该模型,必须被 D-4 拦截不污染 PC
         enableSuggestion: false,
-        backupReminderConfig: { enabled: true, intervalDays: 7 },
+        enableAutoTitle: false,
+        launchCount: 42,
+        backupReminderConfig: { enabled: true, intervalDays: 7, lastBackupTime: 123 },
         customThemes: [{ id: "t1", name: "AMOLED", seed: "#000000" }],
-        assistants: [{
-          id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-          name: "手机端助手",
-          androidOnlyPerAssistantFlag: "keep-me",
-        }, {
-          id: SHARED_ASSISTANT_ID,
-          name: "两端都有的助手",
-        }],
-        displaySetting: { showDateTimeInMessage: true },
-        // APP 选中的搜索服务是 DeepSeek(APP 3.0.0 起有):导入后可用、选中,导出原样带回。
+        providers: [
+          {
+            id: APP_PROVIDER_ID,
+            type: "openai",
+            name: "手机自建网关",
+            baseUrl: "https://app-relay.example/v1",
+            apiKey: "sk-app-relay",
+            enabled: true,
+            models: [
+              {
+                id: APP_FAST_MODEL_ID,
+                modelId: "gpt-4.1-mini",
+                displayName: "GPT-4.1 Mini",
+              },
+            ],
+          },
+        ],
+        assistants: [
+          {
+            id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            name: "手机端助手",
+            autoConsolidateMemory: true,
+            androidOnlyPerAssistantFlag: "keep-me",
+          },
+          {
+            id: SHARED_ASSISTANT_ID,
+            name: "两端都有的助手",
+          },
+        ],
+        displaySetting: {
+          showDateTimeInMessage: true,
+          sendOnEnter: false,
+        },
         searchServices: [
-          { type: "bing_local", id: "11111111-2222-3333-4444-555555555555" },
+          { type: "bing_local", id: "11111111-2222-4333-8444-555555555555" },
           { type: "deepseek", id: DEEPSEEK_SERVICE_ID, apiKey: "sk-synthetic-app" },
         ],
         searchServiceSelected: 1,
       };
-      const zip = buildStoredZip([
-        { name: "settings.json", data: Buffer.from(JSON.stringify(androidSettings), "utf8") },
+
+      const zip = buildZip([
+        { name: "settings.json", data: JSON.stringify(androidSettings), method: 0 },
       ]);
 
       const importRes = await fetch(`${base}/api/data/import`, {
@@ -143,48 +116,72 @@ describe("安卓独有字段透传(产品决策②)", () => {
       });
       expect(importRes.status).toBe(200);
 
-      // 导入后 PC 运行时 settings 里字段在场(saveState 写回的就是它)
-      const settings = await (await fetch(`${base}/api/settings`)).json() as Record<string, unknown>;
-      expect(settings.fastModelId).toBe("android-fast-model-uuid");
-      expect(settings.enableSuggestion).toBe(false); // APP 关闭态按标量语义采纳
-      expect(settings.titleGenerationEnabled).toBe(true); // APP 无此键 → 保 PC 默认
-      expect((settings.backupReminderConfig as Record<string, unknown>).intervalDays).toBe(7);
-      expect(Array.isArray(settings.customThemes) && (settings.customThemes as unknown[]).length).toBe(1);
-      const importedAssistant = (settings.assistants as Array<Record<string, unknown>>)
-        .find((a) => a.id === "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
-      expect(importedAssistant?.androidOnlyPerAssistantFlag).toBe("keep-me");
-      expect((settings.displaySetting as Record<string, unknown>).showDateTimeInMessage).toBe(true);
+      // 1) 运行时 /api/settings 只包含干净的桌面端领域字段,绝不混入 Android 专属脏字段
+      const settings = (await (await fetch(`${base}/api/settings`)).json()) as Record<string, unknown>;
+      expect(settings.fastModelId).toBe(APP_FAST_MODEL_ID);
+      expect(settings.ocrModelId).not.toBe(DANGLING_MODEL_ID); // D-4:悬空 UUID 被安全拦截
+      expect(settings.enableSuggestion).toBe(false);
+      expect(settings.titleGenerationEnabled).toBe(false); // enableAutoTitle → titleGenerationEnabled
+      expect("backupReminderConfig" in settings).toBe(false);
+      expect("customThemes" in settings).toBe(false);
+      expect("showDateTimeInMessage" in (settings.displaySetting as Record<string, unknown>)).toBe(false);
+      // P1-7:手机端 sendOnEnter=false 绝不覆盖桌面端默认 Enter 发送
+      expect((settings.displaySetting as Record<string, unknown>).sendOnEnter).not.toBe(false);
+
+      // 旁车文件已落盘保存全部 Android 专属字段
+      const sidecarPath = join(dataDir, "android-sidecar.json");
+      expect(existsSync(sidecarPath)).toBe(true);
+      const sidecarDisk = JSON.parse(readFileSync(sidecarPath, "utf8")) as Record<string, any>;
+      expect(sidecarDisk.launchCount).toBe(42);
+      expect(sidecarDisk.topLevelSettings?.backupReminderConfig?.intervalDays).toBe(7);
+
       expect(settings.devPiPluginPaths).toEqual([dataDir]);
       expect((settings.enginePlugins as Array<{ id: string }>).map((record) => record.id)).toEqual([pluginId]);
-      const sharedAssistant = (settings.assistants as Array<Record<string, unknown>>).find((a) => a.id === SHARED_ASSISTANT_ID);
+      const sharedAssistant = (settings.assistants as Array<Record<string, unknown>>).find(
+        (a) => a.id === SHARED_ASSISTANT_ID,
+      );
+      const importedAssistant = (settings.assistants as Array<Record<string, unknown>>).find(
+        (a) => a.id === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      );
       expect(sharedAssistant?.name).toBe("两端都有的助手");
       expect(sharedAssistant?.enginePluginIds).toEqual([pluginId]);
       expect(importedAssistant?.enginePluginIds).toEqual([]);
+      expect("androidOnlyPerAssistantFlag" in (importedAssistant ?? {})).toBe(false);
+
       const services = settings.searchServices as Array<Record<string, unknown>>;
       expect(services.filter((service) => service.type === "deepseek")).toEqual([
         { type: "deepseek", id: DEEPSEEK_SERVICE_ID, apiKey: "sk-synthetic-app" },
       ]);
       expect(services[settings.searchServiceSelected as number]?.id).toBe(DEEPSEEK_SERVICE_ID);
 
-      // PC 导出 zip → settings.json 原样携带(APP 全量替换导入时不归零)
+      // 2) PC 导出 zip → settings.json 从旁车无损还原全部 Android 专属字段
       const exportRes = await fetch(`${base}/api/data/export`);
       expect(exportRes.status).toBe(200);
       const zipBuf = Buffer.from(await exportRes.arrayBuffer());
       const entry = readZipEntries(zipBuf).find((e) => e.name === "settings.json");
       expect(entry).toBeDefined();
-      const exported = JSON.parse(entry!.data.toString("utf8")) as Record<string, unknown>;
-      expect(exported.fastModelId).toBe("android-fast-model-uuid");
-      // 关闭态随导出回带(APP 全量替换导入后建议仍是关的);PC 先行键原样携带,APP 安全忽略。
+      const exported = JSON.parse(entry!.data.toString("utf8")) as Record<string, any>;
+      expect(exported.fastModelId).toBe(APP_FAST_MODEL_ID);
       expect(exported.enableSuggestion).toBe(false);
-      expect(exported.titleGenerationEnabled).toBe(true);
-      expect((exported.backupReminderConfig as Record<string, unknown>).intervalDays).toBe(7);
-      expect(Array.isArray(exported.customThemes) && (exported.customThemes as unknown[]).length).toBe(1);
-      const exportedAssistant = (exported.assistants as Array<Record<string, unknown>>)
-        .find((a) => a.id === "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+      expect(exported.enableAutoTitle).toBe(false);
+      expect("titleGenerationEnabled" in exported).toBe(false);
+      expect(exported.launchCount).toBe(42);
+      expect(exported.backupReminderConfig.intervalDays).toBe(7);
+      expect(Array.isArray(exported.customThemes) && exported.customThemes.length).toBe(1);
+      expect(exported.displaySetting.showDateTimeInMessage).toBe(true);
+      expect(exported.displaySetting.sendOnEnter).toBe(false);
+
+      const exportedAssistant = (exported.assistants as Array<Record<string, unknown>>).find(
+        (a) => a.id === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      );
+      expect(exportedAssistant?.autoConsolidateMemory).toBe(true);
       expect(exportedAssistant?.androidOnlyPerAssistantFlag).toBe("keep-me");
+      expect("allowConversationPromptInjection" in (exportedAssistant ?? {})).toBe(false);
       expect("devPiPluginPaths" in exported).toBe(false);
       expect("enginePlugins" in exported).toBe(false);
-      expect((exported.assistants as Array<Record<string, unknown>>).every((a) => !("enginePluginIds" in a))).toBe(true);
+      expect((exported.assistants as Array<Record<string, unknown>>).every((a) => !("enginePluginIds" in a))).toBe(
+        true,
+      );
       const exportedServices = exported.searchServices as Array<Record<string, unknown>>;
       expect(exportedServices.filter((service) => service.type === "deepseek")).toEqual([
         { type: "deepseek", id: DEEPSEEK_SERVICE_ID, apiKey: "sk-synthetic-app" },

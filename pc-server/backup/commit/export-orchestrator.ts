@@ -13,6 +13,7 @@ import { flushConvDirtyNow } from "../../conversations";
 import type { Settings } from "../../foundation/types/settings";
 import { memoryStore } from "../../memory";
 import { flushSaveState } from "../../persistence/json-store";
+import { writeAndroidCompatTrackToZip } from "../android-codec/room-v36-builder";
 import { ZipWriter, type ZipWriterOptions } from "../archive/zip-writer";
 import { withBackupLock, type BackupOperationKind } from "../mutex";
 import {
@@ -46,10 +47,10 @@ export interface ExportOrchestratorOptions extends PcSnapshotExportOptions {
   onProgress?: BackupProgressCallback;
   zipOptions?: ZipWriterOptions;
   /**
-   * 阶段四接入 `android-codec` 后注入：在同一个 `ZipWriter` 内写入 `settings.json`、`rikka_hub.db`（Room v36）
-   * 以及跨持有域共享附件的独立 `<stem>_c<k>.<ext>` 物理副本。
+   * 双轨导出中的 Android 兼容轨写入器（默认自动挂载 `writeAndroidCompatTrackToZip`，写入 `settings.json` 与 Room v36 `rikka_hub.db`；
+   * 仅在纯 `pc-snapshot` 隔离单测需跳过时显式传 `null`）。
    */
-  androidTrackWriter?: AndroidExportTrackWriter;
+  androidTrackWriter?: AndroidExportTrackWriter | null;
 }
 
 /**
@@ -83,8 +84,17 @@ export async function executeBackupExportToPath(
     });
     warnings.push(...pcTrack.warnings);
 
-    if (options?.androidTrackWriter) {
-      const androidResult = await options.androidTrackWriter({
+    const trackWriter =
+      options?.androidTrackWriter === undefined
+        ? (ctx: AndroidExportTrackContext) =>
+            writeAndroidCompatTrackToZip({
+              ...ctx,
+              sidecarFilePath: options?.sidecarFilePath,
+            })
+        : options.androidTrackWriter;
+
+    if (trackWriter) {
+      const androidResult = await trackWriter({
         writer,
         scope,
         nativeSettings: pcTrack.nativeSettings,

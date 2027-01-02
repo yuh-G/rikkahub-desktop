@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../backup/export";
+import { buildNativeExportSettings, encodeSettingsForAndroid } from "../backup";
 import { defaultSettings } from "../app-config/defaults";
 import {
   clearFaviconCacheForTests,
@@ -182,17 +182,16 @@ describe("assets/favicons — 域名清洗、SSRF 防护、魔数嗅探与缓存
     expect(settings.displaySetting.showMessageLinkIcons).toBe(true);
 
     const custom = {
-      assistants: [],
-      modeInjections: [],
+      ...settings,
       displaySetting: {
         ...settings.displaySetting,
         showMessageLinkIcons: false,
       },
     };
-    const androidOut = rewriteAvatarsInSettings(custom, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+    const androidOut = encodeSettingsForAndroid(custom);
     expect((androidOut.displaySetting as Record<string, unknown>).showMessageLinkIcons).toBeUndefined();
 
-    const pcOut = rewriteAvatarsInSettings(custom, PC_AVATAR_TYPE_TO_ANDROID, "to-pc");
+    const pcOut = buildNativeExportSettings(custom);
     expect((pcOut.displaySetting as Record<string, unknown>).showMessageLinkIcons).toBe(false);
   });
 });

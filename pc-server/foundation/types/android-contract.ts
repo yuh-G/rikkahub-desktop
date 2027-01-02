@@ -21,13 +21,24 @@
 
 export { PC_KNOWN_ASR_TYPES } from "./index";
 
-// ── 安卓判别符全集(vendored,以安卓参考仓 Kotlin 源码 @SerialName 为准)────────────
-// 来源模块(2026-09-19 复核;同步层据此定位 Kotlin 文件):
-// - search/src/main/java/me/rerere/search/SearchService.kt   sealed SearchServiceOptions
-// - ai/src/main/java/me/rerere/ai/ui/UIMessagePart.kt        sealed UIMessagePart
-// - ai/src/main/java/me/rerere/ai/ui/UIMessageAnnotation.kt  sealed UIMessageAnnotation
-// - speech/.../tts/provider/TTSProviderSetting.kt            sealed TTSProviderSetting
-// - speech/.../asr/ASRProviderSetting.kt                     sealed ASRProviderSetting
+// ── 安卓 Room Schema 与判别符全集(vendored,以安卓参考仓 v3.5.1 Kotlin 源码 @SerialName 为准) ──
+// 来源模块(由 backup/android-contract-sync.test.ts 在参考仓在场时自动机械比对):
+// - app/schemas/me.rerere.rikkahub.data.db.AppDatabase/36.json
+// - app/src/main/java/me/rerere/rikkahub/data/datastore/Settings.kt
+// - app/src/main/java/me/rerere/rikkahub/data/sync/BackupManager.kt
+// - app/src/main/java/me/rerere/rikkahub/data/model/Assistant.kt
+// - app/src/main/java/me/rerere/rikkahub/data/ai/mcp/McpConfig.kt
+// - app/src/main/java/me/rerere/rikkahub/data/ai/tools/local/LocalToolOption.kt
+// - ai/src/main/java/me/rerere/ai/provider/ProviderSetting.kt
+// - ai/src/main/java/me/rerere/ai/core/{Reasoning.kt, MessageRole.kt}
+// - ai/src/main/java/me/rerere/ai/ui/{UIMessagePart.kt, UIMessageAnnotation.kt}
+// - mediagen/src/main/java/me/rerere/mediagen/provider/MediaGenerationProviderSetting.kt
+// - search/src/main/java/me/rerere/search/SearchService.kt
+// - speech/.../tts/provider/TTSProviderSetting.kt
+// - speech/.../asr/ASRProviderSetting.kt
+
+export const ANDROID_ROOM_SCHEMA_VERSION = 36;
+export const ANDROID_ROOM_IDENTITY_HASH = "8f4773902922a17974986d8e4646c090";
 
 export const ANDROID_SEARCH_SERVICE_TYPES: ReadonlySet<string> = new Set([
   "bing_local", "zhipu", "tavily", "exa", "searxng", "linkup", "brave", "metaso", "ollama",
@@ -35,9 +46,7 @@ export const ANDROID_SEARCH_SERVICE_TYPES: ReadonlySet<string> = new Set([
   "doubao", "deepseek", "kimi", "anysearch",
 ]);
 
-/** 安卓 UIMessagePart 全判别符。含已 @Deprecated 但仍在 sealed 集合内的 search/tool_call/
- *  tool_result(仍会被反序列化接受),以及 2.5.x ai 模块重构新增的 server_tool
- *  (UIMessagePart.kt:168)——之前 vendored 漏了它,正是「哨兵沉睡」事故的直接证据。 */
+/** 安卓 UIMessagePart 全判别符（含已 @Deprecated 但仍接受反序列化的 search/tool_call/tool_result 及 server_tool / notice）。 */
 export const ANDROID_MESSAGE_PART_TYPES: ReadonlySet<string> = new Set([
   "text", "image", "video", "audio", "document", "reasoning",
   "search", "tool_call", "tool_result", "tool", "server_tool", "notice",
@@ -52,4 +61,66 @@ export const ANDROID_TTS_PROVIDER_TYPES: ReadonlySet<string> = new Set([
 
 export const ANDROID_ASR_PROVIDER_TYPES: ReadonlySet<string> = new Set([
   "openai_realtime", "dashscope", "volcengine", "mimo", "step", "deepseek",
+]);
+
+export const ANDROID_PROVIDER_TYPES: ReadonlySet<string> = new Set([
+  "openai", "google", "claude", "chatgpt", "grok",
+]);
+
+export const ANDROID_MEDIA_GEN_PROVIDER_TYPES: ReadonlySet<string> = new Set([
+  "openai", "aliyun", "volcengine", "minimax", "openrouter", "apimart",
+]);
+
+export const ANDROID_MCP_SERVER_TYPES: ReadonlySet<string> = new Set([
+  "sse", "streamable_http",
+]);
+
+export const ANDROID_REASONING_LEVELS: ReadonlySet<string> = new Set([
+  "off", "auto", "low", "medium", "high", "xhigh", "max",
+]);
+
+export const ANDROID_INJECTION_POSITIONS: ReadonlySet<string> = new Set([
+  "before_system_prompt",
+  "after_system_prompt",
+  "top_of_chat",
+  "bottom_of_chat",
+  "at_depth",
+]);
+
+export const ANDROID_MESSAGE_ROLES: ReadonlySet<string> = new Set([
+  "system", "user", "assistant", "tool",
+]);
+
+export const ANDROID_TOOL_APPROVAL_STATES: ReadonlySet<string> = new Set([
+  "auto", "pending", "approved", "auto_approved", "denied", "answered",
+]);
+
+export const ANDROID_CHAT_FONT_FAMILIES: ReadonlySet<string> = new Set([
+  "default", "serif", "monospace", "custom",
+]);
+
+export const ANDROID_LOCAL_TOOL_OPTIONS: ReadonlySet<string> = new Set([
+  "javascript_engine",
+  "time_info",
+  "clipboard",
+  "tts",
+  "ask_user",
+  "screen_time",
+  "calendar",
+  "chart_display",
+  "phone_use",
+]);
+
+// ── PC-only 判别符导出过滤黑名单（与上方 ANDROID_* 严格不相交，由哨兵单测锁死）──────────
+
+export const PC_ONLY_SEARCH_SERVICE_TYPES: ReadonlySet<string> = new Set<string>();
+
+export const PC_ONLY_MESSAGE_PART_TYPES: ReadonlySet<string> = new Set(["loading"]);
+
+export const PC_ONLY_ANNOTATION_TYPES: ReadonlySet<string> = new Set([
+  "model_call_error",
+  "ocr_fallback_error",
+  "pi-fidelity",
+  "compaction_boundary",
+  "steered",
 ]);

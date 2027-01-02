@@ -1,21 +1,21 @@
-// 专题3 批2:PC↔APP 契约清洗单元测试。
+// 专题3 批2 + 第六章正向白名单契约:PC↔APP 契约清洗单元测试。
 // 背景(锁死原因):安卓 JsonInstant 无 coerceInputValues——非空字段收到显式 null、密封类
 // 收到未知判别符都直接抛 SerializationException;settings 恢复整体失败,会话解码
-// (loadMessageNodes)零容错,一条脏消息 = 会话永久打不开。以下契约破坏任何一条,
-// 用户症状都是"导入失败/会话打不开",且难以自查。
+// (loadMessageNodes)零容错,一条脏消息 = 会话永久打不开。
 import { describe, expect, test } from "bun:test";
 
+import { defaultSettings } from "../app-config/defaults";
 import { rewriteAndroidFileUrl, rewriteAndroidFileUrlsDeep } from "./file-refs";
 import {
+  decodeAndMergeAndroidSettingsIntoPc,
   downgradeUnknownPartForAndroid,
+  encodeSettingsForAndroid,
   filterAnnotationsForAndroid,
   filterMessagePartsForAndroid,
   filterSearchServicesForAndroid,
   filterTtsProvidersForAndroid,
-  PC_AVATAR_TYPE_TO_ANDROID,
-  rewriteAvatarsInSettings,
   toAndroidPresetMessage,
-} from "./export";
+} from "./index";
 
 describe("toAndroidPresetMessage(A-1 preset 形状)", () => {
   test("PC 简化形态 {role, content} 转成安卓 UIMessage 形状(parts 必填)", () => {
@@ -67,9 +67,7 @@ describe("filterAnnotationsForAndroid(A-2 注解过滤)", () => {
     ]);
   });
 
-  test("PC-only 的 steered(steer 插话标注)被过滤,安卓永远看不到", () => {
-    // 与 model_call_error 同款先例:steered 是纯 PC 元数据(可选 UI 标记),枚举判别符
-    // 若流入安卓会撑爆 UIMessageAnnotation 多态解码。备份零风险的行为锁。
+  test("PC-only 的 steered / pi-fidelity / compaction_boundary 被过滤,安卓永远看不到", () => {
     expect(
       filterAnnotationsForAndroid([
         { type: "steered" },
@@ -89,14 +87,17 @@ describe("filterAnnotationsForAndroid(A-2 注解过滤)", () => {
 
 describe("搜索服务过滤机制(S-1)与 custom_js 事故回归", () => {
   const services = [
-    { id: "a", type: "tavily", apiKey: "k" },
-    { id: "b", type: "custom_js", searchScript: "return []" },
-    { id: "c", type: "exa", apiKey: "k2" },
+    { id: "11111111-1111-4111-8111-000000000001", type: "tavily", apiKey: "k" },
+    { id: "11111111-1111-4111-8111-000000000002", type: "custom_js", searchScript: "return []" },
+    { id: "11111111-1111-4111-8111-000000000003", type: "exa", apiKey: "k2" },
   ];
 
   test("⚠️ custom_js 是安卓正式类型(CustomJsOptions),导出决不能再过滤它", () => {
-    // 事故回归锁:2026-07-28 曾误判 custom_js 为 PC-only 并过滤,会静默丢用户配置。
-    const out = rewriteAvatarsInSettings({ searchServices: services, searchServiceSelected: 1 }, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+    const out = encodeSettingsForAndroid({
+      ...defaultSettings(),
+      searchServices: services as any,
+      searchServiceSelected: 1,
+    }) as any;
     expect(out.searchServices.map((s: any) => s.type)).toEqual(["tavily", "custom_js", "exa"]);
     expect(out.searchServiceSelected).toBe(1);
   });
@@ -105,11 +106,11 @@ describe("搜索服务过滤机制(S-1)与 custom_js 事故回归", () => {
     const pcOnly = new Set(["custom_js"]);
     const r1 = filterSearchServicesForAndroid(services, 2, pcOnly);
     expect(r1.services.map((s: any) => s.type)).toEqual(["tavily", "exa"]);
-    expect(r1.selectedIndex).toBe(1); // 原选中 exa(下标2)→ 过滤后下标1
+    expect(r1.selectedIndex).toBe(1);
     const r2 = filterSearchServicesForAndroid(services, 1, pcOnly);
-    expect(r2.selectedIndex).toBe(0); // 选中项恰被过滤 → 回退 0
+    expect(r2.selectedIndex).toBe(0);
     const r3 = filterSearchServicesForAndroid([{ id: "b", type: "custom_js" }], 0, pcOnly);
-    expect(r3.services).toEqual([]); // 全滤空由调用方删键,安卓走默认
+    expect(r3.services).toEqual([]);
   });
 
   test("当前黑名单为空:任何类型都原样透传", () => {
@@ -130,7 +131,7 @@ describe("filterMessagePartsForAndroid(A-3 loading 过滤 + C3 白名单降级)"
       ]),
     ).toEqual([
       { type: "text", text: "hi" },
-      { type: "server_tool", toolName: "web_search", status: "completed" },
+      { type: "server_tool", toolCallId: "", toolName: "web_search", status: "completed" },
     ]);
   });
 
@@ -152,58 +153,90 @@ describe("filterMessagePartsForAndroid(A-3 loading 过滤 + C3 白名单降级)"
   });
 
   test("preset 消息里的 loading 仍被清洗、未知 part 仍被降级(toAndroidPresetMessage 链路)", () => {
-    const out = toAndroidPresetMessage({ role: "user", parts: [{ type: "loading" }, { type: "text", text: "x" }, { type: "pc_only_x" }] }) as any;
+    const out = toAndroidPresetMessage({
+      role: "user",
+      parts: [{ type: "loading" }, { type: "text", text: "x" }, { type: "pc_only_x" }],
+    }) as any;
     expect(out.parts.map((p: any) => p.type)).toEqual(["text", "text"]);
     expect(out.parts[1].text).toContain("pc_only_x");
   });
 });
 
-describe("C3:TTS/ASR provider 白名单清洗(旧 APP 多态解码保护)", () => {
-  test("PC 已知的 12 家 TTS 全部透传(当前两端对齐,实际不滤)", () => {
-    const known = ["system", "openai", "gemini", "minimax", "qwen", "groq", "xai", "mimo", "elevenlabs", "step", "fish-audio", "volcengine"]
-      .map((t) => ({ id: `id-${t}`, type: t, name: t }));
-    expect(filterTtsProvidersForAndroid(known)).toHaveLength(12);
+describe("C3 & D-2:TTS/ASR provider 白名单清洗与可空 selectedASRProviderId", () => {
+  test("Android 已知的 13 家 TTS(含 deepseek)全部透传", () => {
+    const known = [
+      "system",
+      "openai",
+      "gemini",
+      "minimax",
+      "qwen",
+      "groq",
+      "xai",
+      "mimo",
+      "elevenlabs",
+      "step",
+      "fish-audio",
+      "volcengine",
+      "deepseek",
+    ].map((t) => ({ id: `id-${t}`, type: t, name: t }));
+    expect(filterTtsProvidersForAndroid(known)).toHaveLength(13);
   });
 
-  test("TTS:未来 PC 先加的类型被滤掉,且选中 id 重定位到幸存项", () => {
-    const out = rewriteAvatarsInSettings({
+  test("TTS/ASR:未来 PC 先加的类型被滤掉,且选中 id 重定位到幸存项", () => {
+    const TTS_A = "11111111-1111-4111-8111-0000000000a1";
+    const TTS_B = "11111111-1111-4111-8111-0000000000b2";
+    const TTS_C = "11111111-1111-4111-8111-0000000000c3";
+    const ASR_X = "22222222-2222-4222-8222-0000000000a1";
+    const ASR_Y = "22222222-2222-4222-8222-0000000000b2";
+
+    const out = encodeSettingsForAndroid({
+      ...defaultSettings(),
       ttsProviders: [
-        { id: "a", type: "openai", name: "A" },
-        { id: "b", type: "acme_future_tts", name: "B" },
-        { id: "c", type: "step", name: "C" },
-      ],
-      selectedTTSProviderId: "b", // 选中项被滤 → 应重定位
+        { id: TTS_A, type: "openai", name: "A" },
+        { id: TTS_B, type: "acme_future_tts", name: "B" },
+        { id: TTS_C, type: "step", name: "C" },
+      ] as any,
+      selectedTTSProviderId: TTS_B,
       asrProviders: [
-        { id: "x", type: "openai_realtime", name: "X" },
-        { id: "y", type: "acme_future_asr", name: "Y" },
-      ],
-      selectedASRProviderId: "x",
-    }, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+        { id: ASR_X, type: "openai_realtime", name: "X" },
+        { id: ASR_Y, type: "acme_future_asr", name: "Y" },
+      ] as any,
+      selectedASRProviderId: ASR_X,
+    }) as any;
+
     expect(out.ttsProviders.map((p: any) => p.type)).toEqual(["openai", "step"]);
-    expect(out.selectedTTSProviderId).toBe("a"); // 重定位到首个幸存项
+    expect(out.selectedTTSProviderId).toBe(TTS_A);
     expect(out.asrProviders.map((p: any) => p.type)).toEqual(["openai_realtime"]);
-    expect(out.selectedASRProviderId).toBe("x"); // 未被滤则保留
+    expect(out.selectedASRProviderId).toBe(ASR_X);
   });
 
-  test("TTS/ASR 全被滤时选中 id 置空串(后续 uuidFields 兜底为随机 UUID,防拒收)", () => {
-    const out = rewriteAvatarsInSettings({
-      ttsProviders: [{ id: "b", type: "acme_only" }],
-      selectedTTSProviderId: "b",
+  test("D-2:TTS 全被滤时 selectedTTSProviderId 回退合法 UUID;ASR 为空时 selectedASRProviderId 必须为 null(绝不填假随机 UUID)", () => {
+    const out = encodeSettingsForAndroid({
+      ...defaultSettings(),
+      ttsProviders: [{ id: "11111111-1111-4111-8111-0000000000b2", type: "acme_only" }] as any,
+      selectedTTSProviderId: "11111111-1111-4111-8111-0000000000b2",
       asrProviders: [],
-    }, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+      selectedASRProviderId: null,
+    }) as any;
     expect(out.ttsProviders).toEqual([]);
-    expect(typeof out.selectedTTSProviderId).toBe("string"); // 不留悬挂 id
+    expect(out.selectedTTSProviderId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(out.selectedASRProviderId).toBeNull();
   });
 
-  test("to-pc 方向不做 TTS/ASR 清洗(APP→PC 须原样保留 mimo/step 等)", () => {
-    const src = {
-      ttsProviders: [{ id: "b", type: "acme_future_tts" }],
-      asrProviders: [{ id: "y", type: "mimo" }, { id: "z", type: "step" }],
-      selectedASRProviderId: "y",
-    };
-    const out = rewriteAvatarsInSettings(src, PC_AVATAR_TYPE_TO_ANDROID, "to-pc");
-    expect(out.asrProviders.map((p: any) => p.type)).toEqual(["mimo", "step"]);
-    expect(out.ttsProviders.map((p: any) => p.type)).toEqual(["acme_future_tts"]);
+  test("APP→PC 方向不做 TTS/ASR 类型删减(原样保留 mimo/step/deepseek 等)", () => {
+    const ASR_Y = "22222222-2222-4222-8222-0000000000b2";
+    const { mergedSettings } = decodeAndMergeAndroidSettingsIntoPc(defaultSettings(), {
+      ttsProviders: [{ id: "tts-future", type: "acme_future_tts", apiKey: "k" }],
+      asrProviders: [
+        { id: ASR_Y, type: "mimo", apiKey: "k1" },
+        { id: "22222222-2222-4222-8222-0000000000c3", type: "step", apiKey: "k2" },
+      ],
+      selectedASRProviderId: ASR_Y,
+    });
+    expect(mergedSettings.asrProviders.some((p: any) => p.type === "mimo")).toBe(true);
+    expect(mergedSettings.asrProviders.some((p: any) => p.type === "step")).toBe(true);
+    expect(mergedSettings.ttsProviders.some((p: any) => p.type === "acme_future_tts")).toBe(true);
+    expect(mergedSettings.selectedASRProviderId).toBe(ASR_Y);
   });
 });
 

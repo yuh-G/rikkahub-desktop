@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { mergeById } from "../foundation/utils";
-import { mergeKeyedCollectionById, withPcEnginePluginBindings } from "./import";
+import { mergeKeyedCollectionById, withPcEnginePluginBindings } from "./index";
 
 const OPENAI_ID = "1eeea727-9ee5-4cae-93e6-6fb01a4d051e"; // 两端共享的默认供应商固定 UUID
 

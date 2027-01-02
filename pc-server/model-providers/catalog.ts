@@ -433,18 +433,33 @@ const CATALOG_BY_ID = new Map<string, ProviderCatalogEntry>(
   PROVIDER_CATALOG.map((entry) => [entry.id, entry]),
 );
 
+export const SEAN_AI_PROVIDER_ID = "d8a0f36a-4b57-4d6d-9952-cf63bd2fc4e7";
+export const SEAN_AI_TRIAL_API_KEY_B64 =
+  "c2stTmpNTnk1RUtLZFNTWWxNR05hSFhKN1NjczJmZDRLUEREYURmaHpjcmVDa0RhYW5J";
+export const SEAN_AI_PRESET_MODEL_IDS: ReadonlySet<string> = new Set([
+  "cf44fe16-8dd3-4eef-9f8a-f5d1dd6dfa85", // gemini-3.1-pro
+  "198ce89f-3ced-46e5-be84-0ad011081a9c", // deepseek-v4.1-flash
+  "76744412-36ac-48a8-9f8c-1c4998ecfe58", // deepseek-v4-pro
+  "3599ef7a-3e13-4950-aee3-974c1940cf63", // 入梦 Flash
+]);
+
+export const CHATGPT_SIWC_PROVIDER_ID = "7ff4695a-4eec-4e91-8c6a-c5b1e1c349a8";
+export const GROK_OAUTH_PROVIDER_ID = "5ec4bda4-5511-4e86-9c3f-b08d37d23dc1";
+
 /** APP 端额外内置/推荐的供应商固定 UUID（PC 不在默认列表里放它们；APP→PC 导入时若未配置则跳过不污染 PC 左栏）。 */
 export const ANDROID_EXTRA_PRESET_PROVIDER_IDS: ReadonlySet<string> = new Set([
-  "1b1395ed-b702-4aeb-8bc1-b681c4456953", // AiHubMix
+  "1b1395ed-b702-4aeb-8bc1-b681c4456953", // AiHubMix（历史预置）
   "56a94d29-c88b-41c5-8e09-38a7612d6cf8", // 硅基流动
   "da93779f-3956-48cc-82ef-67bb482eaaf7", // 302.AI
   "2a05506f-3a59-450a-a493-33a82bc85a81", // APIMart
-  "aecf04fd-cb5c-4582-aed2-e8bf393923fd", // 随想AI网关
+  "aecf04fd-cb5c-4582-aed2-e8bf393923fd", // 随想AI网关（历史预置）
   "afbc54ad-807e-4455-9594-7d7a546356ad", // MaruCode
   "3de58b04-7ac6-4f25-8880-2e2638aeb1d6", // STA1N API
   "66b91691-6ea3-43d5-9cbf-256adf719206", // 小力孩文游AI
-  "d8a0f36a-4b57-4d6d-9952-cf63bd2fc4e7", // Sean AI
+  SEAN_AI_PROVIDER_ID,                     // Sean AI
   "228e2443-f3bb-4222-970c-2c800aff514d", // APP 推荐列表中的钠API
+  "e7277f61-a8e2-47ae-9591-4cd4872754e4", // 新希望
+  "12570f38-c170-4ef6-b92c-d02f5646902a", // 砂糖酒馆
 ]);
 
 export function catalogEntryById(providerId: string | null | undefined): ProviderCatalogEntry | undefined {

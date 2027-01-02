@@ -18,7 +18,7 @@ import { compareSemver } from "../foundation/utils";
 import { APP_VERSION } from "../updates/index";
 import { reportError } from "../observability/app-errors";
 import { MEMORY_FILE_SPLIT_MIGRATION, state } from "./json-store";
-import { collectReferencedFileIds } from "../backup/export";
+import { collectLiveReferencedFileIds } from "../files/live-refs";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CORRUPT_MAX_AGE_MS = 30 * DAY_MS;
@@ -151,6 +151,24 @@ export function sweepLegacyPiAgentDirIn(dir: string): boolean {
   }
 }
 
+/** 退役清理:二进制僵尸安卓模板库 rikka_hub_cached.db(-wal/-shm)已在 v10 全面由内置 Room v36 Schema
+ *  与结构化 android-sidecar.json 取代,清理用户目录中数 MB~数十 MB 的无读取方死文件。 */
+export function sweepRetiredCachedAndroidDbIn(dir: string): string[] {
+  const removed: string[] = [];
+  for (const name of ["rikka_hub_cached.db", "rikka_hub_cached.db-wal", "rikka_hub_cached.db-shm"]) {
+    const full = join(dir, name);
+    try {
+      if (existsSync(full)) {
+        unlinkSync(full);
+        removed.push(name);
+      }
+    } catch {
+      /* 被占用则留待下次启动重试 */
+    }
+  }
+  return removed;
+}
+
 /** 就绪后异步执行的卫生任务总入口(server-main.ts 调用)。 */
 export async function runDataDirHygiene(): Promise<void> {
   try {
@@ -158,6 +176,10 @@ export async function runDataDirHygiene(): Promise<void> {
     await Bun.sleep(3_000);
     if (sweepLegacyPiAgentDirIn(dataDir)) {
       reportError("persistence", "info", "数据目录清理：退役并移除旧版引擎数据目录", "pi-agent/(已迁到 engines/pi/)", "hygiene_pi_agent_dir_retired");
+    }
+    const removedCachedDb = sweepRetiredCachedAndroidDbIn(dataDir);
+    if (removedCachedDb.length > 0) {
+      reportError("persistence", "info", "数据目录清理：退役并移除旧版 APP 模板缓存库", removedCachedDb.join("、"), "hygiene_cached_android_db_retired");
     }
     const removedCorrupt = [...sweepCorruptQuarantineIn(dataDir), ...sweepCorruptQuarantineIn(memoryDir)];
     if (removedCorrupt.length > 0) {
@@ -174,7 +196,7 @@ export async function runDataDirHygiene(): Promise<void> {
     // 孤儿附件只统计提示(全库扫节点较重,按启动次数间隔执行)
     if (state.launchCount % ORPHAN_STATS_LAUNCH_INTERVAL === 1) {
       await Bun.sleep(0);
-      const stats = computeOrphanUploadStats(collectReferencedFileIds());
+      const stats = computeOrphanUploadStats(collectLiveReferencedFileIds());
       if (stats.orphanEntries > 0 || stats.untrackedFiles > 0) {
         const mb = (n: number) => (n / (1024 * 1024)).toFixed(1);
         reportError(

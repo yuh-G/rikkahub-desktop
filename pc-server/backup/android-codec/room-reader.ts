@@ -1,0 +1,898 @@
+// backup/android-codec/room-reader.ts — 跨版本 (v1~v36) Android 备份安全读取器与纯数据 RestorePlan 规划器
+//
+// 核心契约（第六章 §6.3.2 & 第四章 §4.3，根治 D-8、P0-1、P0-5、P1-2、P1-3、P1-7）：
+//   1. 两阶段零竞态恢复：
+//      - 阶段 A `stageAndroidBackupFromZip`：在进入恢复写闸门外按 `EffectiveRestoreScope` 流式提取所需条目
+//        （`effectiveFiles === false` 时 0 磁盘 IO 跳过数 GB 媒体块；绝不提取跨架构 `-shm` 共享内存文件）；
+//      - 阶段 B `buildAndroidRestorePlan`：在写闸门内基于最新冻结态 `liveContext` 产出纯数据不可变 `RestorePlan`，
+//        零全局 `state` 草稿纸污染；
+//   2. WAL 安全归并（根治 D-8）：
+//      - 物理删除任何残留 `rikka_hub-shm` / `rikka_hub.db-shm`，将 `rikka_hub-wal` 重命名为 `rikka_hub.db-wal`；
+//      - 以 `{ readwrite: true }` 打开临时副本并执行 `PRAGMA wal_checkpoint(TRUNCATE)`，确保未落主库的最新聊天帧 100% 归并；
+//   3. 跨代全表读取（v1~v36）：
+//      - 会话：`ConversationEntity` + `message_node`（及早期内联 `nodes` 回退），`splitSqliteMergedSurrogates` 代理对自愈，
+//        保留 `isContextCheckpoint`、`modelSnapshot`、`lastUsage`、`generationTimeMs`、`stepCount`、`NoticePart`；
+//      - 记忆：同时支持 v28~v36 `memory_file`（YAML Frontmatter + 多文件列表拆解 + 自由段落保真 + 旁车记录）
+//        与 v18~v27 旧版 `MemoryEntity`；
+//      - 文件与旁车：利用 `managed_files` 还原原始人类可读文件名与 MIME，采集全部 10 张扩展表进入 `android-sidecar.json`；
+//   4. 严格遵守 `4×2` 选择性合并契约：
+//      - 附件按 `sha256` 优先治愈本机 `path: ""` 虚条目，其次复用同内容实体文件，绝不翻倍、绝不运行孤儿文件 GC。
+
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { extname, join } from "node:path";
+import { Database } from "bun:sqlite";
+import { readSelectionPatch } from "../../assistants/extension-selection";
+import {
+  DEFAULT_ASSISTANT_ID,
+  getConversationsDb,
+  loadConversationNodesFromDb,
+} from "../../conversations";
+import { listAllConversationMetas } from "../../conversations/read-queries";
+import { filesDir } from "../../foundation/paths";
+import { tempDir } from "../../foundation/platform";
+import type {
+  AssistantMemory,
+  Conversation,
+  JsonValue,
+  Message,
+  MessageNode,
+  StoredFile,
+} from "../../foundation/types";
+import { guessMimeFromExt, isRecord, uniqueStrings } from "../../foundation/utils";
+import { GLOBAL_MEMORY_ID } from "../../memory";
+import { reportError } from "../../observability/app-errors";
+import {
+  applySingleDefaultAssistantMigration,
+  normalizeState,
+} from "../../persistence/state-load";
+import { inspectBackupArchive } from "../archive/inspect";
+import { ANDROID_ATTACHMENT_FOLDERS } from "../archive/path-safety";
+import { withZipReader, type ZipArchiveEntry } from "../archive/zip-reader";
+import {
+  executeRestoreWithFactory,
+  type RestoreCommitEnvironmentOptions,
+} from "../commit/restore-committer";
+import { hashFileSha256 } from "../file-refs";
+import { withBackupLock, type BackupOperationKind } from "../mutex";
+import {
+  buildLocalFilesContentIndex,
+  nextFileIdSafeFloor,
+} from "../pc-snapshot/file-id-remap";
+import {
+  buildRestoreWarnings,
+  newRestoreDegradationCounters,
+  RESTORE_GUARANTEED_MIGRATIONS,
+  type PcRestoreLiveContext,
+} from "../pc-snapshot/snapshot-import";
+import {
+  computeEffectiveRestoreScope,
+  type ArchiveInspection,
+  type BackupItem,
+  type BackupProgressCallback,
+  type EffectiveRestoreScope,
+  type RestoreConversationsPlan,
+  type RestoreDegradationCounters,
+  type RestorePlan,
+  type RestoreSummary,
+} from "../types";
+import { splitSqliteMergedSurrogates } from "./json-migrator";
+import { parseAndroidMemoryFilesToPc, type AndroidMemoryFileRow } from "./memory-bridge";
+import { decodeAndroidMessageToPc, mergeLegacyAndroidToolNodes } from "./message-codec";
+import { decodeAndMergeAndroidSettingsIntoPc } from "./settings-contracts";
+import {
+  readAndroidSidecar,
+  type AndroidSidecarData,
+  type AndroidSidecarMemoryFile,
+  type AndroidSidecarTables,
+} from "./sidecar-store";
+
+export interface StagedAndroidBackup {
+  readonly source: string;
+  readonly stagingDir: string;
+  readonly inspection: ArchiveInspection;
+  readonly scope: EffectiveRestoreScope;
+  readonly rawSettings: Record<string, unknown> | null;
+  cleanup(): void;
+}
+
+function shouldExtractAndroidEntry(entry: ZipArchiveEntry, scope: EffectiveRestoreScope): boolean {
+  const name = entry.name;
+  if (name === "settings.json") return false;
+  // 严禁解压跨架构 ARM64 SQLite -shm 共享内存文件（SQLite 按需自动重建）
+  if (name === "rikka_hub-shm" || name === "rikka_hub.db-shm") return false;
+
+  if (name === "rikka_hub.db" || name === "rikka_hub-wal" || name === "rikka_hub.db-wal") {
+    return scope.effectiveDb;
+  }
+
+  const slashIdx = name.indexOf("/");
+  if (slashIdx > 0) {
+    const folder = name.slice(0, slashIdx);
+    if ((ANDROID_ATTACHMENT_FOLDERS as readonly string[]).includes(folder)) {
+      return scope.effectiveFiles;
+    }
+  }
+  return false;
+}
+
+/**
+ * 阶段 A：预检并按有效作用域流式提取 `android-zip` 所需条目至独立临时目录。
+ */
+export async function stageAndroidBackupFromZip(
+  zipPath: string,
+  options?: {
+    source?: string;
+    requestedItems?: readonly BackupItem[] | readonly string[] | null;
+    stagingRootDir?: string;
+    onProgress?: BackupProgressCallback;
+  },
+): Promise<StagedAndroidBackup> {
+  const inspection = await inspectBackupArchive(zipPath);
+  if (inspection.format !== "android-zip") {
+    throw new Error(`Expected android-zip backup archive, got ${inspection.format}`);
+  }
+  const scope = computeEffectiveRestoreScope(options?.requestedItems, inspection);
+  const stagingDir =
+    options?.stagingRootDir ??
+    join(tempDir(), `rikkahub-app-stage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(stagingDir, { recursive: true });
+
+  let rawSettings: Record<string, unknown> | null = null;
+  try {
+    await withZipReader(zipPath, async (reader) => {
+      if (reader.hasEntry("settings.json")) {
+        const text = reader.readEntryText("settings.json");
+        const parsed = JSON.parse(text);
+        if (!isRecord(parsed)) {
+          throw new Error("Invalid Android settings.json: root must be a JSON object");
+        }
+        rawSettings = parsed;
+      }
+
+      options?.onProgress?.("正在校验并提取 APP 端备份归档...", 15);
+      await reader.extractMatchingToDirectory(stagingDir, {
+        filter: (entry) => shouldExtractAndroidEntry(entry, scope),
+        sanitizeWindowsReserved: true,
+        onProgress: (extracted, total) => {
+          if (total > 0) {
+            const pct = 15 + Math.round((extracted / total) * 55);
+            options?.onProgress?.(`正在解压数据 (${Math.round((extracted / total) * 100)}%)...`, pct);
+          }
+        },
+      });
+    });
+  } catch (err) {
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+
+  return {
+    source: options?.source ?? "android-restore",
+    stagingDir,
+    inspection,
+    scope,
+    rawSettings,
+    cleanup() {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+}
+
+// ── WAL 安全归一与跨代 Room SQLite 读取器 ────────────────────────────────────
+
+export interface AndroidManagedUploadMeta {
+  displayName: string;
+  mimeType: string;
+}
+
+export interface ParsedAndroidRoomDb {
+  conversations: Conversation[];
+  conversationExtras: Record<string, Record<string, JsonValue>>;
+  memories: AssistantMemory[];
+  sidecarMemoryFiles: AndroidSidecarMemoryFile[];
+  sidecarTables: AndroidSidecarTables;
+  managedUploadsByFileName: Map<string, AndroidManagedUploadMeta>;
+}
+
+function normalizeStagedAndroidWalAndOpen(stagingDir: string, dbPath: string): Database {
+  for (const shm of ["rikka_hub-shm", "rikka_hub.db-shm"]) {
+    const p = join(stagingDir, shm);
+    if (existsSync(p)) {
+      try {
+        rmSync(p, { force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  const walLegacy = join(stagingDir, "rikka_hub-wal");
+  const walTarget = join(stagingDir, "rikka_hub.db-wal");
+  if (existsSync(walLegacy) && !existsSync(walTarget)) {
+    try {
+      renameSync(walLegacy, walTarget);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const db = new Database(dbPath, { readwrite: true });
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch {
+    /* 单文件 VACUUM 库无 WAL 时忽略 */
+  }
+  return db;
+}
+
+function hasSqliteTable(db: Database, tableName: string): boolean {
+  return Boolean(
+    db
+      .query("SELECT name FROM sqlite_master WHERE type='table' AND name = ?")
+      .get(tableName),
+  );
+}
+
+function parseNodeMessagesJsonWithSurrogateRepair(
+  rawText: string,
+  counters: RestoreDegradationCounters,
+): unknown[] {
+  try {
+    const parsed = JSON.parse(rawText);
+    if (Array.isArray(parsed)) return parsed;
+    counters.messageNodesUnreadable += 1;
+    return [];
+  } catch {
+    const repaired = splitSqliteMergedSurrogates(rawText);
+    if (repaired !== rawText) {
+      try {
+        const parsed = JSON.parse(repaired);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        /* fall through */
+      }
+    }
+    counters.messageNodesUnreadable += 1;
+    return [];
+  }
+}
+
+function extractConversationSelectionAndExtras(row: Record<string, unknown>): {
+  extensionSelection: Conversation["extensionSelection"];
+  extra: Record<string, JsonValue> | null;
+} {
+  let extensionSelection: Conversation["extensionSelection"] = null;
+  const extra: Record<string, JsonValue> = {};
+
+  if (typeof row.folder_id === "string" && row.folder_id.trim()) {
+    extra.folder_id = row.folder_id.trim();
+  }
+  if (typeof row.workspace_cwd === "string" && row.workspace_cwd.trim()) {
+    extra.workspace_cwd = row.workspace_cwd.trim();
+  }
+  if (typeof row.config === "string" && row.config.trim()) {
+    extra.config = row.config.trim();
+    try {
+      const cfg = JSON.parse(row.config);
+      if (isRecord(cfg)) {
+        extra.configObj = cfg as Record<string, JsonValue>;
+        const { mcpServers, enabledSkills } = readSelectionPatch(cfg);
+        extensionSelection = {
+          mcpServers: mcpServers ?? [],
+          enabledSkills: enabledSkills ?? [],
+        };
+      }
+    } catch {
+      extensionSelection = null;
+    }
+  }
+
+  return {
+    extensionSelection,
+    extra: Object.keys(extra).length > 0 ? extra : null,
+  };
+}
+
+/**
+ * 预读 `managed_files` 表中的 `upload/<name>` 原始 `display_name` 与 `mime_type`（若库存在且含该表）。
+ */
+function readManagedUploadsMetaIfPresent(stagingDir: string, dbPath: string): Map<string, AndroidManagedUploadMeta> {
+  const map = new Map<string, AndroidManagedUploadMeta>();
+  if (!existsSync(dbPath)) return map;
+  let db: Database | null = null;
+  try {
+    db = normalizeStagedAndroidWalAndOpen(stagingDir, dbPath);
+    if (!hasSqliteTable(db, "managed_files")) return map;
+    const rows = db
+      .query("SELECT relative_path, display_name, mime_type FROM managed_files WHERE folder = 'upload'")
+      .all() as Array<{ relative_path?: unknown; display_name?: unknown; mime_type?: unknown }>;
+    for (const r of rows) {
+      const rel = typeof r.relative_path === "string" ? r.relative_path.replace(/\\/g, "/") : "";
+      const fileName = rel.startsWith("upload/") ? rel.slice("upload/".length) : rel;
+      if (!fileName || fileName.includes("/")) continue;
+      map.set(fileName, {
+        displayName:
+          typeof r.display_name === "string" && r.display_name.trim() ? r.display_name.trim() : fileName,
+        mimeType:
+          typeof r.mime_type === "string" && r.mime_type.trim()
+            ? r.mime_type.trim()
+            : guessMimeFromExt(extname(fileName)),
+      });
+    }
+  } catch {
+    /* 库损坏交由正式读库环节统一记入 counters.dbReadError */
+  } finally {
+    try {
+      db?.close(true);
+    } catch {
+      try {
+        db?.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return map;
+}
+
+export function readAndroidRoomDatabase(
+  stagingDir: string,
+  dbPath: string,
+  androidFilenameToPcId: ReadonlyMap<string, number>,
+  counters: RestoreDegradationCounters,
+): ParsedAndroidRoomDb {
+  const db = normalizeStagedAndroidWalAndOpen(stagingDir, dbPath);
+  try {
+    const conversations: Conversation[] = [];
+    const conversationExtras: Record<string, Record<string, JsonValue>> = {};
+
+    if (hasSqliteTable(db, "ConversationEntity")) {
+      const convRows = db
+        .query("SELECT * FROM ConversationEntity ORDER BY update_at DESC")
+        .all() as Record<string, unknown>[];
+      const hasNodeTable = hasSqliteTable(db, "message_node");
+      const nodeStmt = hasNodeTable
+        ? db.prepare("SELECT * FROM message_node WHERE conversation_id = ? ORDER BY node_index ASC")
+        : null;
+
+      try {
+        for (const row of convRows) {
+          const convId = String(row.id ?? "").trim();
+          if (!convId) continue;
+
+          let messageNodes: MessageNode[] = [];
+          if (nodeStmt) {
+            const nodeRows = nodeStmt.all(convId) as Record<string, unknown>[];
+            messageNodes = nodeRows
+              .map((nr) => {
+                const rawJson = typeof nr.messages === "string" ? nr.messages : "[]";
+                const rawList = parseNodeMessagesJsonWithSurrogateRepair(rawJson, counters);
+                const messages = rawList
+                  .map((m) => decodeAndroidMessageToPc(m, androidFilenameToPcId))
+                  .filter((m): m is Message => m !== null);
+                return {
+                  id: String(nr.id ?? Bun.randomUUIDv7()),
+                  messages,
+                  selectIndex: typeof nr.select_index === "number" ? nr.select_index : 0,
+                };
+              })
+              .filter((n) => n.messages.length > 0);
+          }
+
+          // 兼容远古 Room (v1~v14) 内联在 ConversationEntity.nodes 列中的节点列表
+          if (messageNodes.length === 0 && typeof row.nodes === "string" && row.nodes.trim() && row.nodes.trim() !== "[]") {
+            const inlineNodes = parseNodeMessagesJsonWithSurrogateRepair(row.nodes, counters);
+            messageNodes = inlineNodes
+              .filter(isRecord)
+              .map((nr) => {
+                const rawMsgs = Array.isArray(nr.messages) ? nr.messages : [];
+                const messages = rawMsgs
+                  .map((m) => decodeAndroidMessageToPc(m, androidFilenameToPcId))
+                  .filter((m): m is Message => m !== null);
+                return {
+                  id: typeof nr.id === "string" && nr.id ? nr.id : Bun.randomUUIDv7(),
+                  messages,
+                  selectIndex: typeof nr.selectIndex === "number" ? nr.selectIndex : 0,
+                };
+              })
+              .filter((n) => n.messages.length > 0);
+          }
+
+          messageNodes = mergeLegacyAndroidToolNodes(messageNodes);
+
+          const parseStringList = (val: unknown): string[] => {
+            try {
+              const decoded = JSON.parse(typeof val === "string" && val ? val : "[]");
+              return Array.isArray(decoded) ? decoded.map((x) => String(x)) : [];
+            } catch {
+              return [];
+            }
+          };
+
+          const { extensionSelection, extra } = extractConversationSelectionAndExtras(row);
+          if (extra) {
+            conversationExtras[convId] = extra;
+          }
+
+          conversations.push({
+            id: convId,
+            assistantId: String(row.assistant_id ?? DEFAULT_ASSISTANT_ID) || DEFAULT_ASSISTANT_ID,
+            systemPrompt: row.custom_system_prompt ? String(row.custom_system_prompt) : null,
+            title: String(row.title ?? ""),
+            messages: messageNodes,
+            chatSuggestions: parseStringList(row.suggestions),
+            isPinned: row.is_pinned === 1 || row.is_pinned === true,
+            createAt: Number(row.create_at ?? Date.now()),
+            updateAt: Number(row.update_at ?? Date.now()),
+            modeInjectionIds: parseStringList(row.mode_injection_ids),
+            lorebookIds: parseStringList(row.lorebook_ids),
+            extensionSelection,
+          });
+        }
+      } finally {
+        nodeStmt?.finalize();
+      }
+    }
+
+    // 记忆读取：优先 Room v28~v36 `memory_file`，同时兼容 v18~v27 旧版 `MemoryEntity`
+    const memories: AssistantMemory[] = [];
+    const sidecarMemoryFiles: AndroidSidecarMemoryFile[] = [];
+
+    if (hasSqliteTable(db, "memory_file")) {
+      const memFileRows = db
+        .query("SELECT assistant_id, path, content, updated_at FROM memory_file")
+        .all() as Array<{
+        assistant_id?: unknown;
+        path?: unknown;
+        content?: unknown;
+        updated_at?: unknown;
+      }>;
+      const normalizedRows: AndroidMemoryFileRow[] = memFileRows
+        .filter((r) => typeof r.path === "string" && typeof r.content === "string")
+        .map((r) => ({
+          assistantId:
+            typeof r.assistant_id === "string" && r.assistant_id.trim()
+              ? r.assistant_id.trim()
+              : GLOBAL_MEMORY_ID,
+          path: String(r.path),
+          content: String(r.content),
+          updatedAt:
+            typeof r.updated_at === "number" && Number.isFinite(r.updated_at)
+              ? r.updated_at
+              : Date.now(),
+        }));
+      const parsedMem = parseAndroidMemoryFilesToPc(normalizedRows);
+      memories.push(...parsedMem.memories);
+      sidecarMemoryFiles.push(...parsedMem.sidecarFiles);
+    }
+
+    if (hasSqliteTable(db, "MemoryEntity")) {
+      const legacyMemRows = db
+        .query("SELECT assistant_id, content FROM MemoryEntity ORDER BY id ASC")
+        .all() as Array<{ assistant_id?: unknown; content?: unknown }>;
+      const now = Date.now();
+      let seq = memories.length + 1;
+      for (const r of legacyMemRows) {
+        const content = typeof r.content === "string" ? r.content.trim() : "";
+        if (!content) continue;
+        memories.push({
+          id: seq++,
+          assistantId:
+            typeof r.assistant_id === "string" && r.assistant_id.trim()
+              ? r.assistant_id.trim()
+              : GLOBAL_MEMORY_ID,
+          content,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    }
+
+    // 采集全部 10 张扩展表进入结构化旁车
+    const readSidecarTable = (tableName: string): Record<string, JsonValue>[] | undefined => {
+      if (!hasSqliteTable(db, tableName)) return undefined;
+      const rows = db.query(`SELECT * FROM \`${tableName}\``).all() as Record<string, JsonValue>[];
+      return rows.length > 0 ? rows : undefined;
+    };
+
+    const sidecarTables: AndroidSidecarTables = {};
+    const folders = readSidecarTable("conversation_folder");
+    if (folders) sidecarTables.conversationFolders = folders;
+    const favorites = readSidecarTable("favorites");
+    if (favorites) sidecarTables.favorites = favorites;
+    const consolidations = readSidecarTable("memory_consolidation");
+    if (consolidations) sidecarTables.memoryConsolidations = consolidations;
+    const mediaSessions = readSidecarTable("media_creation_session");
+    if (mediaSessions) sidecarTables.mediaCreationSessions = mediaSessions;
+    const mediaNodes = readSidecarTable("media_creation_node");
+    if (mediaNodes) sidecarTables.mediaCreationNodes = mediaNodes;
+    const mediaRecords = readSidecarTable("media_creation_record");
+    if (mediaRecords) sidecarTables.mediaCreationRecords = mediaRecords;
+    const workspaces = readSidecarTable("workspaces");
+    if (workspaces) sidecarTables.workspaces = workspaces;
+    const genMedia = readSidecarTable("GenMediaEntity");
+    if (genMedia) sidecarTables.genMedia = genMedia;
+    const transHistory = readSidecarTable("translation_history");
+    if (transHistory) sidecarTables.translationHistory = transHistory;
+    const usageRecords = readSidecarTable("usage_record");
+    if (usageRecords) sidecarTables.usageRecords = usageRecords;
+
+    const managedUploadsByFileName = new Map<string, AndroidManagedUploadMeta>();
+    if (hasSqliteTable(db, "managed_files")) {
+      const rows = db
+        .query("SELECT relative_path, display_name, mime_type FROM managed_files WHERE folder = 'upload'")
+        .all() as Array<{ relative_path?: unknown; display_name?: unknown; mime_type?: unknown }>;
+      for (const r of rows) {
+        const rel = typeof r.relative_path === "string" ? r.relative_path.replace(/\\/g, "/") : "";
+        const fileName = rel.startsWith("upload/") ? rel.slice("upload/".length) : rel;
+        if (!fileName || fileName.includes("/")) continue;
+        managedUploadsByFileName.set(fileName, {
+          displayName:
+            typeof r.display_name === "string" && r.display_name.trim() ? r.display_name.trim() : fileName,
+          mimeType:
+            typeof r.mime_type === "string" && r.mime_type.trim()
+              ? r.mime_type.trim()
+              : guessMimeFromExt(extname(fileName)),
+        });
+      }
+    }
+
+    return {
+      conversations,
+      conversationExtras,
+      memories,
+      sidecarMemoryFiles,
+      sidecarTables,
+      managedUploadsByFileName,
+    };
+  } finally {
+    try {
+      db.close(true);
+    } catch {
+      try {
+        db.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/**
+ * 供 `snapshot-import.ts` 注入的过渡期 `pc-zip` 内 `rikka_hub.db` 读取回退器。
+ */
+export function readAndroidDbConversationsFallback(
+  dbPath: string,
+  stagingDir: string,
+  counters: RestoreDegradationCounters,
+): RestoreConversationsPlan {
+  const parsed = readAndroidRoomDatabase(stagingDir, dbPath, new Map(), counters);
+  return { conversations: parsed.conversations };
+}
+
+function countSkillDirectories(skillsDirPath: string): number {
+  if (!existsSync(skillsDirPath)) return 0;
+  let count = 0;
+  try {
+    for (const entry of readdirSync(skillsDirPath, { withFileTypes: true })) {
+      if (entry.isDirectory() && !entry.name.startsWith(".")) {
+        count += 1;
+      } else if (entry.isFile() && !entry.name.startsWith(".")) {
+        count += 1;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return count;
+}
+
+/**
+ * 阶段 B：基于已提取的 `StagedAndroidBackup` 与当前冻结的 `PcRestoreLiveContext` 构造纯数据不可变 `RestorePlan`。
+ */
+export function buildAndroidRestorePlan(
+  staged: StagedAndroidBackup,
+  liveContext: PcRestoreLiveContext & { sidecarFilePath?: string },
+): RestorePlan {
+  const { scope, stagingDir, rawSettings } = staged;
+  const filesDirPath = liveContext.filesDirPath ?? filesDir;
+  const counters = newRestoreDegradationCounters();
+  const priorSidecar = readAndroidSidecar(liveContext.sidecarFilePath);
+
+  // 1) FILES 域：`upload/*` 内容指纹去重 / 虚条目治愈 / 新文件单调分配
+  const nextFiles: StoredFile[] = liveContext.liveState.files.map((f) => ({ ...f }));
+  let nextFileIdCursor = nextFileIdSafeFloor(filesDirPath, liveContext.liveState);
+  const localIndex = buildLocalFilesContentIndex(nextFiles, filesDirPath);
+  const healedIds = new Set<number>();
+  const stagedFileCopies: Array<{ srcPath: string; destPath: string }> = [];
+  const androidFilenameToPcId = new Map<string, number>();
+  let filesImported = 0;
+
+  const stagedDbPath = join(stagingDir, "rikka_hub.db");
+  const managedUploadMeta =
+    scope.effectiveDb && existsSync(stagedDbPath)
+      ? readManagedUploadsMetaIfPresent(stagingDir, stagedDbPath)
+      : new Map<string, AndroidManagedUploadMeta>();
+
+  const stagedUploadDir = join(stagingDir, "upload");
+  if (scope.effectiveFiles && existsSync(stagedUploadDir)) {
+    const entries = readdirSync(stagedUploadDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && !e.isSymbolicLink())
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of entries) {
+      const srcPath = join(stagedUploadDir, entry.name);
+      let diskSize = 0;
+      try {
+        diskSize = statSync(srcPath).size;
+      } catch {
+        continue;
+      }
+      const sha256 = hashFileSha256(srcPath)?.toLowerCase() ?? undefined;
+      const managedMeta = managedUploadMeta.get(entry.name);
+      const ext = extname(entry.name) || extname(managedMeta?.displayName ?? "") || "";
+      const displayName = managedMeta?.displayName ?? entry.name;
+      const mimeType = managedMeta?.mimeType ?? guessMimeFromExt(ext);
+
+      if (sha256) {
+        // 优先治愈本机此前留下的 path: "" 待补齐虚条目
+        const placeholder = localIndex.findPlaceholderBySha256(sha256, healedIds);
+        if (placeholder) {
+          healedIds.add(placeholder.id);
+          const destPath = join(filesDirPath, `${placeholder.id}${ext}`);
+          stagedFileCopies.push({ srcPath, destPath });
+          const idx = nextFiles.findIndex((f) => f.id === placeholder.id);
+          if (idx >= 0) {
+            nextFiles[idx] = {
+              id: placeholder.id,
+              path: destPath,
+              fileName: placeholder.fileName || displayName,
+              mime: placeholder.mime || mimeType,
+              size: diskSize,
+              sha256,
+            };
+          }
+          androidFilenameToPcId.set(entry.name, placeholder.id);
+          counters.placeholdersHealed += 1;
+          filesImported += 1;
+          continue;
+        }
+
+        // 其次按尺寸 + sha256 复用本机既有物理文件（防多轮跨端导入附件翻倍）
+        const existingPhysical = localIndex.findPhysicalBySizeAndSha256(diskSize, sha256);
+        if (existingPhysical) {
+          androidFilenameToPcId.set(entry.name, existingPhysical.id);
+          counters.filesDeduped += 1;
+          continue;
+        }
+      }
+
+      const allocatedId = nextFileIdCursor++;
+      const destPath = join(filesDirPath, `${allocatedId}${ext}`);
+      stagedFileCopies.push({ srcPath, destPath });
+      nextFiles.push({
+        id: allocatedId,
+        path: destPath,
+        fileName: displayName,
+        mime: mimeType,
+        size: diskSize,
+        ...(sha256 ? { sha256 } : {}),
+      });
+      androidFilenameToPcId.set(entry.name, allocatedId);
+      filesImported += 1;
+    }
+  }
+
+  // 2) Settings 解码与七层合并（保持 `state.settings` 纯净，Android 独有项写入 `nextSidecar`）
+  let settingsImported = false;
+  let mergedSettings = structuredClone(liveContext.liveState.settings);
+  let nextSidecar: AndroidSidecarData | null = priorSidecar ? structuredClone(priorSidecar) : null;
+
+  if (rawSettings) {
+    const decoded = decodeAndMergeAndroidSettingsIntoPc(mergedSettings, rawSettings, {
+      priorSidecar: nextSidecar,
+      androidFilenameToPcId,
+    });
+    mergedSettings = decoded.mergedSettings;
+    nextSidecar = decoded.nextSidecar;
+    settingsImported = true;
+  }
+
+  const seededMigrations = uniqueStrings([
+    ...(liveContext.liveState.appliedMigrations ?? []),
+    ...RESTORE_GUARANTEED_MIGRATIONS,
+  ]);
+  const normalizedTempState = normalizeState({
+    settings: mergedSettings,
+    appliedMigrations: seededMigrations,
+  });
+  delete normalizedTempState.settings.lastRestoreReport;
+  applySingleDefaultAssistantMigration(normalizedTempState, { androidImportGuardOnly: true });
+
+  // 3) DATABASE 域：流式按需合并会话 + 记忆 + 10 张扩展表旁车
+  let conversationsPlan: RestoreConversationsPlan | null = null;
+  let memoryPlan: RestorePlan["memoryPlan"] = null;
+  let conversationsImported = 0;
+
+  if (scope.effectiveDb && existsSync(stagedDbPath)) {
+    try {
+      const parsedDb = readAndroidRoomDatabase(
+        stagingDir,
+        stagedDbPath,
+        androidFilenameToPcId,
+        counters,
+      );
+      conversationsImported = parsedDb.conversations.length;
+
+      // 将会话按 ID 合并入本机活库会话（同 ID 覆盖保证二次导入幂等，保留本机独有会话，按 updateAt 倒序）
+      const liveDb = getConversationsDb();
+      const liveMetas = liveDb ? listAllConversationMetas(liveDb) : [];
+      const incomingById = new Map<string, Conversation>();
+      for (const conv of parsedDb.conversations) {
+        incomingById.set(conv.id, conv);
+      }
+
+      const mergedConversations: Conversation[] = [];
+      const seenConvIds = new Set<string>();
+      for (const meta of liveMetas) {
+        seenConvIds.add(meta.id);
+        if (incomingById.has(meta.id)) {
+          mergedConversations.push(incomingById.get(meta.id)!);
+        } else {
+          mergedConversations.push({
+            ...meta,
+            messages: liveDb ? loadConversationNodesFromDb(liveDb, meta.id) : [],
+          });
+        }
+      }
+      for (const conv of parsedDb.conversations) {
+        if (!seenConvIds.has(conv.id)) {
+          mergedConversations.push(conv);
+        }
+      }
+      mergedConversations.sort((a, b) => b.updateAt - a.updateAt);
+      conversationsPlan = {
+        conversations: mergedConversations,
+        // Android 导入不覆盖本机 pc_workspace 与 pc_engine_entry
+      };
+
+      if (parsedDb.memories.length > 0) {
+        memoryPlan = {
+          mode: "merge-flat",
+          entries: parsedDb.memories,
+        };
+      }
+
+      // 更新旁车中的会话扩展、非 /profile.md 记忆文件与 Room v36 扩展表
+      const baseSidecar: AndroidSidecarData = nextSidecar ?? {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+      };
+      baseSidecar.updatedAt = new Date().toISOString();
+      if (Object.keys(parsedDb.conversationExtras).length > 0) {
+        baseSidecar.conversationExtras = {
+          ...(baseSidecar.conversationExtras ?? {}),
+          ...parsedDb.conversationExtras,
+        };
+      }
+      baseSidecar.memoryFiles = parsedDb.sidecarMemoryFiles;
+      baseSidecar.tables = parsedDb.sidecarTables;
+      nextSidecar = baseSidecar;
+    } catch (err) {
+      counters.dbReadError = err instanceof Error ? err.message : String(err);
+      conversationsPlan = null;
+      reportError(
+        "backup",
+        "error",
+        "APP 端会话数据库 (rikka_hub.db) 读取失败，已降级为仅恢复设置与可用文件",
+        err,
+        "android_db_unreadable",
+      );
+    }
+  }
+
+  // 4) 目录级资产合并计划（Android 导入采用合并语义，绝不清空 PC 既有技能/字体/壁纸/全局 AGENTS.md）
+  const stagedSkillsDir = join(stagingDir, "skills");
+  const hasStagedSkills = scope.effectiveFiles && existsSync(stagedSkillsDir);
+  const skillsImported = hasStagedSkills ? countSkillDirectories(stagedSkillsDir) : 0;
+
+  const stagedFontsDir = join(stagingDir, "fonts");
+  const hasStagedFonts = scope.effectiveFiles && existsSync(stagedFontsDir);
+
+  const stagedMediaDir = join(stagingDir, "media_creation");
+  const hasStagedMedia = scope.effectiveFiles && existsSync(stagedMediaDir);
+
+  const warnings = buildRestoreWarnings(counters);
+
+  return {
+    source: staged.source,
+    format: "android-zip",
+    scope,
+    settingsImported,
+    nextSettings: normalizedTempState.settings,
+    appliedMigrations: normalizedTempState.appliedMigrations ?? seededMigrations,
+    androidAssistantGuardOnly: true,
+    conversationsPlan,
+    memoryPlan,
+    studioPlan: null,
+    androidSidecarAction:
+      settingsImported || scope.effectiveDb ? { kind: "write", data: nextSidecar } : { kind: "keep" },
+    filesDomain: {
+      nextFiles,
+      nextFileId: Math.max(nextFileIdCursor, liveContext.liveState.nextFileId),
+      stagedFileCopies,
+      extractedTextWrites: [],
+      skillsAction: hasStagedSkills
+        ? { kind: "merge-from-dir", srcDir: stagedSkillsDir }
+        : { kind: "keep" },
+      fontsAction: hasStagedFonts
+        ? { kind: "merge-flat", srcDir: stagedFontsDir }
+        : { kind: "keep" },
+      wallpapersAction: { kind: "keep" },
+      mediaCreationAction: hasStagedMedia
+        ? { kind: "merge", srcDir: stagedMediaDir }
+        : { kind: "keep" },
+      engineUploadsAction: { kind: "keep" },
+      globalAgentsAction: { kind: "keep" },
+      // Android 合并路径保留本机全部既有文件，严禁运行孤儿物理 GC
+      allowOrphanFileGc: false,
+    },
+    counters,
+    stats: {
+      filesImported,
+      skillsImported,
+      conversationsImported,
+    },
+    warnings,
+  };
+}
+
+/**
+ * 端到端从磁盘上的 `android-zip` 执行两阶段恢复（提取在写闸门外，规划与提交在 6 阶段写闸门内）。
+ */
+export async function restoreAndroidBackupFromZipPath(
+  zipPath: string,
+  options?: RestoreCommitEnvironmentOptions & {
+    source?: string;
+    requestedItems?: readonly BackupItem[] | readonly string[] | null;
+    onProgress?: BackupProgressCallback;
+  },
+): Promise<RestoreSummary> {
+  const staged = await stageAndroidBackupFromZip(zipPath, {
+    source: options?.source,
+    requestedItems: options?.requestedItems,
+    onProgress: options?.onProgress,
+  });
+  try {
+    return await executeRestoreWithFactory(
+      staged.scope.effectiveDb,
+      (liveCtx) =>
+        buildAndroidRestorePlan(staged, {
+          ...liveCtx,
+          sidecarFilePath: options?.sidecarFilePath,
+        }),
+      options,
+    );
+  } finally {
+    staged.cleanup();
+  }
+}
+
+export async function restoreAndroidBackupFromZipPathWithLock(
+  operationKind: BackupOperationKind,
+  zipPath: string,
+  options?: RestoreCommitEnvironmentOptions & {
+    source?: string;
+    requestedItems?: readonly BackupItem[] | readonly string[] | null;
+    onProgress?: BackupProgressCallback;
+  },
+): Promise<RestoreSummary> {
+  return withBackupLock(operationKind, () => restoreAndroidBackupFromZipPath(zipPath, options));
+}

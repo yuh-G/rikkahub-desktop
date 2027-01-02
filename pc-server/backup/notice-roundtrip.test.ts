@@ -14,11 +14,10 @@ const jsonStore = await import("../persistence/json-store");
 const { defaultState } = await import("../app-config/defaults");
 const conversations = await import("../conversations");
 const { searchMessageFts } = await import("../conversations/fts");
-const { applyAndroidZipBackupFromPath } = await import("./import");
-const { createSettingsBackupZipToPath } = await import("./export");
+const { executeBackupExportToPath, restoreBackupFromZipPath } = await import("./index");
 const { readZipEntries } = await import("../files/index");
 const { buildZip } = await import("../test-utils/build-zip");
-const schema = (await import("./android-schema-v24.json")).default as {
+const schema = (await import("./android-codec/android-schema-v36.json")).default as {
   database: { entities: Array<{ tableName: string; createSql: string }> };
 };
 
@@ -76,9 +75,12 @@ function appBackupZip(): string {
 }
 
 describe("notice 片段的备份往返", () => {
-  test("APP 导入:片段原样在、不进全文索引;导出给 APP:原样带回,不降级", () => {
+  test("APP 导入:片段原样在、不进全文索引;导出给 APP:原样带回,不降级", async () => {
     conversations.openConversationsDb();
-    const result = applyAndroidZipBackupFromPath(appBackupZip());
+    const result = await restoreBackupFromZipPath(appBackupZip(), {
+      skipBackgroundExtraction: true,
+      skipPluginReinstall: true,
+    });
     expect(result.dbReadError).toBeNull();
     expect(result.conversationsImported).toBe(1);
 
@@ -91,7 +93,7 @@ describe("notice 片段的备份往返", () => {
     expect(searchMessageFts(db, "后台命令已退出")).toEqual([]);
 
     const zipPath = join(scratch, "export.zip");
-    createSettingsBackupZipToPath(zipPath);
+    await executeBackupExportToPath(zipPath);
     const entry = readZipEntries(readFileSync(zipPath)).find((item) => item.name === "rikka_hub.db");
     expect(entry).toBeDefined();
     const exportedPath = join(scratch, "exported-rikka_hub.db");

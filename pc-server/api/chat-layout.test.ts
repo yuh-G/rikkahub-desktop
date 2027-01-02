@@ -6,7 +6,7 @@ import { join } from "node:path";
 process.env.RIKKAHUB_PC_DATA_DIR = mkdtempSync(join(tmpdir(), "rkh-chat-layout-test-"));
 
 import { defaultSettings } from "../app-config/defaults";
-import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../backup/export";
+import { buildNativeExportSettings, encodeSettingsForAndroid } from "../backup";
 import {
   DEFAULT_WIDE_LAYOUT_MARGIN,
   parseWideLayoutMargin,
@@ -31,19 +31,18 @@ describe("chat-layout 纯计算与后端开发边距调节接口", () => {
     expect(defaults.displaySetting.wideLayoutMargin).toBe(DEFAULT_WIDE_LAYOUT_MARGIN);
 
     const custom = {
-      assistants: [],
-      modeInjections: [],
+      ...defaults,
       displaySetting: {
         ...defaults.displaySetting,
         wideLayout: true,
         wideLayoutMargin: "120px",
       },
     };
-    const androidOut = rewriteAvatarsInSettings(custom, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+    const androidOut = encodeSettingsForAndroid(custom);
     expect((androidOut.displaySetting as Record<string, unknown>).wideLayout).toBeUndefined();
     expect((androidOut.displaySetting as Record<string, unknown>).wideLayoutMargin).toBeUndefined();
 
-    const pcOut = rewriteAvatarsInSettings(custom, PC_AVATAR_TYPE_TO_ANDROID, "to-pc");
+    const pcOut = buildNativeExportSettings(custom);
     expect((pcOut.displaySetting as Record<string, unknown>).wideLayout).toBe(true);
     expect((pcOut.displaySetting as Record<string, unknown>).wideLayoutMargin).toBe("120px");
   });

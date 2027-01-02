@@ -38,6 +38,7 @@ const scratchDir = mkdtempSync(join(tmpdir(), "rkh-committer-zips-"));
 function resetCleanRuntime(): void {
   resetBackupMutexForTests();
   conversations.openConversationsDb();
+  conversations.initConversationsRuntime();
   conversations.resetConversationsDbTo([], [], { sessions: [], entries: [] });
   jsonStore.setState(defaultState() as unknown as State);
   memoryStore.clearAll();

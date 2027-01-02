@@ -12,7 +12,7 @@ const jsonStore = await import("../persistence/json-store");
 const { defaultState } = await import("../app-config/defaults");
 const conversations = await import("../conversations");
 const { appendEngineEntries, engineVisibleDigest, readEngineTables, sealEngineEntries, writeEngineSessionHeader } = await import("../conversations/engine-entries");
-const { createSettingsBackupZipToPath } = await import("./export");
+const { executeBackupExportToPath } = await import("./index");
 const { readZipEntries } = await import("../files/index");
 const { message } = await import("../foundation/utils");
 
@@ -40,7 +40,7 @@ function tableNames(db: Database): string[] {
 }
 
 describe("引擎私有条目备份面", () => {
-  test("桌面端 dump(format 3)带两表与原行;APP 端 rikka_hub.db 不含表也不含 payload", () => {
+  test("桌面端 dump(format 3)带两表与原行;APP 端 rikka_hub.db 不含表也不含 payload", async () => {
     conversations.openConversationsDb();
     const db = conversations.getConversationsDb()!;
     const user = message("USER", [{ type: "text", text: "问" }]);
@@ -62,7 +62,7 @@ describe("引擎私有条目备份面", () => {
     writeEngineSessionHeader(db, CONVERSATION_ID, "pi", { format: "pi-3", header: { marker: PAYLOAD_MARKER } });
 
     const zipPath = join(scratch, "backup.zip");
-    createSettingsBackupZipToPath(zipPath);
+    await executeBackupExportToPath(zipPath);
     const entries = readZipEntries(readFileSync(zipPath));
     const extract = (name: string) => {
       const data = entries.find((entry) => entry.name === name)?.data;
@@ -101,10 +101,10 @@ describe("引擎私有条目备份面", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM pc_engine_session WHERE conversation_id = ?").get(CONVERSATION_ID)).toEqual({ n: 0 });
   });
 
-  test("读取导出的 pc_conversations.db 后严格 close(true) 与立即删除目录不触发 Windows EBUSY", () => {
+  test("读取导出的 pc_conversations.db 后严格 close(true) 与立即删除目录不触发 Windows EBUSY", async () => {
     const tempDumpDir = mkdtempSync(join(tmpdir(), "rkh-dump-close-"));
     const zipPath = join(tempDumpDir, "backup.zip");
-    createSettingsBackupZipToPath(zipPath);
+    await executeBackupExportToPath(zipPath);
     const entries = readZipEntries(readFileSync(zipPath));
     const dumpBytes = entries.find((entry) => entry.name === "pc_conversations.db")?.data;
     expect(dumpBytes).toBeDefined();

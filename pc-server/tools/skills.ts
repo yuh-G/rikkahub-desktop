@@ -195,10 +195,6 @@ export function listSkillFiles(skillName: string) {
   return result.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export function exportSkills() {
-  return listSkills().map((skill) => ({ ...skill, content: readSkillContent(skill.name) ?? "" }));
-}
-
 export function importSkills(skills: unknown) {
   if (!Array.isArray(skills)) return;
   for (const item of skills) {

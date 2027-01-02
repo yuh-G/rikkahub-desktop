@@ -1,7 +1,7 @@
 // backup/workspace-android-export.test.ts — §9.1B 导出适配层单测（纯函数）。
 
 import { describe, expect, test } from "bun:test";
-import { adaptWorkspaceToolPartForAndroid } from "./workspace-android-export";
+import { adaptWorkspaceToolPartForAndroid } from "./index";
 
 function part(toolName: string, input: Record<string, unknown>, output: unknown[] = []) {
   return {

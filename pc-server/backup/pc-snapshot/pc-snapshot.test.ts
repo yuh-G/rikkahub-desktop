@@ -43,6 +43,7 @@ const scratchDir = mkdtempSync(join(tmpdir(), "rkh-pc-snapshot-zips-"));
 
 function resetCleanRuntime(): void {
   const db = conversations.getConversationsDb() ?? conversations.openConversationsDb();
+  conversations.initConversationsRuntime();
   conversations.resetConversationsDbTo([], [], { sessions: [], entries: [] });
   const fresh = defaultState() as unknown as State;
   jsonStore.setState(fresh);
@@ -568,7 +569,9 @@ describe("PC → PC v3 全量无损快照往返 & v1.5.0+ v2/format1 向后兼�
       expect(names).toContain("pc-engine-uploads/pi/my-plugin-1.0.0-abcd1234.tgz");
       expect(names).toContain("pc-engine-uploads/pi/scripts/helper.ts");
       const uploadEntries = names.filter((n) => n.startsWith("upload/"));
-      expect(uploadEntries).toHaveLength(2); // 孤儿 #5 被排除
+      // 2 个 PC 主附件(#3 与 #4) + 1 个 Android 跨持有域物理隔离副本(#4 同时被头像与会话引用 → _c1)，孤儿 #5 被排除
+      expect(uploadEntries).toHaveLength(3);
+      expect(uploadEntries.some((n) => n.includes("_c1."))).toBe(true);
       for (const u of uploadEntries) {
         const base = u.slice("upload/".length);
         expect(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(base)).toBe(true);

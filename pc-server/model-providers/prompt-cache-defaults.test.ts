@@ -104,7 +104,11 @@ describe("两个引擎读同一个生效值", () => {
 
 const serverRoot = resolve(import.meta.dir, "..");
 /** 允许按字面读 `.promptCaching` 的生产文件:默认值模块本身、加载时的一次性迁移、给 APP 的导出(判断是否已有显式值)。 */
-const ALLOWED_READERS = new Set(["model-providers/prompt-cache-defaults.ts", "persistence/state-load.ts", "backup/export.ts"]);
+const ALLOWED_READERS = new Set([
+  "model-providers/prompt-cache-defaults.ts",
+  "persistence/state-load.ts",
+  "backup/android-codec/provider-merge.ts",
+]);
 
 function productionFiles(dir: string): string[] {
   const out: string[] = [];

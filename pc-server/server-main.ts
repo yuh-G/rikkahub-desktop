@@ -80,8 +80,6 @@ const portValue = portEqualsArg?.split("=")[1] ?? (portIndex >= 0 ? Bun.argv[por
 if (process.platform === "linux") {
   const missing: string[] = [];
   const has = (cmd: string) => Bun.which(cmd) !== null;
-  if (!has("unzip")) missing.push("unzip  (backup restore from ZIP)");
-  if (!has("zip")) missing.push("zip  (backup export)");
   if (!has("wl-copy") && !has("xclip")) missing.push("wl-clipboard or xclip  (clipboard tool)");
   if (!has("espeak-ng")) missing.push("espeak-ng  (system TTS)");
   if (missing.length > 0) {

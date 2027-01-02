@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Model, Provider } from "../../foundation/types";
-import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../../backup/export";
+import { defaultSettings } from "../../app-config/defaults";
+import { encodeSettingsForAndroid } from "../../backup";
 import { enrichModel, inferModelAbilities, provider } from "../index";
 import {
   type ModelCatalog,
@@ -688,23 +689,20 @@ describe("resolveModelSpec — 正交 (Wire Dialect × Model Capability) 合成"
     expect(userDisabled.disabledAbilities).toEqual(["REASONING"]);
 
     // PC→APP 导出时剥离 disabledAbilities 与 reasoningOverride，保证移动端 kotlinx 反序列化零超界
-    const exported = rewriteAvatarsInSettings(
-      {
-        providers: [
-          makeProvider({
-            baseUrl: "https://oneapi.example.com/v1",
-            models: [
-              {
-                ...userDisabled,
-                reasoningOverride: { mode: "effort", levels: ["low", "high"] },
-              },
-            ],
-          }),
-        ],
-      },
-      PC_AVATAR_TYPE_TO_ANDROID,
-      "to-android",
-    );
+    const exported = encodeSettingsForAndroid({
+      ...defaultSettings(),
+      providers: [
+        makeProvider({
+          baseUrl: "https://oneapi.example.com/v1",
+          models: [
+            {
+              ...userDisabled,
+              reasoningOverride: { mode: "effort", levels: ["low", "high"] },
+            },
+          ],
+        }),
+      ],
+    }) as any;
     expect("disabledAbilities" in exported.providers[0].models[0]).toBe(false);
     expect("reasoningOverride" in exported.providers[0].models[0]).toBe(false);
   });

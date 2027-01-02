@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 
-import { filterAnnotationsForAndroid } from "../backup/export";
+import { filterAnnotationsForAndroid } from "../backup";
 import type { Conversation, MessagePart, Model } from "../foundation/types";
 import { id, message } from "../foundation/utils";
 import { flushSaveState, setState, state } from "../persistence/json-store";

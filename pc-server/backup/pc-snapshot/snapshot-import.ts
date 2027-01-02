@@ -999,9 +999,13 @@ export function buildPcSnapshotRestorePlan(
           oldIdToNewId.set(meta.id, resolvedId);
         }
       }
-      for (const entry of readdirSync(uploadDir)) {
-        if (claimedUploadEntries.has(entry) || !isSafeSingleFileName(entry)) continue;
-        processUploadItem(entry, undefined);
+      // 仅对 v1.5.0~v9 的 v2 老包兜底扫描未在 state.files 登记的裸 upload/ 条目；
+      // v3 双轨包在 state.files 中权威枚举全部 PC 附件，其余 upload/<stem>_c<k>.<ext> 为 Android 独立持有域副本，跳过防膨胀。
+      if (!(Number(rawManifest.version) >= 3)) {
+        for (const entry of readdirSync(uploadDir)) {
+          if (claimedUploadEntries.has(entry) || !isSafeSingleFileName(entry)) continue;
+          processUploadItem(entry, undefined);
+        }
       }
     }
 
@@ -1110,9 +1114,11 @@ export function buildPcSnapshotRestorePlan(
           oldIdToNewId.set(meta.id, resolvedId);
         }
       }
-      for (const entry of readdirSync(uploadDir)) {
-        if (claimedUploadEntries.has(entry) || !isSafeSingleFileName(entry)) continue;
-        registerFullReplaceUpload(entry, undefined);
+      if (!(Number(rawManifest.version) >= 3)) {
+        for (const entry of readdirSync(uploadDir)) {
+          if (claimedUploadEntries.has(entry) || !isSafeSingleFileName(entry)) continue;
+          registerFullReplaceUpload(entry, undefined);
+        }
       }
     }
 

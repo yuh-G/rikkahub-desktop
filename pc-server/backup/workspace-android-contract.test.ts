@@ -7,8 +7,7 @@
 //      解码永不抛(read 失败载荷这类"无判别符"条目由 wrap 兜底成 text part)。
 // 用一条含四工具×成功/失败/待审批的完整 agent 助手消息做夹具,贴近真实导出。
 import { describe, expect, test } from "bun:test";
-import { adaptWorkspaceToolPartForAndroid } from "./workspace-android-export";
-import { wrapToolOutputEntriesForAndroid } from "./export";
+import { adaptWorkspaceToolPartForAndroid, wrapToolOutputEntriesForAndroid } from "./index";
 
 /** 精确复刻 export.ts insertConversationsIntoDb 里 fixParts 的 tool 分支(adapt 后 wrap)。 */
 function exportToolPart(p: Record<string, unknown>): Record<string, unknown> {

@@ -14,7 +14,7 @@ const jsonStore = await import("../persistence/json-store");
 const { defaultState } = await import("../app-config/defaults");
 const { setState } = jsonStore;
 const { dataDir, piAgentDir } = await import("../foundation/paths");
-const { createSettingsBackupZipToPath } = await import("./export");
+const { executeBackupExportToPath } = await import("./index");
 const { readZipEntries } = await import("../files/index");
 const { readGlobalAgentsFile } = await import("../agents/global-agents");
 
@@ -38,7 +38,7 @@ describe("全局工作区指引备份面(引擎中立)", () => {
     try {
       const zipPath = join(process.env.RIKKAHUB_PC_DATA_DIR!, "backup-test.zip");
       await jsonStore.flushSaveState();
-      createSettingsBackupZipToPath(zipPath);
+      await executeBackupExportToPath(zipPath);
       expect(existsSync(zipPath)).toBe(true);
 
       const entries = readZipEntries(readFileSync(zipPath));
@@ -60,7 +60,7 @@ describe("全局工作区指引备份面(引擎中立)", () => {
     rmSync(join(dataDir, "AGENTS.md"), { force: true });
     writeFileSync(join(dataDir, "CLAUDE.md"), "legacy", "utf8");
     const zipPath = join(process.env.RIKKAHUB_PC_DATA_DIR!, "backup-test2.zip");
-    createSettingsBackupZipToPath(zipPath);
+    await executeBackupExportToPath(zipPath);
     try {
       const names = readZipEntries(readFileSync(zipPath)).map((entry) => entry.name);
       expect(names).toContain("CLAUDE.md");

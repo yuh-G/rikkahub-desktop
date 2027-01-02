@@ -4,12 +4,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { nextFileIdSafeFloor } from "./import";
+import { defaultState } from "../app-config/defaults";
+import { nextFileIdSafeFloor } from "./index";
 import { setState, state } from "../persistence/json-store";
 import type { State } from "../foundation/types";
 
 const priorState = state;
-afterAll(() => setState(priorState));
+afterAll(() => setState(priorState ?? (defaultState() as unknown as State)));
 
 describe("nextFileIdSafeFloor", () => {
   test("取内存 nextFileId、files 账本、磁盘文件名三者最大", () => {

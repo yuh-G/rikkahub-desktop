@@ -3,7 +3,8 @@
 // 旧版设置页示例是 [["k","v"]] 元组——落进备份后 APP 的 settings 解码整体失败。
 import { describe, expect, test } from "bun:test";
 
-import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../backup/export";
+import { defaultSettings } from "../app-config/defaults";
+import { buildNativeExportSettings, encodeSettingsForAndroid } from "../backup";
 import { normalizeMcpHeaders, readMcpHeaders, toMcpHeaderPairs } from "./mcp-headers";
 
 describe("readMcpHeaders:三种历史形状都能读", () => {
@@ -36,14 +37,22 @@ describe("写入形状 = 安卓 Pair 序列化", () => {
     expect(normalizeMcpHeaders([["A", "1"]])).toEqual([{ first: "A", second: "1" }]);
   });
 
-  test("导出给 APP 时旧元组被归一;to-pc 方向原样不动", () => {
+  test("导出给 APP 时旧元组被归一;桌面端原生快照保留原样", () => {
     const settings = {
-      mcpServers: [{ id: "s1", type: "sse", url: "https://x", commonOptions: { name: "S", headers: [["Authorization", "Bearer t"]] } }],
+      ...defaultSettings(),
+      mcpServers: [
+        {
+          id: "11111111-2222-4333-8444-555555555555",
+          type: "sse",
+          url: "https://x",
+          commonOptions: { name: "S", headers: [["Authorization", "Bearer t"]] },
+        },
+      ] as any,
     };
-    const out = rewriteAvatarsInSettings(settings, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+    const out = encodeSettingsForAndroid(settings) as any;
     expect(out.mcpServers[0].commonOptions.headers).toEqual([{ first: "Authorization", second: "Bearer t" }]);
     expect(out.mcpServers[0].commonOptions.name).toBe("S");
-    const back = rewriteAvatarsInSettings(settings, PC_AVATAR_TYPE_TO_ANDROID, "to-pc");
-    expect(back.mcpServers[0].commonOptions.headers).toEqual([["Authorization", "Bearer t"]]);
+    const nativePc = buildNativeExportSettings(settings) as any;
+    expect(nativePc.mcpServers[0].commonOptions.headers).toEqual([["Authorization", "Bearer t"]]);
   });
 });

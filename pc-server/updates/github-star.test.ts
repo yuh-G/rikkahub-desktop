@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../backup/export";
+import { defaultSettings } from "../app-config/defaults";
+import { buildNativeExportSettings, encodeSettingsForAndroid } from "../backup";
 import {
   buildStarredPath,
   createGitHubStarService,
@@ -146,18 +147,18 @@ describe("updates/github-star", () => {
 
   test("导出安卓备份时剥离 PC-only 的 displaySetting.githubStarPromptDismissed，PC 备份则保留", () => {
     const pcSettings = {
-      assistants: [],
-      modeInjections: [],
+      ...defaultSettings(),
       displaySetting: {
-        theme: "dark",
+        ...defaultSettings().displaySetting,
+        userNickname: "Mirsky",
         githubStarPromptDismissed: true,
       },
     };
-    const androidOut = rewriteAvatarsInSettings(pcSettings, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+    const androidOut = encodeSettingsForAndroid(pcSettings) as { displaySetting: Record<string, unknown> };
     expect(androidOut.displaySetting.githubStarPromptDismissed).toBeUndefined();
-    expect(androidOut.displaySetting.theme).toBe("dark");
+    expect(androidOut.displaySetting.userNickname).toBe("Mirsky");
 
-    const toPcOut = rewriteAvatarsInSettings(pcSettings, PC_AVATAR_TYPE_TO_ANDROID, "to-pc");
-    expect(toPcOut.displaySetting.githubStarPromptDismissed).toBe(true);
+    const pcNativeOut = buildNativeExportSettings(pcSettings);
+    expect(pcNativeOut.displaySetting.githubStarPromptDismissed).toBe(true);
   });
 });

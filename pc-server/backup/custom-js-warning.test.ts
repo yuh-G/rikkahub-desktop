@@ -3,7 +3,7 @@
 // 无脚本的 custom_js 壳、非 custom_js 服务都不触发。
 import { describe, expect, test } from "bun:test";
 
-import { customJsImportWarning, customJsScriptSignatures } from "./import";
+import { customJsImportWarning, customJsScriptSignatures } from "./index";
 
 const service = (id: string, script: string, extra: Record<string, unknown> = {}) => ({
   id,

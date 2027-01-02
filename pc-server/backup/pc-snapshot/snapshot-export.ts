@@ -197,7 +197,7 @@ export function buildPcBackupManifestV3(
   options?: PcSnapshotExportOptions,
 ): PcBackupManifestV3 {
   const sidecarPath = options?.sidecarFilePath ?? androidSidecarPath;
-  const carriedMigrations = (state.appliedMigrations ?? []).filter((marker) =>
+  const carriedMigrations = (state?.appliedMigrations ?? []).filter((marker) =>
     BACKUP_CARRIED_MIGRATIONS.includes(marker),
   );
 
@@ -212,8 +212,8 @@ export function buildPcBackupManifestV3(
       files: uploadPlan.manifestFiles,
       ...(scope.includeDatabase
         ? {
-            generatedImages: structuredClone(state.generatedImages ?? []),
-            imageSessions: structuredClone(state.imageSessions ?? []),
+            generatedImages: structuredClone(state?.generatedImages ?? []),
+            imageSessions: structuredClone(state?.imageSessions ?? []),
           }
         : {}),
     },

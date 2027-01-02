@@ -38,7 +38,7 @@ describe("settings 出站净化卫兵", () => {
   test("handlers/data 的恢复/导入响应逐条走 stripAuthSecrets(结构锁,防卫兵正则被绕形)", () => {
     const src = readFileSync(join(import.meta.dir, "handlers", "data.ts"), "utf8");
     const sanitized = src.match(/settings:\s*stripAuthSecrets\(state\.settings\)/g) ?? [];
-    // 6 处:webdav restore ×2(直连/流式)、s3 restore ×2(直连/流式)、import ×2(zip/json)。
-    expect(sanitized.length).toBe(6);
+    // 5 处:webdav restore ×2(直连/流式)、s3 restore ×2(直连/流式)、import ×1(v1.5.0+ 统一 .zip;裸 json 分支已退役)。
+    expect(sanitized.length).toBe(5);
   });
 });

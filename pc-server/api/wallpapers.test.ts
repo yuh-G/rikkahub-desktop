@@ -8,8 +8,7 @@ process.env.RIKKAHUB_PC_DATA_DIR ??= isolatedDataDir;
 
 const { handleFileRoutes } = await import("./handlers/files");
 const { purgeWallpapersExcept, resolveWallpapersDir } = await import("../files/wallpapers");
-const { PC_AVATAR_TYPE_TO_ANDROID, ANDROID_AVATAR_TYPE_TO_PC, rewriteAvatarsInSettings } =
-  await import("../backup/export");
+const { buildNativeExportSettings, encodeSettingsForAndroid } = await import("../backup");
 const { defaultState } = await import("../app-config/defaults");
 const jsonStore = await import("../persistence/json-store");
 const priorState = jsonStore.state;
@@ -26,8 +25,11 @@ afterAll(() => {
 
 describe("api/wallpapers & 跨端备份剥离保护", () => {
   test("导出至 APP 端备份时剥离 displaySetting.wallpaper，桌面端恢复方向保留", () => {
+    const base = defaultState().settings;
     const sampleSettings = {
+      ...base,
       displaySetting: {
+        ...base.displaySetting,
         userNickname: "Mirsky",
         themeMode: "light",
         colorTheme: "default",
@@ -55,12 +57,12 @@ describe("api/wallpapers & 跨端备份剥离保护", () => {
       },
     };
 
-    const forApp = rewriteAvatarsInSettings(sampleSettings, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+    const forApp = encodeSettingsForAndroid(sampleSettings) as { displaySetting: Record<string, unknown> };
     expect("wallpaper" in forApp.displaySetting).toBe(false);
     expect(forApp.displaySetting.userNickname).toBe("Mirsky");
 
-    const forPc = rewriteAvatarsInSettings(sampleSettings, ANDROID_AVATAR_TYPE_TO_PC, "to-pc");
-    expect(forPc.displaySetting.wallpaper?.id).toBe("wp-123");
+    const forPc = buildNativeExportSettings(sampleSettings);
+    expect((forPc.displaySetting.wallpaper as { id?: string })?.id).toBe("wp-123");
   });
 
   test("POST/GET/DELETE /api/wallpapers 与附件账本完全隔离、自动清扫旧文件并拦截路径穿越", async () => {

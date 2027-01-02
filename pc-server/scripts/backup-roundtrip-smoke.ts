@@ -4,8 +4,8 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { platform } from "node:os";
 
-import { listZipEntryNames } from "../backup/zip";
-import androidSchemaV24 from "../backup/android-schema-v24.json";
+import { withZipReader } from "../backup/archive/zip-reader";
+import androidSchemaV36 from "../backup/android-codec/android-schema-v36.json";
 
 type AnyRecord = Record<string, any>;
 
@@ -21,9 +21,9 @@ const mockBaseUrl = `http://127.0.0.1:${mockPort}`;
 const ASSISTANT_NAME = "备份往返测试助手";
 const NICKNAME = "备份测试用户";
 const MEMORY_CONTENT = "这是全局记忆，用于验证备份往返。";
-const MODEL_ID = "smoke-model";
-const PROVIDER_ID = "smoke-provider";
-const CONVERSATION_ID = "smoke-conversation";
+const MODEL_ID = "11111111-1111-4111-8111-111111111111";
+const PROVIDER_ID = "22222222-2222-4222-8222-222222222222";
+const CONVERSATION_ID = "33333333-3333-4333-8333-333333333333";
 
 const PRESET_MESSAGE_TEXT = "预设消息:备份往返冒烟";
 const CUSTOM_JS_SERVICE_ID = "smoke-custom-js";
@@ -460,7 +460,7 @@ async function main() {
     {
       // 专题3 Z-1:zip 条目名必须全为正斜杠且无 ./ 前缀(安卓端按 "upload/" 前缀匹配,
       // 反斜杠 = 附件/skills/fonts 全部静默丢失)。
-      const entryNames = listZipEntryNames(savedZipPath);
+      const entryNames = await withZipReader(savedZipPath, (r) => r.entries().map((e) => e.name));
       for (const name of entryNames) {
         assert(!name.includes("\\"), `zip 条目名含反斜杠(安卓端将静默跳过): ${name}`);
         assert(!name.startsWith("./"), `zip 条目名含 ./ 前缀(安卓端前缀匹配不中): ${name}`);
@@ -489,9 +489,9 @@ async function main() {
       const { Database } = require("bun:sqlite");
       const rk = new Database(join(extractDir, "rikka_hub.db"), { readonly: true });
       const identity = rk.query("SELECT identity_hash FROM room_master_table WHERE id = 42").get() as AnyRecord;
-      assert(identity?.identity_hash === (androidSchemaV24 as AnyRecord).database.identityHash, `rikka_hub.db identity hash 不符(vendored schema 未生效): ${identity?.identity_hash}`);
+      assert(identity?.identity_hash === (androidSchemaV36 as AnyRecord).database.identityHash, `rikka_hub.db identity hash 不符(vendored schema 未生效): ${identity?.identity_hash}`);
       const uv = (rk.query("PRAGMA user_version").get() as AnyRecord)?.user_version;
-      assert(uv === (androidSchemaV24 as AnyRecord).database.version, `rikka_hub.db user_version 应为 v${(androidSchemaV24 as AnyRecord).database.version},实际 ${uv}`);
+      assert(uv === (androidSchemaV36 as AnyRecord).database.version, `rikka_hub.db user_version 应为 v${(androidSchemaV36 as AnyRecord).database.version},实际 ${uv}`);
       const nodeRows = rk.query("SELECT messages FROM message_node").all() as { messages: string }[];
       rk.close();
       assert(nodeRows.length > 0, "rikka_hub.db 无消息节点(vendored 路径未写入会话)");

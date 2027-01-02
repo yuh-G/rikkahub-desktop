@@ -5,7 +5,14 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { backupPayloadMetadataOnly, PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../backup/export";
+import { defaultSettings } from "../app-config/defaults";
+import {
+  buildPcBackupManifestV3,
+  decodeAndMergeAndroidSettingsIntoPc,
+  encodeSettingsForAndroid,
+  planPcUploadExport,
+  scopeFromItems,
+} from "../backup";
 import { setState, state } from "./json-store";
 import { BACKUP_CARRIED_MIGRATIONS, normalizeState, PROMPT_CACHE_OFFICIAL_DEFAULT_MIGRATION } from "./state-load";
 
@@ -69,36 +76,63 @@ describe("一次性迁移", () => {
 });
 
 describe("备份口径", () => {
-  test("给 APP 端:Claude 行写生效值(官方不填 → true,中转站不填 → false,显式值原样),订阅行剥掉 authMode 前先算", () => {
-    const out = rewriteAvatarsInSettings({
+  test("给 APP 端:Claude 行写生效值(官方不填 → true,中转站不填 → false,显式值原样),有模型的订阅行剥掉 authMode 前先算", () => {
+    const subModel = {
+      id: "11111111-1111-4111-8111-111111111111",
+      modelId: "claude-opus-4-6",
+      displayName: "Opus",
+      type: "CHAT",
+      inputModalities: ["TEXT"],
+      outputModalities: ["TEXT"],
+      abilities: [],
+      tools: [],
+    };
+    const out = encodeSettingsForAndroid({
+      ...defaultSettings(),
       providers: [
-        claude("official", "https://api.anthropic.com/v1"),
-        claude("relay", "https://relay.example.com/v1"),
-        claude("official-off", "https://api.anthropic.com/v1", { promptCaching: false }),
-        claude("sub", "https://api.anthropic.com/v1", { authMode: "oauth", oauth: { flow: "anthropic" } }),
-        { id: "openai", type: "openai", baseUrl: "https://api.openai.com/v1" },
+        claude("10000000-0000-4000-8000-000000000001", "https://api.anthropic.com/v1"),
+        claude("10000000-0000-4000-8000-000000000002", "https://relay.example.com/v1"),
+        claude("10000000-0000-4000-8000-000000000003", "https://api.anthropic.com/v1", { promptCaching: false }),
+        claude("10000000-0000-4000-8000-000000000004", "https://api.anthropic.com/v1", {
+          authMode: "oauth",
+          oauth: { flow: "anthropic" },
+          models: [subModel],
+        }),
+        { id: "10000000-0000-4000-8000-000000000005", type: "openai", baseUrl: "https://api.openai.com/v1" },
       ],
-    }, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
+    }) as any;
     const byId = (id: string) => out.providers.find((p: any) => p.id === id);
-    expect(byId("official").promptCaching).toBe(true);
-    expect(byId("relay").promptCaching).toBe(false);
-    expect(byId("official-off").promptCaching).toBe(false);
-    expect(byId("sub").promptCaching).toBe(false);
-    expect(byId("sub").authMode).toBeUndefined();
-    expect("promptCaching" in byId("openai")).toBe(false);
+    expect(byId("10000000-0000-4000-8000-000000000001").promptCaching).toBe(true);
+    expect(byId("10000000-0000-4000-8000-000000000002").promptCaching).toBe(false);
+    expect(byId("10000000-0000-4000-8000-000000000003").promptCaching).toBe(false);
+    expect(byId("10000000-0000-4000-8000-000000000004").promptCaching).toBe(false);
+    expect(byId("10000000-0000-4000-8000-000000000004").authMode).toBeUndefined();
+    expect("promptCaching" in byId("10000000-0000-4000-8000-000000000005")).toBe(false);
   });
 
-  test("APP→桌面端方向不补值(桌面端照常按自己的口径读)", () => {
-    const out = rewriteAvatarsInSettings({ providers: [claude("official", "https://api.anthropic.com/v1")] }, PC_AVATAR_TYPE_TO_ANDROID, "to-pc");
-    expect("promptCaching" in out.providers[0]).toBe(false);
+  test("APP→桌面端方向不强补 promptCaching(桌面端照常按自己的口径读)", () => {
+    const basePc = { ...defaultSettings(), providers: [] };
+    const { mergedSettings } = decodeAndMergeAndroidSettingsIntoPc(basePc, {
+      providers: [claude("10000000-0000-4000-8000-000000000009", "https://api.anthropic.com/v1")],
+    });
+    expect("promptCaching" in (mergedSettings.providers[0] as any)).toBe(false);
   });
 
   test("桌面端备份只带描述设置形状的迁移标记;恢复新备份不改用户的选择,旧备份重跑", () => {
     const previous = state;
     try {
-      setState({ ...previous, files: [], generatedImages: [], appliedMigrations: ["conversations-sqlite-1.2.6", ...BACKUP_CARRIED_MIGRATIONS] } as never);
-      const payload = backupPayloadMetadataOnly({ providers: [], assistants: [] } as never);
-      expect(payload.state.appliedMigrations).toEqual([...BACKUP_CARRIED_MIGRATIONS]);
+      const s = defaultSettings();
+      setState({
+        ...previous,
+        settings: s,
+        files: [],
+        generatedImages: [],
+        appliedMigrations: ["conversations-sqlite-1.2.6", ...BACKUP_CARRIED_MIGRATIONS],
+      } as never);
+      const scope = scopeFromItems();
+      const uploadPlan = planPcUploadExport(scope, s);
+      const manifest = buildPcBackupManifestV3(scope, s, uploadPlan);
+      expect(manifest.state.appliedMigrations).toEqual([...BACKUP_CARRIED_MIGRATIONS]);
     } finally {
       setState(previous);
     }
