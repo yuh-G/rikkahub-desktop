@@ -115,18 +115,18 @@ function renderContentPart(
       );
     case "server_tool":
       return (
-        <div className="my-1 inline-flex max-w-full items-center gap-2 rounded-lg bg-[var(--ds-on-surface)]/75 px-3 py-1.5 text-xs text-muted-foreground">
+        <div className="my-1 inline-flex max-w-full items-center gap-2 rounded-lg bg-[var(--ds-on-surface)] px-3 py-1.5 text-xs text-[var(--ds-text-secondary)]">
           <span
             className={
               part.status === "failed"
-                ? "size-1.5 shrink-0 rounded-full bg-destructive"
+                ? "size-1.5 shrink-0 rounded-full bg-[var(--ds-danger)]"
                 : part.status === "in_progress"
-                  ? "size-1.5 shrink-0 animate-pulse rounded-full bg-primary"
-                  : "size-1.5 shrink-0 rounded-full bg-emerald-500/80"
+                  ? "size-1.5 shrink-0 animate-pulse rounded-full bg-[var(--ds-brand-primary)]"
+                  : "size-1.5 shrink-0 rounded-full bg-[var(--ds-success)]"
             }
           />
-          <span className="truncate font-medium text-foreground/85">{part.toolName}</span>
-          <span className="shrink-0 opacity-75">
+          <span className="truncate font-medium text-[var(--ds-text-primary)]">{part.toolName}</span>
+          <span className="shrink-0 text-[var(--ds-text-tertiary)]">
             {t(`message_parts.server_tool_${part.status}`, { defaultValue: part.status })}
           </span>
         </div>

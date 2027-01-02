@@ -63,12 +63,9 @@ const TYPE_OPTIONS: { value: ModelType; labelKey: string }[] = [
 // outputModalities="IMAGE" is acted on for OpenRouter; the rest is metadata-only —
 // kept for forward-compat. See pc-server/model-providers/index.ts.
 //
-// Issue #11: 移动端 Modality 枚举只有 TEXT/IMAGE,PC 导出含 AUDIO/VIDEO/DOCUMENT 的备份
-// 会让移动端反序列化崩溃。因此:
-// - DOCUMENT 永久移除(LLM 体系不存在"文档"模态);
-// - AUDIO/VIDEO 保留为灰显占位——保持 UI 一致性 + 为未来音视频对话能力留接口,当前不可勾选;
-// - 导出时由后端 sanitizeModelModalitiesForExport 统一剥离这三个值,老数据里的脏值也不会
-//   写进备份文件。
+// APP 端 Modality 枚举目前仅含 TEXT/IMAGE;桌面端原生快照 (pc-backup.json v3) 100% 无损保留全量模态,
+// 跨端兼容轨 (settings.json) 由后端 android-codec/provider-merge.ts 正向白名单裁剪为 TEXT/IMAGE。
+// 编辑保存时对不在下方 UI 选项内的扩展模态(如 PDF/DOCUMENT)原样保留,不静默剥离。
 const MODALITY_OPTIONS: { value: ModelModality; labelKey: string; disabled?: boolean }[] = [
   { value: "TEXT", labelKey: "model_edit.modality_text" },
   { value: "IMAGE", labelKey: "model_edit.modality_image" },
@@ -258,16 +255,22 @@ function toggleToolInList(
   return enabled ? [...without, { type: target }] : without;
 }
 
+const KNOWN_UI_MODALITY_SET: ReadonlySet<string> = new Set(MODALITY_OPTIONS.map((opt) => opt.value));
+
+function orderAndPreserveExtendedModalities(values: readonly ModelModality[]): ModelModality[] {
+  const set = new Set(values);
+  const knownOrdered = MODALITY_OPTIONS.map((opt) => opt.value).filter((value) => set.has(value));
+  const extras = values.filter((v) => typeof v === "string" && !KNOWN_UI_MODALITY_SET.has(v));
+  return [...knownOrdered, ...new Set(extras)];
+}
+
 function modalityToggle(
   values: ModelModality[],
   target: ModelModality,
   enabled: boolean,
 ): ModelModality[] {
-  const set = new Set(values);
-  if (enabled) set.add(target);
-  else set.delete(target);
-  // Preserve a canonical order so save → reload doesn't reshuffle for UI noise.
-  return MODALITY_OPTIONS.map((opt) => opt.value).filter((value) => set.has(value));
+  const next = enabled ? [...values, target] : values.filter((v) => v !== target);
+  return orderAndPreserveExtendedModalities(next);
 }
 
 function abilityToggle(
@@ -502,11 +505,11 @@ export function ModelEditDialog({
     const nextDisabledAbilities = ABILITY_OPTIONS.map((opt) => opt.value).filter((v) =>
       toArray(draft.disabledAbilities).includes(v),
     );
-    const nextDisabledInputModalities = MODALITY_OPTIONS.map((opt) => opt.value).filter((v) =>
-      toArray(draft.disabledInputModalities).includes(v),
+    const nextDisabledInputModalities = orderAndPreserveExtendedModalities(
+      toArray(draft.disabledInputModalities),
     );
-    const nextDisabledOutputModalities = MODALITY_OPTIONS.map((opt) => opt.value).filter((v) =>
-      toArray(draft.disabledOutputModalities).includes(v),
+    const nextDisabledOutputModalities = orderAndPreserveExtendedModalities(
+      toArray(draft.disabledOutputModalities),
     );
 
     const {

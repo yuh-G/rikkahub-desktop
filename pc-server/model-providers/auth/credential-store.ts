@@ -15,6 +15,7 @@
 
 import type { OAuthCredential } from "../../../pi/packages/ai/src/auth/types.ts";
 import { updateSettings } from "../../app-config";
+import { getRestoreEpoch, isRestoreCommitActive, isRestoreEpochCurrent } from "../../backup/mutex";
 import type { Provider } from "../../foundation/types";
 import { reportError } from "../../observability/app-errors";
 import { state } from "../../persistence/json-store";
@@ -126,6 +127,7 @@ export function createPiCredentialStore(): CredentialStore {
       options?.signal?.throwIfAborted();
       return enqueue(providerId, async () => {
         options?.signal?.throwIfAborted();
+        const capturedEpoch = getRestoreEpoch();
         const before = readCredential(providerId);
         const expectRefresh = before?.refresh;
         let next: Credential | undefined;
@@ -134,6 +136,9 @@ export function createPiCredentialStore(): CredentialStore {
         } catch (error) {
           reportError("provider", "warn", `OAuth credential modify failed for ${providerId}`, error, "oauth_modify_failed", { providerId });
           throw error;
+        }
+        if (!isRestoreEpochCurrent(capturedEpoch) || isRestoreCommitActive()) {
+          return readCredential(providerId);
         }
         // 回调返回 undefined = 不改动(另一次请求已刷新/已注销),直接返回当前。
         if (next === undefined) return readCredential(providerId);

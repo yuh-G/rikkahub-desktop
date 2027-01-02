@@ -36,11 +36,15 @@ const handlers = [
 
 export async function routeApi(request: Request, url: URL) {
   const path = url.pathname.replace(/^\/api\/?/, "");
+  const isMutatingGetCallback =
+    request.method === "GET" &&
+    (path === "mcp/oauth/callback" || path.endsWith("/oauth/callback"));
   if (
     isRestoreCommitActive() &&
-    request.method !== "GET" &&
-    request.method !== "HEAD" &&
-    request.method !== "OPTIONS"
+    (isMutatingGetCallback ||
+      (request.method !== "GET" &&
+        request.method !== "HEAD" &&
+        request.method !== "OPTIONS"))
   ) {
     return error("数据恢复正在落盘提交中，请稍候再试", 409, "restore_in_progress");
   }

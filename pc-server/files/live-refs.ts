@@ -8,6 +8,7 @@
 
 import { unlinkSync } from "node:fs";
 import { collectPcFileRefs } from "../backup/file-refs";
+import { comparablePhysicalPath } from "../backup/pc-snapshot/file-id-remap";
 import { collectConversationReferencedFileIds, flushConvDirtyNow, getConversationsDb } from "../conversations";
 import { collectAllQueuedMessageParts } from "../conversations/message-queue";
 import type { GeneratedImage, MessageNode } from "../foundation/types";
@@ -78,7 +79,10 @@ export function releaseUnreferencedFileIds(candidateFileIds: Iterable<number>): 
     if (!entry) continue;
     state.files = state.files.filter((file) => file.id !== fid);
     released++;
-    const exclusivePath = Boolean(entry.path) && !state.files.some((file) => file.path === entry.path);
+    const entryKey = entry.path ? comparablePhysicalPath(entry.path) : "";
+    const exclusivePath =
+      Boolean(entryKey) &&
+      !state.files.some((file) => Boolean(file.path) && comparablePhysicalPath(file.path) === entryKey);
     purgeCachedImageArtifactsForFile(fid, exclusivePath ? entry.path : null);
     if (exclusivePath && entry.path) {
       try {

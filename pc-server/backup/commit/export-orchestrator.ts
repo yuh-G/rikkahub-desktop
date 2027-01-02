@@ -7,7 +7,8 @@
 //   3. 按 `BackupScope` (`DATABASE` / `FILES`) 驱动桌面端 `pc-snapshot` 无损轨与可选 Android `android-codec` 兼容轨
 //      共享同一份附件命名计划 `PcUploadExportPlan` 直写单份归档，汇总条目数、字节数与结构化 `warnings`。
 
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { dirname } from "node:path";
 import { flushConvDirtyNow } from "../../conversations";
 import type { Settings } from "../../foundation/types/settings";
@@ -106,10 +107,29 @@ export async function executeBackupExportToPath(
 
     options?.onProgress?.("正在封存归档目录索引...", 96);
     const finalized = writer.finalize();
-    if (existsSync(targetZipPath)) {
-      rmSync(targetZipPath, { force: true });
+    // 原子重命名替换（含短退避重试，避免先 rmSync 旧包再撞上 Windows Defender 瞬时占锁导致新旧双丢）
+    let lastRenameErr: unknown = null;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        await fsPromises.rename(tempZipPath, targetZipPath);
+        lastRenameErr = null;
+        break;
+      } catch (err) {
+        lastRenameErr = err;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "EEXIST") {
+          try {
+            rmSync(targetZipPath, { force: true });
+          } catch {
+            /* retry below */
+          }
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+      }
     }
-    renameSync(tempZipPath, targetZipPath);
+    if (lastRenameErr) {
+      throw lastRenameErr;
+    }
     options?.onProgress?.("备份导出完成", 100);
 
     return {

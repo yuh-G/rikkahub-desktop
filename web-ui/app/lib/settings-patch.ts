@@ -22,6 +22,21 @@ import type { DisplaySetting, Settings } from "~/types";
 export { clearPendingDisplayPatches };
 
 /**
+ * 备份恢复前彻底清空待发 `queuedDisplayPatch` 队列与乐观回声守卫：
+ * 防止恢复前刚排入微任务队列的旧主题/字号补丁在恢复后 POST 回新库，或篡改新收到的 `settings.displaySetting`。
+ */
+export function resetDisplayPatchesForRestore(): void {
+  const dropped = queuedSubmissions;
+  queuedDisplayPatch = {};
+  queuedDisplayEpochs = new Map();
+  queuedSubmissions = [];
+  clearPendingDisplayPatches();
+  for (const sub of dropped) {
+    sub.resolve();
+  }
+}
+
+/**
  * 把补丁打到 store 的最新 settings 上(无快照时不动)。补丁依赖现值(如改列表里的一项)时
  * 传函数,拿到的是此刻的最新快照。
  */

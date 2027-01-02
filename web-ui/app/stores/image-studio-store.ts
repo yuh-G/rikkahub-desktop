@@ -130,7 +130,11 @@ interface ImageStudioStoreState {
   cancelPendingBatch: (batchId: string) => void;
   dismissPendingBatch: (batchId: string) => void;
   /** 备份恢复后重置画室旧引用与在途批次（严禁对恢复前旧 fileId 发 DELETE 请求误删新恢复文件）。 */
-  resetForBackupRestore: () => void;
+  /** 备份恢复专用重置（绝不对旧 fileId 发起 `DELETE /api/files/:id`，避免误删刚恢复落盘的同号新文件）。 */
+  resetForBackupRestore: (options?: {
+    preserveInFlightAndDraftMask?: boolean;
+    validModelIds?: ReadonlySet<string>;
+  }) => void;
 }
 
 export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => ({
@@ -575,9 +579,32 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
         : {}),
     })),
 
-  resetForBackupRestore: () => {
+  resetForBackupRestore: (options) => {
     const prev = get();
     const wasHydrated = prev.hydrated;
+    const nextOverride =
+      prev.studioModelOverrideId &&
+      options?.validModelIds &&
+      !options.validModelIds.has(prev.studioModelOverrideId)
+        ? null
+        : options?.validModelIds
+          ? prev.studioModelOverrideId
+          : null;
+
+    if (options?.preserveInFlightAndDraftMask) {
+      if (prev.studioModelOverrideId !== nextOverride) {
+        set({ studioModelOverrideId: nextOverride });
+      }
+      if (wasHydrated) {
+        void get()
+          .refreshStudioData()
+          .catch(() => {
+            /* ignore offline window */
+          });
+      }
+      return;
+    }
+
     for (const batch of prev.pendingBatches) {
       try {
         batch.controller.abort();
@@ -592,6 +619,7 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
       newlyRevealedIds: new Set<string>(),
       selectedArtworkId: null,
       selectedPendingBatchId: null,
+      studioModelOverrideId: nextOverride,
       referenceImages: [],
       maskAsset: null,
       draftMask: null,

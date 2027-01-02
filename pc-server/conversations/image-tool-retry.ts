@@ -20,6 +20,7 @@ import { generating } from "./generation-state";
 import { conversationAssistant } from "./helpers";
 import { clearEngineEntries } from "./engine-entries";
 import { getConversation, getConversationsDb, markMessageNodeDirty, persistConversation } from "./index";
+import { getConversationRestoreEpoch, isConversationRestoreEpochCurrent } from "../backup/mutex";
 import { collectMessagePartFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
 
 export class ImageToolRetryError extends Error {
@@ -100,6 +101,7 @@ export async function retryImageToolCall(
   const firstOutput = Array.isArray(located.part.output) ? located.part.output[0] : undefined;
   const preservedMetadata = isRecord(firstOutput) && isRecord(firstOutput.metadata) ? firstOutput.metadata : undefined;
 
+  const capturedEpoch = getConversationRestoreEpoch();
   inflight.add(flightKey);
   let outcome: GenerateImageOutcome;
   try {
@@ -118,6 +120,10 @@ export async function retryImageToolCall(
     });
   } finally {
     inflight.delete(flightKey);
+  }
+  if (!isConversationRestoreEpochCurrent(capturedEpoch)) {
+    releaseUnreferencedFileIds(outcome.images.map((img) => img.fileId));
+    return outcome;
   }
   if (outcome.payload.status === "succeeded") writeBackOutput(conversation.id, located.message.id, options.toolCallId, outcome);
   return outcome;

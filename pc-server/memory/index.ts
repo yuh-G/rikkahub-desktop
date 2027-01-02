@@ -80,7 +80,7 @@ export const memoryStore = {
   },
 
   /** 异步原子 temp-rename 写（运行时用）。Bun.write + fsPromises.rename，8 次重试。 */
-  async writeJsonAsync(filePath: string, data: unknown) {
+  async writeJsonAsync(filePath: string, data: unknown, throwOnFailure = false) {
     mkdirSync(memoryDir, { recursive: true });
     const content = JSON.stringify(data, null, 2);
     let lastError: unknown = null;
@@ -95,6 +95,11 @@ export const memoryStore = {
         try { await fsPromises.unlink(tempPath); } catch { /* best-effort cleanup */ }
         await new Promise<void>((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
       }
+    }
+    if (throwOnFailure) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error(`记忆写入失败：${basename(filePath)}`);
     }
     reportError("persistence", "error", `记忆写入失败，重试 8 次后放弃，本次变更未保存：${basename(filePath)}`, lastError, "memory_write_failed", { file: basename(filePath) });
   },
@@ -236,7 +241,7 @@ export const memoryStore = {
 
     this.refreshAssistantNames(assistantsList);
     this.recomputeNextId();
-    await this.persistAll();
+    await this.persistAllOrThrow();
   },
 
   /** 全量落盘三个文件。先写 global（含 nextMemoryId 计数器）、再写 assistant/pending——
@@ -257,6 +262,37 @@ export const memoryStore = {
         version: 1,
         pending: this.pending,
       });
+    });
+  },
+
+  /** 备份恢复提交专用严格落盘：写盘重试耗尽时向上抛出异常以触发 Stage 6 原子回滚。 */
+  persistAllOrThrow(): Promise<unknown> {
+    return this.enqueueWrite(async () => {
+      await this.writeJsonAsync(
+        globalMemoryPath,
+        {
+          version: 1,
+          nextMemoryId: this.nextMemoryId,
+          memories: this.globalMemories,
+        },
+        true,
+      );
+      await this.writeJsonAsync(
+        assistantMemoryPath,
+        {
+          version: 1,
+          assistants: this.assistantGroups,
+        },
+        true,
+      );
+      await this.writeJsonAsync(
+        pendingMemoryPath,
+        {
+          version: 1,
+          pending: this.pending,
+        },
+        true,
+      );
     });
   },
 
@@ -480,7 +516,7 @@ export const memoryStore = {
    *  mode="replace":先 clearAll 再导入（PC 备份恢复——整体替换语义）
    *  mode="merge":按 (assistantId, content) 去重并入（APP→PC 迁移——补充语义）
    *  两种模式都重新分配 id（备份/APP 的 id 空间可能与当前冲突）。导入后 recompute 兜底。 */
-  importFlatMemories(flat: AssistantMemory[], mode: "replace" | "merge") {
+  importFlatMemories(flat: AssistantMemory[], mode: "replace" | "merge", persist = true) {
     if (mode === "replace") this.clearAll();
     const seen = mode === "merge"
       ? new Set(this.exportFlat().map((m: AssistantMemory) => `${m.assistantId} ${m.content}`))
@@ -519,7 +555,9 @@ export const memoryStore = {
       }
     }
     this.recomputeNextId();
-    void this.persistAll();
+    if (persist) {
+      void this.persistAll();
+    }
   },
 
   // ---------- 待确认队列（阶段 3） ----------

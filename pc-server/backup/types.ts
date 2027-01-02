@@ -114,6 +114,8 @@ export interface RestoreSummary extends RestoreDegradationCounters {
   warnings: string[];
   customJsWarning: string | null;
   finishedAt: string;
+  /** 与 `/api/events` `backup_restored` 广播严格同源的毫秒时间戳，供前端确定性单次幂等去重。 */
+  restoredAtTimestamp?: number;
 }
 
 // ── 桌面原生快照契约 (pc-backup.json version 3) ──────────────────────────────

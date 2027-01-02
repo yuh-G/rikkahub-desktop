@@ -129,6 +129,8 @@ export async function webDavRestoreWithLock(
   fileName: string,
   options?: RemoteTransferOptions & {
     requestedItems?: readonly BackupItem[] | readonly string[] | null;
+    /** 仅作用于网络下载阶段的取消信号（一旦进入本地 6 阶段原子提交则不再响应客户端 SSE 断连，防止回滚破坏）。 */
+    downloadSignal?: AbortSignal;
   },
 ): Promise<RestoreSummary> {
   return withBackupLock("webdav-restore", async () => {
@@ -141,6 +143,7 @@ export async function webDavRestoreWithLock(
     try {
       await webDavDownloadToFile(config, fileName, localZip, {
         ...options,
+        signal: options?.downloadSignal ?? options?.signal,
         onProgress: (msg, pct) => {
           const scaled = pct !== undefined ? Math.round(pct * 0.5) : undefined;
           options?.onProgress?.(msg, scaled);
@@ -223,6 +226,8 @@ export async function s3RestoreWithLock(
   fileNameOrKey: string,
   options?: RemoteTransferOptions & {
     requestedItems?: readonly BackupItem[] | readonly string[] | null;
+    /** 仅作用于网络下载阶段的取消信号（一旦进入本地 6 阶段原子提交则不再响应客户端 SSE 断连，防止回滚破坏）。 */
+    downloadSignal?: AbortSignal;
   },
 ): Promise<RestoreSummary> {
   return withBackupLock("s3-restore", async () => {
@@ -235,6 +240,7 @@ export async function s3RestoreWithLock(
     try {
       await s3DownloadToFile(config, fileNameOrKey, localZip, {
         ...options,
+        signal: options?.downloadSignal ?? options?.signal,
         onProgress: (msg, pct) => {
           const scaled = pct !== undefined ? Math.round(pct * 0.5) : undefined;
           options?.onProgress?.(msg, scaled);

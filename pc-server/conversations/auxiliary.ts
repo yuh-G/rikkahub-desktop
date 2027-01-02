@@ -614,30 +614,34 @@ export async function compressConversation(conversation: Conversation, additiona
     }
   }
 
-  const activeNodes = prevCheckpointNodeIdx >= 0
-    ? conversation.messages.slice(prevCheckpointNodeIdx)
-    : conversation.messages;
-  const activeMessages = activeNodes
-    .map((node) => node.messages[node.selectIndex] ?? node.messages[0])
-    .filter(Boolean) as Message[];
-  if (activeMessages.length === 0) throw new Error("当前会话没有可压缩的消息");
+  const totalNodes = conversation.messages.length;
+  if (totalNodes === 0) throw new Error("当前会话没有可压缩的消息");
+
+  // 对齐 Android ChatService.kt:1229-1241：存在上一枚检查点时，必须在检查点**之后**至少有 1 条新消息才允许再次压缩，
+  // 且折半降级仅基于检查点之后的新消息数 `postCheckpointCount` 计算，严禁把上一枚检查点摘要单独重压产出相邻双检查点！
+  const postCheckpointStartIdx = prevCheckpointNodeIdx >= 0 ? prevCheckpointNodeIdx + 1 : 0;
+  const postCheckpointCount = totalNodes - postCheckpointStartIdx;
+  if (prevCheckpointNodeIdx >= 0 && postCheckpointCount <= 0) {
+    throw new Error("上一个检查点之后没有可压缩的新消息");
+  }
 
   // 审计防线快照:摘要生成可达数十秒,期间若有并发写入(发消息/重生成/删除节点)则放弃落库,防错位插入。
   const messagesRefBefore = conversation.messages;
-  const messagesLengthBefore = conversation.messages.length;
+  const messagesLengthBefore = totalNodes;
 
-  // 内测反馈(310K 会话 /compact 报"消息数量不足"):条数不足默认保留数时自动降级为保留一半,恒可压。
-  let effectiveKeepRecent = keepRecentMessages;
-  if (effectiveKeepRecent > 0 && activeMessages.length <= effectiveKeepRecent) {
-    effectiveKeepRecent = Math.floor(activeMessages.length / 2);
+  // 内测反馈(310K 会话 /compact 报"消息数量不足"):检查点后新消息不足默认保留数时自动降级为保留一半,确保至少压入 1 条新消息。
+  let effectiveKeepRecent = Math.max(0, Math.trunc(keepRecentMessages));
+  if (effectiveKeepRecent > 0 && postCheckpointCount <= effectiveKeepRecent) {
+    effectiveKeepRecent = Math.floor(postCheckpointCount / 2);
   }
 
-  const messagesToCompress = effectiveKeepRecent > 0
-    ? activeMessages.slice(0, -effectiveKeepRecent)
-    : activeMessages;
-  const insertAtNodeIndex = effectiveKeepRecent > 0
-    ? conversation.messages.length - effectiveKeepRecent
-    : conversation.messages.length;
+  const insertAtNodeIndex = totalNodes - effectiveKeepRecent;
+  const sliceStartIdx = prevCheckpointNodeIdx >= 0 ? prevCheckpointNodeIdx : 0;
+  const messagesToCompress = conversation.messages
+    .slice(sliceStartIdx, insertAtNodeIndex)
+    .map((node) => node.messages[node.selectIndex] ?? node.messages[0])
+    .filter((m): m is Message => Boolean(m));
+  if (messagesToCompress.length === 0) throw new Error("当前会话没有可压缩的消息");
 
   const splitMessages = (messages: Message[]): Message[][] => {
     if (messages.length <= 256) return [messages];

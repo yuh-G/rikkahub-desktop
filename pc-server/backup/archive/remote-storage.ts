@@ -11,14 +11,16 @@
 //      即可在恢复确认前探测远端包格式与所含数据域。
 
 import { createHash, createHmac } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { s3BackupPrefix, webDavPathSegments } from "../../app-config/backup-config";
 import type { S3Config, WebDavConfig } from "../../foundation/types";
 import { backupStamp } from "../../foundation/utils";
 import type { ArchiveInspection, BackupProgressCallback, RemoteBackupObject } from "../types";
 import {
-  classifyArchiveEntries,
+  type ArchiveProbeSlice,
+  classifyAndRefineFromSlices,
+  DEFAULT_HEAD_PROBE_BYTES,
   DEFAULT_TAIL_PROBE_BYTES,
   probeCentralDirectoryTail,
 } from "./inspect";
@@ -126,14 +128,14 @@ function compareRemoteBackupsDesc(a: RemoteBackupObject, b: RemoteBackupObject):
   return b.displayName.localeCompare(a.displayName);
 }
 
-interface IdleWatchdog {
+export interface IdleWatchdog {
   readonly signal: AbortSignal;
   touch(): void;
   clear(): void;
   unwrapError(err: unknown): Error;
 }
 
-function createIdleWatchdog(
+export function createIdleWatchdog(
   idleTimeoutMs: number,
   operationLabel: string,
   externalSignal?: AbortSignal,
@@ -194,60 +196,74 @@ function writeAllSync(fd: number, buf: Uint8Array, position: number): void {
   }
 }
 
+function computeFileSha256HexSync(filePath: string): string {
+  const fd = openSync(filePath, "r");
+  try {
+    const hash = createHash("sha256");
+    const buf = Buffer.allocUnsafe(UPLOAD_CHUNK_BYTES);
+    let pos = 0;
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      pos += n;
+      hash.update(n === buf.length ? buf : buf.subarray(0, n));
+    }
+    return hash.digest("hex");
+  } finally {
+    try { closeSync(fd); } catch { /* ignore */ }
+  }
+}
+
 function createFileUploadStream(
   localZipPath: string,
   totalSize: number,
   watchdog: IdleWatchdog,
   onProgress?: BackupProgressCallback,
-): ReadableStream<Uint8Array> {
-  const file = Bun.file(localZipPath);
+): { stream: ReadableStream<Uint8Array>; closeFileHandle: () => void } {
+  let fd: number | null = openSync(localZipPath, "r");
   let uploaded = 0;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
-  return new ReadableStream<Uint8Array>({
-    start() {
-      reader = file.stream().getReader();
-    },
-    async pull(ctrl) {
-      if (!reader) {
+  const closeFileHandle = () => {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+      fd = null;
+    }
+  };
+
+  const stream = new ReadableStream<Uint8Array>({
+    pull(ctrl) {
+      if (fd === null) {
         ctrl.close();
         return;
       }
       try {
-        const { done, value } = await reader.read();
+        const buf = Buffer.allocUnsafe(UPLOAD_CHUNK_BYTES);
+        const n = readSync(fd, buf, 0, buf.length, uploaded);
         watchdog.touch();
-        if (done) {
-          reader.releaseLock();
-          reader = null;
+        if (n <= 0) {
+          closeFileHandle();
           ctrl.close();
           return;
         }
-        if (value && value.byteLength > 0) {
-          // 切分为 <= 256 KiB 块，确保大块文件在慢网下高频刷新空闲计时器与进度百分比
-          for (let off = 0; off < value.byteLength; off += UPLOAD_CHUNK_BYTES) {
-            const slice = value.subarray(off, Math.min(value.byteLength, off + UPLOAD_CHUNK_BYTES));
-            ctrl.enqueue(slice);
-            uploaded += slice.byteLength;
-            watchdog.touch();
-            if (totalSize > 0) {
-              const pct = Math.min(100, Math.round((uploaded / totalSize) * 100));
-              onProgress?.(`正在上传 (${pct}%)`, pct);
-            }
-          }
+        const chunk = new Uint8Array(buf.buffer, buf.byteOffset, n);
+        ctrl.enqueue(chunk);
+        uploaded += n;
+        watchdog.touch();
+        if (totalSize > 0) {
+          const pct = Math.min(100, Math.round((uploaded / totalSize) * 100));
+          onProgress?.(`正在上传 (${pct}%)`, pct);
         }
       } catch (err) {
-        try { reader?.releaseLock(); } catch { /* ignore */ }
-        reader = null;
+        closeFileHandle();
         ctrl.error(err);
       }
     },
-    async cancel(reason) {
-      try {
-        await reader?.cancel(reason);
-      } catch { /* ignore */ }
-      reader = null;
+    cancel() {
+      closeFileHandle();
     },
   });
+
+  return { stream, closeFileHandle };
 }
 
 async function streamResponseBodyToFile(
@@ -373,6 +389,10 @@ export async function webDavEnsureCollection(
     options,
   );
   if (check.ok || check.status === 207) return;
+  if (check.status === 401 || check.status === 403) {
+    const body = (await check.text()).slice(0, 500);
+    throw new Error(`WebDAV 鉴权失败：${check.status} ${body}`);
+  }
 
   const segments = webDavPathSegments(config);
   if (segments.length === 0) {
@@ -481,9 +501,16 @@ export async function webDavUploadFile(
   const fetchFn = options?.fetchImpl ?? fetch;
   const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const watchdog = createIdleWatchdog(idleTimeoutMs, "WebDAV 备份上传", options?.signal);
+  let closeUploadFd: (() => void) | null = null;
   try {
     options?.onProgress?.("正在上传...", 0);
-    const bodyStream = createFileUploadStream(localZipPath, size, watchdog, options?.onProgress);
+    const { stream: bodyStream, closeFileHandle } = createFileUploadStream(
+      localZipPath,
+      size,
+      watchdog,
+      options?.onProgress,
+    );
+    closeUploadFd = closeFileHandle;
     const response = await fetchFn(webDavBuildUrl(config, fileName), {
       method: "PUT",
       headers: {
@@ -503,6 +530,7 @@ export async function webDavUploadFile(
   } catch (err) {
     throw watchdog.unwrapError(err);
   } finally {
+    closeUploadFd?.();
     watchdog.clear();
   }
 }
@@ -607,6 +635,22 @@ function s3EndpointHost(config: Pick<S3Config, "endpoint" | "region">): {
   return { protocol: "https:", host, base: `https://${host}` };
 }
 
+function normalizeEncodedUrlPathname(rawPathname: string): string {
+  const clean = rawPathname.replace(/\/+$/, "");
+  if (!clean) return "";
+  return clean
+    .split("/")
+    .map((seg) => {
+      if (!seg) return "";
+      try {
+        return awsUriEncode(decodeURIComponent(seg), true);
+      } catch {
+        return awsUriEncode(seg, true);
+      }
+    })
+    .join("/");
+}
+
 function s3RequestUrl(
   config: Pick<S3Config, "endpoint" | "region" | "bucket" | "pathStyle">,
   key: string,
@@ -617,25 +661,31 @@ function s3RequestUrl(
   canonicalQuery: string;
   host: string;
 } {
+  const cleanBucket = config.bucket.trim();
   const explicit = config.endpoint.trim().replace(/\/+$/, "");
-  const parsedBasePath = explicit
-    ? new URL(/^https?:\/\//i.test(explicit) ? explicit : `https://${explicit}`).pathname.replace(/\/+$/, "")
+  const parsedPathname = explicit
+    ? new URL(/^https?:\/\//i.test(explicit) ? explicit : `https://${explicit}`).pathname
     : "";
-  const { base, host } = s3EndpointHost(config);
+  const baseUriPrefix = normalizeEncodedUrlPathname(parsedPathname);
+  const { protocol, host } = s3EndpointHost(config);
+  const base = `${protocol}//${host}${baseUriPrefix}`;
   const pathStyle = config.pathStyle;
   const cleanKey = key.replace(/^\/+/, "");
   const encodedKeyPath = cleanKey ? `/${awsUriEncode(cleanKey, false)}` : "/";
-  const bucketEncoded = awsUriEncode(config.bucket, true);
+  const bucketEncoded = awsUriEncode(cleanBucket, true);
+
+  // 对齐 Android AwsSignatureV4.kt:177：阿里云 OSS / 腾讯云 COS 用户可能直接粘贴已带 `<bucket>.` 前缀的虚拟主机 Endpoint
+  const hostAlreadyHasBucketPrefix =
+    !pathStyle && host.toLowerCase().startsWith(`${cleanBucket.toLowerCase()}.`);
+  const finalHost = pathStyle || hostAlreadyHasBucketPrefix ? host : `${cleanBucket}.${host}`;
   const url = pathStyle
     ? `${base}/${bucketEncoded}${encodedKeyPath}`
-    : `${base.replace("//", `//${config.bucket}.`)}${encodedKeyPath}`;
-  const finalHost = pathStyle ? host : `${config.bucket}.${host}`;
+    : `${protocol}//${finalHost}${baseUriPrefix}${encodedKeyPath}`;
 
   const sortedQuery = Object.entries(query).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const canonicalQuery = sortedQuery
     .map(([k, v]) => `${awsUriEncode(k, true)}=${awsUriEncode(v, true)}`)
     .join("&");
-  const baseUriPrefix = parsedBasePath ? awsUriEncode(parsedBasePath, false) : "";
   const canonicalUri = pathStyle
     ? `${baseUriPrefix}/${bucketEncoded}${encodedKeyPath}`
     : `${baseUriPrefix}${encodedKeyPath}` || "/";
@@ -660,13 +710,20 @@ export function s3SignRequest(
     now?: Date;
   },
 ): { requestUrl: string; headers: Record<string, string> } {
-  if (!config.accessKeyId.trim() || !config.secretAccessKey.trim()) {
+  const accessKeyId = config.accessKeyId.trim();
+  const secretAccessKey = config.secretAccessKey.trim();
+  const bucket = config.bucket.trim();
+  if (!accessKeyId || !secretAccessKey) {
     throw new Error("S3 凭据未配置");
   }
-  if (!config.bucket.trim()) {
+  if (!bucket) {
     throw new Error("S3 bucket 未配置");
   }
-  const { requestUrl, canonicalUri, canonicalQuery, host } = s3RequestUrl(config, key, query);
+  const { requestUrl, canonicalUri, canonicalQuery, host } = s3RequestUrl(
+    { ...config, bucket },
+    key,
+    query,
+  );
   const now = options?.now ?? new Date();
   const amzDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   const dateStamp = amzDate.slice(0, 8);
@@ -706,13 +763,13 @@ export function s3SignRequest(
     sha256Hex(canonicalRequest),
   ].join("\n");
 
-  const kDate = hmacSha256(`AWS4${config.secretAccessKey}`, dateStamp);
+  const kDate = hmacSha256(`AWS4${secretAccessKey}`, dateStamp);
   const kRegion = hmacSha256(kDate, region);
   const kService = hmacSha256(kRegion, "s3");
   const kSigning = hmacSha256(kService, "aws4_request");
   const signature = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
   const authorization =
-    `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${credentialScope}, ` +
+    `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, ` +
     `SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
   return {
@@ -845,6 +902,7 @@ export async function s3ListBackups(
     const query: Record<string, string> = {
       "list-type": "2",
       "max-keys": "1000",
+      delimiter: "/",
     };
     // 与 Android S3Client.kt:279 对齐：path 为 "" 时不附带空 prefix 参数
     if (prefix !== "") {
@@ -880,12 +938,20 @@ export async function s3UploadFile(
   const fetchFn = options?.fetchImpl ?? fetch;
   const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const watchdog = createIdleWatchdog(idleTimeoutMs, "S3 备份上传", options?.signal);
+  let closeUploadFd: (() => void) | null = null;
 
   try {
     options?.onProgress?.("正在上传...", 0);
-    const bodyStream = createFileUploadStream(localZipPath, size, watchdog, options?.onProgress);
+    const payloadSha256 = computeFileSha256HexSync(localZipPath);
+    const { stream: bodyStream, closeFileHandle } = createFileUploadStream(
+      localZipPath,
+      size,
+      watchdog,
+      options?.onProgress,
+    );
+    closeUploadFd = closeFileHandle;
     const { requestUrl, headers } = s3SignRequest(config, "PUT", key, {}, Buffer.alloc(0), {
-      payloadHashOverride: "UNSIGNED-PAYLOAD",
+      payloadHashOverride: payloadSha256,
     });
     const response = await fetchFn(requestUrl, {
       method: "PUT",
@@ -906,6 +972,7 @@ export async function s3UploadFile(
   } catch (err) {
     throw watchdog.unwrapError(err);
   } finally {
+    closeUploadFd?.();
     watchdog.clear();
   }
 }
@@ -977,6 +1044,14 @@ async function fetchExactRangeBytes(
       try { await res.body?.cancel(); } catch { /* ignore */ }
       return null;
     }
+    const contentLenHeader = res.headers.get("Content-Length");
+    if (contentLenHeader !== null) {
+      const declaredLen = Number(contentLenHeader);
+      if (!Number.isFinite(declaredLen) || declaredLen > expectedLen) {
+        try { await res.body?.cancel(); } catch { /* ignore */ }
+        return null;
+      }
+    }
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.byteLength !== expectedLen) return null;
     return buf;
@@ -994,26 +1069,57 @@ async function probeRemoteArchiveByRange(
 ): Promise<ArchiveInspection | null> {
   if (!Number.isFinite(totalSize) || totalSize < 22) return null;
 
-  // 小于等于探针窗口的轻量包：一次 Range 拿全包即可
+  // 小于等于探针窗口的轻量包：一次 Range 拿全包即可（自动含首部 pc-backup.json）
   if (totalSize <= DEFAULT_TAIL_PROBE_BYTES) {
     const allBytes = await fetchExactRangeBytes(fetchRange, 0, totalSize - 1, options);
     if (!allBytes) return null;
-    const outcome = probeCentralDirectoryTail(allBytes.subarray(0, 4), allBytes, totalSize);
-    return outcome.complete ? outcome.inspection : null;
+    const outcome = probeCentralDirectoryTail(allBytes, allBytes, totalSize);
+    return outcome.complete ? outcome.inspection : (outcome.preliminaryInspection ?? null);
   }
 
+  const headEnd = Math.min(totalSize - 1, DEFAULT_HEAD_PROBE_BYTES - 1);
   const tailStart = totalSize - DEFAULT_TAIL_PROBE_BYTES;
-  const [head4, tailBytes] = await Promise.all([
-    fetchExactRangeBytes(fetchRange, 0, 3, options),
+  const [headBytes, tailBytes] = await Promise.all([
+    fetchExactRangeBytes(fetchRange, 0, headEnd, options),
     fetchExactRangeBytes(fetchRange, tailStart, totalSize - 1, options),
   ]);
-  if (!head4 || !tailBytes) return null;
+  if (!headBytes || !tailBytes) return null;
 
-  const outcome = probeCentralDirectoryTail(head4, tailBytes, totalSize);
+  const extraSlices: ArchiveProbeSlice[] = [];
+  let outcome = probeCentralDirectoryTail(headBytes, tailBytes, totalSize, extraSlices);
   if (outcome.complete) return outcome.inspection;
+
+  if (outcome.eocd64Slice) {
+    const eocd64Bytes = await fetchExactRangeBytes(
+      fetchRange,
+      outcome.eocd64Slice.offset,
+      outcome.eocd64Slice.offset + outcome.eocd64Slice.length - 1,
+      options,
+    );
+    if (!eocd64Bytes) return null;
+    extraSlices.push({ offset: outcome.eocd64Slice.offset, bytes: eocd64Bytes });
+    outcome = probeCentralDirectoryTail(headBytes, tailBytes, totalSize, extraSlices);
+    if (outcome.complete) return outcome.inspection;
+  }
+
+  if (outcome.manifestSlice) {
+    const manifestBytes = await fetchExactRangeBytes(
+      fetchRange,
+      outcome.manifestSlice.offset,
+      outcome.manifestSlice.offset + outcome.manifestSlice.length - 1,
+      options,
+    );
+    if (manifestBytes) {
+      extraSlices.push({ offset: outcome.manifestSlice.offset, bytes: manifestBytes });
+      const refined = probeCentralDirectoryTail(headBytes, tailBytes, totalSize, extraSlices);
+      if (refined.complete) return refined.inspection;
+    }
+    if (outcome.preliminaryInspection) return outcome.preliminaryInspection;
+  }
 
   // 超多文件归档（Central Directory > 128 KiB）：按 EOCD 指明的精确区间补拉一段中央目录
   if (
+    outcome.centralDirOffset < 0 ||
     outcome.centralDirSize <= 0 ||
     outcome.centralDirSize > MAX_PROBE_CENTRAL_DIR_BYTES
   ) {
@@ -1026,8 +1132,27 @@ async function probeRemoteArchiveByRange(
     options,
   );
   if (!cdBytes) return null;
+  extraSlices.push({ offset: outcome.centralDirOffset, bytes: cdBytes });
   const entries = parseCentralDirectoryEntries(cdBytes, outcome.entryCount);
-  return classifyArchiveEntries(entries);
+  const allSlices: ArchiveProbeSlice[] = [
+    { offset: 0, bytes: headBytes },
+    { offset: tailStart, bytes: tailBytes },
+    ...extraSlices,
+  ];
+  const refined = classifyAndRefineFromSlices(entries, allSlices, totalSize);
+  if (refined.complete) return refined.inspection;
+  const manifestBytes = await fetchExactRangeBytes(
+    fetchRange,
+    refined.manifestSlice.offset,
+    refined.manifestSlice.offset + refined.manifestSlice.length - 1,
+    options,
+  );
+  if (manifestBytes) {
+    allSlices.push({ offset: refined.manifestSlice.offset, bytes: manifestBytes });
+    const second = classifyAndRefineFromSlices(entries, allSlices, totalSize);
+    if (second.complete) return second.inspection;
+  }
+  return refined.preliminaryInspection;
 }
 
 export async function webDavProbeArchive(

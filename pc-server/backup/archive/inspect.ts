@@ -15,7 +15,9 @@ import { isFilesDomainEntry } from "./path-safety";
 import {
   locateEocdInTail,
   parseCentralDirectoryEntries,
+  tryExtractEntryTextFromRawSlice,
   withZipReader,
+  Zip64EocdOutOfTailError,
   type ZipArchiveEntry,
 } from "./zip-reader";
 
@@ -33,6 +35,8 @@ export class InvalidBackupArchiveError extends Error {
 }
 
 export const DEFAULT_TAIL_PROBE_BYTES = 128 * 1024;
+export const DEFAULT_HEAD_PROBE_BYTES = 64 * 1024;
+export const MAX_PROBE_MANIFEST_COMPRESSED_BYTES = 4 * 1024 * 1024;
 
 function assertValidZipMagicHeader(headBytes: Uint8Array): void {
   if (headBytes.byteLength < 4) {
@@ -208,6 +212,11 @@ export async function inspectBackupArchive(zipPath: string): Promise<ArchiveInsp
   });
 }
 
+export interface ArchiveProbeSlice {
+  offset: number;
+  bytes: Uint8Array;
+}
+
 export type TailProbeOutcome =
   | { complete: true; inspection: ArchiveInspection }
   | {
@@ -215,22 +224,142 @@ export type TailProbeOutcome =
       centralDirOffset: number;
       centralDirSize: number;
       entryCount: number;
+      eocd64Slice?: { offset: number; length: number };
+      manifestSlice?: { offset: number; length: number };
+      preliminaryInspection?: ArchiveInspection;
     };
 
+function findSliceCoveringRange(
+  slices: readonly ArchiveProbeSlice[],
+  offset: number,
+  length: number,
+): ArchiveProbeSlice | null {
+  for (const s of slices) {
+    if (offset >= s.offset && offset + length <= s.offset + s.bytes.byteLength) {
+      return s;
+    }
+  }
+  return null;
+}
+
 /**
- * 零内存尾块探测：仅凭文件首部字节（>= 4 字节）与末尾切片（如最后 128 KiB）探测归档结构。
- * - 若整个 Central Directory 落在 `tailBytes` 窗口内，直接返回 `{ complete: true, inspection }`；
- * - 若包内含数万文件导致 Central Directory 超过 `tailBytes`，返回 `{ complete: false, centralDirOffset, centralDirSize }`
- *   供调用方（如 HTTP Range 探针）按精确区间补读一段 Central Directory，全程无需下载多 GB 包体。
+ * 结合中央目录条目列表与可用切片，尽量从 `pc-backup.json` 细化 `includedItems / hasDatabase / hasFiles`。
+ * - 对桌面端 `pc-zip`（如 0 附件全量备份或 `v1.5.0` `v2` 内联 `skills` 老包），若当前切片未覆盖 `pc-backup.json`
+ *   且其压缩大小 <= 4 MiB，则返回 `manifestSlice` 坐标供调用方补切一次，保证预检与落盘恢复 100% 同源一致。
+ */
+export function classifyAndRefineFromSlices(
+  entries: readonly ZipArchiveEntry[],
+  slices: readonly ArchiveProbeSlice[],
+  totalFileSize: number,
+):
+  | { complete: true; inspection: ArchiveInspection }
+  | {
+      complete: false;
+      manifestSlice: { offset: number; length: number };
+      preliminaryInspection: ArchiveInspection;
+    } {
+  const base = classifyArchiveEntries(entries);
+  if (base.format !== "pc-zip") {
+    return { complete: true, inspection: base };
+  }
+  const manifestEntry = entries.find((e) => e.name === "pc-backup.json");
+  if (
+    !manifestEntry ||
+    manifestEntry.compressedSize > MAX_PROBE_MANIFEST_COMPRESSED_BYTES ||
+    manifestEntry.uncompressedSize > 64 * 1024 * 1024
+  ) {
+    return { complete: true, inspection: base };
+  }
+
+  let requiredRange: { offset: number; length: number } | null = null;
+  for (const slice of slices) {
+    if (
+      manifestEntry.localHeaderOffset >= slice.offset &&
+      manifestEntry.localHeaderOffset < slice.offset + slice.bytes.byteLength
+    ) {
+      const attempt = tryExtractEntryTextFromRawSlice(manifestEntry, slice.bytes, slice.offset);
+      if (attempt.status === "ok") {
+        return {
+          complete: true,
+          inspection: refineInspectionWithPcManifest(base, attempt.text),
+        };
+      }
+      if (attempt.status === "invalid") {
+        return { complete: true, inspection: base };
+      }
+      const clampedLen = Math.min(
+        attempt.requiredLength,
+        Math.max(0, totalFileSize - attempt.requiredOffset),
+      );
+      if (clampedLen > 0) {
+        requiredRange = { offset: attempt.requiredOffset, length: clampedLen };
+      }
+    }
+  }
+
+  if (!requiredRange) {
+    const guessLen = Math.min(
+      30 + Buffer.byteLength(manifestEntry.name, "utf8") + 128 + manifestEntry.compressedSize,
+      Math.max(0, totalFileSize - manifestEntry.localHeaderOffset),
+    );
+    if (guessLen <= 0) {
+      return { complete: true, inspection: base };
+    }
+    requiredRange = { offset: manifestEntry.localHeaderOffset, length: guessLen };
+  }
+
+  return {
+    complete: false,
+    manifestSlice: requiredRange,
+    preliminaryInspection: base,
+  };
+}
+
+/**
+ * 零内存尾块探测：仅凭文件首部字节（>= 4 字节，推荐 64 KiB 以单次覆盖 `pc-backup.json`）与末尾切片（如最后 128 KiB）探测归档结构。
+ * - 若整个 Central Directory（及 `pc-zip` 的小型 `pc-backup.json`）均落在已知切片内，直接返回 `{ complete: true, inspection }`；
+ * - 若需补读 Zip64 EOCD、超大 Central Directory 或 `pc-backup.json` 头部切片，返回 `{ complete: false, ... }` 精确区间坐标。
  */
 export function probeCentralDirectoryTail(
   headBytes: Uint8Array,
   tailBytes: Uint8Array,
   totalFileSize: number,
+  extraSlices: readonly ArchiveProbeSlice[] = [],
 ): TailProbeOutcome {
+  if (!Number.isFinite(totalFileSize) || totalFileSize < tailBytes.byteLength || totalFileSize < 22) {
+    assertValidZipMagicHeader(headBytes);
+    throw new InvalidBackupArchiveError("not_a_zip", "文件体积过小或参数非法，不是有效的 ZIP 备份包");
+  }
   assertValidZipMagicHeader(headBytes);
   const tailStartOffset = Math.max(0, totalFileSize - tailBytes.byteLength);
-  const located = locateEocdInTail(tailBytes, tailStartOffset);
+  const allSlices: ArchiveProbeSlice[] = [
+    { offset: 0, bytes: headBytes },
+    { offset: tailStartOffset, bytes: tailBytes },
+    ...extraSlices,
+  ];
+
+  let located;
+  try {
+    located = locateEocdInTail(tailBytes, tailStartOffset, (off, len) => {
+      const hit = findSliceCoveringRange(allSlices, off, len);
+      if (hit) {
+        const rel = off - hit.offset;
+        return hit.bytes.subarray(rel, rel + len);
+      }
+      throw new Zip64EocdOutOfTailError(off, len);
+    });
+  } catch (err) {
+    if (err instanceof Zip64EocdOutOfTailError) {
+      return {
+        complete: false,
+        centralDirOffset: -1,
+        centralDirSize: 0,
+        entryCount: 0,
+        eocd64Slice: { offset: err.offset, length: err.length },
+      };
+    }
+    throw err;
+  }
 
   if (
     located.centralDirOffset < 0 ||
@@ -240,17 +369,26 @@ export function probeCentralDirectoryTail(
     throw new InvalidBackupArchiveError("not_a_zip", "ZIP 中央目录偏移越界，归档可能已截断损坏");
   }
 
-  if (located.centralDirOffset >= tailStartOffset) {
-    const relStart = located.centralDirOffset - tailStartOffset;
-    const relEnd = relStart + located.centralDirSize;
-    if (relEnd <= tailBytes.byteLength) {
-      const cdSlice = tailBytes.subarray(relStart, relEnd);
-      const entries = parseCentralDirectoryEntries(cdSlice, located.entryCount);
+  const cdCover = findSliceCoveringRange(allSlices, located.centralDirOffset, located.centralDirSize);
+  if (cdCover) {
+    const relStart = located.centralDirOffset - cdCover.offset;
+    const cdSlice = cdCover.bytes.subarray(relStart, relStart + located.centralDirSize);
+    const entries = parseCentralDirectoryEntries(cdSlice, located.entryCount);
+    const refined = classifyAndRefineFromSlices(entries, allSlices, totalFileSize);
+    if (refined.complete) {
       return {
         complete: true,
-        inspection: classifyArchiveEntries(entries),
+        inspection: refined.inspection,
       };
     }
+    return {
+      complete: false,
+      centralDirOffset: located.centralDirOffset,
+      centralDirSize: located.centralDirSize,
+      entryCount: located.entryCount,
+      manifestSlice: refined.manifestSlice,
+      preliminaryInspection: refined.preliminaryInspection,
+    };
   }
 
   return {

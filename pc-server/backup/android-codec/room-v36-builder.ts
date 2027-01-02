@@ -50,6 +50,13 @@ import {
 import { encodeSettingsForAndroid } from "./settings-contracts";
 import { readAndroidSidecar, type AndroidSidecarData } from "./sidecar-store";
 
+interface RoomSchemaFieldSpec {
+  columnName: string;
+  affinity: string;
+  notNull?: boolean;
+  defaultValue?: string;
+}
+
 interface RoomSchemaSpec {
   database: {
     version: number;
@@ -57,11 +64,55 @@ interface RoomSchemaSpec {
     entities: Array<{
       tableName: string;
       createSql: string;
+      fields?: RoomSchemaFieldSpec[];
       indices?: Array<{ name: string; createSql: string }>;
     }>;
     setupQueries?: string[];
   };
 }
+
+function parseSqliteDefaultLiteral(rawDefault: string, affinity: string): string | number {
+  const trimmed = rawDefault.trim();
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith("\"") && trimmed.endsWith("\""))
+  ) {
+    const inner = trimmed.slice(1, -1);
+    return trimmed.startsWith("'") ? inner.replace(/''/g, "'") : inner;
+  }
+  if (affinity === "INTEGER" || affinity === "REAL") {
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num;
+  }
+  return trimmed;
+}
+
+const ROOM_V36_COLUMN_META: ReadonlyMap<
+  string,
+  ReadonlyMap<string, { notNull: boolean; hasDefault: boolean; defaultLiteral: string | number | null }>
+> = (() => {
+  const spec = (androidSchemaV36 as unknown as RoomSchemaSpec).database;
+  const tableMap = new Map<
+    string,
+    Map<string, { notNull: boolean; hasDefault: boolean; defaultLiteral: string | number | null }>
+  >();
+  for (const entity of spec.entities) {
+    const colMap = new Map<
+      string,
+      { notNull: boolean; hasDefault: boolean; defaultLiteral: string | number | null }
+    >();
+    for (const f of entity.fields ?? []) {
+      const hasDefault = typeof f.defaultValue === "string" && f.defaultValue !== "undefined";
+      colMap.set(f.columnName, {
+        notNull: f.notNull === true,
+        hasDefault,
+        defaultLiteral: hasDefault ? parseSqliteDefaultLiteral(f.defaultValue!, f.affinity) : null,
+      });
+    }
+    tableMap.set(entity.tableName, colMap);
+  }
+  return tableMap;
+})();
 
 export interface ExtraDomainUploadCopy {
   fileId: number;
@@ -159,8 +210,10 @@ function insertSidecarRowsFiltered(
   columns: readonly string[],
   rows: readonly Record<string, JsonValue>[] | undefined,
   predicate?: (row: Record<string, JsonValue>) => boolean,
+  onInserted?: (row: Record<string, JsonValue>) => void,
 ): number {
   if (!Array.isArray(rows) || rows.length === 0) return 0;
+  const tableMeta = ROOM_V36_COLUMN_META.get(tableName);
   const colList = columns.map((c) => `\`${c}\``).join(", ");
   const placeholders = columns.map(() => "?").join(", ");
   const stmt = db.prepare(`INSERT OR IGNORE INTO \`${tableName}\` (${colList}) VALUES (${placeholders})`);
@@ -169,16 +222,29 @@ function insertSidecarRowsFiltered(
     for (const row of rows) {
       if (!isRecord(row)) continue;
       if (predicate && !predicate(row)) continue;
+      let missingRequiredWithoutDefault = false;
       const vals = columns.map((col) => {
         const v = row[col];
-        if (v === undefined || v === null) return null;
+        if (v === undefined || v === null) {
+          const colSpec = tableMeta?.get(col);
+          if (colSpec?.notNull) {
+            if (colSpec.hasDefault) return colSpec.defaultLiteral;
+            missingRequiredWithoutDefault = true;
+            return null;
+          }
+          return null;
+        }
         if (typeof v === "boolean") return v ? 1 : 0;
         if (typeof v === "string") return replaceLoneSurrogates(v);
         if (typeof v === "number") return Number.isFinite(v) ? v : 0;
         return replaceLoneSurrogates(JSON.stringify(v));
       });
-      stmt.run(...(vals as Array<string | number | null>));
-      inserted += 1;
+      if (missingRequiredWithoutDefault) continue;
+      const res = stmt.run(...(vals as Array<string | number | null>));
+      if (res.changes > 0) {
+        inserted += 1;
+        onInserted?.(row);
+      }
     }
   } finally {
     stmt.finalize();
@@ -232,9 +298,10 @@ export function buildCleanAndroidRoomV36Db(options: BuildRoomV36Options): BuildR
       (row) => {
         const id = typeof row.id === "string" ? row.id.trim() : "";
         const aid = typeof row.assistant_id === "string" ? row.assistant_id.trim() : "";
-        if (!isValidUuid(id) || !isValidUuid(aid) || typeof row.name !== "string") return false;
-        validFolderIds.add(id);
-        return true;
+        return isValidUuid(id) && isValidUuid(aid) && typeof row.name === "string";
+      },
+      (row) => {
+        validFolderIds.add(String(row.id).trim());
       },
     );
 
@@ -262,9 +329,10 @@ export function buildCleanAndroidRoomV36Db(options: BuildRoomV36Options): BuildR
       (row) => {
         const id = typeof row.id === "string" ? row.id.trim() : "";
         const root = typeof row.root === "string" ? row.root.trim() : "";
-        if (!isValidUuid(id) || !root || seenWorkspaceRoots.has(root)) return false;
-        seenWorkspaceRoots.add(root);
-        return true;
+        return isValidUuid(id) && Boolean(root) && !seenWorkspaceRoots.has(root);
+      },
+      (row) => {
+        seenWorkspaceRoots.add(String(row.root).trim());
       },
     );
 
@@ -403,8 +471,21 @@ export function buildCleanAndroidRoomV36Db(options: BuildRoomV36Options): BuildR
     }
 
     // 3) 写入 memory_file（Room v28~v36 多文件 Markdown 记忆，集合差无损往返 + /profile.md 生成）
+    const validAssistantIds = new Set<string>(["__global__"]);
+    for (const a of options.nativeSettings.assistants ?? []) {
+      if (a && typeof a.id === "string" && a.id.trim()) {
+        validAssistantIds.add(a.id.trim());
+        const detId = toDeterministicUuidOrNull(a.id);
+        if (detId) validAssistantIds.add(detId);
+      }
+    }
     const flatMemories = memoryStore.exportFlat();
-    const memoryFiles = buildAndroidMemoryFilesFromPc(flatMemories, sidecar?.memoryFiles, nowMs);
+    const memoryFiles = buildAndroidMemoryFilesFromPc(
+      flatMemories,
+      sidecar?.memoryFiles,
+      nowMs,
+      validAssistantIds,
+    );
     if (memoryFiles.length > 0) {
       const insertMem = memDb.prepare(
         "INSERT OR REPLACE INTO `memory_file` (`assistant_id`, `path`, `content`, `updated_at`) VALUES (?, ?, ?, ?)",
@@ -466,9 +547,10 @@ export function buildCleanAndroidRoomV36Db(options: BuildRoomV36Options): BuildR
       sidecar?.tables?.mediaCreationSessions,
       (row) => {
         const id = typeof row.id === "string" ? row.id.trim() : "";
-        if (!id) return false;
-        validMediaSessionIds.add(id);
-        return true;
+        return Boolean(id);
+      },
+      (row) => {
+        validMediaSessionIds.add(String(row.id).trim());
       },
     );
 
@@ -481,9 +563,10 @@ export function buildCleanAndroidRoomV36Db(options: BuildRoomV36Options): BuildR
       (row) => {
         const id = typeof row.id === "string" ? row.id.trim() : "";
         const sid = typeof row.session_id === "string" ? row.session_id.trim() : "";
-        if (!id || !validMediaSessionIds.has(sid)) return false;
-        validMediaNodeIds.add(id);
-        return true;
+        return Boolean(id && validMediaSessionIds.has(sid));
+      },
+      (row) => {
+        validMediaNodeIds.add(String(row.id).trim());
       },
     );
 

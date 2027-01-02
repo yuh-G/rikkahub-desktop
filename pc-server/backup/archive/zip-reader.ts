@@ -38,6 +38,22 @@ export class ArchiveCorruptError extends Error {
   }
 }
 
+/**
+ * 尾块探针专用信号：当 Zip64 EOCD 记录位于初始尾块切片之外且当前无随机 `readSlice` 句柄时抛出，
+ * 供本地 `File.slice` / 远端 HTTP `Range` 按 `eocd64Offset` 补读 56 字节后再定位中央目录。
+ */
+export class Zip64EocdOutOfTailError extends Error {
+  readonly offset: number;
+  readonly length: number;
+
+  constructor(offset: number, length = 56) {
+    super(`Zip64 EOCD record at offset ${offset} is outside the current tail slice`);
+    this.name = "Zip64EocdOutOfTailError";
+    this.offset = offset;
+    this.length = length;
+  }
+}
+
 export interface ZipArchiveEntry {
   /** 归一化后的正斜杠相对路径 */
   name: string;
@@ -105,13 +121,17 @@ export function locateEocdInTail(
     if (candidate.readUInt32LE(0) === EOCD64_LOCATOR_SIG) {
       locatorBuf = candidate;
     }
-  } else if (hasZip64Placeholder && readSlice) {
+  } else if (hasZip64Placeholder) {
     const absLocatorOffset = tailStartOffset + eocdInTail - 20;
     if (absLocatorOffset >= 0) {
-      const fetched = readSlice(absLocatorOffset, 20);
-      const b = Buffer.from(fetched.buffer, fetched.byteOffset, fetched.byteLength);
-      if (b.length === 20 && b.readUInt32LE(0) === EOCD64_LOCATOR_SIG) {
-        locatorBuf = b;
+      if (readSlice) {
+        const fetched = readSlice(absLocatorOffset, 20);
+        const b = Buffer.from(fetched.buffer, fetched.byteOffset, fetched.byteLength);
+        if (b.length === 20 && b.readUInt32LE(0) === EOCD64_LOCATOR_SIG) {
+          locatorBuf = b;
+        }
+      } else {
+        throw new Zip64EocdOutOfTailError(absLocatorOffset, 20);
       }
     }
   }
@@ -128,6 +148,8 @@ export function locateEocdInTail(
     } else if (readSlice) {
       const fetched = readSlice(eocd64Offset, 56);
       eocd64Buf = Buffer.from(fetched.buffer, fetched.byteOffset, fetched.byteLength);
+    } else if (hasZip64Placeholder && eocd64Offset >= 0) {
+      throw new Zip64EocdOutOfTailError(eocd64Offset, 56);
     }
     if (!eocd64Buf || eocd64Buf.length < 56 || eocd64Buf.readUInt32LE(0) !== EOCD64_SIG) {
       if (hasZip64Placeholder) {
@@ -252,6 +274,75 @@ export function parseCentralDirectoryEntries(
   }
 
   return entries;
+}
+
+/**
+ * 从覆盖 `[entry.localHeaderOffset, dataEnd]` 的原始内存切片中校验并提取单个小型文本条目（如 `pc-backup.json`）。
+ * - 若切片尚未完整覆盖该条目的 Local Header + 压缩载荷，返回 `{ status: "incomplete", requiredLength }`；
+ * - 若条目损坏/加密/CRC 失配，返回 `{ status: "invalid" }`（不阻断预检回退）；
+ * - 成功解压并通过 CRC32 校验后返回 `{ status: "ok", text }`。
+ */
+export function tryExtractEntryTextFromRawSlice(
+  entry: ZipArchiveEntry,
+  sliceBytes: Uint8Array,
+  sliceStartOffset: number,
+  maxUncompressedBytes = 64 * 1024 * 1024,
+):
+  | { status: "ok"; text: string }
+  | { status: "incomplete"; requiredOffset: number; requiredLength: number }
+  | { status: "invalid" } {
+  if ((entry.flags & 0x0001) !== 0) return { status: "invalid" };
+  if (entry.compression !== 0 && entry.compression !== 8) return { status: "invalid" };
+  if (entry.uncompressedSize > maxUncompressedBytes) return { status: "invalid" };
+
+  const buf = Buffer.isBuffer(sliceBytes)
+    ? sliceBytes
+    : Buffer.from(sliceBytes.buffer, sliceBytes.byteOffset, sliceBytes.byteLength);
+  const relHeader = entry.localHeaderOffset - sliceStartOffset;
+  if (relHeader < 0 || relHeader + 30 > buf.length) {
+    const guessLen = 30 + Buffer.byteLength(entry.name, "utf8") + 64 + entry.compressedSize;
+    return {
+      status: "incomplete",
+      requiredOffset: entry.localHeaderOffset,
+      requiredLength: guessLen,
+    };
+  }
+  if (buf.readUInt32LE(relHeader) !== LOC_SIG) {
+    return { status: "invalid" };
+  }
+  const localNameLen = buf.readUInt16LE(relHeader + 26);
+  const localExtraLen = buf.readUInt16LE(relHeader + 28);
+  const exactTotalLen = 30 + localNameLen + localExtraLen + entry.compressedSize;
+  if (relHeader + exactTotalLen > buf.length) {
+    return {
+      status: "incomplete",
+      requiredOffset: entry.localHeaderOffset,
+      requiredLength: exactTotalLen,
+    };
+  }
+
+  const rawPayload = buf.subarray(
+    relHeader + 30 + localNameLen + localExtraLen,
+    relHeader + exactTotalLen,
+  );
+  let output: Buffer;
+  if (entry.compression === 0) {
+    output = rawPayload;
+  } else {
+    try {
+      output =
+        entry.uncompressedSize === 0 && rawPayload.length === 0
+          ? Buffer.alloc(0)
+          : inflateRawSync(rawPayload, { maxOutputLength: Math.max(1, entry.uncompressedSize) });
+    } catch {
+      return { status: "invalid" };
+    }
+  }
+
+  if (output.length !== entry.uncompressedSize) return { status: "invalid" };
+  const actualCrc = output.length > 0 ? (Bun.hash.crc32(output) >>> 0) : 0;
+  if (actualCrc !== (entry.crc32 >>> 0)) return { status: "invalid" };
+  return { status: "ok", text: output.toString("utf8") };
 }
 
 function writeAllSync(fd: number, buf: Uint8Array, position: number): void {
@@ -495,25 +586,31 @@ export class ZipReader {
             reject(streamError);
           });
         });
+        endPromise.catch(() => {});
 
         let remaining = entry.compressedSize;
         let pos = dataOffset;
-        while (remaining > 0) {
+        try {
+          while (remaining > 0) {
+            if (streamError) throw streamError;
+            const toRead = Math.min(readBuf.length, remaining);
+            const n = readSync(fd, readBuf, 0, toRead, pos);
+            if (n <= 0) {
+              throw new ArchiveCorruptError(`Unexpected EOF while inflating '${entry.name}'`);
+            }
+            pos += n;
+            remaining -= n;
+            const copy = Buffer.from(readBuf.subarray(0, n));
+            if (!inflate.write(copy)) {
+              await once(inflate, "drain");
+            }
+          }
           if (streamError) throw streamError;
-          const toRead = Math.min(readBuf.length, remaining);
-          const n = readSync(fd, readBuf, 0, toRead, pos);
-          if (n <= 0) {
-            throw new ArchiveCorruptError(`Unexpected EOF while inflating '${entry.name}'`);
-          }
-          pos += n;
-          remaining -= n;
-          const copy = Buffer.from(readBuf.subarray(0, n));
-          if (!inflate.write(copy)) {
-            await once(inflate, "drain");
-          }
+          inflate.end();
+          await endPromise;
+        } finally {
+          if (!inflate.destroyed) inflate.destroy();
         }
-        inflate.end();
-        await endPromise;
       }
 
       if (written !== entry.uncompressedSize) {

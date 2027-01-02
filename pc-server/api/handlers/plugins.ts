@@ -321,7 +321,11 @@ async function handleUpload(request: Request): Promise<Response> {
   if (!isPluginEngine(engine)) return error(`引擎 ${engine} 没有插件运行时`, 400, "plugin_engine_unsupported");
   if (!(file instanceof File)) return error("没有收到文件", 400, "plugin_upload_invalid");
   try {
+    const capturedEpoch = getRestoreEpoch();
     const prepared = await prepareUpload(file.name, new Uint8Array(await file.arrayBuffer()), PI_UPLOAD_CHECKS);
+    if (!isRestoreEpochCurrent(capturedEpoch)) {
+      return error("备份已恢复，本次插件上传已取消，请重试", 409, "restore_in_progress");
+    }
     const existing = prepared.kind === "package"
       ? records().find((record) => record.engine === engine && isPackageSource(record.source) && record.name === prepared.name)
       : records().find((record) => record.engine === engine && isUploadedScript(record.source) && record.source.spec === `scripts/${prepared.fileName}`);
@@ -337,7 +341,11 @@ async function handleUpload(request: Request): Promise<Response> {
       if (existing?.source.kind !== "upload" || existing.source.spec !== spec) removeUpload(engine, spec);
       throw err;
     }
-    saveInstalled(record, await pluginMcpDeclarations(record));
+    const decls = await pluginMcpDeclarations(record);
+    if (!isRestoreEpochCurrent(capturedEpoch)) {
+      return error("备份已恢复，本次插件上传已取消，请重试", 409, "restore_in_progress");
+    }
+    saveInstalled(record, decls);
     if (existing) removeUploadIfUnused(existing, records());
     return json({ plugin: pluginView(record) } satisfies EnginePluginMutationDto);
   } catch (err) {
@@ -347,11 +355,15 @@ async function handleUpload(request: Request): Promise<Response> {
 
 let reinstallRun: Promise<void> | null = null;
 let reinstallAgain = false;
+let pendingForceUploadArchives = false;
 
 /** 恢复备份后补装插件:记录在、包不在的插件里,市场(npm)与 Git 来源在后台逐个重装,沿用记录的 id、启停、开关与绑定,
  *  进度照常推给界面(键 = 插件 id,在补装的整份名单经 plugin_reinstall_state 推);别的来源报给用户自己处理。
- *  补装中再调一次 = 这一轮完了再查一遍。不抛错。 */
-export function reinstallMissingPlugins(): Promise<void> {
+ *  当 `forceUploadArchives` 为真时,对恢复落盘的 `.tgz` `upload` 包即便同机 `node_modules` 已有旧版目录也强制重装覆盖。 */
+export function reinstallMissingPlugins(options?: { forceUploadArchives?: boolean }): Promise<void> {
+  if (options?.forceUploadArchives) {
+    pendingForceUploadArchives = true;
+  }
   if (reinstallRun) {
     reinstallAgain = true;
     return reinstallRun;
@@ -359,7 +371,9 @@ export function reinstallMissingPlugins(): Promise<void> {
   const run = async () => {
     do {
       reinstallAgain = false;
-      await reinstallMissingOnce();
+      const forceUploads = pendingForceUploadArchives;
+      pendingForceUploadArchives = false;
+      await reinstallMissingOnce(forceUploads);
     } while (reinstallAgain);
   };
   reinstallRun = run().finally(() => {
@@ -368,17 +382,23 @@ export function reinstallMissingPlugins(): Promise<void> {
   return reinstallRun;
 }
 
-async function reinstallMissingOnce(): Promise<void> {
+async function reinstallMissingOnce(forceUploadArchives = false): Promise<void> {
   const capturedEpoch = getRestoreEpoch();
-  const missing = records().filter((record) => isPluginEngine(record.engine) && !existsSync(locateEnginePlugin(record)));
   const hasRestoredUploadArchive = (record: EnginePluginRecord): boolean =>
     record.source.kind === "upload" &&
+    !isUploadedScript(record.source) &&
     isSafeUploadSpec(record.source.spec) &&
     existsSync(join(enginePluginUploadsDir(record.engine), ...record.source.spec.split("/")));
-  const auto = missing.filter(
+  const candidates = records().filter(
+    (record) =>
+      isPluginEngine(record.engine) &&
+      (!existsSync(locateEnginePlugin(record)) ||
+        (forceUploadArchives && hasRestoredUploadArchive(record))),
+  );
+  const auto = candidates.filter(
     (record) => record.source.kind === "npm" || record.source.kind === "git" || hasRestoredUploadArchive(record),
   );
-  const manual = missing.filter((record) => !auto.includes(record));
+  const manual = candidates.filter((record) => !auto.includes(record));
   if (manual.length > 0) {
     const plugins = manual.map((record) => record.name).join("、");
     reportError("backup", "warn", `这些插件没法自动装回:${plugins}`, undefined, "plugin_restore_manual", { plugins });
@@ -395,8 +415,11 @@ async function reinstallMissingOnce(): Promise<void> {
     }
     const record = findRecord(pluginId);
     try {
-      // 排队期间可能已被再次恢复换掉,或已被手动装好。
-      if (record && !existsSync(locateEnginePlugin(record))) {
+      const shouldInstallNow =
+        record &&
+        (!existsSync(locateEnginePlugin(record)) ||
+          (forceUploadArchives && hasRestoredUploadArchive(record)));
+      if (shouldInstallNow) {
         const next = await install(record.engine, record.source, record, undefined, progressReporter(pluginId));
         if (!isRestoreEpochCurrent(capturedEpoch)) {
           setPluginReinstallState([]);
@@ -468,8 +491,13 @@ export async function handlePluginRoutes(request: Request, url: URL, path: strin
     const engine = typeof body.engine === "string" && body.engine ? body.engine : "pi";
     if (!isPluginEngine(engine)) return error(`引擎 ${engine} 没有插件运行时`, 400, "plugin_engine_unsupported");
     try {
+      const capturedEpoch = getRestoreEpoch();
       const record = await install(engine, parseSource(body.source), undefined, undefined, progressReporter(body.progressKey));
-      saveInstalled(record, await pluginMcpDeclarations(record));
+      const decls = await pluginMcpDeclarations(record);
+      if (!isRestoreEpochCurrent(capturedEpoch)) {
+        return error("安装期间应用已恢复备份，本次安装结果已丢弃", 409, "restore_in_progress");
+      }
+      saveInstalled(record, decls);
       return json({ plugin: pluginView(record) } satisfies EnginePluginMutationDto);
     } catch (err) {
       return failure(err);
@@ -482,12 +510,17 @@ export async function handlePluginRoutes(request: Request, url: URL, path: strin
     const record = findRecord(body.id);
     if (!record) return error("Plugin not found", 404);
     try {
+      const capturedEpoch = getRestoreEpoch();
       const next = await install(record.engine, record.source, record, undefined, progressReporter(body.progressKey));
       if (isUploadedScript(next.source)) {
         const loadError = await PI_UPLOAD_CHECKS.scriptLoadError!(locateEnginePlugin(next));
         if (loadError) throw new CodedError(`这个文件不是可用的插件:${loadError}`, "plugin_upload_invalid");
       }
-      saveInstalled(next, await pluginMcpDeclarations(next));
+      const decls = await pluginMcpDeclarations(next);
+      if (!isRestoreEpochCurrent(capturedEpoch)) {
+        return error("重装期间应用已恢复备份，本次操作已丢弃", 409, "restore_in_progress");
+      }
+      saveInstalled(next, decls);
       return json({ plugin: pluginView(next) } satisfies EnginePluginMutationDto);
     } catch (err) {
       return failure(err);
@@ -505,8 +538,13 @@ export async function handlePluginRoutes(request: Request, url: URL, path: strin
     const name = updatablePackageName(record);
     if (!name) return error("这个插件的来源不检查更新,可以重新安装", 400, "plugin_update_unsupported");
     try {
+      const capturedEpoch = getRestoreEpoch();
       const next = await install(record.engine, record.source, record, `${name}@latest`, progressReporter(body.progressKey));
-      saveInstalled(next, await pluginMcpDeclarations(next));
+      const decls = await pluginMcpDeclarations(next);
+      if (!isRestoreEpochCurrent(capturedEpoch)) {
+        return error("更新期间应用已恢复备份，本次操作已丢弃", 409, "restore_in_progress");
+      }
+      saveInstalled(next, decls);
       forgetPluginUpdate(name, record.source.registry);
       return json({ plugin: pluginView(next) } satisfies EnginePluginMutationDto);
     } catch (err) {

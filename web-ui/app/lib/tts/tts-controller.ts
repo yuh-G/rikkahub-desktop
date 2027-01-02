@@ -138,6 +138,11 @@ class TtsControllerImpl {
     this.internalReset();
   }
 
+  /** 备份恢复专用静默重置：服务端 Stage 2 已调用 `cancelAllSystemTts()`，此处仅中止前端预取缓存并停播。 */
+  resetLocalForRestore() {
+    this.internalReset();
+  }
+
   seekBy(ms: number) {
     if (!this.audio) return;
     this.audio.currentTime = Math.max(0, this.audio.currentTime + ms / 1000);

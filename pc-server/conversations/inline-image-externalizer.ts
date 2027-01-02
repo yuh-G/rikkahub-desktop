@@ -8,7 +8,7 @@
 
 import { unlinkSync } from "node:fs";
 import { broadcastConversation, broadcastNodeUpdate } from "../api/sse";
-import { getRestoreEpoch, isRestoreEpochCurrent } from "../backup/mutex";
+import { getConversationRestoreEpoch, isConversationRestoreEpochCurrent } from "../backup/mutex";
 import { collectMessagePartFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
 import type { Conversation, JsonValue } from "../foundation/types";
 import { isRecord } from "../foundation/utils";
@@ -59,7 +59,7 @@ export async function externalizeConversationInlineImages(
   conversationId: string,
   assistantMessageId: string,
 ): Promise<number> {
-  const capturedEpoch = getRestoreEpoch();
+  const capturedEpoch = getConversationRestoreEpoch();
   const live = getConversation(conversationId);
   if (!live) return 0;
   const nodeIndex = live.messages.findIndex((node) => node.messages.some((m) => m.id === assistantMessageId));
@@ -79,7 +79,7 @@ export async function externalizeConversationInlineImages(
   const modelMeta = modelMetadata(message.modelId);
   const replacements = new Map<number, { original: string; next: Record<string, JsonValue>; filePath: string }>();
   for (const { part, index } of targets) {
-    if (!isRestoreEpochCurrent(capturedEpoch)) break;
+    if (!isConversationRestoreEpochCurrent(capturedEpoch)) break;
     const record = part as Record<string, JsonValue>;
     const original = String(record.url);
     const match = original.trim().match(DATA_IMAGE_RE);
@@ -109,7 +109,7 @@ export async function externalizeConversationInlineImages(
   }
   if (replacements.size === 0) return 0;
 
-  if (!isRestoreEpochCurrent(capturedEpoch)) {
+  if (!isConversationRestoreEpochCurrent(capturedEpoch)) {
     for (const { filePath } of replacements.values()) {
       if (filePath && !state.files.some((f) => f.path === filePath)) {
         try { unlinkSync(filePath); } catch { /* ignore */ }

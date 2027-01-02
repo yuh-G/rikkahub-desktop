@@ -91,10 +91,40 @@ export function getExtractionStatus(entry: StoredFile): ExtractionStatus {
   return { status: "pending", done: null, total: null };
 }
 
+const activeChildren = new Set<ReturnType<typeof spawnSelf>>();
+
 /** 备份恢复后清空文档提取排队队列与进程内状态登记表,避免旧 fileId 状态污染重分配后的新文件。 */
 export function resetExtractionRegistry(): void {
   queue.length = 0;
   registry.clear();
+  for (const child of activeChildren) {
+    try {
+      child.kill();
+    } catch {
+      /* already exited */
+    }
+  }
+}
+
+/**
+ * 备份恢复静默阶段调用：清空提取队列、强杀所有在途 `extract-worker` 子进程并等待其释放 Windows 文件句柄，
+ * 防止旧子进程占住大 PDF 导致孤儿回收 `EBUSY` 或在恢复完成后把旧 `<oldId>.extracted.txt` 重新写回磁盘。
+ */
+export async function terminateAllExtractionsAndReset(timeoutMs = 2_000): Promise<void> {
+  const running = [...activeChildren];
+  resetExtractionRegistry();
+  if (running.length === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(running.map((c) => c.exited)),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function pump(): void {
@@ -125,6 +155,7 @@ async function runExtractionChild(entry: StoredFile): Promise<void> {
       stdout: "pipe",
       stderr: "pipe",
     });
+    activeChildren.add(child);
     let stallTimer: ReturnType<typeof setTimeout> | null = null;
     let killedForStall = false;
     const armStallTimer = () => {
@@ -147,28 +178,33 @@ async function runExtractionChild(entry: StoredFile): Promise<void> {
 
     const decoder = new TextDecoder();
     let lineBuffer = "";
-    for await (const chunk of streamChunks(child.stdout)) {
-      armStallTimer();
-      lineBuffer += decoder.decode(chunk, { stream: true });
-      let newlineIdx: number;
-      while ((newlineIdx = lineBuffer.indexOf("\n")) >= 0) {
-        const line = lineBuffer.slice(0, newlineIdx).trim();
-        lineBuffer = lineBuffer.slice(newlineIdx + 1);
-        if (line.startsWith("EXTRACT_PROGRESS ")) {
-          if (!isRestoreEpochCurrent(capturedEpoch)) continue;
-          const [doneRaw, totalRaw] = line.slice("EXTRACT_PROGRESS ".length).split(" ");
-          const done = Number(doneRaw);
-          const total = Number(totalRaw);
-          if (Number.isFinite(done) && Number.isFinite(total)) {
-            registry.set(entry.id, { status: "pending", done, total });
+    let exitCode = 1;
+    try {
+      for await (const chunk of streamChunks(child.stdout)) {
+        armStallTimer();
+        lineBuffer += decoder.decode(chunk, { stream: true });
+        let newlineIdx: number;
+        while ((newlineIdx = lineBuffer.indexOf("\n")) >= 0) {
+          const line = lineBuffer.slice(0, newlineIdx).trim();
+          lineBuffer = lineBuffer.slice(newlineIdx + 1);
+          if (line.startsWith("EXTRACT_PROGRESS ")) {
+            if (!isRestoreEpochCurrent(capturedEpoch)) continue;
+            const [doneRaw, totalRaw] = line.slice("EXTRACT_PROGRESS ".length).split(" ");
+            const done = Number(doneRaw);
+            const total = Number(totalRaw);
+            if (Number.isFinite(done) && Number.isFinite(total)) {
+              registry.set(entry.id, { status: "pending", done, total });
+            }
+          } else if (line.startsWith("EXTRACT_RESULT ")) {
+            result = line.includes(" ok") ? "ok" : "empty";
           }
-        } else if (line.startsWith("EXTRACT_RESULT ")) {
-          result = line.includes(" ok") ? "ok" : "empty";
         }
       }
+      exitCode = await child.exited;
+    } finally {
+      activeChildren.delete(child);
+      if (stallTimer) clearTimeout(stallTimer);
     }
-    const exitCode = await child.exited;
-    if (stallTimer) clearTimeout(stallTimer);
     await stderrDone.catch(() => { /* stderr 读取失败不影响结果判定 */ });
     if (!isRestoreEpochCurrent(capturedEpoch)) return;
 

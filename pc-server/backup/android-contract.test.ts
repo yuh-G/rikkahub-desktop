@@ -53,21 +53,20 @@ describe("toAndroidPresetMessage(A-1 preset 形状)", () => {
   });
 });
 
-describe("filterAnnotationsForAndroid(A-2 注解过滤)", () => {
-  test("PC-only 的 model_call_error 被过滤,url_citation 与未来安卓类型透传", () => {
+describe("filterAnnotationsForAndroid(A-2 注解正向白名单清洗)", () => {
+  test("PC-only 的 model_call_error 与未知判别符被过滤,url_citation 严格对齐 Kotlin UrlCitation(title, url)", () => {
     expect(
       filterAnnotationsForAndroid([
         { type: "model_call_error", message: "上游 500" },
         { type: "url_citation", url: "https://x", title: "t" },
-        { type: "some_future_android_type", payload: 1 },
+        { type: "some_unknown_future_type", payload: 1 },
       ]),
     ).toEqual([
       { type: "url_citation", url: "https://x", title: "t" },
-      { type: "some_future_android_type", payload: 1 },
     ]);
   });
 
-  test("PC-only 的 steered / pi-fidelity / compaction_boundary 被过滤,安卓永远看不到", () => {
+  test("PC-only 的 steered / pi-fidelity / compaction_boundary 被过滤,缺 title 的 url_citation 自动补齐空串防 MissingFieldException", () => {
     expect(
       filterAnnotationsForAndroid([
         { type: "steered" },
@@ -75,7 +74,7 @@ describe("filterAnnotationsForAndroid(A-2 注解过滤)", () => {
         { type: "compaction_boundary" },
         { type: "url_citation", url: "https://x" },
       ]),
-    ).toEqual([{ type: "url_citation", url: "https://x" }]);
+    ).toEqual([{ type: "url_citation", title: "", url: "https://x" }]);
   });
 
   test("缺判别符的脏对象、非对象条目、非数组输入都清洗掉", () => {

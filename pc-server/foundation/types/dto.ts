@@ -124,6 +124,8 @@ export type ConversationDto = Omit<Conversation, "messages"> & {
   isGenerating: boolean;
   nodesOffset?: number;
   nodeStamps?: string[];
+  /** 全会话最后一个选中分支 `isContextCheckpoint === true` 节点的绝对下标（无检查点为 `null`，供窗口化长会话判断能否从检查点分叉）。 */
+  latestCheckpointNodeIndex?: number | null;
   /** 消息发送队列快照(瞬态,内存态)。生成中补发排队的面板数据源;队空为 null。 */
   messageQueue?: MessageQueueSnapshotDto;
 };

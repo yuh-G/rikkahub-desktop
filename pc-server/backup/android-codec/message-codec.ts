@@ -19,8 +19,12 @@
 import { createHash } from "node:crypto";
 import { parseEngineCompactions } from "../../conversations/engine-compactions";
 import {
+  ANDROID_ANNOTATION_TYPES,
   ANDROID_MESSAGE_PART_TYPES,
   ANDROID_MESSAGE_ROLES,
+  ANDROID_REASONING_TYPES,
+  ANDROID_SERVER_TOOL_STATUSES,
+  ANDROID_TOOL_APPROVAL_STATES,
   PC_ONLY_ANNOTATION_TYPES,
   PC_ONLY_MESSAGE_PART_TYPES,
 } from "../../foundation/types/android-contract";
@@ -70,27 +74,46 @@ export function toDeterministicUuid(value: unknown, fallback?: string): string {
   return toDeterministicUuidOrNull(value) ?? fallback ?? crypto.randomUUID();
 }
 
-/**
- * Android `kotlinx.datetime.LocalDateTime` 不接受末尾 `Z` 或 `+08:00` 偏移。
- */
-export function toAndroidLocalDateTime(value: unknown): string | undefined {
+const ISO_LOCAL_DATE_TIME_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?$/;
+
+function parseTimestampToIsoInstant(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  return trimmed.replace(/Z$/i, "").replace(/[+-]\d{2}:\d{2}$/, "");
+  const normalizedSpace = trimmed.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/, "$1T$2");
+  const candidate =
+    /Z$/i.test(normalizedSpace) || /[+-]\d{2}:\d{2}$/.test(normalizedSpace)
+      ? normalizedSpace
+      : `${normalizedSpace}Z`;
+  const parsed = Date.parse(candidate);
+  if (!Number.isFinite(parsed)) return undefined;
+  // 若原串已符合 ISO-8601 Instant 精确格式（可能带纳秒），保留原精度；否则用标准毫秒 ISO
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/i.test(candidate)) {
+    return candidate.replace(/z$/, "Z");
+  }
+  return new Date(parsed).toISOString();
 }
 
 /**
- * Android `kotlin.time.Instant` 要求末尾带 `Z` 或显式时区偏移。
+ * Android `kotlinx.datetime.LocalDateTime` 不接受末尾 `Z` 或 `+08:00` 偏移，且要求合法 `YYYY-MM-DDTHH:mm:ss` 结构。
+ */
+export function toAndroidLocalDateTime(value: unknown): string | undefined {
+  const instant = parseTimestampToIsoInstant(value);
+  if (!instant) return undefined;
+  const local = instant.replace(/Z$/i, "").replace(/[+-]\d{2}:\d{2}$/, "");
+  return ISO_LOCAL_DATE_TIME_RE.test(local) ? local : new Date(Date.parse(instant)).toISOString().slice(0, -1);
+}
+
+/**
+ * Android `kotlin.time.Instant` 要求合法 ISO-8601 且末尾带 `Z` 或显式时区偏移。
  */
 export function toAndroidInstant(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  if (/Z$/i.test(trimmed) || /[+-]\d{2}:\d{2}$/.test(trimmed)) {
-    return trimmed;
-  }
-  return `${trimmed}Z`;
+  return parseTimestampToIsoInstant(value);
 }
 
 /**
@@ -178,7 +201,7 @@ export function downgradeUnknownPartForAndroid(part: Record<string, unknown>): R
             : "";
   return {
     type: "text",
-    text: `[此内容(${type})暂不支持在 APP端显示]${summary ? `\n${summary}` : ""}`,
+    text: `[此内容(${type})暂不支持在 APP 端显示]${summary ? `\n${summary}` : ""}`,
   };
 }
 
@@ -191,6 +214,33 @@ function sanitizePartMetadataForAndroid(meta: unknown): Record<string, unknown> 
   return Object.keys(rest).length > 0 ? rest : undefined;
 }
 
+function sanitizeToolApprovalStateForAndroid(raw: unknown): Record<string, unknown> {
+  if (!isRecord(raw) || typeof raw.type !== "string") {
+    return { type: "auto" };
+  }
+  const t = raw.type.trim();
+  if (!ANDROID_TOOL_APPROVAL_STATES.has(t)) {
+    return { type: "auto" };
+  }
+  if (t === "auto" || t === "approved") {
+    return { type: t };
+  }
+  if (t === "answered") {
+    return {
+      type: "answered",
+      answer: typeof raw.answer === "string" ? raw.answer : String(raw.answer ?? ""),
+    };
+  }
+  // pending / auto_approved / denied: `val reason: String = ""`（非空 String，禁传 null）
+  return {
+    type: t,
+    reason: typeof raw.reason === "string" ? raw.reason : "",
+  };
+}
+
+/**
+ * 按 `UIMessagePart.kt` 12 个密封子类执行 100% 正向白名单编码，杜绝缺无默认值属性或 `null` 触发 `JsonInstant` 反序列化异常。
+ */
 function sanitizeSinglePartForAndroid(
   rawPart: Record<string, unknown>,
   pcOnlyTypes: ReadonlySet<string>,
@@ -202,70 +252,154 @@ function sanitizeSinglePartForAndroid(
     return downgradeUnknownPartForAndroid(rawPart);
   }
 
-  let fixed: Record<string, unknown> = { ...rawPart };
+  const metadata = sanitizePartMetadataForAndroid(rawPart.metadata);
+  const withMeta = (base: Record<string, unknown>): Record<string, unknown> =>
+    metadata ? { ...base, metadata } : base;
 
-  if (fixed.createdAt != null) {
-    const inst = toAndroidInstant(fixed.createdAt);
-    if (inst) fixed.createdAt = inst;
-    else delete fixed.createdAt;
-  } else if ("createdAt" in fixed) {
-    delete fixed.createdAt;
-  }
+  switch (partType) {
+    case "text":
+      return withMeta({
+        type: "text",
+        text: typeof rawPart.text === "string" ? rawPart.text : String(rawPart.text ?? ""),
+      });
 
-  if (fixed.startedAt != null) {
-    const inst = toAndroidInstant(fixed.startedAt);
-    fixed.startedAt = inst ?? null;
-  }
-  if (fixed.finishedAt != null) {
-    const inst = toAndroidInstant(fixed.finishedAt);
-    fixed.finishedAt = inst ?? null;
-  }
+    case "image":
+    case "video":
+    case "audio":
+      return withMeta({
+        type: partType,
+        url: typeof rawPart.url === "string" ? rawPart.url : String(rawPart.url ?? ""),
+      });
 
-  if (partType === "document") {
-    if (typeof fixed.fileName !== "string" || !fixed.fileName) {
-      fixed.fileName = "document";
+    case "document":
+      return withMeta({
+        type: "document",
+        url: typeof rawPart.url === "string" ? rawPart.url : String(rawPart.url ?? ""),
+        fileName:
+          typeof rawPart.fileName === "string" && rawPart.fileName
+            ? rawPart.fileName
+            : "document",
+        mime:
+          typeof rawPart.mime === "string" && rawPart.mime ? rawPart.mime : "text/*",
+      });
+
+    case "reasoning": {
+      const createdAt = toAndroidInstant(rawPart.createdAt);
+      const finishedAt =
+        rawPart.finishedAt === null
+          ? null
+          : rawPart.finishedAt !== undefined
+            ? (toAndroidInstant(rawPart.finishedAt) ?? null)
+            : undefined;
+      const rawRt = typeof rawPart.reasoningType === "string" ? rawPart.reasoningType.trim() : "";
+      const reasoningType = ANDROID_REASONING_TYPES.has(rawRt) ? rawRt : "reasoning_text";
+      return withMeta({
+        type: "reasoning",
+        reasoning:
+          typeof rawPart.reasoning === "string"
+            ? rawPart.reasoning
+            : String(rawPart.reasoning ?? ""),
+        ...(createdAt ? { createdAt } : {}),
+        ...(finishedAt !== undefined ? { finishedAt } : {}),
+        reasoningType,
+      });
     }
-    if (typeof fixed.mime !== "string" || !fixed.mime) {
-      fixed.mime = "text/*";
-    }
-  }
 
-  if (partType === "server_tool") {
-    const status = String(fixed.status ?? "completed").toLowerCase();
-    fixed.status = status === "in_progress" || status === "completed" || status === "failed"
-      ? status
-      : "completed";
-    if (typeof fixed.toolCallId !== "string") fixed.toolCallId = String(fixed.toolCallId ?? "");
-    if (typeof fixed.toolName !== "string") fixed.toolName = String(fixed.toolName ?? "server_tool");
-  }
+    case "search":
+      return withMeta({ type: "search" });
 
-  if (partType === "tool") {
-    fixed = adaptWorkspaceToolPartForAndroid(fixed);
-    fixed = adaptGenerateImageToolPartForAndroid(fixed);
-    if (typeof fixed.toolCallId !== "string") fixed.toolCallId = String(fixed.toolCallId ?? "");
-    if (typeof fixed.toolName !== "string") fixed.toolName = String(fixed.toolName ?? "tool");
-    if (typeof fixed.input !== "string") {
-      fixed.input = fixed.input !== undefined ? JSON.stringify(fixed.input) : "{}";
-    }
-    if (Array.isArray(fixed.output)) {
-      const wrapped = wrapToolOutputEntriesForAndroid(fixed.output);
-      fixed.output = filterMessagePartsForAndroid(wrapped, pcOnlyTypes, counter);
-    } else {
-      fixed.output = [];
-    }
-    // 校验 ToolApprovalState（防空或非法判别符炸密封类解码）
-    if (!isRecord(fixed.approvalState) || typeof fixed.approvalState.type !== "string") {
-      fixed.approvalState = { type: "auto" };
-    }
-  }
+    case "notice":
+      return withMeta({
+        type: "notice",
+        title: typeof rawPart.title === "string" ? rawPart.title : String(rawPart.title ?? ""),
+        text: typeof rawPart.text === "string" ? rawPart.text : String(rawPart.text ?? ""),
+      });
 
-  if ("metadata" in fixed) {
-    const cleanedMeta = sanitizePartMetadataForAndroid(fixed.metadata);
-    if (cleanedMeta) fixed.metadata = cleanedMeta;
-    else delete fixed.metadata;
-  }
+    case "server_tool": {
+      const rawStatus = String(rawPart.status ?? "completed").trim().toLowerCase();
+      const status = ANDROID_SERVER_TOOL_STATUSES.has(rawStatus) ? rawStatus : "completed";
+      return withMeta({
+        type: "server_tool",
+        toolCallId:
+          typeof rawPart.toolCallId === "string"
+            ? rawPart.toolCallId
+            : String(rawPart.toolCallId ?? ""),
+        toolName:
+          typeof rawPart.toolName === "string" && rawPart.toolName
+            ? rawPart.toolName
+            : "server_tool",
+        ...(rawPart.input !== undefined ? { input: (rawPart.input ?? null) as JsonValue } : {}),
+        ...(rawPart.output !== undefined ? { output: (rawPart.output ?? null) as JsonValue } : {}),
+        status,
+      });
+    }
 
-  return fixed;
+    case "tool_call":
+      return withMeta({
+        type: partType,
+        toolCallId:
+          typeof rawPart.toolCallId === "string"
+            ? rawPart.toolCallId
+            : String(rawPart.toolCallId ?? ""),
+        toolName:
+          typeof rawPart.toolName === "string" && rawPart.toolName ? rawPart.toolName : "tool",
+        arguments:
+          typeof rawPart.arguments === "string"
+            ? rawPart.arguments
+            : JSON.stringify(rawPart.arguments ?? {}),
+        approvalState: sanitizeToolApprovalStateForAndroid(rawPart.approvalState),
+      });
+
+    case "tool_result":
+      return withMeta({
+        type: partType,
+        toolCallId:
+          typeof rawPart.toolCallId === "string"
+            ? rawPart.toolCallId
+            : String(rawPart.toolCallId ?? ""),
+        toolName:
+          typeof rawPart.toolName === "string" && rawPart.toolName ? rawPart.toolName : "tool",
+        content: (rawPart.content ?? "") as JsonValue,
+        arguments: (rawPart.arguments ?? {}) as JsonValue,
+      });
+
+    case "tool": {
+      let adapted = adaptWorkspaceToolPartForAndroid({ ...rawPart });
+      adapted = adaptGenerateImageToolPartForAndroid(adapted);
+      const cleanedMeta = sanitizePartMetadataForAndroid(adapted.metadata);
+      const rawOutput = Array.isArray(adapted.output)
+        ? filterMessagePartsForAndroid(
+            wrapToolOutputEntriesForAndroid(adapted.output),
+            pcOnlyTypes,
+            counter,
+          )
+        : [];
+      const out: Record<string, unknown> = {
+        type: "tool",
+        toolCallId:
+          typeof adapted.toolCallId === "string"
+            ? adapted.toolCallId
+            : String(adapted.toolCallId ?? ""),
+        toolName:
+          typeof adapted.toolName === "string" && adapted.toolName ? adapted.toolName : "tool",
+        input:
+          typeof adapted.input === "string"
+            ? adapted.input
+            : adapted.input !== undefined
+              ? JSON.stringify(adapted.input)
+              : "{}",
+        output: rawOutput,
+        approvalState: sanitizeToolApprovalStateForAndroid(adapted.approvalState),
+        startedAt: adapted.startedAt != null ? (toAndroidInstant(adapted.startedAt) ?? null) : null,
+        finishedAt: adapted.finishedAt != null ? (toAndroidInstant(adapted.finishedAt) ?? null) : null,
+      };
+      return cleanedMeta ? { ...out, metadata: cleanedMeta } : out;
+    }
+
+    default:
+      if (counter) counter.downgraded += 1;
+      return downgradeUnknownPartForAndroid(rawPart);
+  }
 }
 
 export function filterMessagePartsForAndroid(
@@ -284,53 +418,92 @@ export function filterAnnotationsForAndroid(
   pcOnlyTypes: ReadonlySet<string> = PC_ONLY_ANNOTATION_TYPES,
 ): unknown[] {
   if (!Array.isArray(annotations)) return [];
-  return annotations.filter(
-    (a) => isRecord(a) && typeof a.type === "string" && !pcOnlyTypes.has(a.type),
-  );
+  const out: Record<string, unknown>[] = [];
+  for (const a of annotations) {
+    if (!isRecord(a) || typeof a.type !== "string") continue;
+    if (pcOnlyTypes.has(a.type) || !ANDROID_ANNOTATION_TYPES.has(a.type)) continue;
+    if (a.type === "url_citation") {
+      const url = typeof a.url === "string" ? a.url.trim() : "";
+      if (!url) continue;
+      out.push({
+        type: "url_citation",
+        title: typeof a.title === "string" ? a.title : String(a.title ?? ""),
+        url,
+      });
+    }
+  }
+  return out;
 }
 
 /**
- * 将助手 `presetMessages` 转换为 Android `UIMessage` 严格兼容形状（对齐 A-1 契约）。
+ * 将助手 `presetMessages` 转换为 Android `UIMessage` 严格正向白名单兼容形状（对齐 A-1 契约）：
+ * - 必填字段 `role`（小写四枚举）与 `parts`（经 `filterMessagePartsForAndroid` 清洗）始终输出；
+ * - 具有 Kotlin 默认值的非空字段（`id`、`createdAt`、`annotations`、`isContextCheckpoint`）仅在合法时携带，
+ *   非法或 `null` 时删键走 Kotlin 默认（避免 `JsonInstant` 收到 `null`/非法 UUID 崩溃，同时保持精简 preset 形状）。
  */
 export function toAndroidPresetMessage(
   pm: unknown,
   counter?: { downgraded: number },
-): unknown {
-  if (!isRecord(pm)) return pm;
-  const fixed: Record<string, unknown> = { ...pm };
-  const rawRole = typeof fixed.role === "string" && fixed.role.trim()
-    ? fixed.role.trim().toLowerCase()
-    : "user";
-  fixed.role = ANDROID_MESSAGE_ROLES.has(rawRole) ? rawRole : "user";
+): Record<string, unknown> | null {
+  if (!isRecord(pm)) return null;
+  const rawRole = typeof pm.role === "string" ? pm.role.trim().toLowerCase() : "user";
+  const role = ANDROID_MESSAGE_ROLES.has(rawRole) ? rawRole : "user";
 
-  if (!Array.isArray(fixed.parts)) {
-    const content = typeof fixed.content === "string" ? fixed.content : "";
-    fixed.parts = content ? [{ type: "text", text: content }] : [];
+  const hasParts = Array.isArray(pm.parts);
+  const hasContent = typeof pm.content === "string";
+  let rawParts: unknown[];
+  if (hasContent && (!hasParts || (pm.parts as unknown[]).every((p) => isRecord(p) && p.type === "text"))) {
+    rawParts = pm.content ? [{ type: "text", text: pm.content }] : [];
+  } else if (hasParts) {
+    rawParts = pm.parts as unknown[];
+  } else {
+    rawParts = [];
   }
-  fixed.parts = filterMessagePartsForAndroid(fixed.parts as unknown[], PC_ONLY_MESSAGE_PART_TYPES, counter);
-  delete fixed.content;
 
-  if ("annotations" in fixed) {
-    fixed.annotations = filterAnnotationsForAndroid(fixed.annotations);
+  const out: Record<string, unknown> = {
+    ...(isValidUuid(pm.id) ? { id: pm.id.trim() } : {}),
+    role,
+    parts: filterMessagePartsForAndroid(rawParts, PC_ONLY_MESSAGE_PART_TYPES, counter),
+  };
+
+  if (Array.isArray(pm.annotations)) {
+    const cleanedAnnotations = filterAnnotationsForAndroid(pm.annotations);
+    if (cleanedAnnotations.length > 0) out.annotations = cleanedAnnotations;
   }
-  if (fixed.id == null || !isValidUuid(fixed.id)) {
-    delete fixed.id;
+  const createdAt = toAndroidLocalDateTime(pm.createdAt);
+  if (createdAt) out.createdAt = createdAt;
+  const finishedAt = toAndroidLocalDateTime(pm.finishedAt);
+  if (finishedAt) out.finishedAt = finishedAt;
+  const modelId = toDeterministicUuidOrNull(pm.modelId);
+  if (modelId) out.modelId = modelId;
+  if (
+    isRecord(pm.modelSnapshot) &&
+    typeof pm.modelSnapshot.modelId === "string" &&
+    typeof pm.modelSnapshot.displayName === "string"
+  ) {
+    out.modelSnapshot = {
+      modelId: pm.modelSnapshot.modelId,
+      displayName: pm.modelSnapshot.displayName,
+    };
   }
-  if (fixed.createdAt != null) {
-    const dt = toAndroidLocalDateTime(fixed.createdAt);
-    if (dt) fixed.createdAt = dt;
-    else delete fixed.createdAt;
-  } else if ("createdAt" in fixed) {
-    delete fixed.createdAt;
+  const usage = sanitizeTokenUsageForAndroid(pm.usage);
+  if (usage) out.usage = usage;
+  if (typeof pm.generationTimeMs === "number" && Number.isFinite(pm.generationTimeMs) && pm.generationTimeMs >= 0) {
+    out.generationTimeMs = Math.trunc(pm.generationTimeMs);
   }
-  if (fixed.finishedAt != null) {
-    fixed.finishedAt = toAndroidLocalDateTime(fixed.finishedAt) ?? null;
+  const lastUsage = sanitizeTokenUsageForAndroid(pm.lastUsage);
+  if (lastUsage) out.lastUsage = lastUsage;
+  if (typeof pm.stepCount === "number" && Number.isFinite(pm.stepCount) && pm.stepCount > 0) {
+    out.stepCount = Math.trunc(pm.stepCount);
   }
-  if ("modelId" in fixed && fixed.modelId != null && !isValidUuid(fixed.modelId)) {
-    fixed.modelId = null;
+  if (typeof pm.translation === "string" && pm.translation) {
+    out.translation = pm.translation;
   }
-  delete fixed.isSynthetic;
-  return fixed;
+  if (pm.isContextCheckpoint === true) {
+    out.isContextCheckpoint = true;
+  }
+
+  return out;
 }
 
 function sanitizeTokenUsageForAndroid(raw: unknown): Record<string, number> | null {
@@ -541,7 +714,8 @@ export function computeAndroidConversationPreview(nodes: readonly MessageNode[])
 
 function rewriteAndroidPartUrlsToPc(
   parts: unknown[],
-  androidFilenameToPcId: ReadonlyMap<string, number>,
+  androidFilenameToPcId?: ReadonlyMap<string, number>,
+  allocateUnmappedUploadPlaceholder?: (uploadFileName: string) => number | undefined,
 ): MessagePart[] {
   return parts.map((rawPart) => {
     if (!isRecord(rawPart)) return rawPart as unknown as MessagePart;
@@ -550,14 +724,20 @@ function rewriteAndroidPartUrlsToPc(
     if (typeof copy.url === "string") {
       const match = copy.url.match(/(?:^|[/\\])upload[/\\]([^/\\?#]+)/);
       if (match) {
-        let lookupName = match[1]!;
-        let pcId = androidFilenameToPcId.get(lookupName);
-        if (pcId === undefined && lookupName.includes("%")) {
+        const lookupName = match[1]!;
+        let decodedLookup = lookupName;
+        if (lookupName.includes("%")) {
           try {
-            pcId = androidFilenameToPcId.get(decodeURIComponent(lookupName));
+            decodedLookup = decodeURIComponent(lookupName);
           } catch {
             /* ignore malformed URI escape */
           }
+        }
+        let pcId =
+          androidFilenameToPcId?.get(lookupName) ??
+          (decodedLookup !== lookupName ? androidFilenameToPcId?.get(decodedLookup) : undefined);
+        if (pcId === undefined && allocateUnmappedUploadPlaceholder) {
+          pcId = allocateUnmappedUploadPlaceholder(decodedLookup);
         }
         if (pcId !== undefined) {
           copy.url = `/api/files/${pcId}/content`;
@@ -568,7 +748,11 @@ function rewriteAndroidPartUrlsToPc(
     }
 
     if (copy.type === "tool" && Array.isArray(copy.output)) {
-      copy.output = rewriteAndroidPartUrlsToPc(copy.output, androidFilenameToPcId);
+      copy.output = rewriteAndroidPartUrlsToPc(
+        copy.output,
+        androidFilenameToPcId,
+        allocateUnmappedUploadPlaceholder,
+      );
     }
     return copy as unknown as MessagePart;
   });
@@ -633,6 +817,7 @@ function mergeSameMessageLegacyToolParts(parts: unknown[]): unknown[] {
 export function decodeAndroidMessageToPc(
   raw: unknown,
   androidFilenameToPcId?: ReadonlyMap<string, number>,
+  allocateUnmappedUploadPlaceholder?: (uploadFileName: string) => number | undefined,
 ): Message | null {
   if (!isRecord(raw)) return null;
 
@@ -649,8 +834,12 @@ export function decodeAndroidMessageToPc(
     : [];
 
   const parts =
-    androidFilenameToPcId && androidFilenameToPcId.size > 0
-      ? rewriteAndroidPartUrlsToPc(migratedRawParts, androidFilenameToPcId)
+    (androidFilenameToPcId && androidFilenameToPcId.size > 0) || allocateUnmappedUploadPlaceholder
+      ? rewriteAndroidPartUrlsToPc(
+          migratedRawParts,
+          androidFilenameToPcId,
+          allocateUnmappedUploadPlaceholder,
+        )
       : (migratedRawParts as unknown as MessagePart[]);
 
   const msg: Message = {

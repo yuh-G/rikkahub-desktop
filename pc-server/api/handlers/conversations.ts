@@ -43,7 +43,7 @@ import { collectMessagePartFileIds, releaseFilesOfRemovedMessages, releaseUnrefe
 import { forkConversationTitle } from "../../conversations/fork-title";
 import { editQueuedMessage, enqueueMessage, holdMessageQueue, pauseMessageQueue, peekQueuedMessageParts, releaseMessageQueueHold, removeQueuedMessage, resumeMessageQueue, waitForQueuedReply } from "../../conversations/message-queue";
 import { pushSteeringMessage, removeSteeringMessage } from "../../conversations/steering-channel";
-import { getRestoreEpoch, isRestoreEpochCurrent } from "../../backup/mutex";
+import { getConversationRestoreEpoch, isConversationRestoreEpochCurrent } from "../../backup/mutex";
 import { abortGeneration, compressing, compressingControllers, generating, GenerationAborted, standingEngineStatuses } from "../../conversations/generation-state";
 import { retryImageToolCall, ImageToolRetryError } from "../../conversations/image-tool-retry";
 import { getWorkspace } from "../../workspace";
@@ -626,7 +626,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       conversation.updateAt = Date.now();
       persistConversation(conversation);
       broadcastConversation(conversation);
-      const translateEpoch = getRestoreEpoch();
+      const translateEpoch = getConversationRestoreEpoch();
       void (async () => {
         // R2-2:续体自持引用(流式翻译可长于 60s sweep 闲置期),理由同 messages POST 续体。
         checkoutConversation(conversation.id);
@@ -659,7 +659,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
             // persistConversation(全表删插)+saveState(全量序列化)+broadcastConversation
             // (全量快照帧),长会话流式翻译=每秒几十次全表重写,事件循环被持续占用。
             onDelta: (delta) => {
-              if (!isRestoreEpochCurrent(translateEpoch)) return;
+              if (!isConversationRestoreEpochCurrent(translateEpoch)) return;
               streamedTranslation += delta;
               msg.translation = streamedTranslation || "正在翻译...";
               const now = Date.now();
@@ -675,7 +675,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
           // 2-3:落库收口到 finally 一次。同时修复原缺陷:非流式路径(Qwen-MT)与失败
           // 路径的 translation 从未 persistConversation,重启即丢。
           // 批6复审 G1:会话在翻译期间被删除/被导入替换时跳过落库,防无条件 upsert 复活。
-          if (isRestoreEpochCurrent(translateEpoch) && getConversation(conversation.id) === conversation) {
+          if (isConversationRestoreEpochCurrent(translateEpoch) && getConversation(conversation.id) === conversation) {
             conversation.updateAt = Date.now();
             persistConversation(conversation);
             // I-2:终帧按 id 推 node_update——33ms 节流可能吞掉最后一段流式增量,且
@@ -705,7 +705,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       // 压缩状态服务端权威(内测反馈:切页回来"过程条消失",误以为压缩被取消):
       // 开始/结束广播 engine-status(对话模式 UI 压缩从此与工作区引擎压缩同一状态条),
       // compressing 集合供 SSE 连接期补发快照(engine-status 帧瞬态,重连即重置)。
-      const compressEpoch = getRestoreEpoch();
+      const compressEpoch = getConversationRestoreEpoch();
       const compressController = new AbortController();
       const forwardAbort = () => compressController.abort(request.signal.reason ?? new DOMException("Aborted", "AbortError"));
       if (request.signal.aborted) {
@@ -754,7 +754,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
           compressingControllers.delete(conversation.id);
           compressing.delete(conversation.id);
         }
-        if (stillOwned && isRestoreEpochCurrent(compressEpoch)) {
+        if (stillOwned && isConversationRestoreEpochCurrent(compressEpoch)) {
           // 与工作区路径 orchestrator 的 finally busy:false 重复广播,幂等无害。
           broadcastEngineStatus(conversation.id, { busy: false });
           broadcastList(); // 绿灯熄灭

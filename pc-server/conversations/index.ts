@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { conversationsDbPath, dataDir } from "../foundation/paths";
-import { checkoutConversation, configureWorkingSet, peekConversation, releaseConversation, startWorkingSetSweep, workingSetIds } from "./working-set";
+import { checkoutConversation, clearWorkingSet, configureWorkingSet, peekConversation, releaseConversation, startWorkingSetSweep, workingSetIds } from "./working-set";
 import { hasQueuedMessages } from "./message-queue";
 import { getConversationMeta } from "./read-queries";
 import { generating } from "./generation-state";
@@ -901,6 +901,8 @@ export function resetConversationsDbTo(conversations: Conversation[], workspaces
     }
   });
   txn();
+  clearConvDirtyState();
+  clearWorkingSet();
 }
 
 /** 关停前做一次 WAL checkpoint,让 -wal 数据回写主库。 */

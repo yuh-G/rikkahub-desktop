@@ -133,11 +133,23 @@ export function roleFromPreset(value: unknown): Message["role"] {
 }
 
 export function partsFromPreset(value: unknown): MessagePart[] {
-  // 边界断言：preset 来自 settings JSON，契约即 UIMessagePart[]（与前端/安卓一致）
+  // 边界断言：兼容标准 UIMessage `parts` 与桌面端设置编辑器写入的 `content` 字段。
+  // 当对象同时携带 `parts`（纯文本）与用户在 UI 新改过的 `content` 字符串时，以 `content` 为准，避免编辑被旧 `parts` 遮蔽。
   if (Array.isArray(value)) return value as MessagePart[];
   if (typeof value === "string") return [{ type: "text", text: value }];
-  if (isRecord(value) && Array.isArray(value.parts)) return value.parts as MessagePart[];
-  if (isRecord(value) && typeof value.content === "string") return [{ type: "text", text: value.content }];
+  if (isRecord(value)) {
+    const parts = Array.isArray(value.parts) ? (value.parts as MessagePart[]) : null;
+    const content = typeof value.content === "string" ? value.content : null;
+    if (parts !== null && content !== null) {
+      const allPureText = parts.every((p) => isRecord(p) && p.type === "text");
+      if (allPureText) {
+        return content ? [{ type: "text", text: content }] : [];
+      }
+      return parts;
+    }
+    if (parts !== null) return parts;
+    if (content !== null) return content ? [{ type: "text", text: content }] : [];
+  }
   return [];
 }
 

@@ -13,6 +13,7 @@
 
 import { existsSync, readdirSync, rmSync, statSync, unlinkSync, type Dirent } from "node:fs";
 import { basename, join } from "node:path";
+import { isBackupBusy } from "../backup/mutex";
 import { dataDir, filesDir, memoryDir, updatesCacheDir } from "../foundation/paths";
 import { compareSemver } from "../foundation/utils";
 import { APP_VERSION } from "../updates/index";
@@ -174,6 +175,16 @@ export async function runDataDirHygiene(): Promise<void> {
   try {
     // 让开启动后的首屏请求高峰
     await Bun.sleep(3_000);
+    if (!isBackupBusy()) {
+      try {
+        const leftoverImportTmp = join(dataDir, ".import-tmp");
+        if (existsSync(leftoverImportTmp)) {
+          rmSync(leftoverImportTmp, { recursive: true, force: true });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     if (sweepLegacyPiAgentDirIn(dataDir)) {
       reportError("persistence", "info", "数据目录清理：退役并移除旧版引擎数据目录", "pi-agent/(已迁到 engines/pi/)", "hygiene_pi_agent_dir_retired");
     }

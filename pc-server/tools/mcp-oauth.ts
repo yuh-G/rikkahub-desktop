@@ -342,6 +342,7 @@ export function isSameLoopbackCallback(a: string, b: string): boolean {
 }
 
 export async function startMcpOAuth(serverId: string, redirectUri: string): Promise<{ authorizationUrl: string }> {
+  const capturedEpoch = getRestoreEpoch();
   sweepExpiredPending();
   const server = findServer(serverId);
   if (!server) throw new Error("MCP server not found");
@@ -396,6 +397,9 @@ export async function startMcpOAuth(serverId: string, redirectUri: string): Prom
   const pkce = generatePkce();
   const stateParam = base64Url(randomBytes(16));
   const resource = canonicalResource(serverUrl);
+  if (!isRestoreEpochCurrent(capturedEpoch)) {
+    throw new Error("备份恢复已完成，本次 MCP OAuth 授权发起已失效，请重试");
+  }
   persistOauth(serverId, {
     ...(existing ?? {}),
     enabled: true,
@@ -454,6 +458,7 @@ export async function completeMcpOAuth(params: {
   if (!params.code) return { ok: false, message: "授权失败: 未返回授权码", serverName };
   if (!server) return { ok: false, message: "MCP 服务器已被删除,授权结果无处可存", serverName };
 
+  const capturedEpoch = getRestoreEpoch();
   const token = await postToken(pending.tokenEndpoint, {
     grant_type: "authorization_code",
     code: params.code,
@@ -463,6 +468,9 @@ export async function completeMcpOAuth(params: {
     resource: pending.resource,
     ...(pending.clientSecret ? { client_secret: pending.clientSecret } : {}),
   });
+  if (!isRestoreEpochCurrent(capturedEpoch)) {
+    return { ok: false, message: "授权期间应用已恢复备份，请回到应用重新发起授权", serverName };
+  }
   persistOauth(pending.serverId, {
     enabled: true,
     clientId: pending.clientId,

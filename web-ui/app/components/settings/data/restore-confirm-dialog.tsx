@@ -24,7 +24,7 @@ import {
 } from "~/components/ui/dialog";
 import { Notice } from "~/components/ui/notice";
 import { StatusBadge } from "~/components/ui/status-badge";
-import api from "~/services/api";
+import api, { ApiError } from "~/services/api";
 import {
   ALL_BACKUP_ITEMS,
   sanitizeBackupItems,
@@ -34,9 +34,18 @@ import {
 import { useMemoryStore } from "~/stores/memory-store";
 import type { ArchiveInspection, BackupItem } from "~/types";
 
-const LOCAL_HEAD_PROBE_BYTES = 32;
+const LOCAL_HEAD_PROBE_BYTES = 64 * 1024;
 const LOCAL_TAIL_PROBE_BYTES = 128 * 1024;
 const MAX_FALLBACK_CD_SLICE_BYTES = 32 * 1024 * 1024;
+const MAX_FALLBACK_MANIFEST_SLICE_BYTES = 4 * 1024 * 1024;
+
+const FATAL_INVALID_ARCHIVE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "legacy_json_unsupported",
+  "not_a_zip",
+  "not_a_rikkahub_backup",
+  "archive_corrupt",
+  "unsafe_archive_path",
+]);
 
 interface LocalTailInspectResponse {
   status: "ok";
@@ -45,6 +54,9 @@ interface LocalTailInspectResponse {
   centralDirOffset?: number;
   centralDirSize?: number;
   entryCount?: number;
+  eocd64Slice?: { offset: number; length: number };
+  manifestSlice?: { offset: number; length: number };
+  preliminaryInspection?: ArchiveInspection;
 }
 
 export function uint8ToBase64(bytes: Uint8Array): string {
@@ -71,8 +83,10 @@ function formatArchiveSize(bytes: number): string {
 }
 
 /**
- * 零内存本地备份包预检：仅切片读取首 32B 与尾 128KiB 发送至 `POST /api/data/inspect`。
- * 非 `.zip` 或已退役的 pre-v1.5.0 `.json` 将直接抛出服务端结构化可读错误，毫秒级拦截。
+ * 零内存本地备份包预检：切片读取首 64KiB（单次覆盖小型 `pc-backup.json`）与尾 128KiB 发送至 `POST /api/data/inspect`。
+ * - 非 `.zip` 或已退役的 pre-v1.5.0 `.json` 直接抛出服务端结构化可读错误毫秒级拦截；
+ * - 对 Zip64 EOCD 位于尾窗之外、超大中央目录或较大 `pc-backup.json` 自动按精确偏移补切一次；
+ * - 其余超限大归档安全降级进入恢复弹窗，交由服务端磁盘 `ZipReader` 流式校验，绝不误拦合法大包。
  */
 export async function probeLocalBackupFile(file: File): Promise<ArchiveInspection> {
   const headBuf = new Uint8Array(
@@ -80,35 +94,96 @@ export async function probeLocalBackupFile(file: File): Promise<ArchiveInspectio
   );
   const tailStart = Math.max(0, file.size - LOCAL_TAIL_PROBE_BYTES);
   const tailBuf = new Uint8Array(await file.slice(tailStart, file.size).arrayBuffer());
+  const headBase64 = uint8ToBase64(headBuf);
+  const tailBase64 = uint8ToBase64(tailBuf);
+  const extraSlices: Array<{ offset: number; base64: string }> = [];
 
-  const first = await api.post<LocalTailInspectResponse>("data/inspect", {
-    channel: "local-tail",
-    headBase64: uint8ToBase64(headBuf),
-    tailBase64: uint8ToBase64(tailBuf),
-    totalSize: file.size,
-  });
+  const postInspect = (overrideTailBase64?: string) =>
+    api.post<LocalTailInspectResponse>(
+      "data/inspect",
+      {
+        channel: "local-tail",
+        headBase64,
+        tailBase64: overrideTailBase64 ?? tailBase64,
+        ...(extraSlices.length > 0 ? { extraSlices } : {}),
+        totalSize: file.size,
+      },
+      { timeout: 30_000 },
+    );
 
-  if (first.complete && first.inspection) {
-    return first.inspection;
+  let current: LocalTailInspectResponse;
+  try {
+    current = await postInspect();
+  } catch (err) {
+    if (err instanceof ApiError && err.errorCode && FATAL_INVALID_ARCHIVE_ERROR_CODES.has(err.errorCode)) {
+      throw err;
+    }
+    throw err;
   }
 
-  if (
-    !first.complete &&
-    typeof first.centralDirOffset === "number" &&
-    first.centralDirOffset >= 0 &&
-    file.size - first.centralDirOffset <= MAX_FALLBACK_CD_SLICE_BYTES
-  ) {
-    const fullTailBuf = new Uint8Array(
-      await file.slice(first.centralDirOffset, file.size).arrayBuffer(),
-    );
-    const second = await api.post<LocalTailInspectResponse>("data/inspect", {
-      channel: "local-tail",
-      headBase64: uint8ToBase64(headBuf),
-      tailBase64: uint8ToBase64(fullTailBuf),
-      totalSize: file.size,
-    });
-    if (second.complete && second.inspection) {
-      return second.inspection;
+  if (current.complete && current.inspection) {
+    return current.inspection;
+  }
+
+  try {
+    // 1. Zip64 EOCD 位于末尾 128KiB 之外（如带扩展扇区/超长注释）：精确补切 56 字节
+    if (!current.complete && current.eocd64Slice) {
+      const { offset, length } = current.eocd64Slice;
+      if (offset >= 0 && length > 0 && offset + length <= file.size) {
+        const sliceBytes = new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+        extraSlices.push({ offset, base64: uint8ToBase64(sliceBytes) });
+        current = await postInspect();
+        if (current.complete && current.inspection) {
+          return current.inspection;
+        }
+      }
+    }
+
+    // 2. 超多文件归档（Central Directory > 128KiB）：补切完整中央目录
+    let activeTailBase64: string | undefined;
+    if (
+      !current.complete &&
+      !current.manifestSlice &&
+      typeof current.centralDirOffset === "number" &&
+      current.centralDirOffset >= 0 &&
+      file.size - current.centralDirOffset <= MAX_FALLBACK_CD_SLICE_BYTES
+    ) {
+      const fullTailBuf = new Uint8Array(
+        await file.slice(current.centralDirOffset, file.size).arrayBuffer(),
+      );
+      activeTailBase64 = uint8ToBase64(fullTailBuf);
+      current = await postInspect(activeTailBase64);
+      if (current.complete && current.inspection) {
+        return current.inspection;
+      }
+    }
+
+    // 3. `pc-backup.json` 超出首 64KiB 或不在偏移 0：按中央目录给出的精确偏移补切一次清单头部
+    if (!current.complete && current.manifestSlice) {
+      const { offset, length } = current.manifestSlice;
+      if (
+        offset >= 0 &&
+        length > 0 &&
+        length <= MAX_FALLBACK_MANIFEST_SLICE_BYTES &&
+        offset + length <= file.size
+      ) {
+        const manifestBuf = new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+        extraSlices.push({ offset, base64: uint8ToBase64(manifestBuf) });
+        current = await postInspect(activeTailBase64);
+        if (current.complete && current.inspection) {
+          return current.inspection;
+        }
+      }
+      if (current.preliminaryInspection) {
+        return current.preliminaryInspection;
+      }
+    }
+  } catch (err) {
+    if (err instanceof ApiError && err.errorCode && FATAL_INVALID_ARCHIVE_ERROR_CODES.has(err.errorCode)) {
+      throw err;
+    }
+    if (current.preliminaryInspection) {
+      return current.preliminaryInspection;
     }
   }
 
@@ -120,7 +195,7 @@ export async function probeLocalBackupFile(file: File): Promise<ArchiveInspectio
     hasSettings: true,
     hasDatabase: true,
     hasFiles: true,
-    entryCount: first.entryCount ?? 0,
+    entryCount: current.entryCount ?? 0,
     totalUncompressedBytes: file.size,
     totalCompressedBytes: file.size,
     exportedAt: null,
@@ -199,7 +274,12 @@ export function RestoreConfirmDialog({
   const [disabledItems, setDisabledItems] = React.useState<Set<BackupItem>>(() => new Set());
 
   React.useEffect(() => {
-    if (!target || target.probing) return;
+    if (!target) return;
+    if (target.probing) {
+      setSelectedItems(sanitizeBackupItems(target.preferredItems, ALL_BACKUP_ITEMS));
+      setDisabledItems(new Set());
+      return;
+    }
     const derived = deriveInitialRestoreSelection(target.preferredItems, target.inspection);
     setSelectedItems(derived.selected);
     setDisabledItems(derived.disabledSet);

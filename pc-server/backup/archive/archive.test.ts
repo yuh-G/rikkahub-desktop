@@ -23,6 +23,7 @@ import {
   s3DownloadToFile,
   s3ListBackups,
   s3ProbeArchive,
+  s3SignRequest,
   s3TestConnection,
   s3UploadFile,
   StreamIdleTimeoutError,
@@ -37,6 +38,7 @@ import {
   ZipReader,
   ZipWriter,
 } from "./index";
+import { serializeAsciiJsonHeader } from "../../api/handlers/data";
 
 let workDir = "";
 
@@ -725,5 +727,96 @@ describe("remote-storage.ts: S3 & WebDAV streaming, bucket root, XML unescaping,
     });
     expect(res.size).toBe(40);
     expect(readFileSync(healthyDest, "utf8")).toBe("chunk-0;chunk-1;chunk-2;chunk-3;chunk-4;");
+  });
+
+  test("审查回归：中文 X-Export-Warnings 响应头转义、>256KB 损坏 DEFLATE 无 unhandledRejection、0 附件全量包预检与 OSS 虚拟主机签名", async () => {
+    // 1. 中文告警转纯 ASCII \uXXXX JSON Header，WHATWG Response 构造零崩溃且 JSON.parse 原样还原
+    const rawWarnings = ["1 个历史附件源文件在本地已缺失，已跳过", "降级 2 个仅桌面端部件"];
+    const asciiHeader = serializeAsciiJsonHeader(rawWarnings);
+    expect(/^[\x20-\x7e]+$/.test(asciiHeader)).toBe(true);
+    const resp = new Response("ok", { headers: { "X-Export-Warnings": asciiHeader } });
+    expect(JSON.parse(resp.headers.get("X-Export-Warnings")!)).toEqual(rawWarnings);
+
+    // 2. >256 KiB 损坏 DEFLATE 流在 extractEntryToFile 中干净抛 ArchiveCorruptError，零 unhandledRejection
+    const corruptDeflateZip = join(workDir, "corrupt-big-deflate.zip");
+    const zw = new ZipWriter(corruptDeflateZip);
+    const compressible = Buffer.alloc(600 * 1024, 0x41);
+    zw.addBuffer("large.txt", compressible, { compression: "deflate" });
+    zw.finalize();
+
+    const zipBuf = Buffer.from(readFileSync(corruptDeflateZip));
+    // 破坏 Local Header 之后的 DEFLATE 压缩载荷首部字节
+    zipBuf[60] ^= 0xff;
+    zipBuf[61] ^= 0xff;
+    zipBuf[62] ^= 0xff;
+    writeFileSync(corruptDeflateZip, zipBuf);
+
+    let unhandled: unknown = null;
+    const onUnhandled = (reason: unknown) => {
+      unhandled = reason;
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      await expect(
+        withZipReader(corruptDeflateZip, (reader) =>
+          reader.extractEntryToFile("large.txt", join(workDir, "out-corrupt.txt")),
+        ),
+      ).rejects.toBeInstanceOf(ArchiveCorruptError);
+      await Bun.sleep(20);
+      expect(unhandled).toBeNull();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+
+    // 3. 0 附件全量 PC v3 备份（includedItems: ["DATABASE", "FILES"]，无 upload/* 条目）尾块预检精确识别 hasFiles=true
+    const cleanFullPcZip = join(workDir, "clean-full-pc.zip");
+    const zwClean = new ZipWriter(cleanFullPcZip);
+    zwClean.addJson("pc-backup.json", {
+      version: 3,
+      app: "RikkaHub PC",
+      exportedAt: "2027-01-02T12:00:00.000Z",
+      includedItems: ["DATABASE", "FILES"],
+      state: { settings: {} },
+    });
+    zwClean.addBuffer("pc_conversations.db", Buffer.from("SQLite format 3\0dummy"));
+    zwClean.addJson("settings.json", {});
+    zwClean.finalize();
+
+    const cleanBytes = readFileSync(cleanFullPcZip);
+    const probedSinglePass = probeCentralDirectoryTail(
+      cleanBytes.subarray(0, Math.min(65536, cleanBytes.length)),
+      cleanBytes,
+      cleanBytes.length,
+    );
+    expect(probedSinglePass.complete).toBe(true);
+    if (probedSinglePass.complete) {
+      expect(probedSinglePass.inspection.hasDatabase).toBe(true);
+      expect(probedSinglePass.inspection.hasFiles).toBe(true);
+      expect(probedSinglePass.inspection.includedItems).toEqual(["DATABASE", "FILES"]);
+      expect(probedSinglePass.inspection.pcManifestVersion).toBe(3);
+    }
+
+    // 4. 阿里云 OSS / 腾讯云 COS 已带 `<bucket>.` 前缀的虚拟主机 Endpoint 不重复拼接 `my-bucket.my-bucket.`，且自动 trim 凭据空格
+    const signed = s3SignRequest(
+      {
+        endpoint: "https://my-bucket.oss-cn-hangzhou.aliyuncs.com",
+        region: "cn-hangzhou",
+        bucket: "  my-bucket  ",
+        accessKeyId: "  ak-test  ",
+        secretAccessKey: "  sk-test  ",
+        pathStyle: false,
+        path: "backups",
+        items: ["DATABASE", "FILES"],
+      },
+      "GET",
+      "backups/backup_1.zip",
+      {},
+      Buffer.alloc(0),
+    );
+    expect(signed.requestUrl).toBe(
+      "https://my-bucket.oss-cn-hangzhou.aliyuncs.com/backups/backup_1.zip",
+    );
+    expect(signed.headers.host).toBe("my-bucket.oss-cn-hangzhou.aliyuncs.com");
+    expect(signed.headers.Authorization).toContain("Credential=ak-test/");
   });
 });

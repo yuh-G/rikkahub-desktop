@@ -27,11 +27,17 @@ import { insertListItem } from "../../foundation/list-insert";
 import type { JsonValue } from "../../foundation/types";
 import {
   ANDROID_ASR_PROVIDER_TYPES,
+  ANDROID_BACKGROUND_EFFECT_TYPES,
+  ANDROID_CHAIN_OF_THOUGHT_STYLES,
   ANDROID_CHAT_FONT_FAMILIES,
+  ANDROID_CHAT_SCROLL_MODES,
+  ANDROID_CONVERSATION_SORT_ORDERS,
+  ANDROID_DOUBAO_SEARCH_MODES,
   ANDROID_INJECTION_POSITIONS,
   ANDROID_LOCAL_TOOL_OPTIONS,
   ANDROID_MCP_SERVER_TYPES,
   ANDROID_REASONING_LEVELS,
+  ANDROID_SEARCH_SERVICE_TYPES,
   ANDROID_TTS_PROVIDER_TYPES,
   PC_ONLY_SEARCH_SERVICE_TYPES,
 } from "../../foundation/types/android-contract";
@@ -42,9 +48,11 @@ import { DEFAULT_AUTO_MODEL_ID } from "../../model-providers";
 import { isSearchServiceConfigured } from "../../persistence/state-load";
 import { normalizeMcpHeaders } from "../../tools/mcp-headers";
 import { pluginMcpSource } from "../../tools/mcp-source";
+import { inlineMcpToolSchema } from "../../tools/schema-inline";
 import { rewriteAndroidFileUrlsDeep } from "../file-refs";
 import { migrateAndroidSettingsJsonObject } from "./json-migrator";
 import {
+  decodeAndroidMessageToPc,
   isValidUuid,
   rewritePcUrlsToAndroidUpload,
   toAndroidPresetMessage,
@@ -364,22 +372,152 @@ const ANDROID_DISPLAY_SHARED_KEYS = Object.entries(ANDROID_DISPLAY_SETTING_PROPE
 
 // ── 搜索、TTS、ASR、键值合并通用纯函数 ────────────────────────────────────────
 
+function encodeSingleSearchServiceForAndroid(svc: Record<string, unknown>): Record<string, unknown> | null {
+  const type = String(svc.type ?? "").trim();
+  if (!ANDROID_SEARCH_SERVICE_TYPES.has(type)) return null;
+  const id = toDeterministicUuid(svc.id);
+  const out: Record<string, unknown> = { type, id };
+  const setStr = (key: string, requireNonEmpty = false): void => {
+    const v = svc[key];
+    if (typeof v === "string" && (!requireNonEmpty || v.length > 0)) {
+      out[key] = v;
+    }
+  };
+  const setBool = (key: string): void => {
+    if (typeof svc[key] === "boolean") out[key] = svc[key];
+  };
+  const setNullableInt = (key: string): void => {
+    const v = svc[key];
+    if (v === null) out[key] = null;
+    else if (typeof v === "number" && Number.isFinite(v)) out[key] = Math.trunc(v);
+  };
+
+  // SearchService.kt 22 个子类全部属性均有 Kotlin 默认值：正向白名单仅携带合法类型属性，
+  // 显式 null / 非法类型 / PC 私有扩展键一律删键，由 Kotlin 自身默认值兜底（零漂移、零崩溃）。
+  switch (type) {
+    case "bing_local":
+      return out;
+    case "zhipu":
+    case "exa":
+    case "brave":
+    case "metaso":
+    case "ollama":
+    case "firecrawl":
+    case "tinyfish":
+    case "serper":
+    case "deepseek":
+    case "anysearch":
+      setStr("apiKey");
+      return out;
+    case "doubao": {
+      setStr("apiKey");
+      if (typeof svc.mode === "string") {
+        const rawMode = svc.mode.trim().toLowerCase();
+        if (ANDROID_DOUBAO_SEARCH_MODES.has(rawMode)) {
+          out.mode = rawMode;
+        }
+      }
+      return out;
+    }
+    case "tavily":
+      setStr("apiKey");
+      setStr("depth", true);
+      setBool("includeAnswer");
+      return out;
+    case "searxng":
+      setStr("url");
+      setStr("engines");
+      setStr("language");
+      setStr("username");
+      setStr("password");
+      return out;
+    case "linkup":
+    case "rikkahub":
+      setStr("apiKey");
+      setStr("depth", true);
+      return out;
+    case "perplexity":
+      setStr("apiKey");
+      setNullableInt("maxTokens");
+      setNullableInt("maxTokensPerPage");
+      return out;
+    case "jina":
+      setStr("apiKey");
+      setStr("searchUrl", true);
+      setStr("scrapeUrl", true);
+      return out;
+    case "bocha":
+      setStr("apiKey");
+      setBool("summary");
+      return out;
+    case "grok":
+      setStr("apiKey");
+      setStr("model", true);
+      setStr("customUrl", true);
+      setStr("systemPrompt", true);
+      return out;
+    case "kimi":
+      setStr("apiKey");
+      setStr("baseUrl", true);
+      return out;
+    case "custom_js":
+      setStr("name");
+      setStr("searchScript");
+      setStr("scrapeScript");
+      return out;
+    default:
+      return null;
+  }
+}
+
 export function filterSearchServicesForAndroid(
   services: unknown[],
   selectedIndex: unknown,
   pcOnlyTypes: ReadonlySet<string> = PC_ONLY_SEARCH_SERVICE_TYPES,
-): { services: unknown[]; selectedIndex: number } {
+): { services: Record<string, unknown>[]; selectedIndex: number } {
   const safeList = Array.isArray(services) ? services : [];
-  const selected = safeList[Number(selectedIndex) || 0];
-  const kept = safeList.filter((svc) => !(isRecord(svc) && pcOnlyTypes.has(String(svc.type))));
-  const idx = kept.indexOf(selected);
-  return { services: kept, selectedIndex: idx >= 0 ? idx : 0 };
+  const rawSelIdx = Number(selectedIndex);
+  const selectedRaw =
+    Number.isFinite(rawSelIdx) && rawSelIdx >= 0 ? safeList[Math.trunc(rawSelIdx)] : safeList[0];
+  const seenIds = new Set<string>();
+  const out: Record<string, unknown>[] = [];
+  let mappedSelectedIdx = -1;
+
+  for (const svc of safeList) {
+    if (!isRecord(svc)) continue;
+    const rawType = String(svc.type ?? "").trim();
+    if (pcOnlyTypes.has(rawType)) continue;
+    const encoded = encodeSingleSearchServiceForAndroid(svc);
+    if (!encoded) continue;
+    const id = String(encoded.id);
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    if (svc === selectedRaw) {
+      mappedSelectedIdx = out.length;
+    }
+    out.push(encoded);
+  }
+  return {
+    services: out,
+    selectedIndex: mappedSelectedIdx >= 0 ? mappedSelectedIdx : 0,
+  };
 }
 
+/**
+ * 正向构造 Android `TTSProviderSetting`（13 个密封子类，剥离 PC 独有字段并严防 `null/NaN` 写入非空属性）。
+ */
 export function filterTtsProvidersForAndroid(providers: unknown): Record<string, unknown>[] {
   if (!Array.isArray(providers)) return [];
   const seen = new Set<string>();
   const out: Record<string, unknown>[] = [];
+  const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
+  const strNonEmpty = (v: unknown, fallback: string): string =>
+    typeof v === "string" && v ? v : fallback;
+  const num = (v: unknown, fallback: number): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  const int = (v: unknown, fallback: number): number =>
+    typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : fallback;
+
   for (const p of providers) {
     if (!isRecord(p)) continue;
     const type = String(p.type ?? "").trim();
@@ -387,12 +525,172 @@ export function filterTtsProvidersForAndroid(providers: unknown): Record<string,
     const id = toDeterministicUuid(p.id);
     if (seen.has(id)) continue;
     seen.add(id);
-    out.push({
-      ...p,
-      id,
-      type,
-      name: typeof p.name === "string" && p.name ? p.name : `${type} TTS`,
-    });
+    const name = strNonEmpty(p.name, `${type} TTS`);
+    const apiKey = str(p.apiKey);
+
+    switch (type) {
+      case "openai":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.openai.com/v1"),
+          model: strNonEmpty(p.model, "gpt-4o-mini-tts"),
+          voice: strNonEmpty(p.voice, "alloy"),
+        });
+        break;
+      case "gemini":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://generativelanguage.googleapis.com/v1beta"),
+          model: strNonEmpty(p.model, "gemini-2.5-flash-preview-tts"),
+          voiceName: strNonEmpty(p.voiceName, "Kore"),
+        });
+        break;
+      case "system":
+        out.push({
+          type,
+          id,
+          name: strNonEmpty(p.name, "System TTS"),
+          speechRate: num(p.speechRate, 1.0),
+          pitch: num(p.pitch, 1.0),
+        });
+        break;
+      case "minimax":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.minimaxi.com/v1"),
+          model: strNonEmpty(p.model, "speech-2.8-hd"),
+          voiceId: strNonEmpty(p.voiceId, "female-shaonv"),
+          speed: num(p.speed, 1.0),
+        });
+        break;
+      case "qwen":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(
+            p.baseUrl,
+            "https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api/v1",
+          ),
+          model: strNonEmpty(p.model, "qwen-audio-3.0-tts-flash"),
+          voice: strNonEmpty(p.voice, "longanhuan_v3.6"),
+          format: strNonEmpty(p.format, "wav"),
+          sampleRate: int(p.sampleRate, 24000),
+        });
+        break;
+      case "groq":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.groq.com/openai/v1"),
+          model: strNonEmpty(p.model, "canopylabs/orpheus-v1-english"),
+          voice: strNonEmpty(p.voice, "austin"),
+        });
+        break;
+      case "xai":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.x.ai/v1"),
+          voiceId: strNonEmpty(p.voiceId, "eve"),
+          language: strNonEmpty(p.language, "auto"),
+        });
+        break;
+      case "mimo":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.xiaomimimo.com/v1"),
+          model: strNonEmpty(p.model, "mimo-v2.5-tts"),
+          voice: strNonEmpty(p.voice, "mimo_default"),
+        });
+        break;
+      case "elevenlabs":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.elevenlabs.io"),
+          model: strNonEmpty(p.model, "eleven_multilingual_v2"),
+          voiceId: strNonEmpty(p.voiceId, "JBFqnCBsd6RMkjVDRZzb"),
+          stability: num(p.stability, 0.5),
+          similarityBoost: num(p.similarityBoost, 0.75),
+        });
+        break;
+      case "step":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.stepfun.com"),
+          model: strNonEmpty(p.model, "step-tts-mini"),
+          voice: strNonEmpty(p.voice, "elegantgentle-female"),
+          responseFormat: strNonEmpty(p.responseFormat, "mp3"),
+          speed: num(p.speed, 1.0),
+          volume: num(p.volume, 1.0),
+          sampleRate: int(p.sampleRate, 24000),
+          instruction: str(p.instruction),
+        });
+        break;
+      case "fish-audio":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.fish.audio"),
+          model: strNonEmpty(p.model, "s2.1-pro"),
+          referenceId: str(p.referenceId),
+          temperature: num(p.temperature, 0.7),
+          speed: num(p.speed, 1.0),
+          format: strNonEmpty(p.format, "mp3"),
+          topP: num(p.topP, 0.7),
+          chunkLength: int(p.chunkLength, 300),
+          normalize: p.normalize !== false,
+          latency: strNonEmpty(p.latency, "normal"),
+        });
+        break;
+      case "volcengine":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://openspeech.bytedance.com"),
+          resourceId: strNonEmpty(p.resourceId, "seed-tts-2.0"),
+          speaker: strNonEmpty(p.speaker, "zh_female_vv_uranus_bigtts"),
+          speechRate: int(p.speechRate, 0),
+        });
+        break;
+      case "deepseek":
+        out.push({
+          type,
+          id,
+          name,
+          apiKey,
+          baseUrl: strNonEmpty(p.baseUrl, "https://api.deepseek.com"),
+          voiceId: strNonEmpty(p.voiceId, "stella"),
+        });
+        break;
+    }
   }
   return out;
 }
@@ -644,6 +942,31 @@ export function encodeDisplaySettingForAndroid(
     }
   }
 
+  // 数值与枚举防御性清洗（防运行态 NaN/Infinity 序列化为 null 或手改旁车非法枚举炸 JsonInstant）
+  if ("userNickname" in out && typeof out.userNickname !== "string") out.userNickname = "";
+  for (const floatKey of ["bubbleOpacity", "fontSizeRatio", "volumeKeyScrollRatio"] as const) {
+    if (floatKey in out) {
+      const v = out[floatKey];
+      if (typeof v !== "number" || !Number.isFinite(v)) delete out[floatKey];
+    }
+  }
+  for (const intKey of ["pasteLongTextThreshold", "updateCheckDisabledUntilEpochMillis"] as const) {
+    if (intKey in out) {
+      const v = out[intKey];
+      if (typeof v === "number" && Number.isFinite(v)) out[intKey] = Math.trunc(v);
+      else delete out[intKey];
+    }
+  }
+  const sanitizeDisplayEnum = (key: string, allowed: ReadonlySet<string>, fallback: string) => {
+    if (!(key in out)) return;
+    const raw = typeof out[key] === "string" ? String(out[key]).trim().toLowerCase() : "";
+    out[key] = allowed.has(raw) ? raw : fallback;
+  };
+  sanitizeDisplayEnum("chainOfThoughtStyle", ANDROID_CHAIN_OF_THOUGHT_STYLES, "card");
+  sanitizeDisplayEnum("chatScrollMode", ANDROID_CHAT_SCROLL_MODES, "follow_reply");
+  sanitizeDisplayEnum("backgroundEffectType", ANDROID_BACKGROUND_EFFECT_TYPES, "blur");
+  sanitizeDisplayEnum("conversationSortOrder", ANDROID_CONVERSATION_SORT_ORDERS, "update_time");
+
   // 双端人体工学隔离 1：sendOnEnter 优先还原旁车手机值，无旁车默认 false（绝不把 PC 的 true 强灌给手机触屏键盘）
   out.sendOnEnter = typeof sidecar.sendOnEnter === "boolean" ? sidecar.sendOnEnter : false;
 
@@ -661,6 +984,26 @@ export function encodeDisplaySettingForAndroid(
     typeof sidecar.chatCustomFontName === "string" ? sidecar.chatCustomFontName : "";
 
   return out;
+}
+
+/**
+ * 复刻 Android `McpToolSchema.kt:16-24` `JsonObject.toInputSchema()`：
+ * 先内联展开本地 `$defs/$ref`（消除 Google 原生路 400 悬空引用），再正向构造 `InputSchema.Obj`
+ *（强制包含 `type: "object"` 与非空 `properties: JsonObject`，杜绝无参 MCP 工具缺 `properties` 炸崩真机恢复）。
+ */
+export function encodeMcpToolInputSchemaForAndroid(rawSchema: unknown): Record<string, unknown> | null {
+  if (!isRecord(rawSchema)) return null;
+  const inlined = inlineMcpToolSchema(rawSchema);
+  const schemaObj = isRecord(inlined) ? inlined : rawSchema;
+  const properties = isRecord(schemaObj.properties) ? schemaObj.properties : {};
+  const required = Array.isArray(schemaObj.required)
+    ? schemaObj.required.filter((r): r is string => typeof r === "string")
+    : null;
+  return {
+    type: "object",
+    properties,
+    required,
+  };
 }
 
 function encodeMcpServersForAndroid(rawServers: unknown): {
@@ -694,7 +1037,7 @@ function encodeMcpServersForAndroid(rawServers: unknown): {
             name: typeof t.name === "string" ? t.name : "",
             title: typeof t.title === "string" ? t.title : null,
             description: typeof t.description === "string" ? t.description : null,
-            inputSchema: isRecord(t.inputSchema) ? t.inputSchema : null,
+            inputSchema: encodeMcpToolInputSchemaForAndroid(t.inputSchema),
             needsApproval: t.needsApproval === true,
           }))
       : [];
@@ -897,7 +1240,9 @@ function encodeAssistantForAndroid(
         ? raw.messageTemplate
         : "{{ message }}",
     presetMessages: Array.isArray(raw.presetMessages)
-      ? raw.presetMessages.map((pm) => toAndroidPresetMessage(pm, ctx.counter))
+      ? raw.presetMessages
+          .map((pm) => toAndroidPresetMessage(pm, ctx.counter))
+          .filter((x): x is Record<string, unknown> => x !== null)
       : [],
     quickMessageIds: filterUuidSet(raw.quickMessageIds, ctx.validQuickMessageIds),
     regexes,
@@ -1042,7 +1387,7 @@ export function encodeSettingsForAndroid(
 
   const mcpEncoded = encodeMcpServersForAndroid(nativeSettings.mcpServers);
 
-  const assistants = Array.isArray(nativeSettings.assistants)
+  const encodedAssistants = Array.isArray(nativeSettings.assistants)
     ? nativeSettings.assistants
         .map((a) => {
           const aid = isRecord(a) && typeof a.id === "string" ? a.id : "";
@@ -1059,6 +1404,22 @@ export function encodeSettingsForAndroid(
         })
         .filter((x): x is Record<string, unknown> => x !== null)
     : [];
+  const assistants =
+    encodedAssistants.length > 0
+      ? encodedAssistants
+      : [
+          encodeAssistantForAndroid(
+            { id: DEFAULT_ASSISTANT_ID, name: "Default Assistant" },
+            {
+              pluginMcpServerIds: mcpEncoded.pluginServerIds,
+              validMcpServerIds: mcpEncoded.validServerIds,
+              validModeInjectionIds,
+              validLorebookIds,
+              validQuickMessageIds,
+              validTagIds,
+            },
+          )!,
+        ];
 
   const ttsProviders = filterTtsProvidersForAndroid(nativeSettings.ttsProviders);
   const asrProviders = filterAsrProvidersForAndroid(nativeSettings.asrProviders);
@@ -1524,6 +1885,22 @@ export function decodeAndMergeAndroidSettingsIntoPc(
           .map((t) => (typeof t === "string" ? t : isRecord(t) && typeof t.type === "string" ? t.type : ""))
           .filter(Boolean);
       }
+      if (Array.isArray(rawA.presetMessages)) {
+        copyA.presetMessages = rawA.presetMessages
+          .map((pm) => {
+            const decodedPm = decodeAndroidMessageToPc(pm, options?.androidFilenameToPcId);
+            if (!decodedPm) return null;
+            const allPureText = decodedPm.parts.every((p) => p.type === "text");
+            if (allPureText) {
+              const joined = decodedPm.parts
+                .map((p) => (p.type === "text" ? p.text : ""))
+                .join("\n");
+              return { ...decodedPm, content: joined };
+            }
+            return decodedPm;
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+      }
       return copyA;
     });
   if (Object.keys(assistantExtras).length > 0) {
@@ -1730,6 +2107,39 @@ export function decodeAndMergeAndroidSettingsIntoPc(
       { fileSchemeOnly: true },
     ) as unknown as Settings;
   }
+
+  // 防死链保护（修复 APP → PC 未勾选 FILES 时 unmapped `file:///data/user/0/...` 覆写 PC 有效头像/背景）
+  const isUnmappedFileSchemeUrl = (u: unknown): boolean =>
+    typeof u === "string" && /^file:\/\//i.test(u.trim());
+  const isDeadAvatar = (av: unknown): boolean =>
+    isRecord(av) && av.type === "url" && isUnmappedFileSchemeUrl(av.url);
+
+  if (isDeadAvatar(mergedSettings.displaySetting?.userAvatar)) {
+    const priorPcAvatar = pc.displaySetting?.userAvatar;
+    mergedSettings.displaySetting = {
+      ...mergedSettings.displaySetting,
+      userAvatar: priorPcAvatar && !isDeadAvatar(priorPcAvatar) ? priorPcAvatar : { type: "dummy" },
+    };
+  }
+  const pcAssistantsById = new Map((pc.assistants ?? []).map((a) => [a.id, a] as const));
+  mergedSettings.assistants = (mergedSettings.assistants ?? []).map((assistant) => {
+    const priorA = pcAssistantsById.get(assistant.id);
+    let mutated = false;
+    let nextAvatar = assistant.avatar;
+    if (isDeadAvatar(nextAvatar)) {
+      mutated = true;
+      nextAvatar = priorA?.avatar && !isDeadAvatar(priorA.avatar) ? priorA.avatar : { type: "dummy" };
+    }
+    let nextBg = assistant.background;
+    if (isUnmappedFileSchemeUrl(nextBg)) {
+      mutated = true;
+      nextBg =
+        priorA?.background && !isUnmappedFileSchemeUrl(priorA.background)
+          ? priorA.background
+          : null;
+    }
+    return mutated ? { ...assistant, avatar: nextAvatar, background: nextBg } : assistant;
+  });
 
   return {
     mergedSettings,

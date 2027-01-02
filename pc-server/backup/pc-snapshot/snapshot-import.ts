@@ -160,10 +160,16 @@ export function buildRestoreWarnings(counters: RestoreDegradationCounters): stri
   return warnings;
 }
 
-function shouldExtractPcEntry(entry: ZipArchiveEntry, scope: EffectiveRestoreScope): boolean {
+function shouldExtractPcEntry(
+  entry: ZipArchiveEntry,
+  scope: EffectiveRestoreScope,
+  selectedGlobalAgentEntry: string | null,
+): boolean {
   const name = entry.name;
   if (name === "pc-backup.json" || name === "settings.json") return false;
-  if ((GLOBAL_AGENTS_CANDIDATES as readonly string[]).includes(name)) return true;
+  if ((GLOBAL_AGENTS_CANDIDATES as readonly string[]).includes(name)) {
+    return selectedGlobalAgentEntry !== null && name === selectedGlobalAgentEntry;
+  }
 
   if (
     name === "pc_conversations.db" ||
@@ -228,9 +234,12 @@ export async function stagePcSnapshotFromZip(
       }
       rawManifest = parsed;
 
+      const selectedGlobalAgentEntry =
+        GLOBAL_AGENTS_CANDIDATES.find((candidate) => reader.hasEntry(candidate)) ?? null;
+
       options?.onProgress?.("正在校验并提取备份归档...", 15);
       await reader.extractMatchingToDirectory(stagingDir, {
-        filter: (entry) => shouldExtractPcEntry(entry, scope),
+        filter: (entry) => shouldExtractPcEntry(entry, scope, selectedGlobalAgentEntry),
         sanitizeWindowsReserved: true,
         onProgress: (extracted, total) => {
           if (total > 0) {
@@ -906,6 +915,7 @@ export function buildPcSnapshotRestorePlan(
     nextFiles = liveContext.liveState.files.map((f) => ({ ...f }));
     const nextFileIndexById = new Map<number, number>(nextFiles.map((f, idx) => [f.id, idx] as const));
     const healedPlaceholderIds = new Set<number>();
+    const healedIdBySha256 = new Map<string, number>();
     const uploadDir = join(stagingDir, "upload");
     const claimedUploadEntries = new Set<string>();
     const newIdByStagedName = new Map<string, number>();
@@ -933,9 +943,17 @@ export function buildPcSnapshotRestorePlan(
 
       // 优先级 1：原地治愈本机同 sha256 的待补齐虚条目（历史裂图即刻复活！）
       if (sha256) {
+        const alreadyHealedId = healedIdBySha256.get(sha256);
+        if (alreadyHealedId !== undefined) {
+          enqueueExtractedSidecarIfPresent(meta?.id, alreadyHealedId, meta);
+          newIdByStagedName.set(stagedName, alreadyHealedId);
+          counters.filesDeduped += 1;
+          return alreadyHealedId;
+        }
         const placeholder = localIndex.findPlaceholderBySha256(sha256, healedPlaceholderIds);
         if (placeholder) {
           healedPlaceholderIds.add(placeholder.id);
+          healedIdBySha256.set(sha256, placeholder.id);
           const destPath = join(filesDirPath, `${placeholder.id}${ext}`);
           stagedFileCopies.push({ srcPath, destPath });
           const slotIdx = nextFileIndexById.get(placeholder.id);

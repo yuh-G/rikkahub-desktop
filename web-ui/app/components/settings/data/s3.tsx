@@ -6,7 +6,9 @@ import { toast } from "sonner";
 import { Input } from "~/components/ui/input";
 import { useAutosaveDraft } from "~/hooks/use-autosave-draft";
 import api from "~/services/api";
+import { onBackupRestored } from "~/services/backup-refresh";
 import { patchSettingsLocal } from "~/lib/settings-patch";
+import { useSettingsStore } from "~/stores/app-store";
 import { ALL_BACKUP_ITEMS, sanitizeBackupItems, useIsAnyBackupBusy } from "~/stores/backup-task-store";
 import type { S3Config } from "~/types";
 import {
@@ -45,6 +47,19 @@ export function S3BackupCard({
     { onSaveError: (error) => toast.error((error as Error).message || t("settings:data.s3_autosave_failed")) },
   );
 
+  // 备份恢复后立即取消待发防抖并强制对齐新恢复的 s3Config，防止 700ms 陈旧草稿反向覆写刚恢复的设置
+  React.useEffect(
+    () =>
+      onBackupRestored(() => {
+        void s3Autosave.discard();
+        const latest = useSettingsStore.getState().settings?.s3Config;
+        if (latest) {
+          setS3Draft(latest);
+        }
+      }),
+    [s3Autosave],
+  );
+
   React.useEffect(() => {
     // 同 WebDAV:编辑中不让 settings 回环覆盖草稿。
     if (s3Autosave.isDirty()) return;
@@ -62,9 +77,12 @@ export function S3BackupCard({
 
   const patchS3 = (patch: Partial<S3Config>) => {
     s3Autosave.markDirty();
-    setS3Draft({ ...s3Draft, ...patch });
+    setS3Draft((prev) => ({ ...prev, ...patch }));
   };
-  const listable = s3Draft.bucket.trim() !== "";
+  const hasCompleteS3Creds =
+    s3Draft.bucket.trim() !== "" &&
+    s3Draft.accessKeyId.trim() !== "" &&
+    s3Draft.secretAccessKey.trim() !== "";
   const selectedItems = sanitizeBackupItems(s3Draft.items, ALL_BACKUP_ITEMS);
   const s3Preview = formatS3TargetPreview(
     s3Draft.bucket,
@@ -85,6 +103,7 @@ export function S3BackupCard({
           <Input
             id={`${fieldId}-s3-endpoint`}
             value={s3Draft.endpoint}
+            disabled={anyBackupBusy}
             onChange={(event) => patchS3({ endpoint: event.target.value })}
             placeholder="https://s3.example.com"
           />
@@ -93,6 +112,7 @@ export function S3BackupCard({
           <Input
             id={`${fieldId}-s3-region`}
             value={s3Draft.region}
+            disabled={anyBackupBusy}
             onChange={(event) => patchS3({ region: event.target.value })}
             placeholder="auto"
           />
@@ -101,6 +121,7 @@ export function S3BackupCard({
           <Input
             id={`${fieldId}-s3-bucket`}
             value={s3Draft.bucket}
+            disabled={anyBackupBusy}
             onChange={(event) => patchS3({ bucket: event.target.value })}
             placeholder="my-rikkahub-bucket"
           />
@@ -120,6 +141,7 @@ export function S3BackupCard({
           <Input
             id={`${fieldId}-s3-path`}
             value={s3Draft.path ?? ""}
+            disabled={anyBackupBusy}
             onChange={(event) => patchS3({ path: event.target.value })}
             placeholder={t("settings:data.s3.path_placeholder")}
           />
@@ -128,6 +150,7 @@ export function S3BackupCard({
           <Input
             id={`${fieldId}-s3-akid`}
             value={s3Draft.accessKeyId}
+            disabled={anyBackupBusy}
             onChange={(event) => patchS3({ accessKeyId: event.target.value })}
           />
         </SettingsField>
@@ -135,6 +158,7 @@ export function S3BackupCard({
           <PasswordInput
             id={`${fieldId}-s3-secret`}
             value={s3Draft.secretAccessKey}
+            disabled={anyBackupBusy}
             onChange={(secretAccessKey) => patchS3({ secretAccessKey })}
           />
         </SettingsField>
@@ -144,6 +168,7 @@ export function S3BackupCard({
           label={t("settings:data.s3.path_style")}
           description={t("settings:data.s3.path_style_desc")}
           checked={s3Draft.pathStyle}
+          disabled={anyBackupBusy}
           onCheckedChange={(pathStyle) => patchS3({ pathStyle })}
         />
         <BackupScopeRow
@@ -157,8 +182,8 @@ export function S3BackupCard({
         config={s3Draft}
         items={selectedItems}
         ensureSaved={() => s3Autosave.saveNow()}
-        canConnect={listable && s3Draft.accessKeyId.trim() !== ""}
-        canList={listable}
+        canConnect={hasCompleteS3Creds}
+        canList={hasCompleteS3Creds}
       />
     </SettingsGroup>
   );

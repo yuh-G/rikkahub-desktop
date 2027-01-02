@@ -7,10 +7,10 @@ import { isRecord } from "../foundation/utils";
 import { skillsDir } from "../foundation/paths";
 import type { SkillMetadata } from "../foundation/types";
 
-export function safeSkillDir(skillName: string) {
+export function safeSkillDir(skillName: string, rootSkillsDir: string = skillsDir) {
   const name = skillName.trim();
   if (!name || name === "." || name === ".." || /[\\/]/.test(name)) return null;
-  const root = resolve(skillsDir);
+  const root = resolve(rootSkillsDir);
   const target = resolve(root, name);
   if (dirname(target) !== root) return null;
   return target;
@@ -195,13 +195,13 @@ export function listSkillFiles(skillName: string) {
   return result.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export function importSkills(skills: unknown) {
+export function importSkills(skills: unknown, rootSkillsDir: string = skillsDir) {
   if (!Array.isArray(skills)) return;
   for (const item of skills) {
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
     const name = String(record.name ?? "").trim();
-    const dir = safeSkillDir(name);
+    const dir = safeSkillDir(name, rootSkillsDir);
     if (!dir) continue;
     mkdirSync(dir, { recursive: true });
     const files = Array.isArray(record.files) ? record.files : [];

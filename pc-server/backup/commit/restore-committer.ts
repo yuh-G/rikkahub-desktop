@@ -66,7 +66,11 @@ import { clearWorkingSet } from "../../conversations/working-set";
 import { enginePluginsChanged, recycleEngineHosts, syncEngineProxyConfig } from "../../engines";
 import { enginePluginUploadsDir, isSafeUploadSpec } from "../../engines/plugins";
 import { extractedTextPath, isExtractableDocument, writeExtractedTextSidecar } from "../../files";
-import { ensureExtractedTextAsync, resetExtractionRegistry } from "../../files/extraction";
+import {
+  ensureExtractedTextAsync,
+  resetExtractionRegistry,
+  terminateAllExtractionsAndReset,
+} from "../../files/extraction";
 import { purgeCachedImageArtifactsForFile } from "../../files/image-cache";
 import { resolveWallpapersDir, WALLPAPER_FILE_RE } from "../../files/wallpapers";
 import { applyEffectiveProxy } from "../../foundation/net";
@@ -93,7 +97,7 @@ import { memoryStore } from "../../memory";
 import { cancelAllProviderLogins } from "../../model-providers/auth";
 import { invalidateAllProviderUsage } from "../../model-providers/usage/executor";
 import { reportError } from "../../observability/app-errors";
-import { flushSaveState, saveState, setState, state } from "../../persistence/json-store";
+import { flushSaveState, saveStateOrThrow, setState, state } from "../../persistence/json-store";
 import { importSkills } from "../../tools";
 import { clearMcpSessionCaches } from "../../tools/mcp";
 import { resetAndReconcileMcpHealth } from "../../tools/mcp-health";
@@ -106,8 +110,13 @@ import {
   writeAndroidSidecarSync,
   type AndroidSidecarData,
 } from "../android-codec/sidecar-store";
-import { withBackupLock, withRestoreCommitGate, type BackupOperationKind } from "../mutex";
-import { resolveStoredFilePhysicalPath } from "../pc-snapshot/file-id-remap";
+import {
+  bumpConversationRestoreEpoch,
+  withBackupLock,
+  withRestoreCommitGate,
+  type BackupOperationKind,
+} from "../mutex";
+import { comparablePhysicalPath, resolveStoredFilePhysicalPath } from "../pc-snapshot/file-id-remap";
 import {
   buildPcSnapshotRestorePlan,
   stagePcSnapshotFromZip,
@@ -284,14 +293,19 @@ function queryLiveWorkspacesFromDb(): PcWorkspaceRow[] | undefined {
   const hasTable = Boolean(
     db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='pc_workspace'").get(),
   );
-  if (!hasTable) return undefined;
+  // 活库已打开但懒建表 `pc_workspace` 尚未创建时，必须返回明确空数组 `[]`（而非 `undefined`），
+  // 确保 Stage 6 回滚能将恢复期间新建的 `pc_workspace` 表记录清空回原状。
+  if (!hasTable) return [];
   return db.query("SELECT * FROM pc_workspace").all() as PcWorkspaceRow[];
 }
 
-async function quiesceRuntimeForRestore(effectiveDb: boolean): Promise<void> {
+async function quiesceRuntimeForRestore(effectiveDb: boolean, terminateExtractions = false): Promise<void> {
   cancelAllProviderLogins();
   resetMcpOAuthRuntime();
   cancelAllSystemTts();
+  if (terminateExtractions) {
+    await terminateAllExtractionsAndReset();
+  }
 
   if (effectiveDb) {
     const activeConvIds = new Set<string>([
@@ -332,9 +346,11 @@ async function quiesceRuntimeForRestore(effectiveDb: boolean): Promise<void> {
 }
 
 function rebuildDerivedRuntimeAndBroadcast(
-  summary: Pick<RestoreSummary, "source" | "format" | "appliedItems">,
+  summary: Pick<RestoreSummary, "source" | "format" | "appliedItems"> & {
+    restoredAtTimestamp?: number;
+  },
   options?: { effectiveDb: boolean; effectiveFiles: boolean; skipPluginReinstall?: boolean },
-): void {
+): number {
   invalidateContextSnapshots();
   clearMcpSessionCaches();
   resetAndReconcileMcpHealth();
@@ -346,21 +362,31 @@ function rebuildDerivedRuntimeAndBroadcast(
     enginePluginsChanged();
   }
 
-  reconcileOpenConversationStreams((convId) => getConversation(convId));
-  broadcastSettings();
-  broadcastMemoryUpdate();
-  broadcastList();
+  if (!options || options.effectiveDb) {
+    reconcileOpenConversationStreams((convId) => getConversation(convId));
+  }
+
+  const timestamp = summary.restoredAtTimestamp ?? Date.now();
+  summary.restoredAtTimestamp = timestamp;
+  // 先发 `backup_restored` 清空前端 `display-patch-guard` 待追平乐观补丁，再推最新 `settings`，
+  // 防止恢复前 2.5s 内的旧主题/字号乐观补丁反向覆写备份包恢复出的 `displaySetting`。
   broadcastBackupRestored({
     type: "backup_restored",
-    timestamp: Date.now(),
+    timestamp,
     source: summary.source,
     format: summary.format,
     appliedItems: [...summary.appliedItems],
   });
+  broadcastSettings();
+  broadcastMemoryUpdate();
+  if (!options || options.effectiveDb) {
+    broadcastList();
+  }
 
   if (!options?.skipPluginReinstall) {
-    void reinstallMissingPlugins();
+    void reinstallMissingPlugins({ forceUploadArchives: options?.effectiveFiles === true });
   }
+  return timestamp;
 }
 
 /**
@@ -384,71 +410,83 @@ export async function executeRestoreWithFactory(
   const mediaCreationDirPath = envOptions?.mediaCreationDirPath ?? mediaCreationDir;
   const sidecarFilePath = envOptions?.sidecarFilePath ?? androidSidecarPath;
 
-  // ── Stage 1：进入恢复提交写闸门（外部写请求即刻返回 409 restore_in_progress，restoreEpoch++）──
-  return withRestoreCommitGate(async () => {
-    envOptions?.onProgress?.("正在静默运行态会话与子进程...", 72);
-
-    // ── Stage 2：运行时静默与常驻子进程回收 ──
-    await quiesceRuntimeForRestore(effectiveDbHint);
-
-    // ── Stage 3：刷盘对齐与全量回滚锚点采集（必须在修改 state.files 前采集 priorFiles！）──
-    flushConvDirtyNow();
-    await flushSaveState();
-    await memoryStore.flush();
-
-    const priorFiles: StoredFile[] = (state.files ?? []).map((f) => ({ ...f }));
-    const priorStateSnapshot: State = structuredClone({
-      ...state,
-      conversations: undefined,
-      pcWorkspaces: undefined,
-      pcEngineTables: undefined,
-    });
-    const priorMemorySnapshot = memoryStore.exportThreeFileSnapshot();
-    const priorAndroidSidecar: AndroidSidecarData | null = readAndroidSidecar(sidecarFilePath);
-    const customJsBefore = customJsScriptSignatures(priorStateSnapshot.settings);
-
-    const plan = await buildPlan({
-      liveState: priorStateSnapshot,
-      filesDirPath,
-      wallpapersDirPath,
-    });
-
-    // 若工厂产出的 plan 实际 effectiveDb 为 true 而入参 hint 为 false，补做一次会话层静默
-    if (plan.scope.effectiveDb && !effectiveDbHint) {
-      await quiesceRuntimeForRestore(true);
-    }
-
-    let priorDbSnapshot: {
-      conversations: Conversation[];
-      workspaces?: PcWorkspaceRow[];
-      engineTables?: PcEngineTablesRows;
-    } | null = null;
-    const liveDb = getConversationsDb();
-    if (plan.conversationsPlan !== null && liveDb) {
-      priorDbSnapshot = {
-        conversations: loadAllConversationsFromDb(liveDb),
-        workspaces: queryLiveWorkspacesFromDb(),
-        engineTables: snapshotLiveEngineTables(liveDb) ?? undefined,
-      };
-      snapshotConversationsDbBeforeImport();
-    }
-    snapshotStateFileBeforeImport(targetStatePath);
-
-    mkdirSync(dataDirPath, { recursive: true });
-    const rollbackRoot = join(
-      dataDirPath,
-      `.restore-rollback-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    );
-    mkdirSync(rollbackRoot, { recursive: true });
-
-    const newlyCopiedFilePaths: string[] = [];
-    const dirRollbackRecords: DirectoryRollbackRecord[] = [];
-    let globalAgentsRollback: FileGroupRollbackRecord | null = null;
-    let engineUploadsRollback: DirectoryRollbackRecord | null = null;
-
+  const safeProgress = (message: string, percent?: number) => {
     try {
-      // ── Stage 4：按 RestorePlan 4×2 不变式原子落盘 ──
-      envOptions?.onProgress?.("正在写入附件与资产文件...", 80);
+      envOptions?.onProgress?.(message, percent);
+    } catch {
+      /* 观察者（如已断连的客户端 SSE controller）抛错绝不能影响本地恢复事务 */
+    }
+  };
+
+  // ── Stage 1：进入恢复提交写闸门（外部写请求即刻返回 409 restore_in_progress，restoreEpoch++）──
+  return withRestoreCommitGate(
+    async () => {
+      safeProgress("正在静默运行态会话与子进程...", 72);
+
+      // ── Stage 2：运行时静默与常驻子进程回收 ──
+      await quiesceRuntimeForRestore(effectiveDbHint, true);
+
+      // ── Stage 3：刷盘对齐与全量回滚锚点采集（必须在修改 state.files 前采集 priorFiles！）──
+      flushConvDirtyNow();
+      await flushSaveState();
+      await memoryStore.flush();
+
+      const priorFiles: StoredFile[] = (state.files ?? []).map((f) => ({ ...f }));
+      const priorStateSnapshot: State = structuredClone({
+        ...state,
+        conversations: undefined,
+        pcWorkspaces: undefined,
+        pcEngineTables: undefined,
+      });
+      const priorMemorySnapshot = memoryStore.exportThreeFileSnapshot();
+      const priorAndroidSidecar: AndroidSidecarData | null = readAndroidSidecar(sidecarFilePath);
+      const customJsBefore = customJsScriptSignatures(priorStateSnapshot.settings);
+
+      const plan = await buildPlan({
+        liveState: priorStateSnapshot,
+        filesDirPath,
+        wallpapersDirPath,
+      });
+
+      // 若工厂产出的 plan 实际 effectiveDb 为 true 而入参 hint 为 false，补推会话代际并补做会话层静默
+      if (plan.scope.effectiveDb && !effectiveDbHint) {
+        bumpConversationRestoreEpoch();
+        await quiesceRuntimeForRestore(true, false);
+      }
+
+      let priorDbSnapshot: {
+        conversations: Conversation[];
+        workspaces?: PcWorkspaceRow[];
+        engineTables?: PcEngineTablesRows;
+      } | null = null;
+      const liveDb = getConversationsDb();
+      if (plan.conversationsPlan !== null && liveDb) {
+        priorDbSnapshot = {
+          conversations: loadAllConversationsFromDb(liveDb),
+          workspaces: queryLiveWorkspacesFromDb() ?? [],
+          engineTables: snapshotLiveEngineTables(liveDb) ?? { sessions: [], entries: [] },
+        };
+        snapshotConversationsDbBeforeImport();
+      }
+      snapshotStateFileBeforeImport(targetStatePath);
+
+      mkdirSync(dataDirPath, { recursive: true });
+      const rollbackRoot = join(
+        dataDirPath,
+        `.restore-rollback-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      );
+      mkdirSync(rollbackRoot, { recursive: true });
+
+      const newlyCopiedFilePaths: string[] = [];
+      const newlyCreatedWorkspaceDirs: string[] = [];
+      const dirRollbackRecords: DirectoryRollbackRecord[] = [];
+      let globalAgentsRollback: FileGroupRollbackRecord | null = null;
+      let engineUploadsRollback: DirectoryRollbackRecord | null = null;
+      let summary!: RestoreSummary;
+
+      try {
+        // ── Stage 4：按 RestorePlan 4×2 不变式原子落盘 ──
+        safeProgress("正在写入附件与资产文件...", 80);
 
       // 4.1 落盘新增/治愈的附件字节与提取全文旁车
       if (plan.filesDomain.stagedFileCopies.length > 0) {
@@ -514,7 +552,7 @@ export async function executeRestoreWithFactory(
         } else {
           cloneDirectoryForMergeRollback(skillsDirPath, rollbackRoot, "skills", dirRollbackRecords);
         }
-        importSkills(skillsAction.skills);
+        importSkills(skillsAction.skills, skillsDirPath);
       }
 
       if (fontsAction.kind === "replace-flat") {
@@ -572,9 +610,14 @@ export async function executeRestoreWithFactory(
 
       if (engineUploadsAction.kind === "replace") {
         const enginesRoot = join(dataDirPath, "engines");
-        // 备份现有 engines/<engine>/uploads 目录（不触碰同级的 npm 安装目录与 install-cache）
+        // 备份现有 engines/<engine>/uploads 目录（在循环前即登记锚点，防止多引擎中途异常漏回滚）
         const uploadsBackupRoot = join(rollbackRoot, "bak-engine-uploads");
         const hadEnginesDir = existsSync(enginesRoot);
+        engineUploadsRollback = {
+          targetDir: enginesRoot,
+          backupDir: uploadsBackupRoot,
+          existed: false,
+        };
         if (hadEnginesDir) {
           for (const eng of readdirSync(enginesRoot, { withFileTypes: true })) {
             if (!eng.isDirectory() || eng.isSymbolicLink()) continue;
@@ -583,15 +626,11 @@ export async function executeRestoreWithFactory(
               const destBak = join(uploadsBackupRoot, eng.name);
               mkdirSync(dirname(destBak), { recursive: true });
               cpSync(upDir, destBak, { recursive: true });
+              engineUploadsRollback.existed = true;
               rmSync(upDir, { recursive: true, force: true });
             }
           }
         }
-        engineUploadsRollback = {
-          targetDir: enginesRoot,
-          backupDir: uploadsBackupRoot,
-          existed: existsSync(uploadsBackupRoot),
-        };
 
         for (const item of engineUploadsAction.entries) {
           if (!isSafeUploadSpec(item.spec)) continue;
@@ -633,30 +672,32 @@ export async function executeRestoreWithFactory(
       envOptions?.faultInjectionHook?.("after-dirs");
 
       // 4.3 单事务提交 SQLite 活库（5 张表）+ 清空 workingSet + 自动补建 managed 工作区空目录（修复 D-16）
-      envOptions?.onProgress?.("正在提交会话数据库与工作区...", 88);
+      // 严守 4×2 冻结不变式：当 `plan.conversationsPlan === null` (`effectiveDb === false`) 时，
+      // 绝不驱逐 `workingSet`，保护后台未受影响的流式会话单实例完整性！
+      safeProgress("正在提交会话数据库与工作区...", 88);
       if (plan.conversationsPlan !== null && liveDb) {
         resetConversationsDbTo(
           plan.conversationsPlan.conversations,
           plan.conversationsPlan.workspaces,
           plan.conversationsPlan.engineTables,
         );
+        clearWorkingSet();
       }
-      clearWorkingSet();
 
       if (plan.conversationsPlan !== null) {
         const activeWorkspaces = plan.conversationsPlan.workspaces ?? queryLiveWorkspacesFromDb() ?? [];
         if (activeWorkspaces.length > 0) {
-          ensureRestoredWorkspaceDirectories(activeWorkspaces);
+          newlyCreatedWorkspaceDirs.push(...ensureRestoredWorkspaceDirectories(activeWorkspaces));
         }
       }
 
       envOptions?.faultInjectionHook?.("after-db");
 
       // 4.4 提交 state.json、三文件 memoryStore 与 android-sidecar.json
-      envOptions?.onProgress?.("正在提交配置与记忆账本...", 94);
+      safeProgress("正在提交配置与记忆账本...", 94);
       const customJsWarning = customJsImportWarning(customJsBefore, plan.nextSettings);
       const finishedAt = new Date().toISOString();
-      const summary: RestoreSummary = {
+      summary = {
         source: plan.source,
         format: plan.format,
         appliedItems: [...plan.scope.appliedItems],
@@ -721,8 +762,7 @@ export async function executeRestoreWithFactory(
       if (plan.studioPlan && !plan.conversationsPlan) {
         pruneDuplicatedChatImagesFromStudioLedger(state, { persist: false });
       }
-      saveState();
-      await flushSaveState();
+      await saveStateOrThrow(targetStatePath);
 
       if (plan.memoryPlan) {
         if (plan.memoryPlan.mode === "replace-three-files") {
@@ -731,17 +771,17 @@ export async function executeRestoreWithFactory(
             state.settings.assistants,
           );
         } else if (plan.memoryPlan.mode === "replace-flat") {
-          memoryStore.importFlatMemories(plan.memoryPlan.entries, "replace");
+          memoryStore.importFlatMemories(plan.memoryPlan.entries, "replace", false);
           memoryStore.refreshAssistantNames(state.settings.assistants);
-          await memoryStore.persistAll();
+          await memoryStore.persistAllOrThrow();
         } else {
-          memoryStore.importFlatMemories(plan.memoryPlan.entries, "merge");
+          memoryStore.importFlatMemories(plan.memoryPlan.entries, "merge", false);
           memoryStore.refreshAssistantNames(state.settings.assistants);
-          await memoryStore.persistAll();
+          await memoryStore.persistAllOrThrow();
         }
       } else if (memoryStore.loaded) {
         memoryStore.refreshAssistantNames(state.settings.assistants);
-        await memoryStore.persistAll();
+        await memoryStore.persistAllOrThrow();
       }
 
       if (plan.androidSidecarAction.kind === "write") {
@@ -749,77 +789,20 @@ export async function executeRestoreWithFactory(
       }
 
       envOptions?.faultInjectionHook?.("after-state");
-
-      // 4.5 全部落盘成功后：清理目录回滚锚点 + 精确物理回收不再存活的旧磁盘文件（修复 D-13）+ 文档预热
-      try {
-        rmSync(rollbackRoot, { recursive: true, force: true });
-      } catch {
-        /* ignore */
-      }
-
-      if (plan.filesDomain.allowOrphanFileGc) {
-        const survivingIds = new Set<number>();
-        const survivingPaths = new Set<string>();
-        for (const f of state.files) {
-          survivingIds.add(f.id);
-          const phys = resolveStoredFilePhysicalPath(f, filesDirPath);
-          if (phys) survivingPaths.add(phys);
-        }
-        for (const oldFile of priorFiles) {
-          const oldPhys = resolveStoredFilePhysicalPath(oldFile, filesDirPath);
-          const exclusiveDeadPath = Boolean(oldPhys && !survivingPaths.has(oldPhys));
-          if (!survivingIds.has(oldFile.id)) {
-            purgeCachedImageArtifactsForFile(oldFile.id, exclusiveDeadPath ? oldPhys : null);
-          }
-          if (exclusiveDeadPath && oldPhys) {
-            try {
-              unlinkSync(oldPhys);
-            } catch {
-              /* ignore */
-            }
-          }
-          if (!survivingIds.has(oldFile.id)) {
-            const oldTxt = filesDirPath === filesDir
-              ? extractedTextPath(oldFile.id)
-              : join(filesDirPath, `${oldFile.id}.extracted.txt`);
-            try {
-              if (existsSync(oldTxt)) unlinkSync(oldTxt);
-            } catch {
-              /* ignore */
-            }
-          }
-        }
-      }
-
-      resetExtractionRegistry();
-      if (!envOptions?.skipBackgroundExtraction) {
-        for (const f of state.files) {
-          const phys = resolveStoredFilePhysicalPath(f, filesDirPath);
-          if (!phys || !isExtractableDocument(f)) continue;
-          const txtPath = filesDirPath === filesDir
-            ? extractedTextPath(f.id)
-            : join(filesDirPath, `${f.id}.extracted.txt`);
-          if (!existsSync(txtPath)) {
-            ensureExtractedTextAsync({ ...f, path: phys });
-          }
-        }
-      }
-
-      // ── Stage 5：派生状态重建与 `backup_restored` 全通道广播 ──
-      envOptions?.onProgress?.("正在刷新运行时状态与通知前端...", 98);
-      rebuildDerivedRuntimeAndBroadcast(summary, {
-        effectiveDb: plan.scope.effectiveDb,
-        effectiveFiles: plan.scope.effectiveFiles,
-        skipPluginReinstall: envOptions?.skipPluginReinstall,
-      });
-      envOptions?.onProgress?.("恢复完成", 100);
-      return summary;
     } catch (commitErr) {
       // ── Stage 6：异常全量回滚（回到 Stage 3 锚点，绝不留半截脏状态）──
       try {
         for (const p of newlyCopiedFilePaths) {
           try {
             if (existsSync(p)) unlinkSync(p);
+          } catch {
+            /* ignore */
+          }
+        }
+
+        for (let i = newlyCreatedWorkspaceDirs.length - 1; i >= 0; i -= 1) {
+          try {
+            rmSync(newlyCreatedWorkspaceDirs[i]!, { recursive: true, force: true });
           } catch {
             /* ignore */
           }
@@ -881,6 +864,7 @@ export async function executeRestoreWithFactory(
         }
 
         if (priorDbSnapshot && liveDb) {
+          bumpConversationRestoreEpoch();
           resetConversationsDbTo(
             priorDbSnapshot.conversations,
             priorDbSnapshot.workspaces,
@@ -893,13 +877,14 @@ export async function executeRestoreWithFactory(
         }
 
         setState(priorStateSnapshot);
-        saveState();
-        await flushSaveState();
+        await saveStateOrThrow(targetStatePath).catch(() => {});
         if (plan.memoryPlan !== null || memoryStore.loaded) {
-          await memoryStore.replaceFromThreeFileSnapshot(
-            priorMemorySnapshot,
-            priorStateSnapshot.settings.assistants,
-          );
+          await memoryStore
+            .replaceFromThreeFileSnapshot(
+              priorMemorySnapshot,
+              priorStateSnapshot.settings.assistants,
+            )
+            .catch(() => {});
         }
         writeAndroidSidecarSync(priorAndroidSidecar, sidecarFilePath);
 
@@ -910,7 +895,7 @@ export async function executeRestoreWithFactory(
             appliedItems: [],
           },
           {
-            effectiveDb: true,
+            effectiveDb: plan.conversationsPlan !== null,
             effectiveFiles: true,
             skipPluginReinstall: true,
           },
@@ -939,7 +924,78 @@ export async function executeRestoreWithFactory(
       }
       throw commitErr;
     }
-  });
+
+    // ── Stage 4.5（提交点已不可逆落定，绝不再跳回 Stage 6 回滚）：清理回滚锚点 + 归一化路径孤儿文件物理回收 + 文档提取预热 ──
+    try {
+      rmSync(rollbackRoot, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+
+    if (plan.filesDomain.allowOrphanFileGc) {
+      const survivingIds = new Set<number>();
+      const survivingComparablePaths = new Set<string>();
+      for (const f of state.files) {
+        survivingIds.add(f.id);
+        const phys = resolveStoredFilePhysicalPath(f, filesDirPath);
+        if (phys) survivingComparablePaths.add(comparablePhysicalPath(phys));
+      }
+      for (const oldFile of priorFiles) {
+        const oldPhys = resolveStoredFilePhysicalPath(oldFile, filesDirPath);
+        const exclusiveDeadPath = Boolean(
+          oldPhys && !survivingComparablePaths.has(comparablePhysicalPath(oldPhys)),
+        );
+        if (!survivingIds.has(oldFile.id)) {
+          purgeCachedImageArtifactsForFile(oldFile.id, exclusiveDeadPath ? oldPhys : null);
+        }
+        if (exclusiveDeadPath && oldPhys) {
+          try {
+            unlinkSync(oldPhys);
+          } catch {
+            /* ignore */
+          }
+        }
+        if (!survivingIds.has(oldFile.id)) {
+          const oldTxt =
+            filesDirPath === filesDir
+              ? extractedTextPath(oldFile.id)
+              : join(filesDirPath, `${oldFile.id}.extracted.txt`);
+          try {
+            if (existsSync(oldTxt)) unlinkSync(oldTxt);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
+
+    resetExtractionRegistry();
+    if (!envOptions?.skipBackgroundExtraction) {
+      for (const f of state.files) {
+        const phys = resolveStoredFilePhysicalPath(f, filesDirPath);
+        if (!phys || !isExtractableDocument(f)) continue;
+        const txtPath =
+          filesDirPath === filesDir
+            ? extractedTextPath(f.id)
+            : join(filesDirPath, `${f.id}.extracted.txt`);
+        if (!existsSync(txtPath)) {
+          ensureExtractedTextAsync({ ...f, path: phys });
+        }
+      }
+    }
+
+    // ── Stage 5：派生状态重建与 `backup_restored` 全通道广播 ──
+    safeProgress("正在刷新运行时状态与通知前端...", 98);
+    summary.restoredAtTimestamp = rebuildDerivedRuntimeAndBroadcast(summary, {
+      effectiveDb: plan.scope.effectiveDb,
+      effectiveFiles: plan.scope.effectiveFiles,
+      skipPluginReinstall: envOptions?.skipPluginReinstall,
+    });
+    safeProgress("恢复完成", 100);
+    return summary;
+  },
+  { bumpConversationEpoch: effectiveDbHint },
+  );
 }
 
 /**

@@ -1,7 +1,7 @@
 // test-utils/build-zip.ts — 手工构造 zip(store / deflate 混合)的测试夹具:zip 读取器、文档解析器、插件上传共用。
 // corrupt = 故意破坏压缩流;unixMode = 以 unix 建档系统写进外部属性的文件类型与权限(符号链接 0o120777);
 // declaredSize = 中央目录里谎报的解压大小(防解压炸弹的用例)。
-// CRC 写原始数据的真值:导入备份在 Linux 上交给系统的 unzip 解压,它校验 CRC,写 0 会被拒收(Windows 的 Expand-Archive 不校验)。
+// CRC 写原始数据的真值:Bun 原生流式 ZipReader 逐块强校验 CRC32,写 0 或位翻转会被 ArchiveCorruptError 拦截。
 
 import { crc32, deflateRawSync } from "node:zlib";
 

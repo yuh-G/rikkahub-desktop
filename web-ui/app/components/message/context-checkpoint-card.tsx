@@ -122,8 +122,8 @@ export const ContextCheckpointCard = React.memo(function ContextCheckpointCard({
         onClick={() => setExpanded((prev) => !prev)}
         className="group/cp flex w-full items-center gap-3 py-1.5 text-left focus-visible:outline-none"
       >
-        <span className="h-px flex-1 bg-border/80 transition-colors group-hover/cp:bg-border" />
-        <span className="inline-flex items-center gap-1.5 rounded-[var(--ds-radius-pill)] bg-[var(--ds-on-surface)] px-3 py-1 text-xs font-medium text-muted-foreground transition-colors duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-hover/cp:bg-[var(--ds-on-surface-hover,var(--ds-on-surface))] group-hover/cp:text-foreground">
+        <span className="h-px flex-1 bg-[var(--ds-divider)] transition-colors duration-(--ds-duration-fast) ease-(--ds-ease-soft)" />
+        <span className="inline-flex items-center gap-1.5 rounded-[var(--ds-radius-pill)] bg-[var(--ds-on-surface)] px-3 py-1 text-xs font-medium text-[var(--ds-text-secondary)] transition-colors duration-(--ds-duration-fast) ease-(--ds-ease-soft) group-hover/cp:bg-[var(--ds-on-surface-hover,var(--ds-on-surface))] group-hover/cp:text-[var(--ds-text-primary)] group-focus-visible/cp:ring-2 group-focus-visible/cp:ring-ring/50">
           <Package className="size-3.5 shrink-0 opacity-80" />
           <span className="select-none">{t("checkpoint.title")}</span>
           <ChevronDown
@@ -133,13 +133,13 @@ export const ContextCheckpointCard = React.memo(function ContextCheckpointCard({
             )}
           />
         </span>
-        <span className="h-px flex-1 bg-border/80 transition-colors group-hover/cp:bg-border" />
+        <span className="h-px flex-1 bg-[var(--ds-divider)] transition-colors duration-(--ds-duration-fast) ease-(--ds-ease-soft)" />
       </button>
 
       <Collapse open={expanded}>
-        <div className="rounded-2xl bg-[var(--ds-surface-elevated)]/85 px-4 py-3 shadow-[var(--ds-elevation-100)] ring-1 ring-border/50">
+        <div className="rounded-2xl bg-[var(--ds-surface-elevated)] px-4 py-3 shadow-[var(--ds-elevation-100)]">
           {hasEarlierMessages ? (
-            <p className="mb-2.5 text-xs leading-relaxed text-muted-foreground">
+            <p className="mb-2.5 text-xs leading-relaxed text-[var(--ds-text-secondary)]">
               {t("checkpoint.earlier_hint")}
             </p>
           ) : null}
@@ -183,7 +183,7 @@ export const ContextCheckpointCard = React.memo(function ContextCheckpointCard({
               </div>
 
               {!selecting ? (
-                <div className="mt-3 flex flex-wrap items-center justify-end gap-1 border-t border-border/40 pt-2">
+                <div className="mt-3 flex flex-wrap items-center justify-end gap-1 border-t border-[var(--ds-divider)] pt-2">
                   {conversationId ? (
                     <Button
                       type="button"
@@ -214,7 +214,7 @@ export const ContextCheckpointCard = React.memo(function ContextCheckpointCard({
                       size="xs"
                       variant="ghost"
                       disabled={actionDisabled}
-                      className="text-destructive hover:text-destructive"
+                      className="text-[var(--ds-danger)] hover:text-[var(--ds-danger)]"
                       onClick={() => void handleDelete()}
                     >
                       <Trash2 className="mr-1 size-3.5" />

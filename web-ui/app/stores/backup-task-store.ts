@@ -102,6 +102,16 @@ export function patchRemoteTask(kind: RemoteKind, patch: Partial<RemoteTaskState
   }));
 }
 
+/** 备份恢复后清空旧云端服务器的文件列表缓存，防止连接目标已被恢复替换后界面仍展示旧桶列表。 */
+export function clearRemoteBackupItemsForRestore(): void {
+  useBackupTaskStore.setState((state) => ({
+    remote: {
+      webdav: { ...state.remote.webdav, items: [] },
+      s3: { ...state.remote.s3, items: [] },
+    },
+  }));
+}
+
 function computeAnyBackupMutationBusy(state: BackupTaskState): boolean {
   if (state.exporting || state.importing) return true;
   for (const kind of ["webdav", "s3"] as const) {

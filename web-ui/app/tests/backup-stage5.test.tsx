@@ -297,4 +297,87 @@ describe("阶段五：10 路零 F5 热刷新协调器", () => {
     expect(usePluginsViewStore.getState().detailCache).toEqual({});
     expect(useConversationStore.getState().entries["conv-deleted"]).toBeUndefined();
   });
+
+  test("审查回归：无 timestamp 完成回调在去重窗内严格单次幂等，且未勾 DATABASE 的选择性恢复绝不清空编辑态/在途压缩/输入草稿", async () => {
+    api.get = (async (url: string) => {
+      if (url === "workspaces") return { workspaces: [] };
+      if (url === "plugins" || url === "plugins/updates") return { plugins: [], updates: {} };
+      return {};
+    }) as typeof api.get;
+
+    // 预置用户正在编辑某条消息 + 输入框草稿 + 在途 /compact 压缩 + 画室未提交手绘遮罩
+    const compressCtrl = new AbortController();
+    const studioBatchCtrl = new AbortController();
+    useEditingStore.getState().beginEdit("conv-keep", {
+      messageId: "msg-editing",
+      sourceParts: [{ type: "text", text: "original" }],
+      textPartIndex: 0,
+    });
+    useCompressStore.getState().begin("conv-keep", compressCtrl);
+    useChatInputStore.setState({
+      drafts: {
+        "conv-keep": {
+          text: "edited draft text",
+          parts: [{ type: "image", url: "/api/files/1/content" }],
+        },
+      },
+    });
+    useImageStudioStore.setState({
+      studioModelOverrideId: "deleted-model-uuid",
+      pendingBatches: [
+        {
+          batchId: "b-keep",
+          prompt: "keep running",
+          modelUuid: "m1",
+          modelLabel: "M",
+          providerName: "P",
+          count: 1,
+          params: { aspectRatio: "1:1" },
+          referenceImages: [],
+          maskAsset: null,
+          draftMaskBlob: null,
+          startedAtIso: new Date().toISOString(),
+          status: "running",
+          controller: studioBatchCtrl,
+        },
+      ],
+    });
+
+    let listenerCalls = 0;
+    onBackupRestored(() => {
+      listenerCalls += 1;
+    });
+
+    // 1) SSE 先到达（携带服务端 timestamp），执行纯基础设置恢复 appliedItems: []
+    await handleBackupRestored({
+      event: {
+        type: "backup_restored",
+        timestamp: 1700000099999,
+        source: "webdav:backup_1.zip",
+        format: "pc-zip",
+        appliedItems: [],
+      },
+      settings: {
+        providers: [{ id: "p1", models: [{ id: "alive-model-uuid" }] }],
+      } as never,
+    });
+
+    // 2) 数毫秒后无 timestamp 的旧式回调紧随到达 → 去重窗口生效，绝不二次打断刷新！
+    await handleBackupRestored({
+      event: {
+        source: "webdav:backup_1.zip",
+        format: "pc-zip",
+        appliedItems: [],
+      },
+    });
+
+    expect(listenerCalls).toBe(1);
+    // 铁律：未恢复 DATABASE 时，消息编辑绑定、草稿与附件、在途压缩均 100% 完好保留！
+    expect(useEditingStore.getState().byConversation["conv-keep"]?.messageId).toBe("msg-editing");
+    expect(compressCtrl.signal.aborted).toBe(false);
+    expect(useChatInputStore.getState().drafts["conv-keep"]?.parts).toHaveLength(1);
+    // 纯设置恢复 [] 不误杀画室在途批次，但自动清空已不存在的 studioModelOverrideId
+    expect(studioBatchCtrl.signal.aborted).toBe(false);
+    expect(useImageStudioStore.getState().studioModelOverrideId).toBeNull();
+  });
 });

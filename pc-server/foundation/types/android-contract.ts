@@ -111,6 +111,51 @@ export const ANDROID_LOCAL_TOOL_OPTIONS: ReadonlySet<string> = new Set([
   "phone_use",
 ]);
 
+export const ANDROID_DOUBAO_SEARCH_MODES: ReadonlySet<string> = new Set([
+  "global",
+  "custom",
+]);
+
+export const ANDROID_SERVER_TOOL_STATUSES: ReadonlySet<string> = new Set([
+  "in_progress",
+  "completed",
+  "failed",
+]);
+
+export const ANDROID_REASONING_TYPES: ReadonlySet<string> = new Set([
+  "reasoning_text",
+  "summary_text",
+]);
+
+export const ANDROID_CHAIN_OF_THOUGHT_STYLES: ReadonlySet<string> = new Set([
+  "card",
+  "text",
+]);
+
+export const ANDROID_CHAT_SCROLL_MODES: ReadonlySet<string> = new Set([
+  "pin_message",
+  "follow_reply",
+]);
+
+export const ANDROID_BACKGROUND_EFFECT_TYPES: ReadonlySet<string> = new Set([
+  "blur",
+  "glass",
+]);
+
+export const ANDROID_CONVERSATION_SORT_ORDERS: ReadonlySet<string> = new Set([
+  "update_time",
+  "create_time",
+]);
+
+export const ANDROID_CLAUDE_PROMPT_CACHE_TTLS: ReadonlySet<string> = new Set([
+  "5m",
+  "1h",
+]);
+
+export const ANDROID_INPUT_SCHEMA_TYPES: ReadonlySet<string> = new Set([
+  "object",
+]);
+
 // ── PC-only 判别符导出过滤黑名单（与上方 ANDROID_* 严格不相交，由哨兵单测锁死）──────────
 
 export const PC_ONLY_SEARCH_SERVICE_TYPES: ReadonlySet<string> = new Set<string>();

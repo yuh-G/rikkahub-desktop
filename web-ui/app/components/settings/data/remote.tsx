@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { Button } from "~/components/ui/button";
 import i18n from "~/i18n";
 import api, { appendWebAuthQuery, notifyWebAuthRequired } from "~/services/api";
-import { handleBackupRestored } from "~/services/backup-refresh";
+import { handleBackupRestored, onBackupRestored } from "~/services/backup-refresh";
 import {
   patchRemoteTask,
   sanitizeBackupItems,
@@ -208,6 +208,16 @@ export function RemoteBackupPanel({
       setListed(true);
     });
 
+  // 备份恢复后重置远端列表已加载标记，防止新配置切换了存储桶/服务器仍残留旧列表
+  React.useEffect(
+    () =>
+      onBackupRestored(() => {
+        remoteListedOnce.delete(kind);
+        setListed(false);
+      }),
+    [kind],
+  );
+
   // 只在打开页面时配置就已齐全才自动读;正在填配置时不抢着读(敲一个字母就去连会报错)。
   const autoListRef = React.useRef(canList);
   React.useEffect(() => {
@@ -251,6 +261,12 @@ export function RemoteBackupPanel({
   };
 
   const openRestoreConfirm = async (item: RemoteBackupItem) => {
+    try {
+      await ensureSaved();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t(keys.restoreFailed));
+      return;
+    }
     const seq = ++probeSeqRef.current;
     const preferredItems = sanitizeBackupItems(configuredItems, []);
     setPendingRestore({
@@ -264,7 +280,6 @@ export function RemoteBackupPanel({
       },
     });
     try {
-      await ensureSaved();
       const inspection = await probeRemoteBackupArchive(kind, item);
       if (probeSeqRef.current !== seq) return;
       setPendingRestore((current) =>
@@ -305,6 +320,7 @@ export function RemoteBackupPanel({
       `restore:${item.displayName}`,
       keys.restoreFailed,
       async () => {
+        await ensureSaved();
         const data = await consumeBackupSse(
           `/api/data/${prefix}/restore/stream`,
           onProgress,
@@ -313,6 +329,7 @@ export function RemoteBackupPanel({
         await handleBackupRestored({
           settings: data.settings as Settings | undefined,
           event: {
+            timestamp: typeof data.restoredAtTimestamp === "number" ? data.restoredAtTimestamp : undefined,
             source: `${kind}:${item.displayName}`,
             format: data.format === "android-zip" || data.format === "pc-zip" ? data.format : undefined,
             appliedItems: Array.isArray(data.appliedItems)
@@ -336,6 +353,7 @@ export function RemoteBackupPanel({
   const remove = async (item: RemoteBackupItem) => {
     if (!(await confirmDialog({ title: t("settings:data.delete_confirm", { name: item.displayName }), danger: true, action: "delete" }))) return;
     await run(`delete:${item.displayName}`, keys.deleteFailed, async () => {
+      await ensureSaved();
       const result = await api.post<{ items: RemoteBackupItem[] }>(
         `data/${prefix}/delete`,
         { fileName: item.displayName },
@@ -355,7 +373,7 @@ export function RemoteBackupPanel({
           variant="tertiary"
           size="compact"
           onClick={() => void testConnection()}
-          disabled={Boolean(busy) || !canConnect}
+          disabled={panelDisabled || !canConnect}
         >
           {busy === "test" ? <Loader2 className="animate-spin" /> : <Check />}
           {t("settings:data.test_conn")}
@@ -364,7 +382,7 @@ export function RemoteBackupPanel({
           variant="tertiary"
           size="compact"
           onClick={() => void refreshList()}
-          disabled={Boolean(busy) || !canList}
+          disabled={panelDisabled || !canList}
         >
           {busy === "list" ? <Loader2 className="animate-spin" /> : <RefreshCw />}
           {t("settings:data.refresh_backups")}
@@ -384,7 +402,7 @@ export function RemoteBackupPanel({
       <RemoteBackupList
         items={items}
         busy={busy}
-        disabled={panelDisabled}
+        disabled={panelDisabled || !canConnect}
         emptyText={listed ? t(keys.empty) : t("settings:data.remote_not_loaded")}
         onRestore={(item) => void openRestoreConfirm(item)}
         onDelete={(item) => void remove(item)}

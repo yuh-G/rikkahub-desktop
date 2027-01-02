@@ -892,10 +892,44 @@ function AssistantEditor({
                     <Textarea
                       autoSize
                       className="max-h-64 min-h-24"
-                      value={textValue(message.content)}
-                      onChange={(event) =>
-                        updateAt("presetMessages", presetMessages, index, { content: event.target.value })
+                      value={
+                        typeof message.content === "string"
+                          ? message.content
+                          : Array.isArray(message.parts)
+                            ? message.parts
+                                .filter(
+                                  (p): p is { type: "text"; text: string } =>
+                                    Boolean(
+                                      p &&
+                                        typeof p === "object" &&
+                                        (p as { type?: unknown }).type === "text" &&
+                                        typeof (p as { text?: unknown }).text === "string",
+                                    ),
+                                )
+                                .map((p) => p.text)
+                                .join("\n")
+                            : textValue(message.content)
                       }
+                      onChange={(event) => {
+                        const nextText = event.target.value;
+                        const existingParts = Array.isArray(message.parts) ? message.parts : null;
+                        const isPureTextParts =
+                          existingParts !== null &&
+                          existingParts.every(
+                            (p) =>
+                              Boolean(
+                                p &&
+                                  typeof p === "object" &&
+                                  (p as { type?: unknown }).type === "text",
+                              ),
+                          );
+                        updateAt("presetMessages", presetMessages, index, {
+                          content: nextText,
+                          ...(isPureTextParts
+                            ? { parts: nextText ? [{ type: "text", text: nextText }] : [] }
+                            : {}),
+                        });
+                      }}
                     />
                   </div>
                 ))}

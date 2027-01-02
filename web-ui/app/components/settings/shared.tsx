@@ -95,6 +95,7 @@ export function NumberDraftInput({
 export function PasswordInput({
   id,
   value,
+  disabled,
   onChange,
   onBlur,
   placeholder,
@@ -102,6 +103,7 @@ export function PasswordInput({
 }: {
   id?: string;
   value: string;
+  disabled?: boolean;
   onChange: (value: string) => void;
   onBlur?: () => void;
   placeholder?: string;
@@ -114,6 +116,7 @@ export function PasswordInput({
       <Input
         id={id}
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         onBlur={onBlur}
         type={visible ? "text" : "password"}
@@ -125,6 +128,7 @@ export function PasswordInput({
         type="button"
         variant="ghost"
         size="icon-xs"
+        disabled={disabled}
         className="absolute top-1/2 right-1 -translate-y-1/2"
         onClick={() => setVisible((current) => !current)}
         aria-label={visible ? t("settings:common.hide_key") : t("settings:common.show_key")}

@@ -46,12 +46,22 @@ export function toSnapshotConversationDto(
 ): ConversationDto {
   const total = conversation.messages.length;
   const offset = Math.max(0, total - windowNodes);
+  let latestCheckpointNodeIndex: number | null = null;
+  for (let i = total - 1; i >= 0; i -= 1) {
+    const node = conversation.messages[i];
+    const selected = node?.messages[node.selectIndex] ?? node?.messages[0];
+    if (selected?.isContextCheckpoint === true) {
+      latestCheckpointNodeIndex = i;
+      break;
+    }
+  }
   return {
     ...conversation,
     messages: toMessageNodeDtos(offset === 0 ? conversation.messages : conversation.messages.slice(offset)),
     isGenerating,
     nodesOffset: offset,
     nodeStamps: conversation.messages.map(nodeStamp),
+    latestCheckpointNodeIndex,
     // 消息发送队列快照(内存态,瞬时不落库):生成中补发排队的面板数据源。队空为 null。
     messageQueue: queueSnapshotFor(conversation.id),
   };

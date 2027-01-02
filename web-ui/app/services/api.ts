@@ -111,7 +111,9 @@ async function handleError(error: unknown): Promise<never> {
     } catch {
       // Ignore JSON parse error
     }
-    const code = errorData?.code ?? response.status;
+    const code = typeof errorData?.code === "number" ? errorData.code : response.status;
+    const resolvedErrorCode =
+      errorData?.errorCode ?? (typeof errorData?.code === "string" ? errorData.code : undefined);
     const message = errorData?.error ?? error.message;
     const isAuthTokenEndpoint = response.url.includes("/api/auth/token");
     if (code === 401 && !isAuthTokenEndpoint) {
@@ -123,7 +125,7 @@ async function handleError(error: unknown): Promise<never> {
       // 用状态端点探明后弹出迁移进度页;普通业务 503 探测结果是 ready,不打扰。
       void maybeDispatchStartupPending();
     }
-    throw new ApiError(message, code, errorData?.errorCode);
+    throw new ApiError(message, code, resolvedErrorCode);
   }
   if (isNetworkLayerError(error)) {
     throw new ApiError(ERROR_CODE_NETWORK_UNREACHABLE, 0, ERROR_CODE_NETWORK_UNREACHABLE);

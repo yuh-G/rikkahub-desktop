@@ -2,7 +2,7 @@
 // 纪律：负责 state 对象的持久化和共享，不依赖业务逻辑（阶段 2/3 逐步解耦 normalizeState）。
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import * as fsPromises from "node:fs/promises";
 import { dataDir, statePath } from "../foundation/paths";
 import { reportError } from "../observability/app-errors";
@@ -357,6 +357,60 @@ export async function flushSaveState(): Promise<void> {
     try { await current; } catch { /* already logged */ }
     if (activeSaveStatePromise === current) break; // 防御:引用未变说明已结算,避免死循环
   }
+}
+
+/**
+ * 严格落盘当前 `state`（供备份恢复 Stage 4.4 原子提交专用）：
+ * - 先取消待发节流写并排空在途 `activeSaveStatePromise`；
+ * - 支持隔离测试传入自定义 `targetStatePath`；
+ * - 8 次原子 `temp + rename` 全部失败时**直接向上抛出异常**（绝不静默吞错），以触发 Stage 6 全量回滚，
+ *   防止 `state.json` 未落定却继续执行 Stage 4.5 物理删除旧附件。
+ */
+export async function saveStateOrThrow(targetStatePath: string = statePath): Promise<void> {
+  if (pendingThrottledSave) {
+    clearTimeout(pendingThrottledSave);
+    pendingThrottledSave = null;
+  }
+  await flushSaveState();
+  lastSaveStateMs = Date.now();
+  mkdirSync(dirname(targetStatePath), { recursive: true });
+
+  const convSqliteMigrated =
+    Array.isArray(state.appliedMigrations) &&
+    state.appliedMigrations.includes(CONVERSATIONS_SQLITE_MIGRATION);
+  const memoryFileSplit =
+    Array.isArray(state.appliedMigrations) &&
+    state.appliedMigrations.includes(MEMORY_FILE_SPLIT_MIGRATION);
+  const content = JSON.stringify({
+    ...state,
+    logs: undefined,
+    pcEngineTables: undefined,
+    ...(convSqliteMigrated ? { conversations: undefined } : {}),
+    ...(memoryFileSplit ? { memories: undefined, nextMemoryId: undefined } : {}),
+  });
+
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const tempPath = `${targetStatePath}.${process.pid}.${Date.now()}.${attempt}.tmp`;
+    try {
+      await Bun.write(tempPath, content);
+      await fsPromises.rename(tempPath, targetStatePath);
+      if (targetStatePath === statePath) {
+        maybeWriteDailyBackup(content);
+        sweepObsoleteRecoveryFilesIfArmed();
+      }
+      return;
+    } catch (err) {
+      lastError = err;
+      try {
+        await fsPromises.unlink(tempPath);
+      } catch {
+        /* ignore */
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Failed to persist state to ${targetStatePath}`);
 }
 
 /** 同步 temp+rename 写瘦 state.json。loadState 启动阶段用（不能异步）。 */

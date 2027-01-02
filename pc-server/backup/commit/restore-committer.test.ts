@@ -24,9 +24,13 @@ const { allowToolForSession, isToolAllowedForSession, pendingToolApprovalCount, 
 );
 const { routeApi } = await import("../../api/router");
 const { appClients } = await import("../../api/sse");
-const { BackupConflictError, getRestoreEpoch, resetBackupMutexForTests, withRestoreCommitGate } = await import(
-  "../mutex"
-);
+const {
+  BackupConflictError,
+  getConversationRestoreEpoch,
+  getRestoreEpoch,
+  resetBackupMutexForTests,
+  withRestoreCommitGate,
+} = await import("../mutex");
 const { inspectBackupArchive } = await import("../archive/inspect");
 const { executeBackupExportToPath, exportBackupToPathWithLock } = await import("./export-orchestrator");
 const { restorePcBackupFromZipPath, restorePcBackupFromZipPathWithLock } = await import("./restore-committer");
@@ -513,5 +517,63 @@ describe("并发互斥锁、恢复期 409 写闸门、在途流/队列/审批静
     expect(existsSync(join(paths.dataDir, "CLAUDE.md"))).toBe(false);
     expect(readAndroidSidecar()?.launchCount).toBe(7);
     expect(jsonStore.state.files.map((f) => f.id)).toEqual([1, 2]);
+  });
+
+  test("审查回归：斜杠差异零拷贝存活文件不被 GC 误删、SSE 断连 onProgress 抛错不触发回滚、纯设置恢复不推进会话代际", async () => {
+    // 1. 准备一份全量备份包（含与本机同 sha256 的图片）
+    resetCleanRuntime();
+    seedMachineState({
+      themeId: "incoming-theme",
+      convId: "conv-1",
+      convTitle: "Incoming Conv",
+      memoryText: "M1",
+      sharedAvatarBytes: "SHARED-BYTES-KEEP-ALIVE",
+      uniqueChatImageBytes: "CHAT-BYTES-NEW",
+      skillName: "sk-1",
+    });
+    const fullZip = join(scratchDir, "gc-slash-test.zip");
+    await executeBackupExportToPath(fullZip);
+
+    // 2. 目标机上的同内容文件记录使用正斜杠路径写法（模拟跨版本/环境变量混合斜杠）
+    resetCleanRuntime();
+    seedMachineState({
+      themeId: "local-theme",
+      convId: "conv-local",
+      convTitle: "Local Conv",
+      memoryText: "Local Mem",
+      sharedAvatarBytes: "SHARED-BYTES-KEEP-ALIVE",
+      uniqueChatImageBytes: "LOCAL-ONLY-DEAD",
+      skillName: "sk-local",
+    });
+    const sharedPhysicalPath = jsonStore.state.files[0]!.path;
+    const deadPhysicalPath = jsonStore.state.files[1]!.path;
+    jsonStore.state.files[0]!.path = sharedPhysicalPath.replace(/\\/g, "/");
+
+    // 3. 注入会在 98% / 100% 抛出 TypeError（模拟 SSE 客户端中途关页断连）的 onProgress 回调
+    const summary = await restorePcBackupFromZipPath(fullZip, {
+      skipPluginReinstall: true,
+      skipBackgroundExtraction: true,
+      onProgress(_msg, pct) {
+        if ((pct ?? 0) >= 98) {
+          throw new TypeError("Invalid state: Controller is already closed");
+        }
+      },
+    });
+    expect(summary.restoredAtTimestamp).toBeGreaterThan(0);
+    // 零拷贝复用的存活物理文件绝不能因 `/` vs `\` 差异被误删，而真正无引用的旧文件正常回收！
+    expect(existsSync(sharedPhysicalPath)).toBe(true);
+    expect(existsSync(deadPhysicalPath)).toBe(false);
+    expect(jsonStore.state.settings.themeId).toBe("incoming-theme");
+
+    // 4. 选择性纯设置恢复 (requestedItems: []) 推进全局 restoreEpoch，但绝不推进 conversationRestoreEpoch 也不清 workingSet
+    const convEpochBefore = getConversationRestoreEpoch();
+    const globalEpochBefore = getRestoreEpoch();
+    await restorePcBackupFromZipPath(fullZip, {
+      requestedItems: [],
+      skipPluginReinstall: true,
+      skipBackgroundExtraction: true,
+    });
+    expect(getRestoreEpoch()).toBeGreaterThan(globalEpochBefore);
+    expect(getConversationRestoreEpoch()).toBe(convEpochBefore);
   });
 });

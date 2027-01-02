@@ -4,15 +4,18 @@
 //   1. 全局并发互斥：所有导出、导入、云端同步与 `POST data/assistant-recovery` 均经 `backupMutex` 保护，
 //      并发冲突即刻返回 HTTP `409 Conflict` (`code: "backup_in_progress"`)；
 //   2. 全面打通选择性作用域 `items` (`DATABASE` / `FILES`，允许空数组 `[]` 纯基础设置)：
-//      本地 `GET data/export`、`POST data/export/to-path(/stream)`、`POST data/import(/stream)`
+//      本地 `GET data/export`、`POST data/export/to-path(/stream)`、`POST data/import`
 //      以及 `data/webdav/*`、`data/s3/*` 全通道统一支持按需勾选；
 //   3. 零内存归档预检 `POST data/inspect`：支持本地尾块切片探针与 WebDAV/S3 HTTP `Range` 远端探针；
 //   4. 彻底退役 pre-v1.5.0 裸 `.json` 导入、`POST data/register-schema` 与 `rikka_hub_cached.db`（决策 5）。
 
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
+  readSync,
   rmdirSync,
   rmSync,
   statSync,
@@ -27,7 +30,12 @@ import {
 } from "../../app-config/backup-config";
 import { recoverMissingAssistants, scanMissingAssistants } from "../../assistants/recovery";
 import {
+  type ArchiveProbeSlice,
+  ArchiveCorruptError,
+  ArchivePathError,
   BackupConflictError,
+  createIdleWatchdog,
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   exportBackupToPathWithLock,
   InvalidBackupArchiveError,
   probeCentralDirectoryTail,
@@ -48,16 +56,10 @@ import {
   type BackupItem,
   type RestoreSummary,
 } from "../../backup";
-import { getConversationsDb } from "../../conversations";
-import { countConversations } from "../../conversations/read-queries";
 import { friendlyRequestError } from "../../foundation/net";
 import { dataDir } from "../../foundation/paths";
 import { tempDir } from "../../foundation/platform";
 import type { S3Config, WebDavConfig } from "../../foundation/types";
-import {
-  ANDROID_ROOM_IDENTITY_HASH,
-  ANDROID_ROOM_SCHEMA_VERSION,
-} from "../../foundation/types/android-contract";
 import { backupStamp } from "../../foundation/utils";
 import { isWindowsReservedName } from "../../foundation/windows-names";
 import { state } from "../../persistence/json-store";
@@ -123,12 +125,98 @@ function combineRestoreWarnings(summary: RestoreSummary): string[] {
 
 function mapBackupRouteError(err: unknown, fallbackStatus: number): Response {
   if (err instanceof BackupConflictError) {
-    return json({ error: err.message, code: err.code }, { status: 409 });
+    return json({ error: err.message, code: err.code, errorCode: err.code }, { status: 409 });
   }
   if (err instanceof InvalidBackupArchiveError) {
-    return json({ error: err.message, code: err.code }, { status: 400 });
+    return json({ error: err.message, code: err.code, errorCode: err.code }, { status: 400 });
+  }
+  if (err instanceof ArchiveCorruptError) {
+    return json({ error: err.message, code: "archive_corrupt", errorCode: "archive_corrupt" }, { status: 400 });
+  }
+  if (err instanceof ArchivePathError) {
+    return json({ error: err.message, code: "unsafe_archive_path", errorCode: "unsafe_archive_path" }, { status: 400 });
   }
   return error(err instanceof Error ? err.message : String(err), fallbackStatus);
+}
+
+function formatBackupSseErrorPayload(err: unknown): Record<string, unknown> {
+  if (err instanceof BackupConflictError || err instanceof InvalidBackupArchiveError) {
+    return { error: err.message, code: err.code, errorCode: err.code };
+  }
+  if (err instanceof ArchiveCorruptError) {
+    return { error: err.message, code: "archive_corrupt", errorCode: "archive_corrupt" };
+  }
+  if (err instanceof ArchivePathError) {
+    return { error: err.message, code: "unsafe_archive_path", errorCode: "unsafe_archive_path" };
+  }
+  return { error: friendlyRequestError(err, state.settings.proxyConfig) };
+}
+
+/**
+ * 构建断连安全的 SSE 流响应：
+ * 客户端中途关闭页面或取消流后，`send()` 与 `close()` 静默短路永不外抛 `TypeError`，
+ * 彻底杜绝进度观察者异常击穿 `executeRestorePlan` 或触发 `unhandledRejection`。
+ */
+function createSafeBackupSseResponse(
+  runTask: (
+    send: (event: string, payload: Record<string, unknown>) => void,
+    transferSignal: AbortSignal,
+  ) => Promise<void>,
+): Response {
+  const transferAbort = new AbortController();
+  let streamClosed = false;
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: string, payload: Record<string, unknown>) => {
+        if (streamClosed) return;
+        try {
+          controller.enqueue(sseFrame(event, payload));
+        } catch {
+          streamClosed = true;
+        }
+      };
+      try {
+        await runTask(send, transferAbort.signal);
+      } finally {
+        if (!streamClosed) {
+          streamClosed = true;
+          try {
+            controller.close();
+          } catch {
+            /* client already closed */
+          }
+        }
+      }
+    },
+    cancel(reason) {
+      streamClosed = true;
+      transferAbort.abort(reason ?? new Error("SSE client disconnected"));
+    },
+  });
+  return new Response(stream, { headers: sseHeaders() });
+}
+
+/**
+ * 将含中文告警的 JSON 数组转为 100% 纯 ASCII `\uXXXX` JSON 响应头，
+ * 避免 WHATWG Fetch `Response` 因码点 > U+00FF 抛 `TypeError: Header 'X-Export-Warnings' has invalid value`。
+ */
+export function serializeAsciiJsonHeader(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-\uffff]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+function decodeUploadedFilenameHeader(rawHeader: string | null): string {
+  if (!rawHeader || !rawHeader.trim()) return "backup.zip";
+  let decoded = rawHeader.trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    /* keep raw */
+  }
+  const clean = basename(decoded.replace(/\\/g, "/")).trim();
+  return clean || "backup.zip";
 }
 
 function validateTargetExportZipPath(rawPath: unknown): { ok: true; targetPath: string } | { ok: false; response: Response } {
@@ -160,7 +248,7 @@ async function receiveUploadedBackupToDisk(
     request.headers.get("X-Backup-Items") ?? url.searchParams.get("items"),
   );
   const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase();
-  let originalFilename = request.headers.get("X-Filename") ?? "backup.zip";
+  let originalFilename = decodeUploadedFilenameHeader(request.headers.get("X-Filename"));
   let requestedItems = headerItems;
 
   if (
@@ -171,12 +259,25 @@ async function receiveUploadedBackupToDisk(
     if (!body) {
       throw new InvalidBackupArchiveError("not_a_zip", "No request body");
     }
+    const watchdog = createIdleWatchdog(DEFAULT_STREAM_IDLE_TIMEOUT_MS, "本地备份上传");
     const writer = Bun.file(onDiskPath).writer();
     const reader = body.getReader();
     let bytesReceived = 0;
+    const onAbort = () => {
+      try {
+        void reader.cancel(watchdog.signal.reason);
+      } catch {
+        /* ignore */
+      }
+    };
+    watchdog.signal.addEventListener("abort", onAbort, { once: true });
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (watchdog.signal.aborted) {
+          throw watchdog.unwrapError(watchdog.signal.reason);
+        }
+        watchdog.touch();
         if (done) break;
         if (value && value.byteLength > 0) {
           writer.write(value);
@@ -184,7 +285,12 @@ async function receiveUploadedBackupToDisk(
           onUploadProgress?.(bytesReceived);
         }
       }
+    } catch (err) {
+      throw watchdog.unwrapError(err);
     } finally {
+      watchdog.signal.removeEventListener("abort", onAbort);
+      watchdog.clear();
+      reader.releaseLock();
       await writer.end();
     }
   } else {
@@ -231,6 +337,7 @@ export async function handleDataRoutes(
         channel?: "local-tail" | "webdav" | "s3";
         headBase64?: string;
         tailBase64?: string;
+        extraSlices?: Array<{ offset?: number; base64?: string }>;
         totalSize?: number;
         fileName?: string;
         size?: number;
@@ -258,8 +365,23 @@ export async function handleDataRoutes(
 
       const headBytes = new Uint8Array(Buffer.from(String(body.headBase64 ?? ""), "base64"));
       const tailBytes = new Uint8Array(Buffer.from(String(body.tailBase64 ?? ""), "base64"));
+      const extraSlices: ArchiveProbeSlice[] = Array.isArray(body.extraSlices)
+        ? body.extraSlices
+            .filter(
+              (s) =>
+                s &&
+                typeof s.offset === "number" &&
+                Number.isFinite(s.offset) &&
+                s.offset >= 0 &&
+                typeof s.base64 === "string",
+            )
+            .map((s) => ({
+              offset: Math.trunc(s.offset!),
+              bytes: new Uint8Array(Buffer.from(s.base64!, "base64")),
+            }))
+        : [];
       const totalSize = Number(body.totalSize ?? tailBytes.byteLength);
-      const outcome = probeCentralDirectoryTail(headBytes, tailBytes, totalSize);
+      const outcome = probeCentralDirectoryTail(headBytes, tailBytes, totalSize, extraSlices);
       return json({
         status: "ok",
         complete: outcome.complete,
@@ -269,6 +391,11 @@ export async function handleDataRoutes(
               centralDirOffset: outcome.centralDirOffset,
               centralDirSize: outcome.centralDirSize,
               entryCount: outcome.entryCount,
+              ...(outcome.eocd64Slice ? { eocd64Slice: outcome.eocd64Slice } : {}),
+              ...(outcome.manifestSlice ? { manifestSlice: outcome.manifestSlice } : {}),
+              ...(outcome.preliminaryInspection
+                ? { preliminaryInspection: outcome.preliminaryInspection }
+                : {}),
             }
           : {}),
       });
@@ -310,13 +437,14 @@ export async function handleDataRoutes(
       const result = await webDavBackupWithLock(state.settings.webDavConfig, {
         items: requestedItems,
       });
+      const items = await webDavListBackups(state.settings.webDavConfig).catch(() => undefined);
       return json({
         status: "ok",
         fileName: result.fileName,
         size: result.size,
         includedItems: result.includedItems,
         warnings: result.warnings,
-        items: await webDavListBackups(state.settings.webDavConfig),
+        ...(items !== undefined ? { items } : {}),
       });
     } catch (err) {
       return mapBackupRouteError(err, 502);
@@ -337,6 +465,7 @@ export async function handleDataRoutes(
         status: "restored",
         format: summary.format,
         appliedItems: summary.appliedItems,
+        restoredAtTimestamp: summary.restoredAtTimestamp,
         summary: buildHumanRestoreMessages(summary),
         warnings: combineRestoreWarnings(summary),
         settings: stripAuthSecrets(state.settings),
@@ -361,40 +490,28 @@ export async function handleDataRoutes(
   if (path === "data/webdav/backup/stream" && request.method === "POST") {
     const body = await readJson<{ items?: unknown }>(request).catch(() => ({}));
     const requestedItems = parseItemsParam((body as { items?: unknown }).items);
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const send = (event: string, payload: Record<string, unknown>) =>
-          controller.enqueue(sseFrame(event, payload));
-        try {
-          const result = await webDavBackupWithLock(state.settings.webDavConfig, {
-            items: requestedItems,
-            onProgress: (message, percent) => {
-              send("progress", { message, percent: percent ?? 0 });
-            },
-          });
-          const items = await webDavListBackups(state.settings.webDavConfig);
-          send("done", {
-            status: "ok",
-            fileName: result.fileName,
-            size: result.size,
-            includedItems: result.includedItems,
-            warnings: result.warnings,
-            items,
-          });
-        } catch (err) {
-          send("error", {
-            error:
-              err instanceof BackupConflictError
-                ? err.message
-                : friendlyRequestError(err, state.settings.proxyConfig),
-            ...(err instanceof BackupConflictError ? { code: err.code } : {}),
-          });
-        } finally {
-          controller.close();
-        }
-      },
+    return createSafeBackupSseResponse(async (send, transferSignal) => {
+      try {
+        const result = await webDavBackupWithLock(state.settings.webDavConfig, {
+          items: requestedItems,
+          signal: transferSignal,
+          onProgress: (message, percent) => {
+            send("progress", { message, percent: percent ?? 0 });
+          },
+        });
+        const items = await webDavListBackups(state.settings.webDavConfig).catch(() => undefined);
+        send("done", {
+          status: "ok",
+          fileName: result.fileName,
+          size: result.size,
+          includedItems: result.includedItems,
+          warnings: result.warnings,
+          ...(items !== undefined ? { items } : {}),
+        });
+      } catch (err) {
+        send("error", formatBackupSseErrorPayload(err));
+      }
     });
-    return new Response(stream, { headers: sseHeaders() });
   }
   if (path === "data/webdav/restore/stream" && request.method === "POST") {
     const body = await readJson<{ fileName?: string; items?: unknown }>(request);
@@ -403,41 +520,28 @@ export async function handleDataRoutes(
       return error("Invalid WebDAV backup file name", 400);
     }
     const requestedItems = parseItemsParam(body.items);
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const send = (event: string, payload: Record<string, unknown>) =>
-          controller.enqueue(sseFrame(event, payload));
-        try {
-          const summary = await webDavRestoreWithLock(state.settings.webDavConfig, fileName, {
-            requestedItems,
-            onProgress: (message, percent) => {
-              send("progress", { message, percent: percent ?? 0 });
-            },
-          });
-          send("done", {
-            status: "restored",
-            format: summary.format,
-            appliedItems: summary.appliedItems,
-            summary: buildHumanRestoreMessages(summary),
-            warnings: combineRestoreWarnings(summary),
-            settings: stripAuthSecrets(state.settings),
-          });
-        } catch (err) {
-          send("error", {
-            error:
-              err instanceof BackupConflictError || err instanceof InvalidBackupArchiveError
-                ? err.message
-                : friendlyRequestError(err, state.settings.proxyConfig),
-            ...(err instanceof BackupConflictError || err instanceof InvalidBackupArchiveError
-              ? { code: err.code }
-              : {}),
-          });
-        } finally {
-          controller.close();
-        }
-      },
+    return createSafeBackupSseResponse(async (send, transferSignal) => {
+      try {
+        const summary = await webDavRestoreWithLock(state.settings.webDavConfig, fileName, {
+          requestedItems,
+          downloadSignal: transferSignal,
+          onProgress: (message, percent) => {
+            send("progress", { message, percent: percent ?? 0 });
+          },
+        });
+        send("done", {
+          status: "restored",
+          format: summary.format,
+          appliedItems: summary.appliedItems,
+          restoredAtTimestamp: summary.restoredAtTimestamp,
+          summary: buildHumanRestoreMessages(summary),
+          warnings: combineRestoreWarnings(summary),
+          settings: stripAuthSecrets(state.settings),
+        });
+      } catch (err) {
+        send("error", formatBackupSseErrorPayload(err));
+      }
     });
-    return new Response(stream, { headers: sseHeaders() });
   }
 
   // ── S3 云端备份与恢复 ────────────────────────────────────────────────────
@@ -473,6 +577,7 @@ export async function handleDataRoutes(
       const result = await s3BackupWithLock(state.settings.s3Config, {
         items: requestedItems,
       });
+      const items = await s3ListBackups(state.settings.s3Config).catch(() => undefined);
       return json({
         status: "ok",
         key: result.key,
@@ -480,7 +585,7 @@ export async function handleDataRoutes(
         size: result.size,
         includedItems: result.includedItems,
         warnings: result.warnings,
-        items: await s3ListBackups(state.settings.s3Config),
+        ...(items !== undefined ? { items } : {}),
       });
     } catch (err) {
       return mapBackupRouteError(err, 502);
@@ -501,6 +606,7 @@ export async function handleDataRoutes(
         status: "restored",
         format: summary.format,
         appliedItems: summary.appliedItems,
+        restoredAtTimestamp: summary.restoredAtTimestamp,
         summary: buildHumanRestoreMessages(summary),
         warnings: combineRestoreWarnings(summary),
         settings: stripAuthSecrets(state.settings),
@@ -525,41 +631,29 @@ export async function handleDataRoutes(
   if (path === "data/s3/backup/stream" && request.method === "POST") {
     const body = await readJson<{ items?: unknown }>(request).catch(() => ({}));
     const requestedItems = parseItemsParam((body as { items?: unknown }).items);
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const send = (event: string, payload: Record<string, unknown>) =>
-          controller.enqueue(sseFrame(event, payload));
-        try {
-          const result = await s3BackupWithLock(state.settings.s3Config, {
-            items: requestedItems,
-            onProgress: (message, percent) => {
-              send("progress", { message, percent: percent ?? 0 });
-            },
-          });
-          const items = await s3ListBackups(state.settings.s3Config);
-          send("done", {
-            status: "ok",
-            key: result.key,
-            fileName: result.fileName,
-            size: result.size,
-            includedItems: result.includedItems,
-            warnings: result.warnings,
-            items,
-          });
-        } catch (err) {
-          send("error", {
-            error:
-              err instanceof BackupConflictError
-                ? err.message
-                : friendlyRequestError(err, state.settings.proxyConfig),
-            ...(err instanceof BackupConflictError ? { code: err.code } : {}),
-          });
-        } finally {
-          controller.close();
-        }
-      },
+    return createSafeBackupSseResponse(async (send, transferSignal) => {
+      try {
+        const result = await s3BackupWithLock(state.settings.s3Config, {
+          items: requestedItems,
+          signal: transferSignal,
+          onProgress: (message, percent) => {
+            send("progress", { message, percent: percent ?? 0 });
+          },
+        });
+        const items = await s3ListBackups(state.settings.s3Config).catch(() => undefined);
+        send("done", {
+          status: "ok",
+          key: result.key,
+          fileName: result.fileName,
+          size: result.size,
+          includedItems: result.includedItems,
+          warnings: result.warnings,
+          ...(items !== undefined ? { items } : {}),
+        });
+      } catch (err) {
+        send("error", formatBackupSseErrorPayload(err));
+      }
     });
-    return new Response(stream, { headers: sseHeaders() });
   }
   if (path === "data/s3/restore/stream" && request.method === "POST") {
     const body = await readJson<{ fileName?: string; items?: unknown }>(request);
@@ -568,41 +662,28 @@ export async function handleDataRoutes(
       return error("Invalid S3 backup file name", 400);
     }
     const requestedItems = parseItemsParam(body.items);
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const send = (event: string, payload: Record<string, unknown>) =>
-          controller.enqueue(sseFrame(event, payload));
-        try {
-          const summary = await s3RestoreWithLock(state.settings.s3Config, fileName, {
-            requestedItems,
-            onProgress: (message, percent) => {
-              send("progress", { message, percent: percent ?? 0 });
-            },
-          });
-          send("done", {
-            status: "restored",
-            format: summary.format,
-            appliedItems: summary.appliedItems,
-            summary: buildHumanRestoreMessages(summary),
-            warnings: combineRestoreWarnings(summary),
-            settings: stripAuthSecrets(state.settings),
-          });
-        } catch (err) {
-          send("error", {
-            error:
-              err instanceof BackupConflictError || err instanceof InvalidBackupArchiveError
-                ? err.message
-                : friendlyRequestError(err, state.settings.proxyConfig),
-            ...(err instanceof BackupConflictError || err instanceof InvalidBackupArchiveError
-              ? { code: err.code }
-              : {}),
-          });
-        } finally {
-          controller.close();
-        }
-      },
+    return createSafeBackupSseResponse(async (send, transferSignal) => {
+      try {
+        const summary = await s3RestoreWithLock(state.settings.s3Config, fileName, {
+          requestedItems,
+          downloadSignal: transferSignal,
+          onProgress: (message, percent) => {
+            send("progress", { message, percent: percent ?? 0 });
+          },
+        });
+        send("done", {
+          status: "restored",
+          format: summary.format,
+          appliedItems: summary.appliedItems,
+          restoredAtTimestamp: summary.restoredAtTimestamp,
+          summary: buildHumanRestoreMessages(summary),
+          warnings: combineRestoreWarnings(summary),
+          settings: stripAuthSecrets(state.settings),
+        });
+      } catch (err) {
+        send("error", formatBackupSseErrorPayload(err));
+      }
     });
-    return new Response(stream, { headers: sseHeaders() });
   }
 
   // ── 清除持久化恢复报告 ──────────────────────────────────────────────────
@@ -611,18 +692,6 @@ export async function handleDataRoutes(
       updateSettings({ ...state.settings, lastRestoreReport: null });
     }
     return json({ status: "ok" });
-  }
-
-  // ── 备份状态（内置 Room v36 Schema 常驻就绪，零外部模板依赖）──────────────
-  if (path === "data/export/status" && request.method === "GET") {
-    return json({
-      hasAndroidSchema: true,
-      schemaInfo: {
-        identityHash: ANDROID_ROOM_IDENTITY_HASH,
-        version: ANDROID_ROOM_SCHEMA_VERSION,
-      },
-      conversationCount: getConversationsDb() ? countConversations(getConversationsDb()!) : 0,
-    });
   }
 
   // ── Tauri 本机直写路径导出（同步 JSON 版 + SSE 阶段进度流版）──────────────
@@ -660,35 +729,28 @@ export async function handleDataRoutes(
     if (!validated.ok) return validated.response;
     const requestedItems = parseItemsParam(body?.items);
 
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const send = (event: string, payload: Record<string, unknown>) =>
-          controller.enqueue(sseFrame(event, payload));
-        try {
-          const result = await exportBackupToPathWithLock("local-export", validated.targetPath, {
-            items: requestedItems,
-            onProgress: (message, percent) => {
-              send("progress", { message, percent: percent ?? 0 });
-            },
-          });
-          send("done", {
-            ok: true,
-            size: result.size,
-            includedItems: result.includedItems,
-            warnings: result.warnings,
-            fileName: basename(validated.targetPath),
-          });
-        } catch (err) {
-          send("error", {
-            error: err instanceof Error ? err.message : String(err),
-            ...(err instanceof BackupConflictError ? { code: err.code } : {}),
-          });
-        } finally {
-          controller.close();
-        }
-      },
+    return createSafeBackupSseResponse(async (send) => {
+      try {
+        const result = await exportBackupToPathWithLock("local-export", validated.targetPath, {
+          items: requestedItems,
+          onProgress: (message, percent) => {
+            send("progress", { message, percent: percent ?? 0 });
+          },
+        });
+        send("done", {
+          ok: true,
+          size: result.size,
+          includedItems: result.includedItems,
+          warnings: result.warnings,
+          fileName: basename(validated.targetPath),
+        });
+      } catch (err) {
+        send("error", {
+          error: err instanceof Error ? err.message : String(err),
+          ...(err instanceof BackupConflictError ? { code: err.code, errorCode: err.code } : {}),
+        });
+      }
     });
-    return new Response(stream, { headers: sseHeaders() });
   }
 
   // ── 浏览器流式下载导出 (`GET /api/data/export?items=DATABASE,FILES`) ──────
@@ -701,18 +763,54 @@ export async function handleDataRoutes(
     );
     mkdirSync(tmpRoot, { recursive: true });
     const zipPath = join(tmpRoot, exportFileName);
+    let downloadFd: number | null = null;
+    const cleanupExportTmp = () => {
+      if (downloadFd !== null) {
+        try {
+          closeSync(downloadFd);
+        } catch {
+          /* ignore */
+        }
+        downloadFd = null;
+      }
+      try {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      } catch {
+        /* best-effort */
+      }
+    };
     try {
       const { size, warnings } = await exportBackupToPathWithLock("local-export", zipPath, {
         items: requestedItems,
       });
-      const fileStream = Bun.file(zipPath).stream();
-      setTimeout(() => {
-        try {
-          rmSync(tmpRoot, { recursive: true, force: true });
-        } catch {
-          /* best-effort */
-        }
-      }, 5 * 60 * 1000);
+      downloadFd = openSync(zipPath, "r");
+      let readPos = 0;
+      const chunkBytes = 256 * 1024;
+      const fileStream = new ReadableStream<Uint8Array>({
+        pull(ctrl) {
+          if (downloadFd === null) {
+            ctrl.close();
+            return;
+          }
+          try {
+            const buf = Buffer.allocUnsafe(chunkBytes);
+            const n = readSync(downloadFd, buf, 0, buf.length, readPos);
+            if (n <= 0) {
+              cleanupExportTmp();
+              ctrl.close();
+              return;
+            }
+            readPos += n;
+            ctrl.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, n));
+          } catch (readErr) {
+            cleanupExportTmp();
+            ctrl.error(readErr);
+          }
+        },
+        cancel() {
+          cleanupExportTmp();
+        },
+      });
 
       return new Response(fileStream, {
         headers: {
@@ -720,16 +818,12 @@ export async function handleDataRoutes(
           "Content-Length": String(size),
           "Content-Disposition": `attachment; filename="${exportFileName}"`,
           "X-Export-Filename": exportFileName,
-          ...(warnings.length > 0 ? { "X-Export-Warnings": JSON.stringify(warnings) } : {}),
+          ...(warnings.length > 0 ? { "X-Export-Warnings": serializeAsciiJsonHeader(warnings) } : {}),
         },
       });
     } catch (err) {
       console.error("[export] failed:", err);
-      try {
-        rmSync(tmpRoot, { recursive: true, force: true });
-      } catch {
-        /* best-effort */
-      }
+      cleanupExportTmp();
       return mapBackupRouteError(err, 500);
     }
   }
@@ -790,6 +884,7 @@ export async function handleDataRoutes(
             source: summary.format,
             format: summary.format,
             appliedItems: summary.appliedItems,
+            restoredAtTimestamp: summary.restoredAtTimestamp,
             summary: buildHumanRestoreMessages(summary),
             warnings: combineRestoreWarnings(summary),
             settings: stripAuthSecrets(state.settings),

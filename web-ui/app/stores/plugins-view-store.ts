@@ -269,6 +269,10 @@ export function invalidatePluginsViewCache(): void {
     list: null,
     updates: {},
     detailCache: {},
+    market: { sourceId: null, query: "", show: "all" },
+    marketSources: null,
+    marketResults: {},
+    marketDetails: {},
     flashPluginId: null,
   });
 }

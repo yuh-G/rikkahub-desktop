@@ -29,6 +29,10 @@ interface ShellStatus {
 let cachedStatus: ShellStatus | null = null;
 let shellPollRunning = false;
 
+export function resetWorkspaceShellStatusCache(): void {
+  cachedStatus = null;
+}
+
 export function WorkspaceShellNotice() {
   const { t } = useTranslation("page");
   const [status, setStatus] = React.useState<ShellStatus | null>(cachedStatus);

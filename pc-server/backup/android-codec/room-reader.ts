@@ -347,6 +347,7 @@ export function readAndroidRoomDatabase(
   dbPath: string,
   androidFilenameToPcId: ReadonlyMap<string, number>,
   counters: RestoreDegradationCounters,
+  allocateUnmappedUploadPlaceholder?: (uploadFileName: string) => number | undefined,
 ): ParsedAndroidRoomDb {
   const db = normalizeStagedAndroidWalAndOpen(stagingDir, dbPath);
   try {
@@ -375,7 +376,13 @@ export function readAndroidRoomDatabase(
                 const rawJson = typeof nr.messages === "string" ? nr.messages : "[]";
                 const rawList = parseNodeMessagesJsonWithSurrogateRepair(rawJson, counters);
                 const messages = rawList
-                  .map((m) => decodeAndroidMessageToPc(m, androidFilenameToPcId))
+                  .map((m) =>
+                    decodeAndroidMessageToPc(
+                      m,
+                      androidFilenameToPcId,
+                      allocateUnmappedUploadPlaceholder,
+                    ),
+                  )
                   .filter((m): m is Message => m !== null);
                 return {
                   id: String(nr.id ?? Bun.randomUUIDv7()),
@@ -394,7 +401,13 @@ export function readAndroidRoomDatabase(
               .map((nr) => {
                 const rawMsgs = Array.isArray(nr.messages) ? nr.messages : [];
                 const messages = rawMsgs
-                  .map((m) => decodeAndroidMessageToPc(m, androidFilenameToPcId))
+                  .map((m) =>
+                    decodeAndroidMessageToPc(
+                      m,
+                      androidFilenameToPcId,
+                      allocateUnmappedUploadPlaceholder,
+                    ),
+                  )
                   .filter((m): m is Message => m !== null);
                 return {
                   id: typeof nr.id === "string" && nr.id ? nr.id : Bun.randomUUIDv7(),
@@ -641,6 +654,32 @@ export function buildAndroidRestorePlan(
       const displayName = managedMeta?.displayName ?? entry.name;
       const mimeType = managedMeta?.mimeType ?? guessMimeFromExt(ext);
 
+      // 优先治愈 `APP → PC` 第一步 `[true, false]` 按 `backupName` 留下的待补齐虚条目
+      const namedPlaceholderIdx = nextFiles.findIndex(
+        (f) => !f.path && f.backupName === entry.name && !healedIds.has(f.id),
+      );
+      if (namedPlaceholderIdx >= 0) {
+        const placeholder = nextFiles[namedPlaceholderIdx]!;
+        healedIds.add(placeholder.id);
+        const destPath = join(filesDirPath, `${placeholder.id}${ext}`);
+        stagedFileCopies.push({ srcPath, destPath });
+        nextFiles[namedPlaceholderIdx] = {
+          id: placeholder.id,
+          path: destPath,
+          fileName:
+            placeholder.fileName && placeholder.fileName !== entry.name
+              ? placeholder.fileName
+              : displayName,
+          mime: placeholder.mime || mimeType,
+          size: diskSize,
+          ...(sha256 ? { sha256 } : {}),
+        };
+        androidFilenameToPcId.set(entry.name, placeholder.id);
+        counters.placeholdersHealed += 1;
+        filesImported += 1;
+        continue;
+      }
+
       if (sha256) {
         // 优先治愈本机此前留下的 path: "" 待补齐虚条目
         const placeholder = localIndex.findPlaceholderBySha256(sha256, healedIds);
@@ -723,15 +762,45 @@ export function buildAndroidRestorePlan(
 
   if (scope.effectiveDb && existsSync(stagedDbPath)) {
     try {
+      const unmappedPlaceholderByUploadName = new Map<string, number>();
+      const allocateAndroidUploadPlaceholder = !scope.effectiveFiles
+        ? (rawUploadName: string): number | undefined => {
+            const cleanName = rawUploadName.trim();
+            if (!cleanName || cleanName.includes("/") || cleanName.includes("\\")) return undefined;
+            const existingBatch = unmappedPlaceholderByUploadName.get(cleanName);
+            if (existingBatch !== undefined) return existingBatch;
+            const existingLive = nextFiles.find((f) => !f.path && f.backupName === cleanName);
+            if (existingLive) {
+              unmappedPlaceholderByUploadName.set(cleanName, existingLive.id);
+              return existingLive.id;
+            }
+            const managed = managedUploadMeta.get(cleanName);
+            const ext = extname(cleanName) || extname(managed?.displayName ?? "") || "";
+            const pid = nextFileIdCursor++;
+            nextFiles.push({
+              id: pid,
+              path: "",
+              fileName: managed?.displayName ?? cleanName,
+              backupName: cleanName,
+              mime: managed?.mimeType ?? guessMimeFromExt(ext),
+              size: 0,
+            });
+            unmappedPlaceholderByUploadName.set(cleanName, pid);
+            counters.placeholdersCreated += 1;
+            return pid;
+          }
+        : undefined;
+
       const parsedDb = readAndroidRoomDatabase(
         stagingDir,
         stagedDbPath,
         androidFilenameToPcId,
         counters,
+        allocateAndroidUploadPlaceholder,
       );
       conversationsImported = parsedDb.conversations.length;
 
-      // 将会话按 ID 合并入本机活库会话（同 ID 覆盖保证二次导入幂等，保留本机独有会话，按 updateAt 倒序）
+      // 将会话按 ID 合并入本机活库会话（同 ID 覆盖消息但完整保留本机工作区绑定与压缩记录，保留本机独有会话，按 updateAt 倒序）
       const liveDb = getConversationsDb();
       const liveMetas = liveDb ? listAllConversationMetas(liveDb) : [];
       const incomingById = new Map<string, Conversation>();
@@ -744,7 +813,29 @@ export function buildAndroidRestorePlan(
       for (const meta of liveMetas) {
         seenConvIds.add(meta.id);
         if (incomingById.has(meta.id)) {
-          mergedConversations.push(incomingById.get(meta.id)!);
+          const incoming = incomingById.get(meta.id)!;
+          const preservedPluginIds = meta.extensionSelection?.enginePluginIds;
+          const mergedSelection =
+            preservedPluginIds && preservedPluginIds.length > 0
+              ? {
+                  mcpServers:
+                    incoming.extensionSelection?.mcpServers ??
+                    meta.extensionSelection?.mcpServers ??
+                    [],
+                  enabledSkills:
+                    incoming.extensionSelection?.enabledSkills ??
+                    meta.extensionSelection?.enabledSkills ??
+                    [],
+                  enginePluginIds: preservedPluginIds,
+                }
+              : incoming.extensionSelection;
+          mergedConversations.push({
+            ...incoming,
+            ...(meta.workspaceId ? { workspaceId: meta.workspaceId } : {}),
+            ...(meta.workspaceCwd ? { workspaceCwd: meta.workspaceCwd } : {}),
+            ...(meta.engineCompactions?.length ? { engineCompactions: meta.engineCompactions } : {}),
+            ...(mergedSelection ? { extensionSelection: mergedSelection } : {}),
+          });
         } else {
           mergedConversations.push({
             ...meta,

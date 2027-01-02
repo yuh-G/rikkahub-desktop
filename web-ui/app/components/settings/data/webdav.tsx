@@ -6,7 +6,9 @@ import { toast } from "sonner";
 import { Input } from "~/components/ui/input";
 import { useAutosaveDraft } from "~/hooks/use-autosave-draft";
 import api from "~/services/api";
+import { onBackupRestored } from "~/services/backup-refresh";
 import { patchSettingsLocal } from "~/lib/settings-patch";
+import { useSettingsStore } from "~/stores/app-store";
 import { ALL_BACKUP_ITEMS, sanitizeBackupItems, useIsAnyBackupBusy } from "~/stores/backup-task-store";
 import type { WebDavConfig } from "~/types";
 import { PasswordInput, SettingsField, SettingsGroup, SettingsRows } from "~/components/settings/shared";
@@ -34,6 +36,19 @@ export function WebDavBackupCard({
     { onSaveError: (error) => toast.error((error as Error).message || t("settings:data.webdav_autosave_failed")) },
   );
 
+  // 备份恢复后立即取消待发防抖并强制对齐新恢复的 webDavConfig，防止 700ms 陈旧草稿反向覆写刚恢复的设置
+  React.useEffect(
+    () =>
+      onBackupRestored(() => {
+        void webDavAutosave.discard();
+        const latest = useSettingsStore.getState().settings?.webDavConfig;
+        if (latest) {
+          setWebDavDraft(latest);
+        }
+      }),
+    [webDavAutosave],
+  );
+
   React.useEffect(() => {
     // 用户正在编辑(含保存窗口内的键击)时不让 settings 回环覆盖草稿。
     if (webDavAutosave.isDirty()) return;
@@ -42,7 +57,7 @@ export function WebDavBackupCard({
 
   const patchWebDav = (patch: Partial<WebDavConfig>) => {
     webDavAutosave.markDirty();
-    setWebDavDraft({ ...webDavDraft, ...patch });
+    setWebDavDraft((prev) => ({ ...prev, ...patch }));
   };
   const connectable = webDavDraft.url.trim() !== "";
   const selectedItems = sanitizeBackupItems(webDavDraft.items, ALL_BACKUP_ITEMS);
@@ -59,6 +74,7 @@ export function WebDavBackupCard({
           <Input
             id={`${fieldId}-dav-url`}
             value={webDavDraft.url}
+            disabled={anyBackupBusy}
             onChange={(event) => patchWebDav({ url: event.target.value })}
             placeholder="https://example.com/dav"
           />
@@ -67,6 +83,7 @@ export function WebDavBackupCard({
           <Input
             id={`${fieldId}-dav-path`}
             value={webDavDraft.path}
+            disabled={anyBackupBusy}
             onChange={(event) => patchWebDav({ path: event.target.value })}
             placeholder="rikkahub_backups"
           />
@@ -75,6 +92,7 @@ export function WebDavBackupCard({
           <Input
             id={`${fieldId}-dav-user`}
             value={webDavDraft.username}
+            disabled={anyBackupBusy}
             onChange={(event) => patchWebDav({ username: event.target.value })}
           />
         </SettingsField>
@@ -82,6 +100,7 @@ export function WebDavBackupCard({
           <PasswordInput
             id={`${fieldId}-dav-pw`}
             value={webDavDraft.password}
+            disabled={anyBackupBusy}
             onChange={(password) => patchWebDav({ password })}
           />
         </SettingsField>

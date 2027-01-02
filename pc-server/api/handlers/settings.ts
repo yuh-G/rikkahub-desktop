@@ -4,6 +4,7 @@
 
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { getRestoreEpoch, isRestoreCommitActive, isRestoreEpochCurrent } from "../../backup/mutex";
 import type { Assistant, JsonValue, Provider, ProxyConfig, SearchService } from "../../foundation/types";
 import type { Settings } from "../../foundation/types/settings";
 import {
@@ -581,6 +582,7 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
       // R3-3:ssePostEndpoint 是运行时会话缓存(见 tools/mcp.ts 的 mcpSsePostEndpointCache),
       // 不再持久化。剥掉前端经 ...body 回传的旧值,避免它又写回 settings。
       delete (server as Record<string, JsonValue>).ssePostEndpoint;
+      const capturedEpoch = getRestoreEpoch();
       if (isRecord(server.commonOptions) && server.commonOptions.enable !== false && String(server.url ?? "").trim()) {
         // 专题9 MCP OAuth:同步前补新临期令牌(对齐安卓 ensureFreshToken),刷新后重取现值。
         if (prevServer) {
@@ -588,6 +590,9 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
           server.commonOptions = { ...server.commonOptions, oauth: liveOauth() };
         }
         server = await syncMcpServerTools(server, addLog);
+        if (!isRestoreEpochCurrent(capturedEpoch)) {
+          return error("MCP 服务器同步期间已发生备份恢复，本次保存已丢弃", 409, "restore_in_progress");
+        }
         // 全域复审 H2:上面的内嵌工具同步是长 await,期间备份恢复/导入可整体替换 settings
         // (不走 per-id 锁)。仅"更新既有服务器"需要防陈旧写回:保存开始时捕获的条目引用
         // 已不在当前 settings → 结果作废;新建(prevServer 为空)保持创建语义不受影响。
@@ -1480,17 +1485,19 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     // 的 context 上限与官方显示名立即可用(不用等每日 TTL)。fire-and-forget 列表返回
     // 不被阻塞;刷新完成后回填未认领行,前端经 SSE 静默收到规整名(第一帧已由渲染层
     // 启发式兜底,此处是权威真值落地)。
+    const capturedEpoch = getRestoreEpoch();
     void loadModelsDev(true).then(() => {
+      if (!isRestoreEpochCurrent(capturedEpoch) || isRestoreCommitActive()) return;
       backfillModelDisplayNames(modelsDevCache);
       backfillModelCapabilities(modelsDevCache);
     });
     try {
       const result = await fetchProviderModels(providerItem);
-      if (body.save) {
+      if (body.save && isRestoreEpochCurrent(capturedEpoch) && !isRestoreCommitActive()) {
         updateSettings({
           ...state.settings,
           providers: state.settings.providers.map((item) =>
-            item.id === providerItem.id ? { ...item, models: result.models } : item,
+            item === providerItem ? { ...item, models: result.models } : item,
           ),
         });
       }

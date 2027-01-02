@@ -20,8 +20,15 @@ import { PC_KNOWN_ASR_TYPES } from "../foundation/types";
 import {
   ANDROID_ANNOTATION_TYPES,
   ANDROID_ASR_PROVIDER_TYPES,
+  ANDROID_BACKGROUND_EFFECT_TYPES,
+  ANDROID_CHAIN_OF_THOUGHT_STYLES,
   ANDROID_CHAT_FONT_FAMILIES,
+  ANDROID_CHAT_SCROLL_MODES,
+  ANDROID_CLAUDE_PROMPT_CACHE_TTLS,
+  ANDROID_CONVERSATION_SORT_ORDERS,
+  ANDROID_DOUBAO_SEARCH_MODES,
   ANDROID_INJECTION_POSITIONS,
+  ANDROID_INPUT_SCHEMA_TYPES,
   ANDROID_LOCAL_TOOL_OPTIONS,
   ANDROID_MCP_SERVER_TYPES,
   ANDROID_MEDIA_GEN_PROVIDER_TYPES,
@@ -29,9 +36,11 @@ import {
   ANDROID_MESSAGE_ROLES,
   ANDROID_PROVIDER_TYPES,
   ANDROID_REASONING_LEVELS,
+  ANDROID_REASONING_TYPES,
   ANDROID_ROOM_IDENTITY_HASH,
   ANDROID_ROOM_SCHEMA_VERSION,
   ANDROID_SEARCH_SERVICE_TYPES,
+  ANDROID_SERVER_TOOL_STATUSES,
   ANDROID_TOOL_APPROVAL_STATES,
   ANDROID_TTS_PROVIDER_TYPES,
   PC_ONLY_ANNOTATION_TYPES,
@@ -122,6 +131,7 @@ const androidPaths = {
   providerSetting: join(androidRoot, "ai", "src", "main", "java", "me", "rerere", "ai", "provider", "ProviderSetting.kt"),
   reasoning: join(androidRoot, "ai", "src", "main", "java", "me", "rerere", "ai", "core", "Reasoning.kt"),
   messageRole: join(androidRoot, "ai", "src", "main", "java", "me", "rerere", "ai", "core", "MessageRole.kt"),
+  toolKt: join(androidRoot, "ai", "src", "main", "java", "me", "rerere", "ai", "core", "Tool.kt"),
   messagePart: join(androidRoot, "ai", "src", "main", "java", "me", "rerere", "ai", "ui", "UIMessagePart.kt"),
   messageAnnotation: join(androidRoot, "ai", "src", "main", "java", "me", "rerere", "ai", "ui", "UIMessageAnnotation.kt"),
   mediaGenProvider: join(androidRoot, "mediagen", "src", "main", "java", "me", "rerere", "mediagen", "provider", "MediaGenerationProviderSetting.kt"),
@@ -529,6 +539,83 @@ describe.skipIf(!androidRepoPresent)("第二层:安卓参考仓四维实时契�
       ),
     );
     expect(new Set(localTools)).toEqual(new Set(ANDROID_LOCAL_TOOL_OPTIONS));
+
+    // 二级嵌套密封类与枚举哨兵（InputSchema / DoubaoSearchMode / ClaudePromptCacheTtl / ServerToolStatus / ReasoningType / DisplaySetting 4 枚举）
+    const inputSchemaNames = serialNamesIn(
+      extractBalancedKotlinSection(
+        readFileSync(androidPaths.toolKt, "utf8"),
+        "sealed class InputSchema",
+        "{",
+        "}",
+      ),
+    );
+    expect(new Set(inputSchemaNames)).toEqual(new Set(ANDROID_INPUT_SCHEMA_TYPES));
+
+    const doubaoModes = serialNamesIn(
+      extractBalancedKotlinSection(
+        readFileSync(androidPaths.search, "utf8"),
+        "enum class DoubaoSearchMode",
+        "{",
+        "}",
+      ),
+    );
+    expect(new Set(doubaoModes)).toEqual(new Set(ANDROID_DOUBAO_SEARCH_MODES));
+
+    const claudeCacheTtls = serialNamesIn(
+      extractBalancedKotlinSection(
+        readFileSync(androidPaths.providerSetting, "utf8"),
+        "enum class ClaudePromptCacheTtl",
+        "{",
+        "}",
+      ),
+    );
+    expect(new Set(claudeCacheTtls)).toEqual(new Set(ANDROID_CLAUDE_PROMPT_CACHE_TTLS));
+
+    const messagePartKt = readFileSync(androidPaths.messagePart, "utf8");
+    expect(
+      new Set(
+        serialNamesIn(
+          extractBalancedKotlinSection(messagePartKt, "enum class ServerToolStatus", "{", "}"),
+        ),
+      ),
+    ).toEqual(new Set(ANDROID_SERVER_TOOL_STATUSES));
+    expect(
+      new Set(
+        serialNamesIn(
+          extractBalancedKotlinSection(messagePartKt, "enum class ReasoningType", "{", "}"),
+        ),
+      ),
+    ).toEqual(new Set(ANDROID_REASONING_TYPES));
+
+    const settingsKt = readFileSync(androidPaths.settings, "utf8");
+    expect(
+      new Set(
+        serialNamesIn(
+          extractBalancedKotlinSection(settingsKt, "enum class ChainOfThoughtStyle", "{", "}"),
+        ),
+      ),
+    ).toEqual(new Set(ANDROID_CHAIN_OF_THOUGHT_STYLES));
+    expect(
+      new Set(
+        serialNamesIn(
+          extractBalancedKotlinSection(settingsKt, "enum class ChatScrollMode", "{", "}"),
+        ),
+      ),
+    ).toEqual(new Set(ANDROID_CHAT_SCROLL_MODES));
+    expect(
+      new Set(
+        serialNamesIn(
+          extractBalancedKotlinSection(settingsKt, "enum class BackgroundEffectType", "{", "}"),
+        ),
+      ),
+    ).toEqual(new Set(ANDROID_BACKGROUND_EFFECT_TYPES));
+    expect(
+      new Set(
+        serialNamesIn(
+          extractBalancedKotlinSection(settingsKt, "enum class ConversationSortOrder", "{", "}"),
+        ),
+      ),
+    ).toEqual(new Set(ANDROID_CONVERSATION_SORT_ORDERS));
   });
 
   test("维度 ④-4:BackupManager.ATTACHMENT_FOLDERS 与 NESTED_ATTACHMENT_FOLDERS 拓扑对齐", () => {

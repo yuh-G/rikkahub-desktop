@@ -188,19 +188,34 @@ export function BackupSection({
     event.target.value = "";
     if (!file) return;
 
+    setPendingImport({
+      file,
+      target: {
+        fileName: file.name,
+        sizeBytes: file.size,
+        preferredItems: localItems,
+        inspection: null,
+        probing: true,
+      },
+    });
     try {
       const inspection = await probeLocalBackupFile(file);
-      setPendingImport({
-        file,
-        target: {
-          fileName: file.name,
-          sizeBytes: file.size,
-          preferredItems: localItems,
-          inspection,
-          probing: false,
-        },
-      });
+      setPendingImport((current) =>
+        current && current.file === file
+          ? {
+              file,
+              target: {
+                fileName: file.name,
+                sizeBytes: file.size,
+                preferredItems: localItems,
+                inspection,
+                probing: false,
+              },
+            }
+          : current,
+      );
     } catch (err) {
+      setPendingImport((current) => (current && current.file === file ? null : current));
       toast.error(err instanceof Error ? err.message : t("settings:data.import_failed"));
     }
   };
@@ -219,6 +234,7 @@ export function BackupSection({
         source?: string;
         format?: "pc-zip" | "android-zip";
         appliedItems?: BackupItem[];
+        restoredAtTimestamp?: number;
         summary?: string[];
         warnings?: string[];
         settings: Settings;
@@ -269,6 +285,7 @@ export function BackupSection({
       await handleBackupRestored({
         settings: result.settings,
         event: {
+          timestamp: typeof result.restoredAtTimestamp === "number" ? result.restoredAtTimestamp : undefined,
           source: `local:${file.name}`,
           format: result.format ?? (result.source === "android-zip" ? "android-zip" : "pc-zip"),
           appliedItems: Array.isArray(result.appliedItems)

@@ -2,6 +2,7 @@
 // 纪律：纯搬迁自 server.ts（阶段 5.3c），行为不变。
 
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { getRestoreEpoch, isRestoreCommitActive, isRestoreEpochCurrent } from "../backup/mutex";
 import { fetchWithTimeout } from "../foundation/net";
 import { dirname, join, resolve } from "node:path";
 import type { GitHubSkillFile, GitHubSkillInfo } from "../foundation/types";
@@ -54,6 +55,7 @@ async function collectGitHubSkillFiles(info: GitHubSkillInfo, dirPath: string, b
 }
 
 export async function importSkillFromGitHub(repoUrl: string) {
+  const capturedEpoch = getRestoreEpoch();
   const info = parseGitHubSkillUrl(repoUrl);
   if (!info) throw new Error("无效的 GitHub 仓库链接。支持 https://github.com/owner/repo 或 /tree/branch/sub/path");
   const files: GitHubSkillFile[] = [];
@@ -65,6 +67,9 @@ export async function importSkillFromGitHub(repoUrl: string) {
     const response = await fetchWithTimeout(file.downloadUrl, { headers: { "User-Agent": "RikkaHub-PC" }, timeoutMs: 60_000 });
     if (!response.ok) throw new Error(`下载文件失败 ${file.relativePath}: ${response.status}`);
     downloaded.set(file.relativePath, Buffer.from(await response.arrayBuffer()));
+  }
+  if (!isRestoreEpochCurrent(capturedEpoch) || isRestoreCommitActive()) {
+    throw new Error("拉取技能期间应用已执行备份恢复，本次导入已取消，请重试");
   }
   const skillContent = downloaded.get("SKILL.md")?.toString("utf8") ?? "";
   const frontmatter = parseSkillFrontmatter(skillContent);

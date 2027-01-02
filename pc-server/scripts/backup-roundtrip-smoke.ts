@@ -26,7 +26,7 @@ const PROVIDER_ID = "22222222-2222-4222-8222-222222222222";
 const CONVERSATION_ID = "33333333-3333-4333-8333-333333333333";
 
 const PRESET_MESSAGE_TEXT = "预设消息:备份往返冒烟";
-const CUSTOM_JS_SERVICE_ID = "smoke-custom-js";
+const CUSTOM_JS_SERVICE_ID = "44444444-4444-4444-8444-444444444444";
 
 const TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lQSCdAAAAABJRU5ErkJggg==";
 
@@ -474,6 +474,7 @@ async function main() {
       // S-1 事故回归:custom_js 是安卓正式类型(CustomJsOptions),导出决不能过滤它。
       const exportedServices = (JSON.parse(settingsText).searchServices ?? []) as AnyRecord[];
       assert(exportedServices.some((svc) => svc.type === "custom_js" && svc.id === CUSTOM_JS_SERVICE_ID), "custom_js 搜索服务未出现在导出 settings.json(安卓合法类型被误过滤)");
+      assert(exportedServices.every((svc) => typeof svc.id === "string" && /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(svc.id)), "导出 settings.json 中存在非合法 UUID 的 searchServices.id(安卓 Uuid.parse 必崩)");
       assert(!settingsText.includes("/api/files/"), "settings.json 残留 PC 形态附件 URL(安卓端头像丢失)");
       const exportedAssistant = (exported.assistants as AnyRecord[]).find((a) => a.name === ASSISTANT_NAME);
       assert(exportedAssistant, "settings.json 缺少测试助手");

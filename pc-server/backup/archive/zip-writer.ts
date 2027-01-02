@@ -30,8 +30,8 @@ const UNIX_REGULAR_FILE_ATTR = ((0o100644 << 16) >>> 0);
 
 const UINT16_MAX = 0xffff;
 const UINT32_MAX = 0xffffffff;
-/** 预留 ~1 MiB 安全裕度防止接近 4 GiB 边界的不可压缩数据经 DEFLATE 块头微幅膨胀越过 0xFFFFFFFF。 */
-const LOCAL_32BIT_SAFE_LIMIT = 0xffef_0000;
+/** 预留 64 MiB 安全裕度（远超 zlib DEFLATE 在 4 GiB 高熵数据下约 1.25 MiB 的最坏 stored-block 头膨胀）。 */
+const LOCAL_32BIT_SAFE_LIMIT = 0xfc00_0000;
 const STREAM_CHUNK_BYTES = 256 * 1024;
 
 const STORE_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -238,48 +238,53 @@ export class ZipWriter {
   addBuffer(rawEntryName: string, data: Uint8Array | Buffer, options?: ZipEntryWriteOptions): ZipWrittenEntry {
     const fd = this.ensureOpen();
     const { name, nameBytes } = this.prepareEntryName(rawEntryName);
-    const uncompressedSize = data.byteLength;
-    const effectiveMethod: 0 | 8 = uncompressedSize === 0
-      ? 0
-      : resolveCompressionMethod(name, options?.compression);
-    const { dosTime, dosDate } = encodeDosDateTime(options?.mtime);
-    const useLocalZip64 = this.forceZip64 || uncompressedSize >= LOCAL_32BIT_SAFE_LIMIT;
+    try {
+      const uncompressedSize = data.byteLength;
+      const effectiveMethod: 0 | 8 = uncompressedSize === 0
+        ? 0
+        : resolveCompressionMethod(name, options?.compression);
+      const { dosTime, dosDate } = encodeDosDateTime(options?.mtime);
+      const useLocalZip64 = this.forceZip64 || uncompressedSize >= LOCAL_32BIT_SAFE_LIMIT;
 
-    const positions = this.writeLocalHeaderPlaceholder(fd, nameBytes, effectiveMethod, dosTime, dosDate, useLocalZip64);
-    const crc32 = uncompressedSize > 0 ? (Bun.hash.crc32(data) >>> 0) : 0;
-    const payload = effectiveMethod === 8
-      ? deflateRawSync(data, { level: 6 })
-      : data;
+      const positions = this.writeLocalHeaderPlaceholder(fd, nameBytes, effectiveMethod, dosTime, dosDate, useLocalZip64);
+      const crc32 = uncompressedSize > 0 ? (Bun.hash.crc32(data) >>> 0) : 0;
+      const payload = effectiveMethod === 8
+        ? deflateRawSync(data, { level: 6 })
+        : data;
 
-    if (payload.byteLength > 0) {
-      writeAllSync(fd, payload, this.currentOffset);
-      this.currentOffset += payload.byteLength;
+      if (payload.byteLength > 0) {
+        writeAllSync(fd, payload, this.currentOffset);
+        this.currentOffset += payload.byteLength;
+      }
+      options?.onChunkBytes?.(uncompressedSize);
+
+      const compressedSize = payload.byteLength;
+      this.patchLocalHeader(fd, positions, useLocalZip64, crc32, compressedSize, uncompressedSize);
+
+      const meta: CentralRecordMeta = {
+        name,
+        nameBytes,
+        compression: effectiveMethod,
+        crc32,
+        compressedSize,
+        uncompressedSize,
+        dosTime,
+        dosDate,
+        localHeaderOffset: positions.localHeaderOffset,
+        usedLocalZip64: useLocalZip64,
+      };
+      this.entries.push(meta);
+      return {
+        name,
+        compression: effectiveMethod,
+        crc32,
+        compressedSize,
+        uncompressedSize,
+      };
+    } catch (err) {
+      this.abort();
+      throw err;
     }
-    options?.onChunkBytes?.(uncompressedSize);
-
-    const compressedSize = payload.byteLength;
-    this.patchLocalHeader(fd, positions, useLocalZip64, crc32, compressedSize, uncompressedSize);
-
-    const meta: CentralRecordMeta = {
-      name,
-      nameBytes,
-      compression: effectiveMethod,
-      crc32,
-      compressedSize,
-      uncompressedSize,
-      dosTime,
-      dosDate,
-      localHeaderOffset: positions.localHeaderOffset,
-      usedLocalZip64: useLocalZip64,
-    };
-    this.entries.push(meta);
-    return {
-      name,
-      compression: effectiveMethod,
-      crc32,
-      compressedSize,
-      uncompressedSize,
-    };
   }
 
   addText(rawEntryName: string, text: string, options?: ZipEntryWriteOptions): ZipWrittenEntry {
@@ -305,6 +310,7 @@ export class ZipWriter {
   ): Promise<ZipWrittenEntry> {
     const fd = this.ensureOpen();
     const srcFd = openSync(sourceFilePath, "r");
+    let archiveWriteStarted = false;
     try {
       const stat = fstatSync(srcFd);
       const fileSize = stat.size;
@@ -315,6 +321,7 @@ export class ZipWriter {
         : resolveCompressionMethod(name, options?.compression);
       const { dosTime, dosDate } = encodeDosDateTime(mtime);
       const useLocalZip64 = this.forceZip64 || fileSize >= LOCAL_32BIT_SAFE_LIMIT;
+      archiveWriteStarted = true;
       const positions = this.writeLocalHeaderPlaceholder(fd, nameBytes, effectiveMethod, dosTime, dosDate, useLocalZip64);
 
       let crc32 = 0;
@@ -365,7 +372,9 @@ export class ZipWriter {
         uncompressedSize,
       };
     } catch (err) {
-      this.abort();
+      if (archiveWriteStarted) {
+        this.abort();
+      }
       throw err;
     } finally {
       try { closeSync(srcFd); } catch { /* ignore */ }
@@ -383,22 +392,23 @@ export class ZipWriter {
   ): Promise<ZipWrittenEntry> {
     const fd = this.ensureOpen();
     const { name, nameBytes } = this.prepareEntryName(rawEntryName);
-    const effectiveMethod = resolveCompressionMethod(name, options?.compression);
-    const { dosTime, dosDate } = encodeDosDateTime(options?.mtime);
-    const sizeHint = options?.sizeHint;
-    const useLocalZip64 =
-      this.forceZip64 ||
-      sizeHint === undefined ||
-      !Number.isFinite(sizeHint) ||
-      sizeHint >= LOCAL_32BIT_SAFE_LIMIT;
-    const positions = this.writeLocalHeaderPlaceholder(fd, nameBytes, effectiveMethod, dosTime, dosDate, useLocalZip64);
-
-    let crc32 = 0;
-    let uncompressedSize = 0;
-    let compressedSize = 0;
     const reader = stream.getReader();
 
     try {
+      const effectiveMethod = resolveCompressionMethod(name, options?.compression);
+      const { dosTime, dosDate } = encodeDosDateTime(options?.mtime);
+      const sizeHint = options?.sizeHint;
+      const useLocalZip64 =
+        this.forceZip64 ||
+        sizeHint === undefined ||
+        !Number.isFinite(sizeHint) ||
+        sizeHint >= LOCAL_32BIT_SAFE_LIMIT;
+      const positions = this.writeLocalHeaderPlaceholder(fd, nameBytes, effectiveMethod, dosTime, dosDate, useLocalZip64);
+
+      let crc32 = 0;
+      let uncompressedSize = 0;
+      let compressedSize = 0;
+
       if (effectiveMethod === 0) {
         while (true) {
           const { done, value } = await reader.read();
@@ -428,25 +438,31 @@ export class ZipWriter {
           });
           deflate.once("end", () => resolve());
           deflate.once("error", (err) => {
-            streamError = err;
-            reject(err);
+            if (!streamError) streamError = err;
+            reject(streamError);
           });
         });
+        endPromise.catch(() => {});
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!value || value.byteLength === 0) continue;
-          if (streamError) throw streamError;
-          crc32 = Bun.hash.crc32(value, crc32) >>> 0;
-          uncompressedSize += value.byteLength;
-          options?.onChunkBytes?.(value.byteLength);
-          if (!deflate.write(value)) {
-            await once(deflate, "drain");
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            if (streamError) throw streamError;
+            crc32 = Bun.hash.crc32(value, crc32) >>> 0;
+            uncompressedSize += value.byteLength;
+            options?.onChunkBytes?.(value.byteLength);
+            if (!deflate.write(value)) {
+              await once(deflate, "drain");
+            }
           }
+          if (streamError) throw streamError;
+          deflate.end();
+          await endPromise;
+        } finally {
+          if (!deflate.destroyed) deflate.destroy();
         }
-        deflate.end();
-        await endPromise;
       }
 
       this.patchLocalHeader(fd, positions, useLocalZip64, crc32, compressedSize, uncompressedSize);
@@ -504,28 +520,34 @@ export class ZipWriter {
       });
       deflate.once("end", () => resolve());
       deflate.once("error", (err) => {
-        streamError = err;
-        reject(err);
+        if (!streamError) streamError = err;
+        reject(streamError);
       });
     });
+    endPromise.catch(() => {});
 
     let srcPos = 0;
-    while (true) {
-      if (streamError) throw streamError;
-      const n = readSync(srcFd, readBuf, 0, readBuf.length, srcPos);
-      if (n <= 0) break;
-      srcPos += n;
-      const slice = Buffer.from(readBuf.subarray(0, n));
-      crc32 = Bun.hash.crc32(slice, crc32) >>> 0;
-      uncompressedSize += n;
-      onChunkBytes?.(n);
-      if (!deflate.write(slice)) {
-        await once(deflate, "drain");
+    try {
+      while (true) {
+        if (streamError) throw streamError;
+        const n = readSync(srcFd, readBuf, 0, readBuf.length, srcPos);
+        if (n <= 0) break;
+        srcPos += n;
+        const slice = Buffer.from(readBuf.subarray(0, n));
+        crc32 = Bun.hash.crc32(slice, crc32) >>> 0;
+        uncompressedSize += n;
+        onChunkBytes?.(n);
+        if (!deflate.write(slice)) {
+          await once(deflate, "drain");
+        }
       }
+      if (streamError) throw streamError;
+      deflate.end();
+      await endPromise;
+      return { crc32, uncompressedSize, compressedSize };
+    } finally {
+      if (!deflate.destroyed) deflate.destroy();
     }
-    deflate.end();
-    await endPromise;
-    return { crc32, uncompressedSize, compressedSize };
   }
 
   /**

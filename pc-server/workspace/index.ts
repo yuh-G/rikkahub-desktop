@@ -70,15 +70,22 @@ export function managedRoot(workspaceId: string): string {
  * - `type === "managed"` 自动补建空 `workspaces/<id>/files/`，保证恢复后 `workspaceStatus === "ready"` 立即可用；
  * - `type === "folder"` 绝不在用户真实路径乱建目录，原路径不存在时保持 `"missing"` 由前端引导重新绑定。
  */
-export function ensureRestoredWorkspaceDirectories(workspaces: readonly PcWorkspaceRow[]): void {
+export function ensureRestoredWorkspaceDirectories(workspaces: readonly PcWorkspaceRow[]): string[] {
+  const newlyCreatedHostDirs: string[] = [];
   for (const row of workspaces) {
     const id = typeof row?.id === "string" ? row.id.trim() : "";
     if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) continue;
+    const wsHost = hostDir(id);
+    const existedBefore = existsSync(wsHost);
     mkdirSync(workspaceTmpDir(id), { recursive: true });
     if (normalizeType(row.type) === "managed") {
       mkdirSync(managedRoot(id), { recursive: true });
     }
+    if (!existedBefore) {
+      newlyCreatedHostDirs.push(wsHost);
+    }
   }
+  return newlyCreatedHostDirs;
 }
 
 // ----- 行映射 -----

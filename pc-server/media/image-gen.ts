@@ -11,6 +11,12 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { bumpAnalyticsImgCount } from "../app-config/analytics";
 import { addLog } from "../api/logs";
+import {
+  getRestoreEpoch,
+  isRestoreCommitActive,
+  isRestoreEpochCurrent,
+  waitForActiveRestoreCommit,
+} from "../backup/mutex";
 import { isPrivateOrReservedIp, normalizePublicFaviconDomain } from "../assets/favicons";
 import { fetchAuxiliaryText, modelExists } from "../conversations/auxiliary";
 import { generatedImageFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
@@ -782,13 +788,7 @@ async function runImageGeneration(input: CallImageGenerationInput): Promise<Imag
   const batchId = input.batchId?.trim() || `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
   let activeSessionId = input.ephemeralTest ? undefined : input.sessionId?.trim();
-  if (activeSessionId) {
-    upsertImageSession({
-      id: activeSessionId,
-      title: input.sessionTitle,
-      promptForTitle: input.prompt,
-    });
-  }
+  // 延迟至出图返回且校验 `restoreEpoch` 存活后再 upsertImageSession，防止恢复期间向旧状态或恢复后的新库注入孤儿主题会话。
 
   const { base, authHeaders } = resolveImageEndpointBaseAndHeaders(
     providerItem,
@@ -1699,6 +1699,7 @@ async function runImageGeneration(input: CallImageGenerationInput): Promise<Imag
  * ephemeralTest 时仅返回内存 data:URI,零写盘、零改 state。
  */
 export async function callImageGeneration(input: CallImageGenerationInput): Promise<GeneratedImage[]> {
+  const capturedEpoch = getRestoreEpoch();
   const run = await runImageGeneration(input);
   const { provider: providerItem, model: modelItem, params, generationType, references, maskFile } = run;
   const allParsed = run.parsed;
@@ -1724,6 +1725,18 @@ export async function callImageGeneration(input: CallImageGenerationInput): Prom
         createdAt: Date.now(),
       },
     ];
+  }
+
+  await waitForActiveRestoreCommit();
+  if (!isRestoreEpochCurrent(capturedEpoch) || isRestoreCommitActive()) {
+    throw new DOMException("Image generation superseded by backup restore", "AbortError");
+  }
+  if (run.sessionId) {
+    upsertImageSession({
+      id: run.sessionId,
+      title: input.sessionTitle,
+      promptForTitle: input.prompt,
+    });
   }
 
   const saved: GeneratedImage[] = [];
@@ -1798,6 +1811,7 @@ export async function writeOwnedImageFile(
   rawMime: string,
   prefix: "convimg" | "studioref",
 ): Promise<{ file: StoredFile; width?: number; height?: number }> {
+  await waitForActiveRestoreCommit();
   mkdirSync(filesDir, { recursive: true });
   const sniffed = sniffImageDimensions(bytes);
   const mime = sniffed?.mime ?? rawMime;
@@ -1925,7 +1939,12 @@ export async function importReferenceImageFromUrl(
   signal?: AbortSignal,
   fetchImpl?: ImageFetchFn,
 ): Promise<StoredFile> {
+  const capturedEpoch = getRestoreEpoch();
   const payload = await readReferenceImageFromUrl(rawUrl, signal, fetchImpl);
+  await waitForActiveRestoreCommit();
+  if (!isRestoreEpochCurrent(capturedEpoch) || isRestoreCommitActive()) {
+    throw new DOMException("Reference image import superseded by backup restore", "AbortError");
+  }
   mkdirSync(filesDir, { recursive: true });
   const fileId = state.nextFileId++;
   const fileName = `reference-${Date.now()}-${fileId}${imageFileExtension(payload.mime)}`;

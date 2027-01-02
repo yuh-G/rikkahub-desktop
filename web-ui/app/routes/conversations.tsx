@@ -1705,9 +1705,17 @@ const ConversationTimeline = React.memo(
     const loadedMessageCount = selectedNodeMessages.length;
 
     // 预计算每个已加载位置之前(含自身)最近检查点的全局下标:用于 O(1) 判定「从最近检查点创建分叉」是否可用。
+    // 窗口化长会话(nodesOffset > 0)若检查点位于尚未加载的更早前缀中,由服务端快照元数据 latestCheckpointNodeIndex 补齐。
+    const serverLatestCheckpointIdx =
+      typeof entry?.detail?.latestCheckpointNodeIndex === "number"
+        ? entry.detail.latestCheckpointNodeIndex
+        : -1;
     const lastCheckpointGlobalIdxAt = React.useMemo(() => {
       const result: number[] = new Array(selectedNodeMessages.length);
-      let latest = -1;
+      let latest =
+        serverLatestCheckpointIdx > 0 && serverLatestCheckpointIdx < nodesOffset
+          ? serverLatestCheckpointIdx
+          : -1;
       for (let i = 0; i < selectedNodeMessages.length; i += 1) {
         if (selectedNodeMessages[i]?.message.isContextCheckpoint) {
           latest = nodesOffset + i;
@@ -1715,15 +1723,15 @@ const ConversationTimeline = React.memo(
         result[i] = latest;
       }
       return result;
-    }, [nodesOffset, selectedNodeMessages]);
+    }, [nodesOffset, selectedNodeMessages, serverLatestCheckpointIdx]);
 
     const renderTimelineItem = React.useCallback(
       (index: number, { node, message }: SelectedNodeMessage) => {
         const liveModel = message.modelId ? modelById.get(message.modelId) : undefined;
         const snapshotModel: ProviderModel | null =
-          !liveModel && message.modelId && message.modelSnapshot
+          !liveModel && message.modelSnapshot
             ? {
-                id: message.modelId,
+                id: message.modelId || message.modelSnapshot.modelId,
                 modelId: message.modelSnapshot.modelId,
                 displayName: message.modelSnapshot.displayName,
                 type: "CHAT",

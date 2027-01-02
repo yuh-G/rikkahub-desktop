@@ -15,7 +15,7 @@
 //      及后续 `[false, true]` 补导 `FILES` 时按 `sha256` 原地治愈裂图。
 
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { engineVisibleDigest } from "../../conversations/engine-entries";
 import { filesDir } from "../../foundation/paths";
 import type {
@@ -73,6 +73,16 @@ export function nextFileIdSafeFloor(
     /* filesDir 尚未创建时以内存账本为准 */
   }
   return floor;
+}
+
+/**
+ * 归一化物理磁盘路径用于跨条目身份比对（对齐 `workspace/index.ts` `comparablePath`）：
+ * Windows NTFS/ReFS 大小写不敏感且可能混用 `/` 与 `\` 或盘符大小写，必须 `resolve` + 小写化后再进 `Set` 判重，
+ * 彻底杜绝将零拷贝复用的存活文件误判为孤儿物理删除。
+ */
+export function comparablePhysicalPath(rawPath: string): string {
+  const resolved = resolve(rawPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
 /**

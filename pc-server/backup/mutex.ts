@@ -57,6 +57,7 @@ let restoreCommitActive = false;
 let restoreCommitDrainPromise: Promise<void> | null = null;
 let resolveRestoreCommitDrain: (() => void) | null = null;
 let restoreEpoch = 0;
+let conversationRestoreEpoch = 0;
 
 const OPERATION_LABELS: Record<BackupOperationKind, string> = {
   "local-export": "本地备份导出",
@@ -146,13 +147,25 @@ export function isRestoreCommitActive(): boolean {
   return restoreCommitActive;
 }
 
+export interface RestoreCommitGateOptions {
+  /**
+   * 是否同时推进会话域代际计数器 `conversationRestoreEpoch`（默认 `true`）。
+   * 当选择性恢复 `effectiveDb === false`（仅恢复设置或文件、完全不动 `conversations.db`）时传 `false`，
+   * 确保未受影响的后台流式对话、翻译与压缩能正常落盘收尾，绝不出现半截卡死。
+   */
+  bumpConversationEpoch?: boolean;
+}
+
 /**
  * 进入恢复原子落盘临界区：
  * 1) 开启 `restoreCommitActive = true`（外部写 API 统一返回 409 `restore_in_progress`）；
- * 2) 自动推进 `restoreEpoch`（令所有在途后台异步写回调失效）；
+ * 2) 自动推进 `restoreEpoch`（并在 `bumpConversationEpoch !== false` 时推进 `conversationRestoreEpoch`）；
  * 3) 登记排空 Promise 供进程退出 `waitForActiveRestoreCommit()` 等待事务收尾。
  */
-export async function withRestoreCommitGate<T>(fn: (newEpoch: number) => T | Promise<T>): Promise<T> {
+export async function withRestoreCommitGate<T>(
+  fn: (newEpoch: number) => T | Promise<T>,
+  options?: RestoreCommitGateOptions,
+): Promise<T> {
   if (restoreCommitActive) {
     throw new BackupConflictError(
       "restore_in_progress",
@@ -162,6 +175,9 @@ export async function withRestoreCommitGate<T>(fn: (newEpoch: number) => T | Pro
   }
   restoreCommitActive = true;
   const epoch = bumpRestoreEpoch();
+  if (options?.bumpConversationEpoch !== false) {
+    bumpConversationRestoreEpoch();
+  }
   restoreCommitDrainPromise = new Promise<void>((resolve) => {
     resolveRestoreCommitDrain = resolve;
   });
@@ -212,6 +228,19 @@ export function isRestoreEpochCurrent(capturedEpoch: number): boolean {
   return capturedEpoch === restoreEpoch;
 }
 
+export function getConversationRestoreEpoch(): number {
+  return conversationRestoreEpoch;
+}
+
+export function bumpConversationRestoreEpoch(): number {
+  conversationRestoreEpoch += 1;
+  return conversationRestoreEpoch;
+}
+
+export function isConversationRestoreEpochCurrent(capturedEpoch: number): boolean {
+  return capturedEpoch === conversationRestoreEpoch;
+}
+
 /** 仅供隔离单元测试重置模块状态；生产代码严禁调用。 */
 export function resetBackupMutexForTests(): void {
   activeHolder = null;
@@ -221,4 +250,5 @@ export function resetBackupMutexForTests(): void {
   restoreCommitDrainPromise = null;
   resolve?.();
   restoreEpoch = 0;
+  conversationRestoreEpoch = 0;
 }

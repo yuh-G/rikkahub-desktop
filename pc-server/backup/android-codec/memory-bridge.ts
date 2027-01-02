@@ -14,6 +14,7 @@
 //      - 非 `/profile.md` 文件及其 `derivedEntries` 存入 `AndroidSidecarMemoryFile[]` 供往返零损还原。
 
 import type { AssistantMemory } from "../../foundation/types";
+import { uniqueStrings } from "../../foundation/utils";
 import { GLOBAL_MEMORY_ID } from "../../memory";
 import type { AndroidSidecarMemoryFile } from "./sidecar-store";
 
@@ -356,6 +357,7 @@ export function buildAndroidMemoryFilesFromPc(
   flatMemories: readonly Pick<AssistantMemory, "assistantId" | "content" | "updatedAt">[],
   sidecarFiles?: readonly AndroidSidecarMemoryFile[] | null,
   nowMs: number = Date.now(),
+  validAssistantIds?: ReadonlySet<string>,
 ): AndroidMemoryFileRow[] {
   const liveByAssistant = new Map<
     string,
@@ -401,9 +403,20 @@ export function buildAndroidMemoryFilesFromPc(
       if (usedKeySet.has(pk)) continue;
 
       const liveItems = liveByAssistant.get(aid) ?? [];
-      const requiredKeys = sf.derivedEntries
-        .map((e: string) => normalizeMemoryCompareKey(e))
-        .filter((k: string) => k.length > 0);
+      // 与上方 liveItems 单集去重语义严格对称：对同一文件内的重复列表项先去重再做 `⊆` 集合检验
+      const requiredKeys = uniqueStrings(
+        sf.derivedEntries
+          .map((e: string) => normalizeMemoryCompareKey(e))
+          .filter((k: string) => k.length > 0),
+      );
+      if (
+        requiredKeys.length === 0 &&
+        aid !== GLOBAL_MEMORY_ID &&
+        validAssistantIds &&
+        !validAssistantIds.has(aid)
+      ) {
+        continue;
+      }
 
       // 检验 derivedEntries ⊆ 当前未消费的 liveItems
       const matchedIndices: number[] = [];

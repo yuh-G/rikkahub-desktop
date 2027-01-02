@@ -1086,4 +1086,308 @@ describe("4. APP → PC 与 APP → PC → APP 全链路往返 (含 WAL 归并�
     expect(existsSync(join(v24Dir, "rikka_hub_cached.db-wal"))).toBe(false);
     expect(existsSync(join(v24Dir, "rikka_hub_cached.db-shm"))).toBe(false);
   });
+
+  test("审查回归：MCP InputSchema.Obj 正向构造、旧版 workspaces 旁车 NOT NULL 默认值回填、APP→PC 两步裂图治愈与工作区会话绑定保护", async () => {
+    const { encodeSettingsForAndroid, writeAndroidSidecarSync } = await import("./index");
+    const { compressConversation } = await import("../../conversations/auxiliary");
+
+    // 1. MCP 无参工具（缺 properties）与带 $defs/$ref 的工具均编码为严格 Kotlin InputSchema.Obj，Search/TTS 严格正向白名单
+    const base = defaultSettings();
+    const encodedSettings = encodeSettingsForAndroid({
+      ...base,
+      mcpServers: [
+        {
+          id: "mcp-non-uuid",
+          type: "streamable_http",
+          url: "https://mcp.example.com/sse",
+          commonOptions: {
+            enable: true,
+            name: "FastMCP",
+            headers: [],
+            tools: [
+              {
+                enable: true,
+                name: "ping",
+                inputSchema: { type: "object", additionalProperties: false },
+              },
+              {
+                enable: true,
+                name: "query",
+                inputSchema: {
+                  $defs: { Filter: { type: "string" } },
+                  properties: { filter: { $ref: "#/$defs/Filter" } },
+                  required: ["filter"],
+                },
+              },
+            ],
+          },
+        } as any,
+      ],
+      searchServices: [
+        {
+          id: "doubao-1",
+          type: "doubao",
+          apiKey: "k",
+          mode: "GLOBAL",
+          testPassed: true,
+          extraPcField: 123,
+        } as any,
+      ],
+      ttsProviders: [
+        {
+          id: "tts-sys",
+          type: "system",
+          name: "Sys",
+          speechRate: Number.NaN,
+          pitch: 1.2,
+          apiKey: "pc-leak",
+        } as any,
+      ],
+    });
+
+    const outMcpTools = ((encodedSettings.mcpServers as any[])[0].commonOptions.tools) as any[];
+    expect(outMcpTools[0].inputSchema).toEqual({
+      type: "object",
+      properties: {},
+      required: null,
+    });
+    expect(outMcpTools[1].inputSchema).toEqual({
+      type: "object",
+      properties: { filter: { type: "string" } },
+      required: ["filter"],
+    });
+    const outSearch = (encodedSettings.searchServices as any[])[0];
+    expect(outSearch.mode).toBe("global");
+    expect("testPassed" in outSearch).toBe(false);
+    expect("extraPcField" in outSearch).toBe(false);
+    const outTts = (encodedSettings.ttsProviders as any[])[0];
+    expect(outTts.speechRate).toBe(1.0);
+    expect("apiKey" in outTts).toBe(false);
+
+    // 2. 同文件含重复列表项的记忆集合差无损保持原路径 + 已删助手空白记忆旁车不幽灵复活
+    const dupContent = "---\ntitle: 习惯\n---\n\n- 早起喝水\n- 早起喝水\n";
+    const parsedDup = parseAndroidMemoryFilesToPc([
+      { assistantId: GLOBAL_MEMORY_ID, path: "/habits.md", content: dupContent, updatedAt: 100 },
+      { assistantId: "dead-assistant-uuid", path: "/empty.md", content: "---\ntitle: 空\n---\n", updatedAt: 100 },
+    ]);
+    const rebuiltMem = buildAndroidMemoryFilesFromPc(
+      parsedDup.memories,
+      parsedDup.sidecarFiles,
+      200,
+      new Set([GLOBAL_MEMORY_ID]),
+    );
+    expect(rebuiltMem.map((r) => r.path)).toEqual(["/habits.md"]);
+
+    // 3. Room v24 旧版 workspaces 旁车行（缺 type / storage_mounts / shell_compatibility_mode）导出 v36 自动回填 schema 默认值不丢行
+    writeAndroidSidecarSync({
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      tables: {
+        workspaces: [
+          {
+            id: "88888888-1111-4111-8111-222222222222",
+            name: "Legacy v24 Workspace",
+            root: "/storage/emulated/0/Work",
+            shell_status: "READY",
+            created_at: 1000,
+            updated_at: 2000,
+            last_access_at: 2000,
+          },
+        ],
+      },
+    });
+    const outV36Zip = join(scratchRoot, "v24-ws-backfill.zip");
+    await executeBackupExportToPath(outV36Zip);
+    const extractCheckDir = mkdtempSync(join(scratchRoot, "v24-ws-verify-"));
+    const { withZipReader } = await import("../archive");
+    await withZipReader(outV36Zip, async (reader) => {
+      await reader.extractEntryToFile("rikka_hub.db", join(extractCheckDir, "rikka_hub.db"));
+    });
+    const checkDb = new Database(join(extractCheckDir, "rikka_hub.db"), { readonly: true });
+    try {
+      const wsRows = checkDb.query("SELECT id, type, storage_mounts, shell_compatibility_mode FROM workspaces").all() as any[];
+      expect(wsRows).toEqual([
+        {
+          id: "88888888-1111-4111-8111-222222222222",
+          type: "LOCAL",
+          storage_mounts: "[]",
+          shell_compatibility_mode: 0,
+        },
+      ]);
+    } finally {
+      checkDb.close();
+    }
+
+    // 4. APP → PC 两步恢复 ([true, false] → [false, true])：防 file:// 死链头像、原地治愈会话裂图、保留同 ID 工作区绑定
+    const sharedConvId = "77777777-1111-4111-8111-333333333333";
+    conversations.resetConversationsDbTo([
+      {
+        id: sharedConvId,
+        assistantId: conversations.DEFAULT_ASSISTANT_ID,
+        systemPrompt: null,
+        title: "PC Workspace Conv",
+        workspaceId: "ws-keep-1",
+        workspaceCwd: "D:/repo",
+        messages: [],
+        chatSuggestions: [],
+        isPinned: false,
+        createAt: 100,
+        updateAt: 100,
+        modeInjectionIds: [],
+        lorebookIds: [],
+      },
+    ]);
+    jsonStore.state.settings.displaySetting.userAvatar = {
+      type: "url",
+      url: "/api/files/99/content",
+    };
+
+    const twoStepDir = mkdtempSync(join(scratchRoot, "app-twostep-"));
+    const appDbFile = join(twoStepDir, "rikka_hub.db");
+    const appDb = new Database(appDbFile);
+    appDb.exec(`
+      CREATE TABLE ConversationEntity (
+        id TEXT NOT NULL PRIMARY KEY,
+        assistant_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        nodes TEXT NOT NULL,
+        create_at INTEGER NOT NULL,
+        update_at INTEGER NOT NULL
+      );
+      CREATE TABLE message_node (
+        id TEXT NOT NULL PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        node_index INTEGER NOT NULL,
+        messages TEXT NOT NULL,
+        select_index INTEGER NOT NULL
+      );
+    `);
+    appDb
+      .prepare("INSERT INTO ConversationEntity VALUES (?, ?, 'Synced From App', '[]', 100, 500)")
+      .run(sharedConvId, conversations.DEFAULT_ASSISTANT_ID);
+    appDb
+      .prepare("INSERT INTO message_node VALUES (?, ?, 0, ?, 0)")
+      .run(
+        "77777777-2222-4222-8222-333333333333",
+        sharedConvId,
+        JSON.stringify([
+          {
+            id: "77777777-3333-4333-8333-333333333333",
+            role: "user",
+            parts: [
+              {
+                type: "image",
+                url: "file:///data/user/0/me.rerere.rikkahub/files/upload/mobile_shot.png",
+              },
+            ],
+          },
+        ]),
+      );
+    const appDbRaw = appDb.serialize();
+    appDb.close();
+
+    const appTwoStepZip = join(twoStepDir, "app-twostep.zip");
+    writeFileSync(
+      appTwoStepZip,
+      buildZip([
+        {
+          name: "settings.json",
+          data: JSON.stringify({
+            displaySetting: {
+              userAvatar: {
+                type: "me.rerere.rikkahub.data.model.Avatar.Image",
+                url: "file:///data/user/0/me.rerere.rikkahub/files/upload/unmapped_avatar.png",
+              },
+            },
+            assistants: [
+              {
+                id: conversations.DEFAULT_ASSISTANT_ID,
+                name: "Default",
+                presetMessages: [
+                  {
+                    role: "system",
+                    parts: [{ type: "text", text: "手机预设提示词" }],
+                  },
+                ],
+              },
+            ],
+          }),
+        },
+        { name: "rikka_hub.db", data: Buffer.from(appDbRaw) },
+        { name: "upload/mobile_shot.png", data: Buffer.from("MOBILE-PNG-BYTES") },
+      ]),
+    );
+
+    // 第一步：仅导 DATABASE（不导 FILES）
+    const step1 = await restoreBackupFromZipPath(appTwoStepZip, {
+      requestedItems: ["DATABASE"],
+      skipBackgroundExtraction: true,
+      skipPluginReinstall: true,
+    });
+    expect(step1.placeholdersCreated).toBe(1);
+    // PC 原本正常的头像绝不被未映射的 file:///data/user/0/... 死链覆盖！
+    expect(jsonStore.state.settings.displaySetting.userAvatar).toEqual({
+      type: "url",
+      url: "/api/files/99/content",
+    });
+    // 预设消息已解码并同步填充 content 供桌面端设置面板直接显示
+    const defAssistant = jsonStore.state.settings.assistants.find(
+      (a) => a.id === conversations.DEFAULT_ASSISTANT_ID,
+    );
+    expect((defAssistant?.presetMessages?.[0] as any)?.content).toBe("手机预设提示词");
+    // 同 ID 工作区会话保留了 PC 的 workspaceId，且图片已指向安全的待补齐虚条目 ID
+    const syncedConv1 = conversations.getConversation(sharedConvId)!;
+    expect(syncedConv1.workspaceId).toBe("ws-keep-1");
+    const imgUrl1 = (syncedConv1.messages[0]!.messages[0]!.parts[0] as any).url as string;
+    const matchPid = /^\/api\/files\/(\d+)\/content$/.exec(imgUrl1);
+    expect(matchPid).not.toBeNull();
+    const placeholderId = Number(matchPid![1]);
+    expect(jsonStore.state.files.find((f) => f.id === placeholderId)?.path).toBe("");
+
+    // 第二步：仅补导 FILES（不动 DATABASE），此前虚条目按 backupName 原地治愈复活！
+    const step2 = await restoreBackupFromZipPath(appTwoStepZip, {
+      requestedItems: ["FILES"],
+      skipBackgroundExtraction: true,
+      skipPluginReinstall: true,
+    });
+    expect(step2.placeholdersHealed).toBe(1);
+    const healedEntry = jsonStore.state.files.find((f) => f.id === placeholderId)!;
+    expect(healedEntry.path).not.toBe("");
+    expect(readFileSync(healedEntry.path, "utf8")).toBe("MOBILE-PNG-BYTES");
+
+    // 5. compressConversation 在上一枚检查点之后无新消息时明确拒绝重复压缩
+    const cpConv = {
+      id: "cp-guard-conv",
+      assistantId: conversations.DEFAULT_ASSISTANT_ID,
+      systemPrompt: null,
+      title: "CP",
+      messages: [
+        {
+          id: "n-cp",
+          selectIndex: 0,
+          messages: [
+            {
+              id: "m-cp",
+              role: "USER" as const,
+              parts: [{ type: "text" as const, text: "已有摘要" }],
+              annotations: [],
+              createdAt: new Date().toISOString(),
+              finishedAt: null,
+              modelId: null,
+              usage: null,
+              translation: null,
+              isContextCheckpoint: true,
+            },
+          ],
+        },
+      ],
+      chatSuggestions: [],
+      isPinned: false,
+      createAt: 1,
+      updateAt: 1,
+      modeInjectionIds: [],
+      lorebookIds: [],
+    };
+    await expect(compressConversation(cpConv)).rejects.toThrow("上一个检查点之后没有可压缩的新消息");
+  });
 });
