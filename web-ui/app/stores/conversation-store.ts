@@ -401,6 +401,28 @@ export function useConversationEntry(id: string | null): ConversationEntry | und
   return useConversationStore((state) => (id ? state.entries[id] : undefined));
 }
 
+/**
+ * 备份恢复专用:彻底清空所有未 retain 的后台 LRU 缓存、引擎瞬态状态与插件界面，
+ * 并将正在展示的活跃会话重置为等待新全量快照态（防止恢复后同 ID 会话在窗口合并时混入恢复前的陈旧节点前缀）。
+ */
+export function resetConversationStoreForRestore(): void {
+  useConversationStore.setState((state) => {
+    const nextEntries: Record<string, ConversationEntry> = {};
+    for (const id of Object.keys(state.entries)) {
+      if (retention.has(id)) {
+        nextEntries[id] = { detail: null, subscribing: true, error: null };
+      } else {
+        dropLru(id);
+      }
+    }
+    return {
+      entries: nextEntries,
+      engineStatus: {},
+      engineUi: {},
+    };
+  });
+}
+
 /** 测试专用:清空全部状态与 LRU 簿记。 */
 export function resetConversationStoreForTest(): void {
   cachedOrder.length = 0;

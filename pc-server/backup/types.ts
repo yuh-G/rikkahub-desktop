@@ -14,11 +14,15 @@ import type {
   PendingMemoryFile,
   StoredFile,
 } from "../foundation/types";
+import type {
+  ArchiveInspection,
+  BackupArchiveFormat,
+} from "../foundation/types/dto";
 import type { Settings } from "../foundation/types/settings";
 import type { AndroidSidecarData } from "./android-codec/sidecar-store";
 
 export { ALL_BACKUP_ITEMS };
-export type { BackupItem };
+export type { ArchiveInspection, BackupArchiveFormat, BackupItem };
 
 /**
  * 备份/恢复请求的作用域（基础 settings 恒包含，DATABASE 与 FILES 按需独立开关）。
@@ -41,26 +45,6 @@ export function scopeFromItems(items?: readonly BackupItem[] | readonly string[]
     includeFiles: normalized.includes("FILES"),
     items: normalized,
   };
-}
-
-export type BackupArchiveFormat = "pc-zip" | "android-zip";
-
-/**
- * 毫秒级中央目录预检结果（无需解压媒体与数据库即可获知包结构）。
- */
-export interface ArchiveInspection {
-  format: BackupArchiveFormat;
-  /** `format === "pc-zip"` 时为 `pc-backup.json` 的版本号（2 或 3）；`android-zip` 恒为 null。 */
-  pcManifestVersion: number | null;
-  /** 包内实际携带的可选数据域（来自 v3 `includedItems` 或按包内实存条目自动推导）。 */
-  includedItems: BackupItem[];
-  hasSettings: boolean;
-  hasDatabase: boolean;
-  hasFiles: boolean;
-  entryCount: number;
-  totalUncompressedBytes: number;
-  totalCompressedBytes: number;
-  exportedAt: string | null;
 }
 
 export interface EffectiveRestoreScope {

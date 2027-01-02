@@ -159,7 +159,16 @@
       "agents_dialog_create_hint": "This workspace has no project instructions file yet. Below is a default template; saving it creates AGENTS.md, which the AI reads when working in this workspace.",
       "agents_dialog_edit_hint": "The AI reads project instructions from this file when working in this workspace (changes apply from the next turn).",
       "agents_save": "Save",
-      "agents_saved": "AGENTS.md saved"
+      "agents_saved": "AGENTS.md saved",
+      "missing_folder_title": "Local folder not found on this device",
+      "missing_folder_desc": "The directory linked to this workspace is missing or moved (common after restoring a backup on another device). Rebind the folder to continue browsing files and working.",
+      "rebind_folder": "Rebind folder",
+      "rebind_dialog_title": "Rebind workspace folder",
+      "rebind_dialog_desc": "Choose or enter the absolute folder path for this workspace on this device. Rebinding resets folder trust confirmation.",
+      "rebind_browse": "Browse…",
+      "rebind_path_placeholder": "Enter absolute local folder path",
+      "rebind_saved": "Workspace folder rebound",
+      "rebind_failed": "Failed to rebind folder"
     }
   },
   "custom_theme_dialog": {

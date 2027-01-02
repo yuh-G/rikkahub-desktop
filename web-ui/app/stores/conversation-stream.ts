@@ -30,6 +30,7 @@ import {
   applyFallbackPolledConversationSnapshot,
   applyPolledConversationSnapshot,
   releaseConversationEntry,
+  resetConversationStoreForRestore,
   retainConversationEntry,
   setConversationEngineStatus,
   setConversationEngineUi,
@@ -694,6 +695,23 @@ export function installConversationStreamTestSeam(seam: {
     fetchWindowedConversationSnapshot = seam.fetchWindowedConversationSnapshot;
   }
   if (seam.fetchConversationNodesPage) fetchConversationNodesPage = seam.fetchConversationNodesPage;
+}
+
+/**
+ * 备份恢复后重同步会话流与详情缓存：
+ * 清空协商令牌、预热句柄与未持有后台缓存，并强制所有活跃窗格跳过协商重拉全量快照。
+ */
+export function reconcileConversationsAfterRestore(): void {
+  clearActiveWarm();
+  negotiationTokens.clear();
+  olderNodesInFlight.clear();
+  staleRepairInFlight.clear();
+  resetConversationStoreForRestore();
+  for (const [id, record] of records.entries()) {
+    if (record.refCount > 0 && record.closeTimer === null) {
+      restartStream(id, record);
+    }
+  }
 }
 
 /** 测试专用:关断全部流、清空监听与注入。 */

@@ -5,11 +5,12 @@ import {
   Outlet,
   Scripts,
   ScrollRestoration,
+  useNavigate,
 } from "react-router";
 import * as React from "react";
 import i18n from "~/i18n";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import type { Route } from "./+types/root";
 import { useSettingsStore, useSettingsSubscription, useMemorySubscription, useAppErrorsSubscription, useMcpHealthSubscription } from "~/stores";
@@ -43,6 +44,8 @@ import { startUsageActivityBeacon } from "./services/usage-activity";
 import { TaskCompletionNotificationHost } from "./components/task-completion-notification";
 import { followPluginReinstalls } from "./lib/plugins-api";
 import { persistDisplayPatchSilent } from "./lib/settings-patch";
+import { appQueryClient } from "./lib/query-client";
+import { useBackupRestoredSubscription } from "./services/backup-refresh";
 import api from "~/services/api";
 import {
   LEGACY_RELAY_KEYS,
@@ -51,8 +54,6 @@ import {
   RELAY_SCRIPT_ID,
 } from "@server/foundation/origin-relay";
 import { resolveChatColumnCssMaxWidth } from "@server/foundation/chat-layout";
-
-const queryClient = new QueryClient();
 
 // 【origin 接力·导入脚本】见 Layout 里 <head> 首个脚本的注释。内联串在模块装配期拼好:
 // 白名单/键名经 JSON.stringify 嵌入,无手拼引号;两个 try 各自兜底(隐私模式下
@@ -196,6 +197,7 @@ function persistLanguage(lng: string): void {
 }
 
 function AppContent() {
+  const navigate = useNavigate();
   // 使用时长活动信标(专题6):窗口可见且聚焦时才向后端上报活动,hb 心跳据此
   // 只统计用户实际在用的时间段。详见 services/usage-activity.ts。
   React.useEffect(() => {
@@ -267,6 +269,7 @@ function AppContent() {
     return () => window.clearTimeout(t);
   }, []);
   useSettingsSubscription();
+  useBackupRestoredSubscription(navigate);
   React.useEffect(() => startGitHubStarPromptSync(), []);
   useMemorySubscription();
   useAppErrorsSubscription();
@@ -465,7 +468,7 @@ function AppContent() {
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
+    <QueryClientProvider client={appQueryClient}>
       <AppContent />
     </QueryClientProvider>
   );

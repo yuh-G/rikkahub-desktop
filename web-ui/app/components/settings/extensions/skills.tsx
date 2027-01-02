@@ -61,6 +61,24 @@ let cachedSkillsList: SkillProfile[] | null = null;
 let cachedSelectedSkill = "";
 const cachedSkillContent = new Map<string, string>();
 const cachedSkillFiles = new Map<string, SkillFileInfo[]>();
+const skillsCacheInvalidateListeners = new Set<() => void>();
+
+/**
+ * 备份恢复后清空技能页模块级缓存，并通知当前已挂载的技能设置页立即重新拉取。
+ */
+export function invalidateSkillsCache(): void {
+  cachedSkillsList = null;
+  cachedSelectedSkill = "";
+  cachedSkillContent.clear();
+  cachedSkillFiles.clear();
+  for (const listener of skillsCacheInvalidateListeners) {
+    try {
+      listener();
+    } catch (err) {
+      console.error("Skills cache invalidate listener error:", err);
+    }
+  }
+}
 
 function resolveInitialSelectedSkill(list: SkillProfile[] | null): string {
   if (!list || list.length === 0) return "";
@@ -217,6 +235,33 @@ export function SkillsSection({ onSettings }: SectionProps) {
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  React.useEffect(() => {
+    const onCacheInvalidated = () => {
+      setFiles([]);
+      void api
+        .get<SkillProfile[]>("skills")
+        .then((list) => {
+          cachedSkillsList = list;
+          setSkills(list);
+          setSkillsLoaded(true);
+          const current = selectedRef.current;
+          const next = current && list.some((s) => s.name === current) ? current : (list[0]?.name ?? "");
+          setSelected(next);
+          if (!next) {
+            loadedNameRef.current = null;
+            applyExternalContent("");
+          }
+        })
+        .catch(() => {
+          /* ignore */
+        });
+    };
+    skillsCacheInvalidateListeners.add(onCacheInvalidated);
+    return () => {
+      skillsCacheInvalidateListeners.delete(onCacheInvalidated);
+    };
+  }, [applyExternalContent, setSelected]);
 
   const selectedSkill = skills.find((skill) => skill.name === selected);
   const hasSelectedSkill = Boolean(selectedSkill);

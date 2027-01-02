@@ -456,3 +456,21 @@ export type BackupRestoredEventDto = {
   format: "pc-zip" | "android-zip";
   appliedItems: Array<"DATABASE" | "FILES">;
 };
+
+export type BackupArchiveFormat = "pc-zip" | "android-zip";
+
+/** POST /api/data/inspect:毫秒级中央目录预检结果(前后端单源契约)。 */
+export interface ArchiveInspection {
+  format: BackupArchiveFormat;
+  /** `format === "pc-zip"` 时为 `pc-backup.json` 的版本号（2 或 3）；`android-zip` 恒为 null。 */
+  pcManifestVersion: number | null;
+  /** 包内实际携带的可选数据域（来自 v3 `includedItems` 或按包内实存条目自动推导）。 */
+  includedItems: Array<"DATABASE" | "FILES">;
+  hasSettings: boolean;
+  hasDatabase: boolean;
+  hasFiles: boolean;
+  entryCount: number;
+  totalUncompressedBytes: number;
+  totalCompressedBytes: number;
+  exportedAt: string | null;
+}

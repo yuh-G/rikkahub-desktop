@@ -5,6 +5,8 @@ export type {
   AppErrorDto,
   AppErrorPushEventDto,
   AppErrorSnapshotEventDto,
+  ArchiveInspection,
+  BackupArchiveFormat,
   BackupRestoredEventDto,
   ConversationDto,
   ConversationErrorEventDto,

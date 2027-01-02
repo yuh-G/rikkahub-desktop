@@ -19,6 +19,7 @@ import { getWebAuthToken, notifyWebAuthRequired, sse } from "./api";
 import type {
   AppErrorPushEventDto,
   AppErrorSnapshotEventDto,
+  BackupRestoredEventDto,
   ConversationListInvalidateEventDto,
   McpHealthSnapshotDto,
   MemorySnapshot,
@@ -42,6 +43,7 @@ export interface AppEventMap {
   plugin_reinstall_state: PluginReinstallStateEventDto;
   task_notification: TaskNotificationEventDto;
   task_notification_clear: TaskNotificationClearEventDto;
+  backup_restored: BackupRestoredEventDto;
 }
 
 /** 订阅供应商登录进度(方案 §4.3 三态卡片)。凭据永不下发——只载阶段/验证码/地址。 */

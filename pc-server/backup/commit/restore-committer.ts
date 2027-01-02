@@ -675,7 +675,8 @@ export async function executeRestoreWithFactory(
         customJsWarning !== null ||
         plan.counters.dbReadError !== null ||
         plan.counters.messageNodesUnreadable > 0 ||
-        plan.counters.placeholdersCreated > 0;
+        plan.counters.placeholdersCreated > 0 ||
+        plan.warnings.length > 0;
 
       const finalSettings = shouldPersistReport
         ? {

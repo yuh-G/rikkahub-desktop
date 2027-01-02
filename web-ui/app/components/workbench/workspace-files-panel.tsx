@@ -16,6 +16,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderSearch,
   FolderTree,
   Loader2,
   RefreshCw,
@@ -46,6 +47,7 @@ import { SegmentedTabs, type SegmentedItem } from "~/components/ui/segmented-tab
 import { Textarea } from "~/components/ui/textarea";
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { extractErrorMessage } from "~/lib/error";
+import { isTauriEnvironment } from "~/lib/system-info";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
@@ -183,6 +185,11 @@ export function WorkspaceFilesPanel({
   const [agentsDialog, setAgentsDialog] = React.useState<{ data: AgentsFileState | null } | null>(null);
   const [agentsDraft, setAgentsDraft] = React.useState("");
   const [agentsSaving, setAgentsSaving] = React.useState(false);
+  const [rebindOpen, setRebindOpen] = React.useState(false);
+  const [rebindRoot, setRebindRoot] = React.useState("");
+  const [rebindSaving, setRebindSaving] = React.useState(false);
+
+  const isMissingFolder = workspace?.type === "folder" && workspace.status === "missing";
 
   const loadDir = React.useCallback(
     async (relPath: string) => {
@@ -201,8 +208,13 @@ export function WorkspaceFilesPanel({
   );
 
   React.useEffect(() => {
+    if (isMissingFolder) {
+      setChildren({});
+      setDirErrors({});
+      return;
+    }
     void loadDir("");
-  }, [loadDir]);
+  }, [isMissingFolder, loadDir, workspace?.root]);
 
   React.useEffect(() => {
     workbench?.setSizeMode(preview !== null ? "expanded" : "compact");
@@ -449,6 +461,138 @@ export function WorkspaceFilesPanel({
       <div className="flex h-full min-h-0 flex-col">
         <WorkbenchHeaderBar icon={<FolderTree className="size-4" />} title={t("workbench.files.title")} onClose={onClose} />
         <div className="p-4 text-xs text-[var(--ds-text-tertiary)]">{t("workbench.files.workspace_missing")}</div>
+      </div>
+    );
+  }
+
+  const openRebindDialog = () => {
+    setRebindRoot(workspace.root);
+    setRebindOpen(true);
+  };
+
+  const browseRebindFolder = async () => {
+    try {
+      const { open: openPicker } = await import("@tauri-apps/plugin-dialog");
+      const picked = await openPicker({ directory: true, multiple: false });
+      if (typeof picked === "string" && picked) {
+        setRebindRoot(picked);
+      }
+    } catch (err) {
+      toast.error(extractErrorMessage(err, t("workbench.files.failed")));
+    }
+  };
+
+  const submitRebindFolder = async () => {
+    const nextRoot = rebindRoot.trim();
+    if (!nextRoot) return;
+    setRebindSaving(true);
+    try {
+      await api.patch(`workspaces/${workspace.id}`, { root: nextRoot });
+      await useWorkspaceStore.getState().refresh({ force: true });
+      setRebindOpen(false);
+      toast.success(t("workbench.files.rebind_saved"));
+    } catch (err) {
+      toast.error(extractErrorMessage(err, t("workbench.files.rebind_failed")));
+    } finally {
+      setRebindSaving(false);
+    }
+  };
+
+  if (isMissingFolder) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <WorkbenchHeaderBar
+          icon={<FolderTree className="size-4" />}
+          title={workspace.name}
+          onClose={onClose}
+          actions={
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              className="size-7 rounded-full text-[var(--ds-icon)] hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)]"
+              aria-label={t("workbench.files.refresh")}
+              title={t("workbench.files.refresh")}
+              onClick={() => void useWorkspaceStore.getState().refresh({ force: true })}
+            >
+              <RefreshCw className="size-3.5" />
+            </Button>
+          }
+        />
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-5 py-8 text-center">
+          <div className="flex size-10 items-center justify-center rounded-full bg-[var(--ds-on-surface)] text-[var(--ds-icon)]">
+            <FolderSearch className="size-5" />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm font-medium text-[var(--ds-text-primary)]">
+              {t("workbench.files.missing_folder_title")}
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
+              {t("workbench.files.missing_folder_desc")}
+            </p>
+          </div>
+          <div
+            className="max-w-full rounded-[var(--ds-radius-sm)] bg-[var(--ds-on-surface)] px-2.5 py-1.5 font-mono text-[0.6875rem] [overflow-wrap:anywhere] text-[var(--ds-text-tertiary)]"
+            title={workspace.root}
+          >
+            {workspace.root}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+            <Button type="button" size="compact" variant="tertiary" onClick={openRebindDialog}>
+              <FolderOpen className="size-3.5" />
+              {t("workbench.files.rebind_folder")}
+            </Button>
+            <Button
+              type="button"
+              size="compact"
+              variant="ghost"
+              onClick={() => void useWorkspaceStore.getState().refresh({ force: true })}
+            >
+              <RefreshCw className="size-3.5" />
+              {t("workbench.files.refresh")}
+            </Button>
+          </div>
+        </div>
+
+        <Dialog open={rebindOpen} onOpenChange={setRebindOpen}>
+          <DialogContent className="sm:max-w-[440px]">
+            <DialogHeader>
+              <DialogTitle>{t("workbench.files.rebind_dialog_title")}</DialogTitle>
+              <DialogDescription>{t("workbench.files.rebind_dialog_desc")}</DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitRebindFolder();
+              }}
+              className="space-y-3"
+            >
+              <div className="flex items-center gap-2">
+                <Input
+                  value={rebindRoot}
+                  onChange={(event) => setRebindRoot(event.target.value)}
+                  placeholder={t("workbench.files.rebind_path_placeholder")}
+                  className="min-w-0 flex-1 font-mono text-xs"
+                  autoFocus
+                />
+                {isTauriEnvironment() ? (
+                  <Button type="button" size="compact" variant="tertiary" onClick={() => void browseRebindFolder()}>
+                    {t("workbench.files.rebind_browse")}
+                  </Button>
+                ) : null}
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="secondary" onClick={() => setRebindOpen(false)}>
+                  {t("workbench.files.cancel")}
+                </Button>
+                <Button type="submit" disabled={rebindSaving || !rebindRoot.trim()}>
+                  {rebindSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                  {t("workbench.files.confirm")}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
       </div>
     );
   }

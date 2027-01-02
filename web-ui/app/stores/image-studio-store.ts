@@ -129,6 +129,8 @@ interface ImageStudioStoreState {
   }) => Promise<void>;
   cancelPendingBatch: (batchId: string) => void;
   dismissPendingBatch: (batchId: string) => void;
+  /** 备份恢复后重置画室旧引用与在途批次（严禁对恢复前旧 fileId 发 DELETE 请求误删新恢复文件）。 */
+  resetForBackupRestore: () => void;
 }
 
 export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => ({
@@ -572,4 +574,35 @@ export const useImageStudioStore = create<ImageStudioStoreState>((set, get) => (
           }
         : {}),
     })),
+
+  resetForBackupRestore: () => {
+    const prev = get();
+    const wasHydrated = prev.hydrated;
+    for (const batch of prev.pendingBatches) {
+      try {
+        batch.controller.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+    set({
+      hydrated: false,
+      studioImages: [],
+      chatImages: [],
+      newlyRevealedIds: new Set<string>(),
+      selectedArtworkId: null,
+      selectedPendingBatchId: null,
+      referenceImages: [],
+      maskAsset: null,
+      draftMask: null,
+      pendingBatches: [],
+    });
+    if (wasHydrated) {
+      void get()
+        .refreshStudioData()
+        .catch(() => {
+          /* ignore offline window */
+        });
+    }
+  },
 }));

@@ -7,7 +7,7 @@ interface WorkspaceStoreState {
   workspaces: WorkspaceDto[];
   /** 首次拉取是否完成(区分"没有工作区"与"还没拉到")。 */
   loaded: boolean;
-  refresh: () => Promise<void>;
+  refresh: (options?: { force?: boolean }) => Promise<void>;
 }
 
 let inflight: Promise<void> | null = null;
@@ -17,17 +17,25 @@ let inflight: Promise<void> | null = null;
 export const useWorkspaceStore = create<WorkspaceStoreState>((set) => ({
   workspaces: [],
   loaded: false,
-  refresh: () => {
-    inflight ??= api
-      .get<{ workspaces: WorkspaceDto[] }>("workspaces")
-      .then((res) => set({ workspaces: res.workspaces, loaded: true }))
-      .catch(() => {
-        /* 离线/后端重启窗口:保留上次已知列表,下次触发重试 */
-      })
-      .finally(() => {
-        inflight = null;
-      });
-    return inflight;
+  refresh: (options) => {
+    if (options?.force) {
+      inflight = null;
+    }
+    const run =
+      inflight ??
+      api
+        .get<{ workspaces: WorkspaceDto[] }>("workspaces")
+        .then((res) => set({ workspaces: res.workspaces, loaded: true }))
+        .catch(() => {
+          /* 离线/后端重启窗口:保留上次已知列表,下次触发重试 */
+        })
+        .finally(() => {
+          if (inflight === run) {
+            inflight = null;
+          }
+        });
+    inflight = run;
+    return run;
   },
 }));
 

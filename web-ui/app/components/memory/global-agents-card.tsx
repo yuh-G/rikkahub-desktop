@@ -20,6 +20,7 @@ import {
 import { SettingsGroup, SettingsRows, SettingsRow } from "~/components/settings/shared";
 import { Textarea } from "~/components/ui/textarea";
 import api from "~/services/api";
+import { onBackupRestored } from "~/services/backup-refresh";
 
 interface GlobalAgentsState {
   fileName: string;
@@ -44,6 +45,9 @@ export function GlobalAgentsCard() {
 
   React.useEffect(() => {
     load();
+    return onBackupRestored(() => {
+      load();
+    });
   }, [load]);
 
   const openEditor = () => {

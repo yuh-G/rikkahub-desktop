@@ -261,6 +261,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // 数据管理
   row("data/backup", "data.backup_title"),
+  row("data/backup", "data.backup_scope_label", { keywords: "backup_scope" }),
   row("data/backup", "data.export_backup"),
   row("data/backup", "data.import_backup", { keywords: "import_backup" }),
   row("data/backup", "data.webdav_title", { keywords: "webdav" }),

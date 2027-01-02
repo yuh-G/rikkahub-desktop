@@ -256,3 +256,19 @@ export function cacheMarketDetail(key: string, detail: PluginMarketDetailDto): v
 export function setPluginFlash(pluginId: string | null): void {
   usePluginsViewStore.setState({ flashPluginId: pluginId });
 }
+
+/**
+ * 备份恢复后清空已安装插件列表、更新信息与详情缓存，确保拓展 › 插件页呈现恢复后的真实状态。
+ */
+export function invalidatePluginsViewCache(): void {
+  usePluginsViewStore.setState({
+    stack: [HOME],
+    direction: null,
+    scrollByView: {},
+    scrolled: false,
+    list: null,
+    updates: {},
+    detailCache: {},
+    flashPluginId: null,
+  });
+}

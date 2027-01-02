@@ -27,6 +27,28 @@ const LIST_MIRROR_KEY = "rikkahub.conversation-list.mirror.v1";
 const LIST_MIRROR_MAX_ITEMS = 50;
 
 const listCache = new Map<string, ListCacheEntry>();
+const listResetListeners = new Set<() => void>();
+
+/**
+ * 备份恢复后清空跨助手会话列表内存缓存与 localStorage 冷启动镜像，并通知所有已挂载列表从第 1 页全量重拉。
+ */
+export function resetConversationListCache(): void {
+  listCache.clear();
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.removeItem(LIST_MIRROR_KEY);
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
+  for (const listener of listResetListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error("Conversation list reset listener error:", error);
+    }
+  }
+}
 
 const keyOf = (assistantId: string | null) => assistantId ?? "";
 
@@ -235,6 +257,25 @@ export function useConversationList({
       }),
     [scheduleListRefresh],
   );
+
+  React.useEffect(() => {
+    const onHardReset = () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      loadMoreInFlightRef.current = false;
+      conversationsRef.current = [];
+      nextOffsetRef.current = 0;
+      setConversations([]);
+      setHasMore(false);
+      setRefreshToken((token) => token + 1);
+    };
+    listResetListeners.add(onHardReset);
+    return () => {
+      listResetListeners.delete(onHardReset);
+    };
+  }, []);
 
   React.useEffect(
     // 元数据桥(专题1 D 族):会话详情流的摘要变化(开始/结束生成、标题打字机、置顶)
