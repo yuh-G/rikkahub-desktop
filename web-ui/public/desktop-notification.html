@@ -446,7 +446,8 @@
 
   // 使用不受 CSS transform(scale/translate3d 入场动画)干扰的 offsetHeight 读取精确布局高度
   function presentWithMeasuredHeight(forcePresent) {
-    if (!isVisible || !stageEl) return;
+    if (!isVisible || !stageEl || !card) return;
+    if (card.offsetHeight <= 0) return;
     var measured = stageEl.offsetHeight;
     if (measured <= 0) return;
     if (!forcePresent && measured === lastReportedHeight) return;
@@ -466,15 +467,16 @@
     card.classList.remove("is-animating-in");
     if (isReducedMotionActive()) {
       resetNotificationState();
-      void invoke("dismiss_task_notification", { maxRevision: closingRevision });
+      void invoke("dismiss_task_notification", { maxRevision: closingRevision, delayMs: 0 });
       return;
     }
     card.classList.add("is-leaving");
+    // 点击瞬间立即将消解指令移交 Rust 主进程原生计时（120ms），彻底根绝 WebView2 定时器被节流导致卡片透明却残留置顶窗口的隐患
+    void invoke("dismiss_task_notification", { maxRevision: closingRevision, delayMs: 120 });
     leaveTimer = setTimeout(function () {
       leaveTimer = null;
       if (!isVisible) {
         resetNotificationState();
-        void invoke("dismiss_task_notification", { maxRevision: closingRevision });
       }
     }, 120);
   }
@@ -579,6 +581,26 @@
     event.preventDefault();
     event.stopPropagation();
     dismissPopup();
+  });
+
+  window.addEventListener("contextmenu", function (event) {
+    event.preventDefault();
+  });
+
+  window.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismissPopup();
+      return;
+    }
+    if (
+      event.key === "F5" ||
+      ((event.ctrlKey || event.metaKey) &&
+        (event.key === "r" || event.key === "R" || event.key === "w" || event.key === "W")) ||
+      (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight"))
+    ) {
+      event.preventDefault();
+    }
   });
 
   card.addEventListener("click", function (event) {

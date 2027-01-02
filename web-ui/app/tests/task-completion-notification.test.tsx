@@ -219,16 +219,22 @@ describe("统一桌面提醒弹窗（终局完成/异常 + 待审批/待回复�
     expect(popupHtml).toContain("notification_window_ready");
     expect(popupHtml).toContain("present_notification_window");
     expect(popupHtml).toContain("__rkResetNotification");
+    expect(popupHtml).toContain("delayMs: 120");
 
-    // 3. Rust 壳统一由 sidecar stdout 直通 present_or_create_notification_window（异步单飞锁 + 主线程显隐对账 + 原生对称 SW_HIDE/退置顶 #101 守卫）
+    // 3. Rust 壳统一由 sidecar stdout 直通 present_or_create_notification_window（异步单飞锁 + 主线程显隐对账 + 三重物理隐藏锁 + WebView2 子窗口焦点穿透修复 #101 守卫）
     const rustSrc = readFileSync(
       join(import.meta.dir, "..", "..", "src-tauri", "src", "lib.rs"),
       "utf8",
     );
     expect(rustSrc).not.toContain("show_task_notification");
+    expect(rustSrc).not.toContain(".always_on_top(true)");
     expect(rustSrc).toContain("async fn present_or_create_notification_window");
     expect(rustSrc).toContain("build_lock: tauri::async_runtime::Mutex<()>");
     expect(rustSrc).toContain("WindowEvent::Focused(true)");
+    expect(rustSrc).toContain("win32_is_hwnd_actively_foreground");
+    expect(rustSrc).toContain("WS_EX_TRANSPARENT");
+    expect(rustSrc).toContain("NOTIF_OFFSCREEN_COORD");
+    expect(rustSrc).toContain("spawn_notification_render_ack_watchdog");
     expect(rustSrc).toContain("content_height: Option<f64>");
     expect(rustSrc).toContain("SW_SHOWNOACTIVATE");
     expect(rustSrc).toContain("SWP_NOACTIVATE");

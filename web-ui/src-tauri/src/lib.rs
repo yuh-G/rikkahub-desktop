@@ -125,6 +125,8 @@ struct NotificationQueueInner {
     /// Monotonically increasing revision bumped on every queue push, pop, or clear.
     /// Guarantees stale `present_notification_window` IPC height reports from an already-dismissed card are ignored.
     revision: u64,
+    /// Latest revision confirmed rendered & measured (`stageEl.offsetHeight > 0`) by `desktop-notification.html`.
+    acked_revision: u64,
     /// Unread persistent notifications ordered oldest -> newest, deduplicated by `conversationId`.
     /// `items.last()` is always the active top card displayed to the user.
     items: Vec<serde_json::Value>,
@@ -134,6 +136,10 @@ struct NotificationQueueInner {
     measured_height_logical: Option<f64>,
     /// Tracks whether the outer OS window is currently physically presented.
     window_presented: bool,
+    /// Tracks synthesized WebView focus state on `"main"` (supplements live Win32 `GetForegroundWindow` checks).
+    main_window_focused: bool,
+    /// Retry budget for rebuilding a crashed/unresponsive notification WebView without infinite loops.
+    recovery_attempts: u8,
     /// Live visibility/obscured/theme context pushed from the main window.
     view_context: MainViewContext,
 }
@@ -180,6 +186,7 @@ impl NotificationQueueInner {
         self.revision = self.revision.wrapping_add(1);
         if self.items.is_empty() {
             self.measured_height_logical = None;
+            self.acked_revision = 0;
         }
         true
     }
@@ -187,6 +194,7 @@ impl NotificationQueueInner {
     fn clear_all(&mut self, max_revision: Option<u64>) -> ClearNotificationOutcome {
         if self.items.is_empty() {
             self.measured_height_logical = None;
+            self.acked_revision = 0;
             return if self.window_presented {
                 self.revision = self.revision.wrapping_add(1);
                 ClearNotificationOutcome::BecameEmpty
@@ -208,6 +216,7 @@ impl NotificationQueueInner {
         }
         self.items.clear();
         self.measured_height_logical = None;
+        self.acked_revision = 0;
         self.revision = self.revision.wrapping_add(1);
         ClearNotificationOutcome::BecameEmpty
     }
@@ -228,6 +237,8 @@ impl NotificationQueueInner {
                 .unwrap_or(NOTIF_WIN_DEFAULT_HEIGHT_LOGICAL),
         };
         self.measured_height_logical = Some(resolved);
+        self.acked_revision = self.revision;
+        self.recovery_attempts = 0;
         true
     }
 
@@ -988,6 +999,10 @@ fn set_minimize_to_tray(app: AppHandle, enabled: bool) -> Result<(), String> {
     save_user_config(&app, &cfg)
 }
 
+const NOTIF_OFFSCREEN_COORD: i32 = -32000;
+const NOTIF_WARM_RENDER_ACK_TIMEOUT_MS: u64 = 1500;
+const NOTIF_COLD_BOOT_ACK_TIMEOUT_MS: u64 = 5000;
+
 #[cfg(windows)]
 fn win32_show_notification_hwnd_noactivate(
     hwnd: windows::Win32::Foundation::HWND,
@@ -997,10 +1012,18 @@ fn win32_show_notification_hwnd_noactivate(
     h_phys: i32,
 ) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-        SW_SHOWNOACTIVATE,
+        GetWindowLongW, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
     };
     unsafe {
+        // 对称剥离隐藏态注入的鼠标穿透标志（必须同时清除 WS_EX_TRANSPARENT 与 WS_EX_LAYERED，
+        // 与 tao IGNORE_CURSOR_EVENT 一致，避免未调 SetLayeredWindowAttributes 导致透明窗口 alpha=0）。
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let restored_ex = ex_style & !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0);
+        if restored_ex != ex_style {
+            let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, restored_ex as i32);
+        }
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(
             hwnd,
@@ -1009,44 +1032,76 @@ fn win32_show_notification_hwnd_noactivate(
             y,
             w_phys,
             h_phys,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
         );
     }
 }
 
-/// 对外层通知父窗口 HWND 执行对称的原生隐藏与退置顶（根治 Issue #101）：
-/// 通知窗创建时 `.visible(false)` 使 `tao` 内部缓存 `WindowFlags::VISIBLE = false`，弹出时又通过裸 Win32
-/// `SW_SHOWNOACTIVATE` 直接亮窗而未改写 `tao` 状态位；若隐藏时仅调 `notif_win.hide()`，会被 `tao` 的
-/// `diff == empty` 静默跳过，造成内部 WebView2 子窗口已隐藏、外层透明置顶父 HWND 仍保留 `WS_VISIBLE | WS_EX_TOPMOST`
-/// 拦截屏幕右下角鼠标点击。此处直接由主线程剥离 `HWND_TOPMOST` 与 `WS_VISIBLE` 并校验 `IsWindowVisible`。
+/// 对外层通知父窗口 HWND 执行三重物理隐藏锁（根治 Issue #101）：
+///   1. 剥离 `WS_VISIBLE`（`SWP_HIDEWINDOW` + `ShowWindow(SW_HIDE)`）与 `WS_EX_TOPMOST`（`HWND_NOTOPMOST`）；
+///   2. 注入内核级鼠标穿透 `WS_EX_LAYERED | WS_EX_TRANSPARENT`（即便极端外部工具强行改写可见位也 100% 穿透点击）；
+///   3. 保持当前宽度不变（`SWP_NOSIZE` 免触发 WebView2 1px 折行重排）并将坐标移出所有物理屏幕至 `(-32000, -32000)`，
+///      绝不在屏幕右下角驻留任何矩形区域。
 #[cfg(windows)]
 fn win32_hide_notification_hwnd(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindowVisible, SetWindowPos, ShowWindow, HWND_NOTOPMOST, SWP_HIDEWINDOW,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+        GetWindowLongW, IsWindowVisible, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+        HWND_NOTOPMOST, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE,
+        WS_EX_LAYERED, WS_EX_TRANSPARENT,
     };
     unsafe {
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let passthrough_ex = ex_style | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+        if passthrough_ex != ex_style {
+            let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, passthrough_ex as i32);
+        }
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_NOTOPMOST),
+            NOTIF_OFFSCREEN_COORD,
+            NOTIF_OFFSCREEN_COORD,
             0,
             0,
-            0,
-            0,
-            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_FRAMECHANGED,
         );
         let _ = ShowWindow(hwnd, SW_HIDE);
         if IsWindowVisible(hwnd).as_bool() {
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_NOTOPMOST),
-                -32000,
-                -32000,
+                NOTIF_OFFSCREEN_COORD,
+                NOTIF_OFFSCREEN_COORD,
                 1,
                 1,
-                SWP_HIDEWINDOW | SWP_NOACTIVATE,
+                SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
+    }
+}
+
+/// Windows 原生前台活跃判定（绕过 Tauri 2 / tao 在 WebView2 子窗口获焦时的 `is_focused() == false` 缺陷）：
+/// 当用户点击聊天输入框或正文时，Win32 键盘焦点移入 WebView2 内部 `Chrome_WidgetWin_1` 子窗口，
+/// 外层 tao HWND 收到 `WM_KILLFOCUS` 导致 `main_win.is_focused()` 恒返回 `false`。
+/// 直接查询内核 `IsWindowVisible`、`!IsIconic` 与 `GetForegroundWindow` 祖先归属，零假阴性且无跨线程通道阻塞。
+#[cfg(windows)]
+fn win32_is_hwnd_actively_foreground(main_hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetForegroundWindow, IsChild, IsIconic, IsWindowVisible, GA_ROOT,
+    };
+    unsafe {
+        if main_hwnd.0.is_null()
+            || !IsWindowVisible(main_hwnd).as_bool()
+            || IsIconic(main_hwnd).as_bool()
+        {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        fg == main_hwnd
+            || IsChild(main_hwnd, fg).as_bool()
+            || GetAncestor(fg, GA_ROOT) == main_hwnd
     }
 }
 
@@ -1113,23 +1168,31 @@ fn sync_notification_window_on_main_thread(app: &AppHandle, push_payload: bool) 
         return;
     };
 
-    let (is_empty, payload_to_push, height_to_present) = {
+    let (is_empty, payload_to_push, height_to_present, pushed_revision) = {
         let mut inner = notif_state.inner.lock().unwrap();
         if inner.items.is_empty() {
             inner.measured_height_logical = None;
+            inner.acked_revision = 0;
             inner.window_presented = false;
-            (true, None, None)
+            (true, None, None, None)
         } else {
             let payload = if push_payload && inner.webview_ready {
                 inner.build_top_payload()
             } else {
                 None
             };
-            let height = inner.measured_height_logical;
+            let target_rev = payload.as_ref().map(|_| inner.revision);
+            // 仅在当前 revision 已由前端实测确认（acked_revision == revision），或窗口已在屏平滑切换下一条时保持亮窗；
+            // 新一轮从隐藏态首次亮窗必须等待前端 DOM 渲染实测高度回传，绝不盲目顶出空白透明 HWND。
+            let height = if inner.acked_revision == inner.revision || inner.window_presented {
+                inner.measured_height_logical
+            } else {
+                None
+            };
             if height.is_some() {
                 inner.window_presented = true;
             }
-            (false, payload, height)
+            (false, payload, height, target_rev)
         }
     };
 
@@ -1165,6 +1228,13 @@ fn sync_notification_window_on_main_thread(app: &AppHandle, push_payload: bool) 
             "window.__rkReceiveNotification && window.__rkReceiveNotification({serialized});"
         );
         let _ = notif_win.eval(&notify_script);
+        if let Some(expected_rev) = pushed_revision {
+            spawn_notification_render_ack_watchdog(
+                app.clone(),
+                expected_rev,
+                NOTIF_WARM_RENDER_ACK_TIMEOUT_MS,
+            );
+        }
     }
 
     if let Some(logical_height) = height_to_present {
@@ -1175,6 +1245,61 @@ fn sync_notification_window_on_main_thread(app: &AppHandle, push_payload: bool) 
             win32_hide_notification_hwnd(windows::Win32::Foundation::HWND(raw_hwnd.0));
         }
     }
+}
+
+/// 渲染回执看门狗：若通知 WebView2 渲染子进程崩溃、意外空白或未在超时预算内回传 `present_notification_window`，
+/// 立即强制隐藏并销毁故障小窗，绝不允许屏幕上残留无关闭按钮的透明置顶玻璃窗，并按有限重试预算自愈重建。
+fn spawn_notification_render_ack_watchdog(
+    app: AppHandle,
+    expected_revision: u64,
+    timeout_ms: u64,
+) {
+    tauri::async_runtime::spawn(async move {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            thread::sleep(Duration::from_millis(timeout_ms));
+        })
+        .await;
+        let Some(notif_state) = app.try_state::<NotificationWindowState>() else {
+            return;
+        };
+        let replay_payload = {
+            let mut inner = notif_state.inner.lock().unwrap();
+            if inner.items.is_empty()
+                || inner.revision != expected_revision
+                || inner.acked_revision >= expected_revision
+            {
+                return;
+            }
+            inner.webview_ready = false;
+            inner.window_presented = false;
+            inner.measured_height_logical = None;
+            if inner.recovery_attempts < 1 {
+                inner.recovery_attempts += 1;
+                inner.items.last().cloned()
+            } else {
+                inner.items.clear();
+                inner.acked_revision = 0;
+                None
+            }
+        };
+
+        let app_for_cleanup = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(notif_win) = app_for_cleanup.get_webview_window(NOTIF_WINDOW_LABEL) {
+                #[cfg(windows)]
+                if let Ok(raw_hwnd) = notif_win.hwnd() {
+                    win32_hide_notification_hwnd(windows::Win32::Foundation::HWND(raw_hwnd.0));
+                }
+                let _ = notif_win.destroy();
+            }
+            if let Some(payload) = replay_payload {
+                let app_rebuild = app_for_cleanup.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = present_or_create_notification_window(app_rebuild, payload).await;
+                });
+            }
+        });
+    });
 }
 
 fn schedule_notification_main_thread_sync(app: &AppHandle, push_payload: bool) {
@@ -1188,9 +1313,19 @@ fn is_main_window_actively_focused(app: &AppHandle) -> bool {
     let Some(main_win) = app.get_webview_window("main") else {
         return false;
     };
+    #[cfg(windows)]
+    {
+        if let Ok(raw_hwnd) = main_win.hwnd() {
+            return win32_is_hwnd_actively_foreground(windows::Win32::Foundation::HWND(raw_hwnd.0));
+        }
+    }
+    let tracked_focused = app
+        .try_state::<NotificationWindowState>()
+        .map(|s| s.inner.lock().unwrap().main_window_focused)
+        .unwrap_or(false);
     let visible = main_win.is_visible().unwrap_or(false);
     let minimized = main_win.is_minimized().unwrap_or(false);
-    let focused = main_win.is_focused().unwrap_or(false);
+    let focused = tracked_focused || main_win.is_focused().unwrap_or(false);
     visible && !minimized && focused
 }
 
@@ -1291,20 +1426,27 @@ async fn present_or_create_notification_window(
     let _guard = notif_state.build_lock.lock().await;
 
     let window_exists = app.get_webview_window(NOTIF_WINDOW_LABEL).is_some();
-    let is_ready = {
+    let (is_ready, current_rev) = {
         let mut inner = notif_state.inner.lock().unwrap();
         if !window_exists {
             inner.webview_ready = false;
             inner.window_presented = false;
             inner.measured_height_logical = None;
+            inner.acked_revision = 0;
         }
         inner.upsert_item(payload);
-        inner.webview_ready
+        (inner.webview_ready, inner.revision)
     };
 
     if window_exists {
         if is_ready {
             schedule_notification_main_thread_sync(&app, true);
+        } else {
+            spawn_notification_render_ack_watchdog(
+                app.clone(),
+                current_rev,
+                NOTIF_COLD_BOOT_ACK_TIMEOUT_MS,
+            );
         }
         return Ok(());
     }
@@ -1327,21 +1469,36 @@ async fn present_or_create_notification_window(
         .parse()
         .map_err(|e| format!("Invalid notification URL: {e}"))?;
 
-    tauri::WebviewWindowBuilder::new(&app, NOTIF_WINDOW_LABEL, tauri::WebviewUrl::External(url))
-        .title("RikkaHub")
-        .inner_size(NOTIF_WIN_WIDTH_LOGICAL, NOTIF_WIN_DEFAULT_HEIGHT_LOGICAL)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false)
-        .build()
-        .map_err(|e| format!("Failed to create notification window: {e}"))?;
+    let notif_win =
+        tauri::WebviewWindowBuilder::new(&app, NOTIF_WINDOW_LABEL, tauri::WebviewUrl::External(url))
+            .title("RikkaHub")
+            .inner_size(NOTIF_WIN_WIDTH_LOGICAL, NOTIF_WIN_DEFAULT_HEIGHT_LOGICAL)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .build()
+            .map_err(|e| format!("Failed to create notification window: {e}"))?;
+
+    // 建窗初期同步施加屏幕外坐标与穿透锁，且初始不写入 tao ALWAYS_ON_TOP 标志位（仅在亮窗时按需置顶），
+    // 防止 tao 在 DPI 变更重刷 GWL_EXSTYLE 时将隐藏窗口重新挂上 WS_EX_TOPMOST。
+    #[cfg(windows)]
+    if let Ok(raw_hwnd) = notif_win.hwnd() {
+        win32_hide_notification_hwnd(windows::Win32::Foundation::HWND(raw_hwnd.0));
+    }
+    #[cfg(not(windows))]
+    let _ = &notif_win;
+
+    spawn_notification_render_ack_watchdog(
+        app.clone(),
+        current_rev,
+        NOTIF_COLD_BOOT_ACK_TIMEOUT_MS,
+    );
 
     Ok(())
 }
@@ -1417,8 +1574,20 @@ fn dismiss_task_notification(
     app: AppHandle,
     conversation_id: Option<String>,
     max_revision: Option<u64>,
+    delay_ms: Option<u64>,
 ) {
-    dismiss_notification_if_matches(&app, conversation_id.as_deref(), max_revision);
+    let wait_ms = delay_ms.unwrap_or(0).min(300);
+    if wait_ms == 0 {
+        dismiss_notification_if_matches(&app, conversation_id.as_deref(), max_revision);
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            thread::sleep(Duration::from_millis(wait_ms));
+        })
+        .await;
+        dismiss_notification_if_matches(&app, conversation_id.as_deref(), max_revision);
+    });
 }
 
 #[tauri::command]
@@ -1664,7 +1833,43 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(true) => {
                 if window.label() == "main" {
+                    if let Some(notif_state) = window.app_handle().try_state::<NotificationWindowState>() {
+                        notif_state.inner.lock().unwrap().main_window_focused = true;
+                    }
                     dismiss_viewed_notifications_if_main_focused(window.app_handle());
+                }
+            }
+            WindowEvent::Focused(false) => {
+                if window.label() == "main" {
+                    if let Some(notif_state) = window.app_handle().try_state::<NotificationWindowState>() {
+                        notif_state.inner.lock().unwrap().main_window_focused = false;
+                    }
+                }
+            }
+            WindowEvent::Destroyed => {
+                if window.label() == NOTIF_WINDOW_LABEL {
+                    if let Some(notif_state) = window.app_handle().try_state::<NotificationWindowState>() {
+                        let mut inner = notif_state.inner.lock().unwrap();
+                        inner.webview_ready = false;
+                        inner.window_presented = false;
+                        inner.measured_height_logical = None;
+                        inner.acked_revision = 0;
+                    }
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Moved(_) => {
+                if window.label() == NOTIF_WINDOW_LABEL {
+                    let should_rehide = window
+                        .app_handle()
+                        .try_state::<NotificationWindowState>()
+                        .map(|s| {
+                            let inner = s.inner.lock().unwrap();
+                            inner.items.is_empty() || !inner.window_presented
+                        })
+                        .unwrap_or(true);
+                    if should_rehide {
+                        schedule_notification_main_thread_sync(window.app_handle(), false);
+                    }
                 }
             }
             WindowEvent::CloseRequested { api, .. } => {
@@ -1794,12 +1999,13 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn win32_notification_hwnd_show_then_hide_clears_ws_visible_topmost_and_hit_test() {
+    fn win32_notification_hwnd_show_then_hide_enforces_offscreen_passthrough_and_foreground_child_focus() {
         use windows::core::w;
-        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Foundation::{POINT, RECT};
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetWindowLongW, IsWindowVisible, WindowFromPoint,
-            GWL_EXSTYLE, GWL_STYLE, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+            CreateWindowExW, DestroyWindow, GetWindowLongW, GetWindowRect, IsWindowVisible,
+            WindowFromPoint, GWL_EXSTYLE, GWL_STYLE, WS_CHILD, WS_EX_LAYERED, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
         };
 
         unsafe {
@@ -1822,7 +2028,14 @@ mod tests {
 
             assert!(!IsWindowVisible(hwnd).as_bool());
 
-            // Show without stealing focus at fixed screen coordinates (460x130)
+            // 1) Hide lock before presentation parks off-screen with WS_EX_LAYERED | WS_EX_TRANSPARENT
+            win32_hide_notification_hwnd(hwnd);
+            let pre_ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            assert_ne!(pre_ex & WS_EX_TRANSPARENT.0, 0);
+            assert_ne!(pre_ex & WS_EX_LAYERED.0, 0);
+
+            // 2) Show without stealing focus at fixed screen coordinates (460x130):
+            //    must strip WS_EX_TRANSPARENT | WS_EX_LAYERED so card & close button receive clicks
             win32_show_notification_hwnd_noactivate(hwnd, 120, 120, 460, 130);
             assert!(IsWindowVisible(hwnd).as_bool());
             let shown_style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -1833,8 +2046,15 @@ mod tests {
                 0,
                 "shown HWND must carry WS_EX_TOPMOST"
             );
+            assert_eq!(
+                shown_ex_style & (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0),
+                0,
+                "shown HWND must clear click-through styles so WebView2 receives mouse clicks"
+            );
 
-            // Hide via our symmetric native primitive (#101 fix)
+            // 3) Hide via our triple-lock native primitive (#101 root fix):
+            //    strips WS_VISIBLE & WS_EX_TOPMOST, injects WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            //    moves off-screen to (-32000, -32000) while preserving 460px width for next layout measurement
             win32_hide_notification_hwnd(hwnd);
             assert!(
                 !IsWindowVisible(hwnd).as_bool(),
@@ -1852,12 +2072,42 @@ mod tests {
                 0,
                 "hidden HWND must strip WS_EX_TOPMOST"
             );
+            assert_ne!(
+                hidden_ex_style & WS_EX_TRANSPARENT.0,
+                0,
+                "hidden HWND must carry WS_EX_TRANSPARENT click-through defense"
+            );
+            let mut rect = RECT::default();
+            GetWindowRect(hwnd, &mut rect).expect("GetWindowRect failed");
+            assert_eq!(rect.left, NOTIF_OFFSCREEN_COORD);
+            assert_eq!(rect.top, NOTIF_OFFSCREEN_COORD);
+            assert_eq!(rect.right - rect.left, 460, "width preserved to avoid 1px reflow");
+
             let hit = WindowFromPoint(POINT { x: 350, y: 185 });
             assert_ne!(
                 hit, hwnd,
                 "hidden notification HWND must never intercept mouse hit-testing"
             );
 
+            // 4) Hidden parent HWND with a child HWND (simulating WebView2 Chrome_WidgetWin_1)
+            //    must report false for foreground when hidden
+            let child = CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("RikkaHubTestWebViewChild"),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                460,
+                130,
+                Some(hwnd),
+                None,
+                None,
+                None,
+            )
+            .expect("CreateWindowExW child failed");
+            assert!(!win32_is_hwnd_actively_foreground(hwnd));
+            let _ = DestroyWindow(child);
             let _ = DestroyWindow(hwnd);
         }
     }
