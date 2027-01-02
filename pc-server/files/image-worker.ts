@@ -21,21 +21,17 @@ import {
 
 export type ImageWorkerTaskKind = "thumb" | "wire" | "both";
 
-export interface WireImageCacheSliceMeta {
-  file: string;
-  mime: WireSafeImageMime;
-  width: number;
-  height: number;
-  bytes: number;
-}
-
 export interface WireImageCacheManifest {
   version: number;
   originalWidth: number;
   originalHeight: number;
   wasResized: boolean;
   passthrough: boolean;
-  slices: WireImageCacheSliceMeta[];
+  file?: string;
+  mime?: WireSafeImageMime;
+  width?: number;
+  height?: number;
+  bytes?: number;
 }
 
 function writeAtomicSync(targetPath: string, data: Uint8Array | string): void {
@@ -85,30 +81,32 @@ export async function runImageWorker(): Promise<number> {
 
     if (kind === "wire" || kind === "both") {
       const prepared = await prepareImageForModelWire(inputBytes, srcMime || undefined);
-      const sliceMetas: WireImageCacheSliceMeta[] = [];
+      let manifest: WireImageCacheManifest;
       if (!prepared.passthrough) {
-        for (let i = 0; i < prepared.slices.length; i++) {
-          const slice = prepared.slices[i]!;
-          const sliceFile = `${wireKey}-${i}.bin`;
-          writeAtomicSync(join(wireDir, sliceFile), slice.bytes);
-          sliceMetas.push({
-            file: sliceFile,
-            mime: slice.mime,
-            width: slice.width,
-            height: slice.height,
-            bytes: slice.bytes.byteLength,
-          });
-        }
+        const wireFile = `${wireKey}.bin`;
+        writeAtomicSync(join(wireDir, wireFile), prepared.bytes);
+        manifest = {
+          version: IMAGE_WIRE_POLICY_VERSION,
+          originalWidth: prepared.originalWidth,
+          originalHeight: prepared.originalHeight,
+          wasResized: prepared.wasResized,
+          passthrough: false,
+          file: wireFile,
+          mime: prepared.mime,
+          width: prepared.width,
+          height: prepared.height,
+          bytes: prepared.bytes.byteLength,
+        };
+      } else {
+        manifest = {
+          version: IMAGE_WIRE_POLICY_VERSION,
+          originalWidth: prepared.originalWidth,
+          originalHeight: prepared.originalHeight,
+          wasResized: false,
+          passthrough: true,
+        };
       }
-      const manifest: WireImageCacheManifest = {
-        version: IMAGE_WIRE_POLICY_VERSION,
-        originalWidth: prepared.originalWidth,
-        originalHeight: prepared.originalHeight,
-        wasResized: prepared.wasResized,
-        passthrough: prepared.passthrough,
-        slices: sliceMetas,
-      };
-      // 清单最后原子落盘：任何看到 <wireKey>.json 的读取方保证所有 <wireKey>-<i>.bin 已完整就绪
+      // 清单最后原子落盘：任何看到 <wireKey>.json 的读取方保证 <wireKey>.bin 已完整就绪
       writeAtomicSync(join(wireDir, `${wireKey}.json`), JSON.stringify(manifest));
     }
 

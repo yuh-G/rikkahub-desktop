@@ -32,7 +32,6 @@ import {
   groupAssistantPartsByToolBoundary,
   hasBuiltInTool,
   materializeMessageParts,
-  selectHistoryMessagesWithinImageBudget,
   supportsOutputModality,
 } from "./message-builder";
 import { isThinkingLevelGeminiModel } from "../model-providers/request-dialect";
@@ -227,9 +226,8 @@ export function buildInteractionsRequestBody(
   functionTools: any[],
   providerItem?: Provider,
 ): Record<string, JsonValue> {
-  const budgetedMessages = selectHistoryMessagesWithinImageBudget(messages, modelItem);
   const input: Array<Record<string, JsonValue>> = [];
-  for (const msg of budgetedMessages) {
+  for (const msg of messages) {
     if (msg.role === "SYSTEM") continue;
     if (msg.role === "ASSISTANT") {
       input.push(...interactionsStepsFromParts(msg.parts as unknown as Array<Record<string, unknown>>));

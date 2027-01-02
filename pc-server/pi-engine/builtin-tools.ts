@@ -33,8 +33,6 @@ import {
 import { resolveReadPathAsync, resolveToCwd } from "../../pi/packages/coding-agent/src/core/tools/path-utils.ts";
 import type { PermissionCheck, PermissionGrant } from "../engines/contract";
 import {
-  MODEL_WIRE_MIN_DIMENSION,
-  formatLongImageSliceNote,
   inspectImageHeaderFromFile,
   prepareImageForModelWire,
 } from "../foundation/image-wire";
@@ -228,7 +226,7 @@ const MAX_WORKSPACE_IMAGE_READ_BYTES = 100 * 1024 * 1024;
  * 工作区 read 工具的单源图像线规包装器：
  *   - 文本文件 100% 委托 pi 原生流式分页与 512KB 文本读闸门；
  *   - 本地图像文件（PNG/JPEG/WebP/GIF/BMP/TIFF，上限 100MB 覆盖 5K 裸 BMP）直接复用
- *     foundation/image-wire 的三阶无损保字算法（含超限极长图 120px 重叠切片与坐标映射倍率提示）；
+ *     foundation/image-wire 的单档 2000×2000 & 4.5MiB Base64 视觉线规；
  *   - 产物一次性落入 SQLite tool.output，后续轮次由 context-encoder 原样逐字节重放，100% 保住 Prompt Cache。
  */
 function createWireSafeReadToolDefinition(cwd: string): ToolDef {
@@ -294,48 +292,30 @@ function createWireSafeReadToolDefinition(cwd: string): ToolDef {
 
             const fileBytes = await fsReadFile(absolutePath);
             if (signal?.aborted) throw new Error("Operation aborted");
-            // 代码仓库中常含 1×1 / 8×8 透明精灵图或单测夹具：非火山方舟/豆包模型保持 minDimension=1 逐字节原样直通，
-            // 仅在目标模型为火山方舟/豆包（硬拒 <=14px 极小图）时启用 15px 白底补齐。
-            const needsMin15Padding = Boolean(
-              ctxModel &&
-                /(?:volces\.com|volcengine|doubao)/i.test(
-                  `${ctxModel.id ?? ""} ${ctxModel.provider ?? ""} ${ctxModel.baseUrl ?? ""}`,
-                ),
-            );
-            const prepared = await prepareImageForModelWire(fileBytes, inspected.mime, {
-              minDimension: needsMin15Padding ? MODEL_WIRE_MIN_DIMENSION : 1,
-            });
-            const firstSlice = prepared.slices[0]!;
-            let textNote = `Read image file [${firstSlice.mime}]`;
-            if (prepared.slices.length > 1) {
-              textNote += `\n${formatLongImageSliceNote(prepared.slices.length, {
-                originalWidth: prepared.originalWidth,
-                originalHeight: prepared.originalHeight,
-                variant: "read",
-              })}`;
-            } else if (prepared.wasResized) {
+            const prepared = await prepareImageForModelWire(fileBytes, inspected.mime);
+            let textNote = `Read image file [${prepared.mime}]`;
+            if (prepared.wasResized) {
               const scale = (
-                (prepared.originalWidth / Math.max(1, firstSlice.width) +
-                  prepared.originalHeight / Math.max(1, firstSlice.height)) /
+                (prepared.originalWidth / Math.max(1, prepared.width) +
+                  prepared.originalHeight / Math.max(1, prepared.height)) /
                 2
               ).toFixed(2);
-              textNote += `\n[Image: original ${prepared.originalWidth}x${prepared.originalHeight}, displayed at ${firstSlice.width}x${firstSlice.height}. Multiply coordinates by ${scale} to map to original image.]`;
+              textNote += `\n[Image: original ${prepared.originalWidth}x${prepared.originalHeight}, displayed at ${prepared.width}x${prepared.height}. Multiply coordinates by ${scale} to map to original image.]`;
             }
 
-            const imageBlocks = prepared.slices.map((s) => ({
+            const imageBlock = {
               type: "image" as const,
-              data: Buffer.from(s.bytes).toString("base64"),
-              mimeType: s.mime,
-            }));
-            const content = [{ type: "text" as const, text: textNote }, ...imageBlocks];
-            const firstImg = imageBlocks[0]!;
+              data: Buffer.from(prepared.bytes).toString("base64"),
+              mimeType: prepared.mime,
+            };
+            const content = [{ type: "text" as const, text: textNote }, imageBlock];
             return {
               content,
               details: undefined,
               structuredContent: {
                 type: "image" as const,
-                data: firstImg.data,
-                mimeType: firstImg.mimeType,
+                data: imageBlock.data,
+                mimeType: imageBlock.mimeType,
                 note: textNote,
               },
             } as unknown as PiToolResult;

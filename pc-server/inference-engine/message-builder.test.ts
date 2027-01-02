@@ -5,7 +5,6 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  HISTORICAL_IMAGE_OMITTED_PLACEHOLDER,
   NON_VISION_ATTACHED_IMAGE_PLACEHOLDER,
   apiContentFromParts,
   claudeBlocksFromUiParts,
@@ -24,11 +23,13 @@ import {
   responseApiFunctionTool,
   responseApiMessagesFromUiMessages,
   responseApiReasoningForProvider,
-  selectHistoryMessagesWithinImageBudget,
   shouldUseExternalWebSearch,
   supportsInputModality,
 } from "./message-builder";
-import type { Message, MessagePart, Model, Provider } from "../foundation/types";
+import { buildInteractionsRequestBody } from "./interactions";
+import { userInputsFor } from "./prompt-input";
+import { prepareImageForModelWire, sniffImageHeader } from "../foundation/image-wire";
+import type { Assistant, Message, MessagePart, Model, Provider } from "../foundation/types";
 import { message, parseDataUrl } from "../foundation/utils";
 
 const textModel = { inputModalities: ["TEXT"] } as unknown as Model;
@@ -829,40 +830,106 @@ describe("一跳强类型协议编码与跨供应商边界护栏", () => {
     expect(JSON.stringify(toolTurn)).not.toContain("_rikkahub");
   });
 
-  test("selectHistoryMessagesWithinImageBudget: 未超预算零拷贝原引用返回；超 24MiB 预算时无条件保留最新用户轮全部图片，仅淘汰旧轮图片并保留其 ocrText", () => {
-    const payloadA = "A".repeat(1200);
-    const payloadB = "B".repeat(1200);
-    const payloadLatest1 = "C".repeat(1600);
-    const payloadLatest2 = "D".repeat(1600);
+  test("Issue #97 回归锁: 多轮累计超过 24 MiB Base64（第 1 轮 4 张 + 第 2 轮 3 张 3.125 MiB PNG，总计 ~29.17 MiB Base64），第 3 轮追问时全部 6 条出站链路 100% 完整携带 7 张图片（0 静默删图、跨轮字节恒等）", () => {
+    // 单张 3.125 MiB 原字节对应 4,369,068 个 Base64 字符（7 张合计 30,583,476 字节 ≈ 29.17 MiB > 旧 24 MiB 阈值）
+    const perImageBase64Len = Math.ceil((3.125 * 1024 * 1024) / 3) * 4;
+    const makeBigDataUrl = (ch: string) => `data:image/png;base64,${ch.repeat(perImageBase64Len)}`;
 
-    const turn1 = message("USER", [
-      { type: "text", text: "第一轮老图" },
-      { type: "image", url: `data:image/png;base64,${payloadA}`, metadata: { ocrText: "老图 OCR 摘要" } },
-    ]);
-    const turn2 = message("USER", [
-      { type: "text", text: "第二轮近图" },
-      { type: "image", url: `data:image/png;base64,${payloadB}` },
-    ]);
-    const turn3Latest = message("USER", [
-      { type: "text", text: "当前轮两张新图" },
-      { type: "image", url: `data:image/png;base64,${payloadLatest1}` },
-      { type: "image", url: `data:image/png;base64,${payloadLatest2}` },
-    ]);
+    const turn1Urls = ["A", "B", "C", "D"].map(makeBigDataUrl);
+    const turn2Urls = ["E", "F", "G"].map(makeBigDataUrl);
 
-    const history = [turn1, turn2, turn3Latest];
-    // 常态：预算充裕时 0 分配原样返回同一引用
-    expect(selectHistoryMessagesWithinImageBudget(history, visionModel, 100_000)).toBe(history);
-
-    // 预算 4500 字节：最新轮 3200B 无条件保留 + 第二轮 1200B 刚好装下 (4400B <= 4500B)，第一轮老图超限淘汰并保留 OCR
-    const budgeted = selectHistoryMessagesWithinImageBudget(history, visionModel, 4500);
-    expect(budgeted[2]).toBe(turn3Latest);
-    expect(budgeted[1]).toBe(turn2);
-    expect(budgeted[0]!.parts).toEqual([
-      { type: "text", text: "第一轮老图" },
-      {
-        type: "text",
-        text: `${HISTORICAL_IMAGE_OMITTED_PLACEHOLDER}\n<image_file_ocr>\n老图 OCR 摘要\n</image_file_ocr>`,
-      },
+    const turn1User = message("USER", [
+      { type: "text", text: "第一轮发 4 张设计稿" },
+      ...turn1Urls.map((url) => ({ type: "image" as const, url })),
     ]);
+    const turn1Assistant = message("ASSISTANT", [{ type: "text", text: "已收到前 4 张。" }]);
+    const turn2User = message("USER", [
+      { type: "text", text: "第二轮补 3 张设计稿" },
+      ...turn2Urls.map((url) => ({ type: "image" as const, url })),
+    ]);
+    const turn2Assistant = message("ASSISTANT", [{ type: "text", text: "已收到后 3 张。" }]);
+    const turn3User = message("USER", [{ type: "text", text: "请对比第 1 张和第 7 张的配色差异" }]);
+
+    const historyTurn2 = [turn1User, turn1Assistant, turn2User];
+    const historyTurn3 = [turn1User, turn1Assistant, turn2User, turn2Assistant, turn3User];
+    const claudeProvider = { id: "c", name: "Claude", type: "claude", baseUrl: "https://api.anthropic.com/v1" } as Provider;
+    const stubAssistant = { temperature: null, topP: null, maxTokens: null, reasoningLevel: "off" } as unknown as Assistant;
+
+    // 1) OpenAI Chat Completions: 7 张 image_url 完整在列
+    const openAiWire = openAiChatMessagesFromUiMessages("sys", historyTurn3, visionModel);
+    const openAiImages = openAiWire.flatMap((m) =>
+      Array.isArray(m.content) ? m.content.filter((c: any) => c.type === "image_url") : [],
+    );
+    expect(openAiImages).toHaveLength(7);
+
+    // 2) OpenAI Responses API: 7 张 input_image 完整在列
+    const respWire = responseApiMessagesFromUiMessages(historyTurn3, visionModel);
+    const respImages = respWire.flatMap((m: any) =>
+      Array.isArray(m.content) ? m.content.filter((c: any) => c.type === "input_image") : [],
+    );
+    expect(respImages).toHaveLength(7);
+
+    // 3) Anthropic Claude: 7 张 image block 完整在列，且第 2 轮与第 3 轮中第 1 轮图片的 Base64 逐字恒等
+    const claudeTurn2 = claudeMessagesFromUiMessages(historyTurn2, claudeProvider, visionModel);
+    const claudeTurn3 = claudeMessagesFromUiMessages(historyTurn3, claudeProvider, visionModel);
+    const claudeImages = claudeTurn3.flatMap((m) => m.content.filter((b) => b.type === "image"));
+    expect(claudeImages).toHaveLength(7);
+    expect((claudeTurn3[0]!.content[1] as any).source.data).toBe((claudeTurn2[0]!.content[1] as any).source.data);
+
+    // 4) Google Gemini generateContent: 7 张 inlineData 完整在列
+    const googleWire = googleContentsFromUiMessages(historyTurn3, visionModel);
+    const googleImages = googleWire.flatMap((m: any) =>
+      Array.isArray(m.parts) ? m.parts.filter((p: any) => Boolean(p.inlineData)) : [],
+    );
+    expect(googleImages).toHaveLength(7);
+
+    // 5) Google Interactions API: 7 张 image 元素完整在列
+    const interactionsBody = buildInteractionsRequestBody("sys", historyTurn3, visionModel, stubAssistant, []);
+    const interactionsImages = ((interactionsBody.input as any[]) ?? []).flatMap((step: any) =>
+      Array.isArray(step.content) ? step.content.filter((el: any) => el.type === "image") : [],
+    );
+    expect(interactionsImages).toHaveLength(7);
+
+    // 6) 工作区 userInputsFor: 4 + 3 = 7 张图片完整进入引擎输入
+    const wsInputs = userInputsFor(historyTurn3, visionModel);
+    expect(wsInputs[turn1User.id]!.images).toHaveLength(4);
+    expect(wsInputs[turn2User.id]!.images).toHaveLength(3);
+  });
+
+  test("Claude 25 张 4K 大图多图协议锁: 25 张 3840×2160 图像经线规收敛后全部 <= 2000×2000 且 0 丢图", async () => {
+    const { loadPhoton } = await import("../foundation/image-wire");
+    const photon = await loadPhoton();
+    const rgba = new Uint8Array(2400 * 1350 * 4).fill(42);
+    const img = new photon.PhotonImage(rgba, 2400, 1350);
+    const oversizedPng = img.get_bytes();
+    img.free();
+
+    const prepared = await prepareImageForModelWire(oversizedPng, "image/png");
+    expect(prepared.width).toBe(2000);
+    expect(prepared.height).toBe(1125);
+    const wireDataUrl = `data:${prepared.mime};base64,${Buffer.from(prepared.bytes).toString("base64")}`;
+
+    const history: Message[] = [];
+    for (let i = 0; i < 25; i++) {
+      history.push(
+        message("USER", [
+          { type: "text", text: `第 ${i + 1} 张高清截图` },
+          { type: "image", url: wireDataUrl },
+        ]),
+      );
+      history.push(message("ASSISTANT", [{ type: "text", text: `已确认第 ${i + 1} 张。` }]));
+    }
+    history.push(message("USER", [{ type: "text", text: "汇总全部 25 张截图结论" }]));
+
+    const claudeProvider = { id: "c", name: "Claude", type: "claude", baseUrl: "https://api.anthropic.com/v1" } as Provider;
+    const wire = claudeMessagesFromUiMessages(history, claudeProvider, visionModel);
+    const imageBlocks = wire.flatMap((m) => m.content.filter((b): b is Extract<typeof b, { type: "image" }> => b.type === "image"));
+    expect(imageBlocks).toHaveLength(25);
+    for (const block of imageBlocks) {
+      const header = sniffImageHeader(Uint8Array.from(Buffer.from(block.source.data, "base64")));
+      expect(header).not.toBeNull();
+      expect(header!.width).toBeLessThanOrEqual(2000);
+      expect(header!.height).toBeLessThanOrEqual(2000);
+    }
   });
 });

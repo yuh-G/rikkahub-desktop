@@ -4,13 +4,10 @@
 
 import { existsSync } from "node:fs";
 import type { ApiMessage, Assistant, JsonValue, Message, MessagePart, Model, Provider, ToolOutputEntry } from "../foundation/types";
-import { formatLongImageSliceNote } from "../foundation/image-wire";
 import { id, isRecord, parseDataUrl, textFromParts } from "../foundation/utils";
 import {
   ensureModelImageFileReady,
-  estimateModelWireBase64BytesFromFile,
-  readModelWirePreparedFromFile,
-  type ModelWirePreparedReadResult,
+  readModelWireDataUrlFromFile,
 } from "../files/image-cache";
 import {
   applyReasoningToBody,
@@ -113,124 +110,17 @@ export async function ensureMessagesModelImagesReady(
 }
 
 /**
- * 将单张消息图片 URL 物化为 1..N 条合规出站 data: URL：
- *   - 常规图片返回 1 项；
- *   - 超限极长图（>7680px & 长宽比>=3.2）命中旁车分片时返回 2..6 项连续重叠分片。
+ * 将单张消息图片 URL 物化为单条合规出站 data: URL（1 张图恒出 1 张图，零历史静默删图）。
  */
-export function preparedImagesForMessageUrl(url: string): ModelWirePreparedReadResult {
-  if (!url) return { urls: [] };
-  if (url.startsWith("data:") || /^https?:\/\//i.test(url)) return { urls: [url] };
+export function dataUrlForMessageUrl(url: string): string {
+  if (!url) return "";
+  if (url.startsWith("data:") || /^https?:\/\//i.test(url)) return url;
   const local = resolveLocalFileForMessageUrl(url);
   if (local) {
-    const prepared = readModelWirePreparedFromFile(local.path, local.mime);
-    if (prepared.urls.length > 0) return prepared;
+    const resolved = readModelWireDataUrlFromFile(local.path, local.mime);
+    if (resolved) return resolved;
   }
-  return { urls: [url] };
-}
-
-export function dataUrlsForMessageUrl(url: string): string[] {
-  return preparedImagesForMessageUrl(url).urls;
-}
-
-export function dataUrlForMessageUrl(url: string) {
-  if (!url) return "";
-  return dataUrlsForMessageUrl(url)[0] ?? url;
-}
-
-/** 单次上游模型请求允许携带的历史图片累计最大 Base64 字节水位（24 MiB，稳留 32 MiB 网关请求上限余量）。 */
-export const MAX_REQUEST_IMAGE_BASE64_BYTES = 24 * 1024 * 1024;
-export const HISTORICAL_IMAGE_OMITTED_PLACEHOLDER =
-  "[Historical image omitted to stay within request payload limit]";
-
-function estimateImageUrlBase64Bytes(rawUrl: string): number {
-  if (!rawUrl || /^https?:\/\//i.test(rawUrl)) return 0;
-  if (rawUrl.startsWith("data:")) {
-    const comma = rawUrl.indexOf(",");
-    return comma >= 0 ? Math.max(0, rawUrl.length - comma - 1) : 0;
-  }
-  const local = resolveLocalFileForMessageUrl(rawUrl);
-  return local ? estimateModelWireBase64BytesFromFile(local.path, local.size) : 0;
-}
-
-/**
- * 多轮长会话图片总载荷预算门卫（全协议共用）：
- *   - 从最新一条消息向更早历史回溯累计 Base64 字节数；
- *   - 最新一轮 USER 消息内的全部图片无条件完整保留；
- *   - 仅当跨轮累计超过 24 MiB 时，把更早历史轮次超预算的旧图片优雅降级为确定性占位文本（若有 OCR 文本则一并保留）。
- *   - 未超预算（99.9% 常态）时零对象分配、直接返回原数组引用。
- */
-export function selectHistoryMessagesWithinImageBudget(
-  messages: Message[],
-  targetModel?: Model,
-  maxBase64Bytes: number = MAX_REQUEST_IMAGE_BASE64_BYTES,
-): Message[] {
-  if (messages.length === 0) return messages;
-  if (targetModel && !supportsInputModality(targetModel, "IMAGE")) return messages;
-
-  let latestUserIdx = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === "USER") {
-      latestUserIdx = i;
-      break;
-    }
-  }
-
-  let usedBase64Bytes = 0;
-  let mutated: Message[] | null = null;
-
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]!;
-    if (msg.role === "SYSTEM" || !Array.isArray(msg.parts) || msg.parts.length === 0) continue;
-    const isLatestUser = i === latestUserIdx;
-
-    let nextParts: MessagePart[] | null = null;
-    for (let pIdx = 0; pIdx < msg.parts.length; pIdx++) {
-      const part = msg.parts[pIdx];
-      if (!isRecord(part)) continue;
-
-      if (part.type === "image") {
-        const b64Bytes = estimateImageUrlBase64Bytes(String(part.url ?? ""));
-        if (b64Bytes <= 0) continue;
-        if (isLatestUser || usedBase64Bytes + b64Bytes <= maxBase64Bytes) {
-          usedBase64Bytes += b64Bytes;
-          continue;
-        }
-        const meta = isRecord(part.metadata) ? part.metadata : {};
-        const ocrText = String(meta.ocrText ?? "").trim();
-        const replacementText = ocrText
-          ? `${HISTORICAL_IMAGE_OMITTED_PLACEHOLDER}\n<image_file_ocr>\n${ocrText}\n</image_file_ocr>`
-          : HISTORICAL_IMAGE_OMITTED_PLACEHOLDER;
-        if (!nextParts) nextParts = [...msg.parts];
-        nextParts[pIdx] = { type: "text", text: replacementText };
-      } else if (part.type === "tool" && Array.isArray(part.output)) {
-        let nextOutput: ToolOutputEntry[] | null = null;
-        for (let oIdx = 0; oIdx < part.output.length; oIdx++) {
-          const entry = part.output[oIdx];
-          if (!isRecord(entry) || entry.type !== "image") continue;
-          if (isRecord(entry.metadata) && entry.metadata.uiOnlyImage === true) continue;
-          const b64Bytes = estimateImageUrlBase64Bytes(String(entry.url ?? ""));
-          if (b64Bytes <= 0) continue;
-          if (isLatestUser || usedBase64Bytes + b64Bytes <= maxBase64Bytes) {
-            usedBase64Bytes += b64Bytes;
-            continue;
-          }
-          if (!nextOutput) nextOutput = [...(part.output as ToolOutputEntry[])];
-          nextOutput[oIdx] = { type: "text", text: HISTORICAL_IMAGE_OMITTED_PLACEHOLDER } as ToolOutputEntry;
-        }
-        if (nextOutput) {
-          if (!nextParts) nextParts = [...msg.parts];
-          nextParts[pIdx] = { ...part, output: nextOutput } as MessagePart;
-        }
-      }
-    }
-
-    if (nextParts) {
-      if (!mutated) mutated = [...messages];
-      mutated[i] = { ...msg, parts: nextParts };
-    }
-  }
-
-  return mutated ?? messages;
+  return url;
 }
 
 
@@ -290,21 +180,9 @@ export function materializeMessageParts(parts: MessagePart[], targetModel?: Mode
         });
         continue;
       }
-      const prepared = preparedImagesForMessageUrl(String(part.url ?? ""));
-      const urls = prepared.urls;
-      if (urls.length > 1) {
-        result.push({
-          kind: "text",
-          text: formatLongImageSliceNote(urls.length, {
-            originalWidth: prepared.originalWidth,
-            originalHeight: prepared.originalHeight,
-          }),
-        });
-      }
-      for (const url of urls) {
-        if (url) {
-          result.push({ kind: "image", url, parsed: parseDataUrl(url) });
-        }
+      const url = dataUrlForMessageUrl(String(part.url ?? ""));
+      if (url) {
+        result.push({ kind: "image", url, parsed: parseDataUrl(url) });
       }
       if (ocrText) {
         result.push({
@@ -453,29 +331,14 @@ export function claudeBlocksFromUiParts(
         if (url) blocks.push({ type: "text", text: `[Image: ${url}]` });
         continue;
       }
-      const prepared = preparedImagesForMessageUrl(url);
-      const dataUrls = prepared.urls;
-      if (dataUrls.length > 1) {
+      const dataUrl = dataUrlForMessageUrl(url);
+      const parsed = parseDataUrl(dataUrl);
+      if (parsed) {
         blocks.push({
-          type: "text",
-          text: formatLongImageSliceNote(dataUrls.length, {
-            originalWidth: prepared.originalWidth,
-            originalHeight: prepared.originalHeight,
-          }),
+          type: "image",
+          source: { type: "base64", media_type: parsed.mime, data: parsed.data },
         });
-      }
-      let pushed = false;
-      for (const itemUrl of dataUrls) {
-        const parsed = parseDataUrl(itemUrl);
-        if (parsed) {
-          blocks.push({
-            type: "image",
-            source: { type: "base64", media_type: parsed.mime, data: parsed.data },
-          });
-          pushed = true;
-        }
-      }
-      if (!pushed && url) {
+      } else if (url) {
         blocks.push({ type: "text", text: `[Image: ${url}]` });
       }
     } else if (part.type === "document") {
@@ -599,10 +462,9 @@ export function claudeMessagesFromUiMessages(
   targetModel?: Model,
   reasoningActive = false,
 ): ClaudeWireMessage[] {
-  const budgetedMessages = selectHistoryMessagesWithinImageBudget(messages, targetModel);
   const wireMessages: ClaudeWireMessage[] = [];
 
-  for (const msg of budgetedMessages) {
+  for (const msg of messages) {
     if (msg.role === "SYSTEM") continue;
 
     if (msg.role === "ASSISTANT") {
@@ -755,10 +617,9 @@ export function googleContentsFromUiMessages(
   messages: Message[],
   targetModel?: Model,
 ): Record<string, JsonValue>[] {
-  const budgetedMessages = selectHistoryMessagesWithinImageBudget(messages, targetModel);
   const contents: Record<string, JsonValue>[] = [];
 
-  for (const msg of budgetedMessages) {
+  for (const msg of messages) {
     if (msg.role === "SYSTEM") continue;
 
     if (msg.role === "ASSISTANT") {
@@ -941,12 +802,11 @@ export function openAiChatMessagesFromUiMessages(
   includeHistoryReasoning = true,
   requireEmptyReasoningOnToolCall = false,
 ): ApiMessage[] {
-  const budgetedMessages = selectHistoryMessagesWithinImageBudget(messages, targetModel);
   const items: ApiMessage[] = [];
   if (systemText) {
     items.push({ role: "system", content: systemText });
   }
-  for (const selected of budgetedMessages) {
+  for (const selected of messages) {
     if (selected.role === "SYSTEM") continue;
     if (selected.role === "ASSISTANT") {
       appendOpenAiAssistantWireMessages(items, selected, includeHistoryReasoning, requireEmptyReasoningOnToolCall);
@@ -1220,31 +1080,15 @@ export function responseApiTextPart(text: string, role: string) {
 }
 
 
-function responseApiImageParts(part: Record<string, JsonValue>, role: string) {
+function responseApiImageParts(part: Record<string, JsonValue>, role: string): Array<Record<string, string>> {
   const rawUrl = String(part.url ?? "");
   if (!rawUrl) return [];
   if (role === "assistant") {
     return [responseApiTextPart(rawUrl.startsWith("data:") ? "[image]" : `[image] ${rawUrl}`, "assistant")];
   }
-  const prepared = preparedImagesForMessageUrl(rawUrl);
-  const urls = prepared.urls.filter(Boolean);
-  if (urls.length === 0) return [];
-  const items: Array<Record<string, string>> = [];
-  if (urls.length > 1) {
-    items.push(
-      responseApiTextPart(
-        formatLongImageSliceNote(urls.length, {
-          originalWidth: prepared.originalWidth,
-          originalHeight: prepared.originalHeight,
-        }),
-        role,
-      ),
-    );
-  }
-  for (const url of urls) {
-    items.push({ type: "input_image", image_url: url });
-  }
-  return items;
+  const url = dataUrlForMessageUrl(rawUrl);
+  if (!url) return [];
+  return [{ type: "input_image", image_url: url }];
 }
 
 
@@ -1267,9 +1111,8 @@ export function responseApiDocumentPart(part: Record<string, JsonValue>) {
  *  第三方端点（火山等）解析不了直接 400——判定在调用方（conversationResponseApiInput）
  *  按主机方言 + provider 开关决定，本函数默认 true 跟随 OpenAI 官方语义。 */
 export function responseApiMessagesFromUiMessages(messages: Message[], targetModel?: Model, includeReasoningItems = true) {
-  const budgetedMessages = selectHistoryMessagesWithinImageBudget(messages, targetModel);
   const items: ApiMessage[] = [];
-  for (const messageValue of budgetedMessages) {
+  for (const messageValue of messages) {
     if (messageValue.role === "SYSTEM") continue;
     if (messageValue.role === "ASSISTANT") {
       const contentBuffer: JsonValue[] = [];

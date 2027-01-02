@@ -60,6 +60,35 @@ export function mergeTokenUsage(prev: Message["usage"], next: Message["usage"]):
 
 export const MAX_TOOL_STEPS = 256;
 
+const IMAGE_PAYLOAD_LIMIT_HINT =
+  "当前会话携带的历史图片累计体积或数量已达该服务商单次请求上限，可执行 /compact 压缩上下文或开启新对话。";
+
+function isUpstreamImagePayloadLimitError(status: number, body: string): boolean {
+  if (status === 413) return true;
+  if (status !== 400) return false;
+  return /request_too_large|payload[_ ]too[_ ]large|too many images|maximum number of images|at most \d+ images/i.test(
+    body,
+  );
+}
+
+/** 上游非 2xx 统一报文(B:404 形态诊断 + 413/多图上限上下文压缩指引)。
+ *  - 404 几乎总是「URL 打错了地方」(漏/多 /v1、接口路径拼写或模型 ID 不存在),附带实际请求 URL 让用户一眼定位;
+ *  - 413(Payload Too Large)或明确的多图/请求体超限 400,在原厂错误后附带 /compact 上下文压缩指引,不静默删历史图;
+ *  - 其余状态码(401/403 鉴权、429 限流、常规 400 参数)保持原样拼接。 */
+export function upstreamHttpError(providerItem: Provider, url: string, status: number, bodyText: string): Error {
+  const body = bodyText.slice(0, 500);
+  if (status === 404) {
+    return new Error(
+      `${providerItem.name} 404: 接口路径不存在。实际请求 URL: ${url}\n` +
+        `请检查 Base URL 形态(是否缺少或多了 /v1 等路径段)与模型 ID 是否存在。${body ? `\n${body}` : ""}`,
+    );
+  }
+  if (isUpstreamImagePayloadLimitError(status, body)) {
+    return new Error(`${providerItem.name} ${status}: ${body}${body ? "\n" : ""}${IMAGE_PAYLOAD_LIMIT_HINT}`);
+  }
+  return new Error(`${providerItem.name} ${status}: ${body}`);
+}
+
 // R3-1:主对话流的空闲看门狗预算(单源读自 foundation/model-timeouts,对齐 Pi httpIdleTimeoutMs / Codex stream_idle_timeout_ms)。
 // 默认 600s,设为 0(disabled)时关闭看门狗。
 export const STREAM_IDLE_TIMEOUT_MS = MODEL_IDLE_TIMEOUT_MS;
@@ -259,7 +288,7 @@ export async function runStreamingToolLoop(
         responseBody: textBody(text),
         error: textBody(text),
       });
-      throw new Error(`${adapter.providerItem.name} ${response.status}: ${text.slice(0, 500)}`);
+      throw upstreamHttpError(adapter.providerItem, adapter.logUrl, response.status, text);
     }
 
     let result: RoundResult;

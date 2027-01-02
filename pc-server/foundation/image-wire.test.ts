@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  IMAGE_WIRE_POLICY_VERSION,
+  MODEL_WIRE_MAX_BASE64_BYTES,
   MODEL_WIRE_MAX_BYTES,
-  MODEL_WIRE_MIN_DIMENSION,
-  SLICE_SEAM_OVERLAP,
+  MODEL_WIRE_MAX_DIMENSION,
   THUMBNAIL_TARGET_SIDE,
-  computeLongImageSliceRanges,
   generateThumbnailBytes,
   hasAnyTransparentPixel,
   inspectImageHeaderFromFile,
@@ -22,7 +22,11 @@ const scratch = mkdtempSync(join(tmpdir(), "rkh-image-wire-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 /** 用 Photon 从 RGBA 编码真实 PNG 字节。 */
-async function makePng(width: number, height: number, fill: (x: number, y: number) => [number, number, number, number]): Promise<Uint8Array> {
+async function makePng(
+  width: number,
+  height: number,
+  fill: (x: number, y: number) => [number, number, number, number],
+): Promise<Uint8Array> {
   const photon = await loadPhoton();
   const rgba = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
@@ -43,8 +47,39 @@ async function makePng(width: number, height: number, fill: (x: number, y: numbe
   }
 }
 
+/** 用 Photon 从 RGBA 编码真实 JPEG 字节。 */
+async function makeJpeg(
+  width: number,
+  height: number,
+  quality: number,
+  fill: (x: number, y: number) => [number, number, number],
+): Promise<Uint8Array> {
+  const photon = await loadPhoton();
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const [r, g, b] = fill(x, y);
+      rgba[idx] = r;
+      rgba[idx + 1] = g;
+      rgba[idx + 2] = b;
+      rgba[idx + 3] = 255;
+    }
+  }
+  const img = new photon.PhotonImage(rgba, width, height);
+  try {
+    return img.get_bytes_jpeg(quality);
+  } finally {
+    img.free();
+  }
+}
+
 /** 构造未压缩 24-bit BMP 字节（测试非常规格式解码与保真转码）。 */
-function makeUncompressedBmp24(width: number, height: number, rgbAt: (x: number, y: number) => [number, number, number]): Uint8Array {
+function makeUncompressedBmp24(
+  width: number,
+  height: number,
+  rgbAt: (x: number, y: number) => [number, number, number],
+): Uint8Array {
   const rowStride = Math.ceil((width * 3) / 4) * 4;
   const pixelBytes = rowStride * height;
   const totalSize = 14 + 40 + pixelBytes;
@@ -74,71 +109,131 @@ function makeUncompressedBmp24(width: number, height: number, rgbAt: (x: number,
   return buf;
 }
 
+/**
+ * 构造真实双帧动态 GIF89a（1×1，第 0 帧全红、第 1 帧全蓝），
+ * 验证出站层拒绝 GIF 裸直通并提取首帧转静态 PNG，而小尺寸缩略图保留原 GIF 动效。
+ */
+function makeTwoFrameAnimatedGif1x1(): Uint8Array {
+  return new Uint8Array([
+    // Header: GIF89a
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
+    // Logical Screen Descriptor: 1x1, GCT flag=1, 2 colors (size=0 -> 2^(0+1)=2)
+    0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00,
+    // Global Color Table: [0]=Red(255,0,0), [1]=Blue(0,0,255)
+    0xff, 0x00, 0x00, 0x00, 0x00, 0xff,
+    // Netscape 2.0 Looping Application Extension
+    0x21, 0xff, 0x0b,
+    0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
+    0x03, 0x01, 0x00, 0x00, 0x00,
+    // Frame 0 Graphic Control Extension (delay 10cs)
+    0x21, 0xf9, 0x04, 0x00, 0x0a, 0x00, 0x00, 0x00,
+    // Frame 0 Image Descriptor (0,0 1x1)
+    0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    // Frame 0 LZW (min code size=2; clear=4, idx0=0, eoi=5 -> 0x44, 0x01)
+    0x02, 0x02, 0x44, 0x01, 0x00,
+    // Frame 1 Graphic Control Extension (delay 10cs)
+    0x21, 0xf9, 0x04, 0x00, 0x0a, 0x00, 0x00, 0x00,
+    // Frame 1 Image Descriptor (0,0 1x1)
+    0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    // Frame 1 LZW (min code size=2; clear=4, idx1=1, eoi=5 -> 0x4c, 0x01)
+    0x02, 0x02, 0x4c, 0x01, 0x00,
+    // Trailer
+    0x3b,
+  ]);
+}
+
 /** 向真实 JPEG 字节流插入 APP1 EXIF Orientation 段（测试 EXIF 嗅探与自动旋转摆正）。 */
 function injectJpegExifOrientation(jpegBytes: Uint8Array, orientation: number): Uint8Array {
-  // APP1 payload: "Exif\0\0" (6B) + TIFF LE header "II*\0\x08\0\0\0" (8B) + 1 IFD entry (2+12+4=18B) = 32B
   const payload = new Uint8Array(32);
   const view = new DataView(payload.buffer);
-  // "Exif\0\0"
   payload.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 0);
-  // "II" + 0x002A + offset 8
   payload.set([0x49, 0x49], 6);
   view.setUint16(8, 0x002a, true);
   view.setUint32(10, 8, true);
-  // IFD0 at offset 14: 1 entry, tag 0x0112 (Orientation), type 3 (SHORT), count 1, value orientation
   view.setUint16(14, 1, true);
   view.setUint16(16, 0x0112, true);
   view.setUint16(18, 3, true);
   view.setUint32(20, 1, true);
   view.setUint16(24, orientation, true);
-  view.setUint32(28, 0, true); // next IFD
+  view.setUint32(28, 0, true);
 
   const segLen = payload.byteLength + 2;
   const app1 = new Uint8Array(2 + 2 + payload.byteLength);
   app1[0] = 0xff;
   app1[1] = 0xe1;
   app1[2] = (segLen >>> 8) & 0xff;
-  app1[3] = segLen & 0xff;
+  app1[3] = app2Byte(segLen);
   app1.set(payload, 4);
 
   const out = new Uint8Array(jpegBytes.byteLength + app1.byteLength);
-  out.set(jpegBytes.subarray(0, 2), 0); // FF D8
+  out.set(jpegBytes.subarray(0, 2), 0);
   out.set(app1, 2);
   out.set(jpegBytes.subarray(2), 2 + app1.byteLength);
   return out;
 }
 
-describe("Stage 1 — 常规图像与标准竖长截图 0ms 原字节直通", () => {
-  test("常规透明 PNG 与 1200×7500 手机长截图（900 万像素 <= 1600 万像素、<= 7680px、<= 3.6MB）100% 原字节零拷贝直通", async () => {
-    const tallPng = await makePng(1200, 7500, (_x, y) =>
-      y % 48 < 4 ? [30, 35, 45, 255] : [250, 250, 252, 255],
+function app2Byte(n: number): number {
+  return n & 0xff;
+}
+
+describe("快路径 — 2000×2000 & 3.375 MiB (4.5 MiB Base64) 合规原图 0ms 原字节直通", () => {
+  test("策略常量与 Pi 同源对齐：version=2, maxDimension=2000, maxBase64=4.5MiB, maxBytes=3.375MiB", () => {
+    expect(IMAGE_WIRE_POLICY_VERSION).toBe(2);
+    expect(MODEL_WIRE_MAX_DIMENSION).toBe(2000);
+    expect(MODEL_WIRE_MAX_BASE64_BYTES).toBe(4.5 * 1024 * 1024);
+    expect(MODEL_WIRE_MAX_BYTES).toBe(3_538_944);
+  });
+
+  test("1920×1080 代码截图 PNG 与 2000×1500 相机 JPEG（<= 3.375 MiB）100% 零拷贝原字节直通", async () => {
+    const codePng = await makePng(1920, 1080, (x, y) =>
+      y % 28 < 3 && x > 48 && x < 1600 ? [130, 170, 255, 255] : [24, 26, 32, 255],
     );
-    expect(tallPng.byteLength).toBeLessThan(MODEL_WIRE_MAX_BYTES);
+    expect(codePng.byteLength).toBeLessThan(MODEL_WIRE_MAX_BYTES);
 
-    const header = sniffImageHeader(tallPng);
-    expect(header).toEqual({
-      mime: "image/png",
-      width: 1200,
-      height: 7500,
-      orientation: 1,
-    });
+    const pngRes = await prepareImageForModelWire(codePng, "image/png");
+    expect(pngRes.passthrough).toBe(true);
+    expect(pngRes.wasResized).toBe(false);
+    expect(pngRes.mime).toBe("image/png");
+    expect(pngRes.width).toBe(1920);
+    expect(pngRes.height).toBe(1080);
+    expect(pngRes.bytes).toBe(codePng);
 
-    const result = await prepareImageForModelWire(tallPng, "image/png");
-    expect(result.passthrough).toBe(true);
-    expect(result.wasResized).toBe(false);
-    expect(result.originalWidth).toBe(1200);
-    expect(result.originalHeight).toBe(7500);
-    expect(result.slices).toHaveLength(1);
-    expect(result.slices[0]!.bytes).toBe(tallPng); // 同一引用，零重编码
+    const cameraJpeg = await makeJpeg(2000, 1500, 85, (x, y) => [
+      (x * 7) & 0xff,
+      (y * 5) & 0xff,
+      ((x + y) * 3) & 0xff,
+    ]);
+    expect(cameraJpeg.byteLength).toBeLessThan(MODEL_WIRE_MAX_BYTES);
+
+    const jpegRes = await prepareImageForModelWire(cameraJpeg, "image/jpeg");
+    expect(jpegRes.passthrough).toBe(true);
+    expect(jpegRes.wasResized).toBe(false);
+    expect(jpegRes.mime).toBe("image/jpeg");
+    expect(jpegRes.width).toBe(2000);
+    expect(jpegRes.height).toBe(1500);
+    expect(jpegRes.bytes).toBe(cameraJpeg);
+  });
+
+  test("1×1 与 6×8 极小透明精灵图原尺寸无损直通，绝不被画白框篡改尺寸", async () => {
+    const sprite1x1 = await makePng(1, 1, () => [0, 0, 0, 0]);
+    const res1 = await prepareImageForModelWire(sprite1x1, "image/png");
+    expect(res1.passthrough).toBe(true);
+    expect(res1.wasResized).toBe(false);
+    expect(res1.width).toBe(1);
+    expect(res1.height).toBe(1);
+    expect(res1.bytes).toBe(sprite1x1);
+
+    const sprite6x8 = await makePng(6, 8, () => [220, 30, 60, 128]);
+    const res2 = await prepareImageForModelWire(sprite6x8, "image/png");
+    expect(res2.passthrough).toBe(true);
+    expect(res2.wasResized).toBe(false);
+    expect(res2.width).toBe(6);
+    expect(res2.height).toBe(8);
+    expect(res2.bytes).toBe(sprite6x8);
   });
 
   test("文件头检视器 inspectImageHeaderFromFile 兼容前置 >64KB APP 段的大元数据 JPEG", async () => {
-    const photon = await loadPhoton();
-    const raw = new photon.PhotonImage(new Uint8Array(80 * 40 * 4).fill(200), 80, 40);
-    const baseJpeg = raw.get_bytes_jpeg(85);
-    raw.free();
-
-    // 插入一个 60KB 的 APP2 ICC 模拟段 + EXIF Orientation=6 段，将 SOF0 推到 64KB 之后
+    const baseJpeg = await makeJpeg(80, 40, 85, () => [200, 200, 200]);
     const app2PayloadLen = 60_000;
     const app2SegLen = app2PayloadLen + 2;
     const app2 = new Uint8Array(2 + 2 + app2PayloadLen);
@@ -147,7 +242,7 @@ describe("Stage 1 — 常规图像与标准竖长截图 0ms 原字节直通", ()
     app2[2] = (app2SegLen >>> 8) & 0xff;
     app2[3] = app2SegLen & 0xff;
 
-    const app22 = new Uint8Array(app2); // 再拼一段 60KB，使 SOF 在 ~120KB 处
+    const app22 = new Uint8Array(app2);
     const exifJpeg = injectJpegExifOrientation(baseJpeg, 6);
     const bigHeaderJpeg = new Uint8Array(2 + app2.byteLength + app22.byteLength + (exifJpeg.byteLength - 2));
     bigHeaderJpeg.set(exifJpeg.subarray(0, 2), 0);
@@ -169,60 +264,84 @@ describe("Stage 1 — 常规图像与标准竖长截图 0ms 原字节直通", ()
   });
 });
 
-describe("Stage 2 — 超 3.6MB 的高彩大图 100% 保留原始像素分辨率 + 精确透明度白底保护", () => {
-  test("超体积不透明高分屏 PNG（> 3.6MB 但像素 <= 16MP）保持 100% 原始分辨率压入 3.6MB 内", async () => {
-    // 构造高频伪随机纹理使无损 PNG 体积突破阈值（使用较小自定义 maxBytes=120KB 等价加速验证 Stage 2 原分辨率分支，并额外验证真实 >3.6MB 预算）
-    const w = 1600;
-    const h = 1000;
-    let seed = 0x12345678;
-    const nextByte = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return (seed >>> 16) & 0xff;
-    };
-    const bigOpaquePng = await makePng(w, h, (x, y) => [
-      ((x * 13 + y * 7) ^ (nextByte() & 0x3f)) & 0xff,
-      ((x * 5 + y * 19) ^ (nextByte() & 0x3f)) & 0xff,
-      ((x * 23 + y * 3) ^ (nextByte() & 0x3f)) & 0xff,
-      255,
-    ]);
-    // 设预算明显低于该无损 PNG 字节数，触发 Stage 2
-    const tightBudget = Math.min(MODEL_WIRE_MAX_BYTES, Math.floor(bigOpaquePng.byteLength * 0.55));
-    expect(bigOpaquePng.byteLength).toBeGreaterThan(tightBudget);
+describe("慢路径 — Codex 原格式保持无损 PNG 优先 + t3code 超限纯白底 JPEG 降级", () => {
+  test("3840×2160 4K 暗色语法高亮代码截图缩至 2000×1125 后保持 100% 无损 image/png（绝不降级有损 JPEG）", async () => {
+    const darkIde4k = await makePng(3840, 2160, (x, y) => {
+      if (y % 36 < 4 && x >= 120 && x < 3200) {
+        return (x >> 6) % 2 === 0 ? [198, 120, 221, 255] : [97, 175, 239, 255];
+      }
+      return [30, 34, 42, 255];
+    });
 
-    const result = await prepareImageForModelWire(bigOpaquePng, "image/png", { maxBytes: tightBudget });
-    expect(result.passthrough).toBe(false);
-    expect(result.wasResized).toBe(false);
-    expect(result.slices).toHaveLength(1);
-    const slice = result.slices[0]!;
-    // 关键断言：1 像素不缩！
-    expect(slice.width).toBe(w);
-    expect(slice.height).toBe(h);
-    expect(slice.mime).toBe("image/jpeg");
-    expect(slice.bytes.byteLength).toBeLessThanOrEqual(tightBudget);
+    const res = await prepareImageForModelWire(darkIde4k, "image/png");
+    expect(res.passthrough).toBe(false);
+    expect(res.wasResized).toBe(true);
+    expect(res.originalWidth).toBe(3840);
+    expect(res.originalHeight).toBe(2160);
+    expect(res.width).toBe(2000);
+    expect(res.height).toBe(1125);
+    expect(res.mime).toBe("image/png");
+    expect(res.bytes.byteLength).toBeLessThanOrEqual(MODEL_WIRE_MAX_BYTES);
   });
 
-  test("圆角窗口截图（仅四角 ~1.5% 像素透明）：精确检出透明通道，绝不误判变黑角；强制有损压缩时四角为 #ffffff 纯白底", async () => {
+  test("3000×4000 相机竖图 JPEG 等比缩至 1500×2000 并直接保持 image/jpeg，且 1 图恒出 1 图（绝不切多片）", async () => {
+    const portraitJpeg = await makeJpeg(3000, 4000, 88, (x, y) => [
+      (x * 3 + y) & 0xff,
+      (y * 2) & 0xff,
+      140,
+    ]);
+
+    const res = await prepareImageForModelWire(portraitJpeg, "image/jpeg");
+    expect(res.passthrough).toBe(false);
+    expect(res.wasResized).toBe(true);
+    expect(res.originalWidth).toBe(3000);
+    expect(res.originalHeight).toBe(4000);
+    expect(res.width).toBe(1500);
+    expect(res.height).toBe(2000);
+    expect(res.mime).toBe("image/jpeg");
+    expect(res.bytes.byteLength).toBeLessThanOrEqual(MODEL_WIRE_MAX_BYTES);
+  });
+
+  test("1080×9600 长截图统一等比收进 2000px 外接框（225×2000 单张图输出，不裂变为多张切片）", async () => {
+    const tallPng = await makePng(1080, 9600, (_x, y) =>
+      y % 60 < 5 ? [40, 45, 55, 255] : [250, 250, 252, 255],
+    );
+
+    const res = await prepareImageForModelWire(tallPng, "image/png");
+    expect(res.passthrough).toBe(false);
+    expect(res.wasResized).toBe(true);
+    expect(res.width).toBe(225);
+    expect(res.height).toBe(2000);
+    expect(res.mime).toBe("image/png");
+  });
+
+  test("超体积照片/噪点大 PNG（无损 PNG > maxBytes）自动降级为高质量 JPEG；含透明圆角时铺 #ffffff 纯白底绝不变黑角", async () => {
     const photon = await loadPhoton();
+    // 1) 真实 > 3.375 MiB 的高熵照片型大 PNG（1600×1200 伪随机纹理无损 PNG ~5.7 MiB > 3.375 MiB）
+    let seed = 0x13579bdf;
+    const hugeNoisyPng = await makePng(1600, 1200, () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const r = (seed >>> 24) & 0xff;
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const g = (seed >>> 24) & 0xff;
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const b = (seed >>> 24) & 0xff;
+      return [r, g, b, 255];
+    });
+    expect(hugeNoisyPng.byteLength).toBeGreaterThan(MODEL_WIRE_MAX_BYTES);
+
+    const photoRes = await prepareImageForModelWire(hugeNoisyPng, "image/png");
+    expect(photoRes.passthrough).toBe(false);
+    expect(photoRes.wasResized).toBe(false);
+    expect(photoRes.width).toBe(1600);
+    expect(photoRes.height).toBe(1200);
+    expect(photoRes.mime).toBe("image/jpeg");
+    expect(photoRes.bytes.byteLength).toBeLessThanOrEqual(MODEL_WIRE_MAX_BYTES);
+
+    // 2) 圆角透明窗口噪点图在超字节预算降级 JPEG 时，四角必须合成 #ffffff 纯白底
     const w = 320;
     const h = 240;
     const radius = 24;
-    // 仅四个圆角外侧约 1.2% 像素 alpha=0（OpenCode 5% 阈值会漏检变纯黑！）
-    const roundedPng = await makePng(w, h, (x, y) => {
-      const cx = x < radius ? radius - x : x >= w - radius ? x - (w - 1 - radius) : 0;
-      const cy = y < radius ? radius - y : y >= h - radius ? y - (h - 1 - radius) : 0;
-      if (cx > 0 && cy > 0 && cx * cx + cy * cy > radius * radius) {
-        return [0, 0, 0, 0]; // 透明黑底原始 RGBA(0,0,0,0)
-      }
-      return [40, 120, 220, 255];
-    });
-
-    // 1) 预算充足但为 BMP/强制走重编码时：保住无损透明（PNG/WebP）
-    const losslessRes = await prepareImageForModelWire(roundedPng, "image/png", {
-      maxBytes: roundedPng.byteLength - 1 > 20_000 ? roundedPng.byteLength - 1 : 50_000,
-    });
-    expect(losslessRes.slices).toHaveLength(1);
-
-    // 2) 当施加极严苛字节预算迫使无损 PNG/WebP 装不下、必须降级 JPEG 时：四角必须是纯白 (~255,255,255)，绝不能是黑底 (0,0,0)！
     let rng = 99991;
     const noisyRoundedPng = await makePng(w, h, (x, y) => {
       const cx = x < radius ? radius - x : x >= w - radius ? x - (w - 1 - radius) : 0;
@@ -234,18 +353,14 @@ describe("Stage 2 — 超 3.6MB 的高彩大图 100% 保留原始像素分辨率
       return [(rng >>> 16) & 0xff, (rng >>> 8) & 0xff, rng & 0xff, 255];
     });
 
-    // 无损 PNG/WebP 对纯随机噪声 > 220KB，给 90KB 预算强制触发白底合成 + JPEG
     const mattedRes = await prepareImageForModelWire(noisyRoundedPng, "image/png", { maxBytes: 90_000 });
-    expect(mattedRes.slices).toHaveLength(1);
-    const slice = mattedRes.slices[0]!;
-    expect(slice.mime).toBe("image/jpeg");
-    expect(slice.bytes.byteLength).toBeLessThanOrEqual(90_000);
+    expect(mattedRes.mime).toBe("image/jpeg");
+    expect(mattedRes.bytes.byteLength).toBeLessThanOrEqual(90_000);
 
-    const decoded = photon.PhotonImage.new_from_byteslice(slice.bytes);
+    const decoded = photon.PhotonImage.new_from_byteslice(mattedRes.bytes);
     try {
       const pixels = decoded.get_raw_pixels();
       expect(hasAnyTransparentPixel(pixels)).toBe(false);
-      // 检查左上角 (0, 0) 像素必须接近纯白 (> 245)，绝非纯黑！
       expect(pixels[0]!).toBeGreaterThan(245);
       expect(pixels[1]!).toBeGreaterThan(245);
       expect(pixels[2]!).toBeGreaterThan(245);
@@ -255,36 +370,42 @@ describe("Stage 2 — 超 3.6MB 的高彩大图 100% 保留原始像素分辨率
   });
 });
 
-describe("像素边界修复 — EXIF 自动摆正、非常规 BMP 转码与 <15px 极小图纯白补齐", () => {
-  test("< 15px 极小透明图标自动居中铺白底补齐至 >= 15×15", async () => {
+describe("格式兼容与 EXIF 方向摆正 — GIF 抽首帧转静态 PNG、BMP 转无损 PNG、EXIF Orientation=6", () => {
+  test("动态 GIF 出站拒绝原字节直通，自动提取第 0 帧转为静态 image/png；而小 GIF 缩略图保持原字节直通动效", async () => {
     const photon = await loadPhoton();
-    const tinyPng = await makePng(6, 8, () => [220, 30, 60, 255]);
-    const res = await prepareImageForModelWire(tinyPng, "image/png");
-    expect(res.passthrough).toBe(false);
-    expect(res.originalWidth).toBe(6);
-    expect(res.originalHeight).toBe(8);
-    expect(res.wasResized).toBe(false);
-    expect(res.slices).toHaveLength(1);
-    expect(res.slices[0]!.width).toBe(MODEL_WIRE_MIN_DIMENSION);
-    expect(res.slices[0]!.height).toBe(MODEL_WIRE_MIN_DIMENSION);
+    const animGif = makeTwoFrameAnimatedGif1x1();
+    expect(sniffImageHeader(animGif)).toEqual({
+      mime: "image/gif",
+      width: 1,
+      height: 1,
+      orientation: 1,
+    });
 
-    const decoded = photon.PhotonImage.new_from_byteslice(res.slices[0]!.bytes);
+    // 出站给模型：必须转成静态 image/png（第 0 帧纯红）
+    const wireRes = await prepareImageForModelWire(animGif, "image/gif");
+    expect(wireRes.passthrough).toBe(false);
+    expect(wireRes.wasResized).toBe(false);
+    expect(wireRes.mime).toBe("image/png");
+    expect(wireRes.width).toBe(1);
+    expect(wireRes.height).toBe(1);
+
+    const decoded = photon.PhotonImage.new_from_byteslice(wireRes.bytes);
     try {
       const px = decoded.get_raw_pixels();
-      // 补白边缘 (0, 0) 为纯白
-      expect([px[0], px[1], px[2]]).toEqual([255, 255, 255]);
-      // 中心 (7, 7) 为原图红色
-      const center = (7 * 15 + 7) * 4;
-      expect(px[center]!).toBeGreaterThan(200);
-      expect(px[center + 1]!).toBeLessThan(60);
+      expect([px[0], px[1], px[2], px[3]]).toEqual([255, 0, 0, 255]);
     } finally {
       decoded.free();
     }
+
+    // 界面缩略图：<=256px & <=32KB 的小动态 GIF 保持原字节直通
+    const thumbRes = await generateThumbnailBytes(animGif);
+    expect(thumbRes.passthrough).toBe(true);
+    expect(thumbRes.mime).toBe("image/gif");
+    expect(thumbRes.bytes).toBe(animGif);
   });
 
   test("EXIF Orientation=6（顺时针 90° 竖拍 JPEG）拒绝误直通并自动旋转摆正宽高", async () => {
     const photon = await loadPhoton();
-    // 原始传感器像素 60×30：左半纯红、右半纯蓝；顺时针转 90° 后应变为 30×60（上半纯红、下半纯蓝）
     const sensorRgba = new Uint8Array(60 * 30 * 4);
     for (let y = 0; y < 30; y++) {
       for (let x = 0; x < 60; x++) {
@@ -306,104 +427,31 @@ describe("像素边界修复 — EXIF 自动摆正、非常规 BMP 转码与 <15
     expect(res.passthrough).toBe(false);
     expect(res.originalWidth).toBe(30);
     expect(res.originalHeight).toBe(60);
-    expect(res.slices[0]!.width).toBe(30);
-    expect(res.slices[0]!.height).toBe(60);
+    expect(res.width).toBe(30);
+    expect(res.height).toBe(60);
+    expect(res.mime).toBe("image/jpeg");
 
-    const upright = photon.PhotonImage.new_from_byteslice(res.slices[0]!.bytes);
+    const upright = photon.PhotonImage.new_from_byteslice(res.bytes);
     try {
       const px = upright.get_raw_pixels();
       const topMid = (5 * 30 + 15) * 4;
       const bottomMid = (50 * 30 + 15) * 4;
-      expect(px[topMid]!).toBeGreaterThan(200);      // 上半为红
-      expect(px[bottomMid + 2]!).toBeGreaterThan(200); // 下半为蓝
+      expect(px[topMid]!).toBeGreaterThan(200);
+      expect(px[bottomMid + 2]!).toBeGreaterThan(200);
     } finally {
       upright.free();
     }
   });
 
-  test("Windows 裸 BMP 图像在后端线规层自动无损转为通用格式", async () => {
+  test("Windows 裸 BMP 图像在后端线规层自动无损转为 image/png", async () => {
     const bmp = makeUncompressedBmp24(64, 48, (x) => (x < 32 ? [10, 180, 90] : [250, 250, 250]));
     expect(sniffImageHeader(bmp)?.mime).toBe("image/bmp");
     const res = await prepareImageForModelWire(bmp, "image/bmp");
     expect(res.passthrough).toBe(false);
-    expect(res.slices).toHaveLength(1);
-    expect(["image/png", "image/jpeg"]).toContain(res.slices[0]!.mime);
-    expect(res.slices[0]!.width).toBe(64);
-    expect(res.slices[0]!.height).toBe(48);
-  });
-});
-
-describe("Stage 3A & 3B — 1080×18000 超限极长竖图 120px 自动重叠切片 vs 常规巨图 Lanczos3 缩放", () => {
-  test("computeLongImageSliceRanges 精确保证 18000px 极长图均匀切分且每道接缝重叠 >= 120px", () => {
-    const ranges = computeLongImageSliceRanges(18_000);
-    expect(ranges.length).toBe(5);
-    expect(ranges[0]!.start).toBe(0);
-    const last = ranges[ranges.length - 1]!;
-    expect(last.start + last.length).toBe(18_000);
-    for (let i = 0; i < ranges.length - 1; i++) {
-      const prevEnd = ranges[i]!.start + ranges[i]!.length;
-      const nextStart = ranges[i + 1]!.start;
-      expect(prevEnd - nextStart).toBeGreaterThanOrEqual(SLICE_SEAM_OVERLAP);
-    }
-  });
-
-  test("超限极长竖图（320 × 9600，突破 7680px 单边墙且长宽比 30 >= 3.2）保持 320px 满宽度无损重叠切片", async () => {
-    const photon = await loadPhoton();
-    // 在第一道切缝处写入亮红色水平标记线，验证它同时完整出现在相邻上下两张分片中！
-    const expectedRanges = computeLongImageSliceRanges(9600);
-    expect(expectedRanges.length).toBe(3);
-    const seamMidY = expectedRanges[1]!.start + Math.floor(SLICE_SEAM_OVERLAP / 2);
-
-    const ultraTallPng = await makePng(320, 9600, (_x, y) =>
-      Math.abs(y - seamMidY) <= 2 ? [255, 0, 0, 255] : [248, 249, 250, 255],
-    );
-
-    const res = await prepareImageForModelWire(ultraTallPng, "image/png");
-    expect(res.passthrough).toBe(false);
-    expect(res.wasResized).toBe(false); // 宽度 1 像素不缩！
-    expect(res.slices.length).toBe(3);
-    for (const slice of res.slices) {
-      expect(slice.width).toBe(320);
-      expect(slice.height).toBeLessThanOrEqual(7680);
-      expect(slice.bytes.byteLength).toBeLessThanOrEqual(MODEL_WIRE_MAX_BYTES);
-    }
-
-    // 验证压在切缝上的红色标记线同时完整存在于第 1 片底部与第 2 片顶部！
-    const slice0 = photon.PhotonImage.new_from_byteslice(res.slices[0]!.bytes);
-    const slice1 = photon.PhotonImage.new_from_byteslice(res.slices[1]!.bytes);
-    try {
-      const yIn0 = seamMidY - expectedRanges[0]!.start;
-      const yIn1 = seamMidY - expectedRanges[1]!.start;
-      const px0 = slice0.get_raw_pixels();
-      const px1 = slice1.get_raw_pixels();
-      const idx0 = (yIn0 * 320 + 160) * 4;
-      const idx1 = (yIn1 * 320 + 160) * 4;
-      expect(px0[idx0]!).toBeGreaterThan(220);
-      expect(px0[idx0 + 1]!).toBeLessThan(40);
-      expect(px1[idx1]!).toBeGreaterThan(220);
-      expect(px1[idx1 + 1]!).toBeLessThan(40);
-    } finally {
-      slice0.free();
-      slice1.free();
-    }
-  });
-
-  test("常规比例超像素大图（Stage 3B）通过 Lanczos3 等比缩放到像素预算内并标记 wasResized=true", async () => {
-    const bigPhotoPng = await makePng(2400, 1800, (x, y) => [(x * 3) & 0xff, (y * 5) & 0xff, 160, 255]);
-    // 用 maxPixels = 1_000_000（1MP）与 maxDimension = 1200 验证等比 Lanczos3 降采样
-    const res = await prepareImageForModelWire(bigPhotoPng, "image/png", {
-      maxPixels: 1_000_000,
-      maxDimension: 1200,
-    });
-    expect(res.passthrough).toBe(false);
-    expect(res.wasResized).toBe(true);
-    expect(res.slices).toHaveLength(1);
-    const slice = res.slices[0]!;
-    expect(slice.width).toBeLessThanOrEqual(1200);
-    expect(slice.height).toBeLessThanOrEqual(1200);
-    expect(slice.width * slice.height).toBeLessThanOrEqual(1_000_000);
-    // 4:3 长宽比严格保持
-    expect(Math.abs(slice.width / slice.height - 2400 / 1800)).toBeLessThan(0.02);
+    expect(res.wasResized).toBe(false);
+    expect(res.mime).toBe("image/png");
+    expect(res.width).toBe(64);
+    expect(res.height).toBe(48);
   });
 });
 
@@ -434,7 +482,6 @@ describe("128×128 物理微缩略图生成器", () => {
 
   test("竖长图（高/宽 >= 2.2）缩略图自动顶对齐裁剪顶部标题区，而非截取中间空白", async () => {
     const photon = await loadPhoton();
-    // 顶部 0..300px 为纯绿标题栏，中下部 300..1000px 为纯白正文
     const tallDoc = await makePng(300, 1000, (_x, y) => (y < 300 ? [20, 200, 80, 255] : [255, 255, 255, 255]));
     const thumb = await generateThumbnailBytes(tallDoc);
     expect(thumb.width).toBe(THUMBNAIL_TARGET_SIDE);
@@ -444,7 +491,6 @@ describe("128×128 物理微缩略图生成器", () => {
     try {
       const px = decoded.get_raw_pixels();
       const center = (64 * 128 + 64) * 4;
-      // 顶对齐截取 0..300 方形区，因此缩略图中心必定是绿色标题栏而非白色！
       expect(px[center + 1]!).toBeGreaterThan(170);
       expect(px[center]!).toBeLessThan(70);
     } finally {

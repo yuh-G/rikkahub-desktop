@@ -113,20 +113,20 @@ describe("物理缩略图路由 (?thumb=1) 与 100% 无损原图隔离", () => {
   }, 30_000);
 });
 
-describe("超限极长图子进程旁车生成与全协议物化", () => {
-  test("320×9600 超限极长图经 image-worker 落盘重叠分片后，materializeMessageParts 同步输出全部 3 张满宽分片", async () => {
-    const ultraTall = await encodeTestPng(320, 9600, (_x, y) =>
-      y % 64 < 6 ? [25, 30, 40, 255] : [250, 250, 252, 255],
+describe("超限大图子进程旁车生成（2000×2000 单档）与全协议零污染物化", () => {
+  test("3840×2160 4K 截图经 image-worker 落盘单文件旁车后，materializeMessageParts 同步输出单张 2000×1125 无损 PNG（0 注入文本），原图保持 3840×2160", async () => {
+    const screenshot4k = await encodeTestPng(3840, 2160, (x, y) =>
+      y % 40 < 4 && x > 100 && x < 3400 ? [97, 175, 239, 255] : [30, 34, 42, 255],
     );
     const fileId = 980_002;
-    const filePath = join(scratch, "tall-320x9600.png");
-    writeFileSync(filePath, ultraTall);
+    const filePath = join(scratch, "ide-3840x2160.png");
+    writeFileSync(filePath, screenshot4k);
     state.files.push({
       id: fileId,
       path: filePath,
-      fileName: "tall-320x9600.png",
+      fileName: "ide-3840x2160.png",
       mime: "image/png",
-      size: ultraTall.byteLength,
+      size: screenshot4k.byteLength,
     });
     createdFileIds.push(fileId);
 
@@ -134,51 +134,71 @@ describe("超限极长图子进程旁车生成与全协议物化", () => {
     const wireKey = computeModelImageCacheKey(filePath);
     expect(wireKey).not.toBeNull();
     expect(existsSync(join(modelImagesCacheDir, `${wireKey}.json`))).toBe(true);
+    expect(existsSync(join(modelImagesCacheDir, `${wireKey}.bin`))).toBe(true);
 
     const visionModel = { inputModalities: ["TEXT", "IMAGE"] } as unknown as Model;
     const materialized = materializeMessageParts(
       [{ type: "image", url: `/api/files/${fileId}/content` }],
       visionModel,
     );
-    expect(materialized.length).toBe(4); // 1 条结构说明文本 + 3 张重叠切片
-    expect(materialized[0]).toMatchObject({ kind: "text" });
-    const imgItems = materialized.filter((m) => m.kind === "image");
-    expect(imgItems).toHaveLength(3);
-    for (const item of imgItems) {
-      if (item.kind !== "image") continue;
+    // 1 张图恒出 1 张图，绝不注入任何合成文本说明
+    expect(materialized).toHaveLength(1);
+    const item = materialized[0]!;
+    expect(item.kind).toBe("image");
+    if (item.kind === "image") {
       expect(item.parsed).not.toBeNull();
-      const sliceBytes = Uint8Array.from(Buffer.from(item.parsed!.data, "base64"));
-      const header = sniffImageHeader(sliceBytes);
-      expect(header?.width).toBe(320);
-      expect(header?.height).toBeLessThanOrEqual(7680);
+      expect(item.parsed!.mime).toBe("image/png");
+      const wireBytes = Uint8Array.from(Buffer.from(item.parsed!.data, "base64"));
+      expect(sniffImageHeader(wireBytes)).toEqual({
+        mime: "image/png",
+        width: 2000,
+        height: 1125,
+        orientation: 1,
+      });
     }
+
+    // 原图接口仍返回 100% 未缩放的 3840×2160 原字节
+    const origUrl = new URL(`http://127.0.0.1/api/files/${fileId}/content`);
+    const origRes = await handleFileRoutes(new Request(origUrl), origUrl, `files/${fileId}/content`);
+    const origBytes = new Uint8Array(await origRes!.arrayBuffer());
+    expect(sniffImageHeader(origBytes)?.width).toBe(3840);
+    expect(sniffImageHeader(origBytes)?.height).toBe(2160);
   }, 30_000);
 
-  test("pruneModelImagesCacheLru 按访问时间淘汰最旧旁车组", () => {
+  test("pruneModelImagesCacheLru 同时兼容淘汰旧版 v1 分片组与新版 v2 单文件旁车组", () => {
     mkdirSync(modelImagesCacheDir, { recursive: true });
-    const oldKey = "aaaa0000aaaa0000aaaa0000aaaa0000";
-    const newKey = "bbbb1111bbbb1111bbbb1111bbbb1111";
-    const oldJson = join(modelImagesCacheDir, `${oldKey}.json`);
-    const oldBin = join(modelImagesCacheDir, `${oldKey}-0.bin`);
-    const newJson = join(modelImagesCacheDir, `${newKey}.json`);
-    const newBin = join(modelImagesCacheDir, `${newKey}-0.bin`);
+    const legacyV1Key = "aaaa0000aaaa0000aaaa0000aaaa0000";
+    const oldV2Key = "bbbb1111bbbb1111bbbb1111bbbb1111";
+    const freshV2Key = "cccc2222cccc2222cccc2222cccc2222";
+    const legacyJson = join(modelImagesCacheDir, `${legacyV1Key}.json`);
+    const legacyBin = join(modelImagesCacheDir, `${legacyV1Key}-0.bin`);
+    const oldV2Json = join(modelImagesCacheDir, `${oldV2Key}.json`);
+    const oldV2Bin = join(modelImagesCacheDir, `${oldV2Key}.bin`);
+    const freshV2Json = join(modelImagesCacheDir, `${freshV2Key}.json`);
+    const freshV2Bin = join(modelImagesCacheDir, `${freshV2Key}.bin`);
 
     try {
-      writeFileSync(oldBin, new Uint8Array(4096));
-      writeFileSync(oldJson, JSON.stringify({ version: 1, slices: [{ file: `${oldKey}-0.bin` }] }));
-      const pastSec = (Date.now() - 120_000) / 1000;
-      utimesSync(oldJson, pastSec, pastSec);
+      writeFileSync(legacyBin, new Uint8Array(4096));
+      writeFileSync(legacyJson, JSON.stringify({ version: 1, slices: [{ file: `${legacyV1Key}-0.bin` }] }));
+      const oldestSec = (Date.now() - 240_000) / 1000;
+      utimesSync(legacyJson, oldestSec, oldestSec);
 
-      writeFileSync(newBin, new Uint8Array(4096));
-      writeFileSync(newJson, JSON.stringify({ version: 1, slices: [{ file: `${newKey}-0.bin` }] }));
+      writeFileSync(oldV2Bin, new Uint8Array(4096));
+      writeFileSync(oldV2Json, JSON.stringify({ version: 2, file: `${oldV2Key}.bin` }));
+      const olderSec = (Date.now() - 120_000) / 1000;
+      utimesSync(oldV2Json, olderSec, olderSec);
 
-      // 设极小阈值迫使淘汰最老组（保留最新或清理至水位内）
+      writeFileSync(freshV2Bin, new Uint8Array(4096));
+      writeFileSync(freshV2Json, JSON.stringify({ version: 2, file: `${freshV2Key}.bin` }));
+
       const evicted = pruneModelImagesCacheLru(5000);
-      expect(evicted).toBeGreaterThanOrEqual(1);
-      expect(existsSync(oldJson)).toBe(false);
-      expect(existsSync(oldBin)).toBe(false);
+      expect(evicted).toBeGreaterThanOrEqual(2);
+      expect(existsSync(legacyJson)).toBe(false);
+      expect(existsSync(legacyBin)).toBe(false);
+      expect(existsSync(oldV2Json)).toBe(false);
+      expect(existsSync(oldV2Bin)).toBe(false);
     } finally {
-      for (const f of [oldJson, oldBin, newJson, newBin]) {
+      for (const f of [legacyJson, legacyBin, oldV2Json, oldV2Bin, freshV2Json, freshV2Bin]) {
         try {
           if (existsSync(f)) rmSync(f, { force: true });
         } catch {
@@ -190,8 +210,7 @@ describe("超限极长图子进程旁车生成与全协议物化", () => {
 });
 
 describe("工作区 pi-engine read 工具同源图像线规", () => {
-  test("突破文本 512KB 读上限的大体积 PNG（> 600KB）可被 read 工具正常读取并按同源线规收敛；纯文本模型安全跳过像素载荷", async () => {
-    // 构造伪随机色彩 PNG 使其体积 > 600KB（突破文本 512KB 闸门）
+  test("突破文本 512KB 读上限的大图、4K 截图与极小精灵图均按同源 2000×2000 线规处理；纯文本模型安全跳过像素载荷", async () => {
     let rng = 0x5f3759df;
     const largePng = await encodeTestPng(520, 520, () => {
       rng = (rng * 1664525 + 1013904223) >>> 0;
@@ -201,6 +220,12 @@ describe("工作区 pi-engine read 工具同源图像线规", () => {
 
     const imgPath = join(scratch, "workspace-600kb.png");
     writeFileSync(imgPath, largePng);
+
+    const sprite4x4 = await encodeTestPng(4, 4, () => [255, 100, 0, 128]);
+    writeFileSync(join(scratch, "sprite-4x4.png"), sprite4x4);
+
+    const wide2400 = await encodeTestPng(2400, 1200, () => [30, 34, 42, 255]);
+    writeFileSync(join(scratch, "wide-2400x1200.png"), wide2400);
 
     const tools = createPiBuiltinTools({
       cwd: scratch,
@@ -218,10 +243,35 @@ describe("工作区 pi-engine read 工具同源图像线规", () => {
       undefined,
       { cwd: scratch, model: { input: ["text", "image"] } } as never,
     );
-    const imageBlocks = visionResult.content.filter((b) => b.type === "image");
-    expect(imageBlocks).toHaveLength(1);
+    expect(visionResult.content.filter((b) => b.type === "image")).toHaveLength(1);
 
-    // 2) 非视觉模型快速跳过像素读取，返回明确提示
+    // 2) 4×4 极小精灵图在任何域名（含 volces.com）下均原尺寸无损直通，不画白框
+    const spriteResult = await readTool.execute(
+      "call_sprite",
+      { path: "sprite-4x4.png" } as never,
+      undefined,
+      undefined,
+      { cwd: scratch, model: { baseUrl: "https://ark.cn-beijing.volces.com/api/v3", input: ["text", "image"] } } as never,
+    );
+    const spriteImg = spriteResult.content.find((b) => b.type === "image") as { data: string } | undefined;
+    expect(spriteImg).toBeDefined();
+    expect(sniffImageHeader(Uint8Array.from(Buffer.from(spriteImg!.data, "base64")))).toMatchObject({
+      width: 4,
+      height: 4,
+    });
+
+    // 3) >2000px 大图等比收敛到 2000×1000 并附带坐标倍率说明
+    const resizedResult = await readTool.execute(
+      "call_wide",
+      { path: "wide-2400x1200.png" } as never,
+      undefined,
+      undefined,
+      { cwd: scratch, model: { input: ["text", "image"] } } as never,
+    );
+    const resizedText = resizedResult.content.find((b) => b.type === "text") as { text: string } | undefined;
+    expect(resizedText?.text).toContain("original 2400x1200, displayed at 2000x1000");
+
+    // 4) 非视觉模型快速跳过像素读取，返回明确提示
     const textOnlyResult = await readTool.execute(
       "call_img_textonly",
       { path: "workspace-600kb.png" } as never,

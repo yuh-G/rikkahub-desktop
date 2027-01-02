@@ -17,13 +17,12 @@ import {
   isSamplingAllowedForSpec,
   resolveModelSpec,
 } from "../model-providers/model-spec";
-import { formatLongImageSliceNote } from "../foundation/image-wire";
 import {
   auxiliaryReasoningPayloadForProvider,
+  dataUrlForMessageUrl,
   ensureMessageImageUrlReady,
   hostOfProvider,
   isModelAllowTemperature,
-  preparedImagesForMessageUrl,
   responseApiReasoningForProvider,
   supportsInputModality,
 } from "../inference-engine/message-builder";
@@ -362,20 +361,12 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
     throw new Error(`当前配置的 OCR 模型 (${modelItem.displayName || modelItem.modelId}) 不支持图片输入`);
   }
   const selectedModel = modelItem.modelId === "auto" ? "gpt-4o-mini" : modelItem.modelId;
-  const basePrompt = state.settings.ocrPrompt || DEFAULT_OCR_PROMPT;
+  const prompt = state.settings.ocrPrompt || DEFAULT_OCR_PROMPT;
   await ensureMessageImageUrlReady(imageUrl, signal);
-  const prepared = preparedImagesForMessageUrl(imageUrl);
-  const dataUrls = prepared.urls.filter(Boolean);
-  if (dataUrls.length === 0) {
+  const dataUrl = dataUrlForMessageUrl(imageUrl);
+  if (!dataUrl) {
     throw new Error("无法读取待识别的图片数据");
   }
-  const prompt = dataUrls.length > 1
-    ? `${basePrompt}\n${formatLongImageSliceNote(dataUrls.length, {
-        originalWidth: prepared.originalWidth,
-        originalHeight: prepared.originalHeight,
-        variant: "ocr",
-      })}`
-    : basePrompt;
   const ocrCap = internalOutputCap(modelsDevCache, providerItem, modelItem.modelId, OCR_OUTPUT_TOKENS);
   const streamingOnly = Boolean(
     providerItem.authMode === "oauth" && providerItem.oauth && shapingFor(providerItem.oauth.flow).streamingOnly,
@@ -407,7 +398,7 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
   };
 
   if (providerItem.type === "google") {
-    const parsedSlices = await Promise.all(dataUrls.map((u) => ensureInlineDataUrlForOcr(u, signal)));
+    const parsed = await ensureInlineDataUrlForOcr(dataUrl, signal);
     if (providerItem.authMode !== "oauth") headers["x-goog-api-key"] = providerItem.apiKey;
     endpoint = `${providerItem.baseUrl.replace(/\/+$/, "")}/models/${selectedModel}:generateContent`;
     body = {
@@ -415,7 +406,7 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
         role: "user",
         parts: [
           { text: prompt },
-          ...parsedSlices.map((parsed) => ({ inlineData: { mimeType: parsed.mime, data: parsed.data } })),
+          { inlineData: { mimeType: parsed.mime, data: parsed.data } },
         ],
       }],
     };
@@ -427,7 +418,7 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
   }
 
   if (providerItem.type === "claude") {
-    const parsedSlices = await Promise.all(dataUrls.map((u) => ensureInlineDataUrlForOcr(u, signal)));
+    const parsed = await ensureInlineDataUrlForOcr(dataUrl, signal);
     if (providerItem.authMode !== "oauth") headers["x-api-key"] = providerItem.apiKey;
     headers["anthropic-version"] = "2023-06-01";
     body = {
@@ -438,10 +429,10 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
         role: "user",
         content: [
           { type: "text", text: prompt },
-          ...parsedSlices.map((parsed) => ({
+          {
             type: "image",
             source: { type: "base64", media_type: parsed.mime, data: parsed.data },
-          })),
+          },
         ],
       }],
     };
@@ -451,7 +442,7 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
     return cleanAuxiliaryText(await fetchText(endpoint, headers, applyCustomBody(shaped(body), assistant, modelItem), providerItem, (raw) => raw.content?.map((item: { text?: string }) => item.text ?? "").join("\n"), signal));
   }
 
-  if (!dataUrls.every((u) => u.startsWith("data:") || /^https?:\/\//i.test(u))) {
+  if (!dataUrl.startsWith("data:") && !/^https?:\/\//i.test(dataUrl)) {
     throw new Error("无法读取待识别的图片数据");
   }
   if (providerItem.authMode !== "oauth") headers.Authorization = `Bearer ${providerItem.apiKey}`;
@@ -462,7 +453,7 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
           role: "user",
           content: [
             { type: "input_text", text: prompt },
-            ...dataUrls.map((u) => ({ type: "input_image", image_url: u })),
+            { type: "input_image", image_url: dataUrl },
           ],
         }],
         store: false,
@@ -475,7 +466,7 @@ async function fetchAuxiliaryOcrText(imageUrl: string, signal?: AbortSignal) {
           role: "user",
           content: [
             { type: "text", text: prompt },
-            ...dataUrls.map((u) => ({ type: "image_url", image_url: { url: u } })),
+            { type: "image_url", image_url: { url: dataUrl } },
           ],
         }],
         ...(streamingOnly ? { stream: true } : {}),

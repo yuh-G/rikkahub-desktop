@@ -241,4 +241,30 @@ describe("Issue #74 回归锁:开启提示缓存时带图历史消息绝不被�
       },
     ]);
   });
+
+  test("超过 20 张图（25 张）的长历史开启提示缓存: 0 丢图、0 二次 JSON 序列化,且精确仅在倒数第 2 条真实 user 消息末尾打断点", () => {
+    const turns = [];
+    for (let i = 0; i < 25; i++) {
+      turns.push(
+        userPartsMsg([
+          { type: "text", text: `图 #${i + 1}` },
+          { type: "image", url: `data:image/png;base64,SU1HX18=${i}` },
+        ]),
+      );
+      turns.push(assistantMsg(`已看图 #${i + 1}`));
+    }
+    turns.push(userMsg("请总结全部 25 张图"));
+
+    const wire = claudeMessagesFromUiMessages(turns, officialDefaultOn, visionModel);
+    const imgBlocks = wire.flatMap((m) => m.content.filter((b) => b.type === "image"));
+    expect(imgBlocks).toHaveLength(25);
+    expect(JSON.stringify(wire)).not.toContain('\\"type\\":\\"image\\"');
+
+    // 倒数第 2 条真实 user 消息（即第 25 张图所在 user turn，wire 下标 48）末尾 image 块挂载 cache_control
+    const secondLastUser = wire[48]!;
+    expect(secondLastUser.role).toBe("user");
+    expect((secondLastUser.content[1] as any).cache_control).toEqual({ type: "ephemeral" });
+    // 其余历史 user 消息不重复挂断点（不超 Anthropic 4 个断点上限）
+    expect((wire[0]!.content[1] as any).cache_control).toBeUndefined();
+  });
 });

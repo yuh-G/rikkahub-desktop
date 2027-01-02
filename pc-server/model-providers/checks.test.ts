@@ -339,12 +339,29 @@ describe("upstreamHttpError 报文(B:404 形态诊断)", () => {
     expect(bare.message.endsWith("\n")).toBe(false);
   });
 
-  it("非 404:保持原样拼接(厂商正文自带解释,不加多余提示);正文截断 500 字符", () => {
+  it("非 404/413 常规错误:保持原样拼接(厂商正文自带解释,不加多余提示);正文截断 500 字符", () => {
     const err = upstreamHttpError(p, "https://api.anthropic.com/v1/messages", 429, "rate limited");
     expect(err.message).toBe("Anthropic 429: rate limited");
     expect(err.message).not.toContain("Base URL");
+    const normal400 = upstreamHttpError(p, "https://api.anthropic.com/v1/messages", 400, "invalid temperature");
+    expect(normal400.message).toBe("Anthropic 400: invalid temperature");
     const long = upstreamHttpError(p, "https://x", 500, "x".repeat(600));
     expect(long.message.length).toBeLessThanOrEqual("Anthropic 500: ".length + 500);
+  });
+
+  it("413 或明确的多图/请求体超限 400:保留原厂错误并附加上下文压缩 (/compact) 指引", () => {
+    const err413 = upstreamHttpError(p, "https://api.anthropic.com/v1/messages", 413, "Request Entity Too Large");
+    expect(err413.message).toContain("Anthropic 413: Request Entity Too Large");
+    expect(err413.message).toContain("/compact");
+
+    const errTooManyImages = upstreamHttpError(
+      p,
+      "https://api.anthropic.com/v1/messages",
+      400,
+      '{"error":{"type":"invalid_request_error","message":"Too many images: at most 20 images allowed"}}',
+    );
+    expect(errTooManyImages.message).toContain("Too many images");
+    expect(errTooManyImages.message).toContain("/compact");
   });
 });
 

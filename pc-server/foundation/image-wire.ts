@@ -6,15 +6,14 @@
 //      可同时在 "image-worker" 子进程、"engine-host" (pi-engine) 子进程与主进程(仅调头部快检)安全加载。
 //   2. 单 exe 内嵌 WASM：通过 `with { type: "file" }` 将 photon_rs_bg.wasm 嵌进 bun build --compile 产物，
 //      在首次加载 @silvia-odwyer/photon-node 的同步初始化窗口内将 fs.readFileSync 定向至内嵌路径。
-//   3. 三阶无损保字出站线规（严禁退化为 2000px 方框一刀切）：
-//      - 第一阶（0ms 原字节直通）：PNG/JPEG/WebP/GIF、EXIF orientation=1、最小边 >= 15px、
-//        单边 <= 7680px、总像素 <= 1600 万（16 MP，含 4K/5K 屏与 1200×7500 竖长截图）、字节 <= 3.6 MB；
-//      - 第二阶（100% 原始分辨率减重）：像素未超限仅体积超 3.6 MB（如 8 MB 4K PNG），1 像素不缩，
-//        逐像素精确扫描 alpha < 255（修复采样漏检圆角黑三角问题），含透明优先无损 PNG/WebP，
-//        超限合成 #ffffff 纯白底后阶梯高质量 JPEG（88 → 80 → 72 → 62）；
-//      - 第三阶（3A 极长图 120px 自动重叠切片 vs 3B Lanczos3 等比降采样）：
-//        longEdge > 7680px 且长宽比 >= 3.2 时沿长轴切为 2..6 张带 120px 接缝重叠带的满宽分片；
-//        其余常规超清巨图走 Lanczos3 等比缩放。
+//   3. 极简主流共识出站线规（对齐 OpenAI Codex + Pi + OpenCode + t3code）：
+//      - 唯一几何外接框：2000 × 2000（保持长宽比等比缩放，只缩不放，1 张图进恒出 1 张图，通吃 Claude >20 图 2000px 红线）；
+//      - 唯一单图体积上限：4.5 MiB Base64（3.375 MiB 原字节 = 3,538,944 bytes，同源 Pi，稳过 AWS Bedrock / 智谱 / 中转网关 5 MB 红线）；
+//      - 快路径（0ms 原字节直通）：PNG / JPEG / WebP（不含 GIF，对齐 Codex can_preserve_source_bytes）、
+//        EXIF orientation=1、宽高 <= 2000px 且字节 <= 3.375 MiB；
+//      - 慢路径（Codex 原格式保持 + t3code 超限纯白底 JPEG 降级）：原 JPEG 缩完直编 JPEG(85→75→60→45)；
+//        非 JPEG（PNG/GIF/BMP/TIFF 或超限 WebP）优先编码无损 PNG（<= 3.375 MiB 100% 保无损，守护 4K 暗色代码字锐度与透明通道），
+//        仅无损 PNG 仍 > 3.375 MiB 的高熵照片/壁纸大图才合成 #ffffff 纯白底降级为高质量 JPEG。
 
 import { closeSync, fstatSync, openSync, readSync, type PathOrFileDescriptor } from "node:fs";
 import { createRequire } from "node:module";
@@ -28,32 +27,33 @@ type PhotonImageInstance = InstanceType<PhotonModule["PhotonImage"]>;
 const cjsRequire = createRequire(import.meta.url);
 const cjsFs = cjsRequire("fs") as typeof import("node:fs");
 
-export const IMAGE_WIRE_POLICY_VERSION = 1;
+export const IMAGE_WIRE_POLICY_VERSION = 2;
 
-export type WireSafeImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
-export type SniffedImageMime = WireSafeImageMime | "image/bmp" | "image/tiff";
+export type WireSafeImageMime = "image/png" | "image/jpeg" | "image/webp";
+export type ThumbnailSafeImageMime = WireSafeImageMime | "image/gif";
+export type SniffedImageMime = ThumbnailSafeImageMime | "image/bmp" | "image/tiff";
 
+/** 出站模型线规允许原字节直通的格式集合（不含 image/gif：Gemini/Grok 不支持 GIF 且 OpenAI 拒收动态 GIF）。 */
 export const WIRE_PASSTHROUGH_MIMES: ReadonlySet<string> = new Set<WireSafeImageMime>([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+]);
+
+/** 缩略图允许原字节直通的格式集合（保留小尺寸动态 GIF 界面动效）。 */
+export const THUMBNAIL_PASSTHROUGH_MIMES: ReadonlySet<string> = new Set<ThumbnailSafeImageMime>([
   "image/png",
   "image/jpeg",
   "image/webp",
   "image/gif",
 ]);
 
-/** 火山方舟 / 豆包等视觉接口拒收 <= 14px 极小图，统一补白保底 15px。 */
-export const MODEL_WIRE_MIN_DIMENSION = 15;
-/** 稳留 Anthropic Claude 8000px 与 OpenAI 8192px 单边协议硬顶余量。 */
-export const MODEL_WIRE_MAX_DIMENSION = 7680;
-/** 1600 万像素（16 MP）：完整覆盖 4000×4000、4K/5K 全屏及 1200×7500 竖长截图。 */
-export const MODEL_WIRE_MAX_PIXELS = 16_000_000;
-/** 3.6 MB 原字节（3,774,873 字节，Base64 ≈ 4.80 MB < 5 MB 红线）。 */
-export const MODEL_WIRE_MAX_BYTES = Math.floor(3.6 * 1024 * 1024);
-
-/** 极长图自动重叠切片参数（longEdge > 7680 且 longEdge / shortEdge >= 3.2）。 */
-export const EXTREME_LONG_ASPECT_RATIO = 3.2;
-export const TARGET_SLICE_LENGTH = 4096;
-export const SLICE_SEAM_OVERLAP = 120;
-export const MAX_LONG_IMAGE_SLICES = 6;
+/** 单一几何外接框上限（对齐 Pi / OpenCode / t3code：宽 <= 2000 且高 <= 2000）。 */
+export const MODEL_WIRE_MAX_DIMENSION = 2000;
+/** 单一单图 Base64 载荷上限（同源 Pi DEFAULT_MAX_BYTES = 4.5 MiB，在 5 MB 红线下留出 0.5 MiB 余量）。 */
+export const MODEL_WIRE_MAX_BASE64_BYTES = 4.5 * 1024 * 1024;
+/** 单一单图原始二进制字节上限（3.375 MiB = 3,538,944 字节，对应 Base64 恰好 4.5 MiB）。 */
+export const MODEL_WIRE_MAX_BYTES = (MODEL_WIRE_MAX_BASE64_BYTES * 3) / 4;
 
 /** 附件胶囊 128×128 物理微缩略图参数。 */
 export const THUMBNAIL_PASSTHROUGH_MAX_DIM = 256;
@@ -62,7 +62,7 @@ export const THUMBNAIL_TARGET_SIDE = 128;
 export const THUMBNAIL_TALL_TOP_CROP_RATIO = 2.2;
 export const THUMBNAIL_JPEG_QUALITY = 82;
 
-const JPEG_QUALITY_LADDER = [88, 80, 72, 62] as const;
+export const JPEG_QUALITY_LADDER = [85, 75, 60, 45] as const;
 const HEADER_SNIFF_READ_BYTES = 64 * 1024;
 
 export interface SniffedImageHeader {
@@ -80,15 +80,6 @@ export interface InspectedImageFileHeader extends SniffedImageHeader {
 export interface ModelWireOptions {
   maxBytes?: number;
   maxDimension?: number;
-  maxPixels?: number;
-  minDimension?: number;
-}
-
-export interface WireImageSlice {
-  mime: WireSafeImageMime;
-  bytes: Uint8Array;
-  width: number;
-  height: number;
 }
 
 export interface PreparedWireImageResult {
@@ -97,15 +88,21 @@ export interface PreparedWireImageResult {
   originalWidth: number;
   /** EXIF 摆正后的原始视觉高度。 */
   originalHeight: number;
-  /** 常规图为 1 项；超限极长图（>7680px & 长宽比>=3.2）为 2..6 项连续重叠分片。 */
-  slices: WireImageSlice[];
+  /** 输出图像 MIME（仅 image/png / image/jpeg / image/webp）。 */
+  mime: WireSafeImageMime;
+  /** 输出图像二进制字节。 */
+  bytes: Uint8Array;
+  /** 输出图像宽度。 */
+  width: number;
+  /** 输出图像高度。 */
+  height: number;
   /** 是否发生了几何缩放（供工作区 read 工具追加原始坐标映射倍率提示）。 */
   wasResized: boolean;
 }
 
 export interface GeneratedThumbnailResult {
   passthrough: boolean;
-  mime: WireSafeImageMime;
+  mime: ThumbnailSafeImageMime;
   bytes: Uint8Array;
   width: number;
   height: number;
@@ -115,31 +112,8 @@ export function isWireSafeImageMime(mime: string): mime is WireSafeImageMime {
   return WIRE_PASSTHROUGH_MIMES.has(mime.toLowerCase());
 }
 
-/**
- * 统一构造超限极长图重叠切片的模型提示语：
- * 根据原始视觉宽高自动区分纵向切片（top-to-bottom）与横向切片（left-to-right）。
- */
-export function formatLongImageSliceNote(
-  sliceCount: number,
-  options?: {
-    originalWidth?: number;
-    originalHeight?: number;
-    overlapPx?: number;
-    variant?: "chat" | "ocr" | "read";
-  },
-): string {
-  const w = options?.originalWidth ?? 0;
-  const h = options?.originalHeight ?? 0;
-  const direction = w > 0 && h > 0 && w > h ? "left-to-right" : "top-to-bottom";
-  const overlap = options?.overlapPx ?? SLICE_SEAM_OVERLAP;
-  if (options?.variant === "ocr") {
-    return `(Note: This long image has been split ${direction} into ${sliceCount} overlapping slices. Transcribe all slices in order without duplicating overlapped seam lines.)`;
-  }
-  if (options?.variant === "read") {
-    const dimLabel = w > 0 && h > 0 ? ` (${w}x${h})` : "";
-    return `[Long image${dimLabel} split ${direction} into ${sliceCount} overlapping slices with ${overlap}px seam overlap.]`;
-  }
-  return `[Long image split ${direction} into ${sliceCount} overlapping slices (${overlap}px seam overlap):]`;
+export function isThumbnailPassthroughMime(mime: string): mime is ThumbnailSafeImageMime {
+  return THUMBNAIL_PASSTHROUGH_MIMES.has(mime.toLowerCase());
 }
 
 // ── Photon WASM 单例加载器（兼容源码运行与 bun build --compile 单文件二进制） ──
@@ -647,22 +621,19 @@ export function canHeaderPassthroughModelWire(
   if (!header || !isWireSafeImageMime(header.mime)) return false;
   const maxBytes = options?.maxBytes ?? MODEL_WIRE_MAX_BYTES;
   const maxDim = options?.maxDimension ?? MODEL_WIRE_MAX_DIMENSION;
-  const maxPixels = options?.maxPixels ?? MODEL_WIRE_MAX_PIXELS;
-  const minDim = options?.minDimension ?? MODEL_WIRE_MIN_DIMENSION;
 
   if (byteLength <= 0 || byteLength > maxBytes) return false;
   if (header.orientation !== 1) return false;
-  if (header.width < minDim || header.height < minDim) return false;
+  if (header.width <= 0 || header.height <= 0) return false;
   if (header.width > maxDim || header.height > maxDim) return false;
-  if (header.width * header.height > maxPixels) return false;
   return true;
 }
 
 export function canHeaderPassthroughThumbnail(
   header: SniffedImageHeader | null,
   byteLength: number,
-): header is SniffedImageHeader & { mime: WireSafeImageMime } {
-  if (!header || !isWireSafeImageMime(header.mime)) return false;
+): header is SniffedImageHeader & { mime: ThumbnailSafeImageMime } {
+  if (!header || !isThumbnailPassthroughMime(header.mime)) return false;
   if (byteLength <= 0 || byteLength > THUMBNAIL_PASSTHROUGH_MAX_BYTES) return false;
   if (header.orientation !== 1) return false;
   return header.width <= THUMBNAIL_PASSTHROUGH_MAX_DIM && header.height <= THUMBNAIL_PASSTHROUGH_MAX_DIM;
@@ -768,45 +739,6 @@ export function orientRgbaPixels(
   return { rgba: dst, width: dstW, height: dstH };
 }
 
-/** 极小图 (< 15px) 居中铺在 #ffffff 纯白不透明背景上补齐至最小线规尺寸。 */
-export function padTinyRgbaOverWhite(
-  rgba: Uint8Array,
-  width: number,
-  height: number,
-  minDimension: number = MODEL_WIRE_MIN_DIMENSION,
-): { rgba: Uint8Array; width: number; height: number } {
-  if (width >= minDimension && height >= minDimension) {
-    return { rgba, width, height };
-  }
-  const dstW = Math.max(minDimension, width);
-  const dstH = Math.max(minDimension, height);
-  const dst = new Uint8Array(dstW * dstH * 4);
-  dst.fill(255); // #ffffff, alpha = 255
-
-  const offsetX = Math.floor((dstW - width) / 2);
-  const offsetY = Math.floor((dstH - height) / 2);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const sIdx = (y * width + x) * 4;
-      const dIdx = ((offsetY + y) * dstW + (offsetX + x)) * 4;
-      const a = rgba[sIdx + 3]!;
-      if (a === 255) {
-        dst[dIdx] = rgba[sIdx]!;
-        dst[dIdx + 1] = rgba[sIdx + 1]!;
-        dst[dIdx + 2] = rgba[sIdx + 2]!;
-        dst[dIdx + 3] = 255;
-      } else if (a > 0) {
-        const inv = 255 - a;
-        dst[dIdx] = Math.round((rgba[sIdx]! * a + 255 * inv) / 255);
-        dst[dIdx + 1] = Math.round((rgba[sIdx + 1]! * a + 255 * inv) / 255);
-        dst[dIdx + 2] = Math.round((rgba[sIdx + 2]! * a + 255 * inv) / 255);
-        dst[dIdx + 3] = 255;
-      }
-    }
-  }
-  return { rgba: dst, width: dstW, height: dstH };
-}
-
 export function extractRgbaSubRect(
   srcRgba: Uint8Array,
   srcW: number,
@@ -831,194 +763,131 @@ export function extractRgbaSubRect(
   return dst;
 }
 
-/**
- * 计算超长图像沿长轴的均匀重叠切片区间：
- *   - 分片数 2..maxSlices；
- *   - 相邻分片至少重叠 seamOverlap 像素（默认 120px），防止切缝压断一行文字；
- *   - 首片顶对齐 0，末片底对齐 totalLength，100% 覆盖无遗漏。
- */
-export function computeLongImageSliceRanges(
-  totalLength: number,
-  targetSliceLength: number = TARGET_SLICE_LENGTH,
-  seamOverlap: number = SLICE_SEAM_OVERLAP,
-  maxSlices: number = MAX_LONG_IMAGE_SLICES,
-): Array<{ start: number; length: number }> {
-  const effectiveStep = Math.max(1, targetSliceLength - seamOverlap);
-  const sliceCount = Math.min(
-    maxSlices,
-    Math.max(2, Math.ceil(Math.max(1, totalLength - seamOverlap) / effectiveStep)),
-  );
-  const sliceLen = Math.min(
-    totalLength,
-    Math.ceil((totalLength + (sliceCount - 1) * seamOverlap) / sliceCount),
-  );
-  const stride = Math.max(1, sliceLen - seamOverlap);
-  const ranges: Array<{ start: number; length: number }> = [];
-  for (let i = 0; i < sliceCount; i++) {
-    const start = i === sliceCount - 1
-      ? Math.max(0, totalLength - sliceLen)
-      : Math.min(Math.max(0, totalLength - sliceLen), i * stride);
-    ranges.push({ start, length: Math.min(sliceLen, totalLength - start) });
-  }
-  return ranges;
+interface EncodedWireImage {
+  mime: WireSafeImageMime;
+  bytes: Uint8Array;
+  width: number;
+  height: number;
 }
 
-// ── Photon 单帧预算内高保真编码器（Stage 2 & Stage 3B 共用） ─────────────────
-
-function tryEncodePhotonWithinBytes(
-  photon: PhotonModule,
-  img: PhotonImageInstance,
-  maxBytes: number,
-  hasAlpha: boolean,
-  tryLosslessPngWhenOpaque: boolean,
-): WireImageSlice | null {
-  const width = img.get_width();
-  const height = img.get_height();
-
-  if (hasAlpha) {
-    const candidates: WireImageSlice[] = [];
-    try {
-      const pngBytes = img.get_bytes();
-      if (pngBytes.byteLength <= maxBytes) {
-        candidates.push({ mime: "image/png", bytes: pngBytes, width, height });
-      }
-    } catch { /* ignore */ }
-    try {
-      const webpBytes = img.get_bytes_webp();
-      if (webpBytes.byteLength <= maxBytes) {
-        candidates.push({ mime: "image/webp", bytes: webpBytes, width, height });
-      }
-    } catch { /* ignore */ }
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => a.bytes.byteLength - b.bytes.byteLength);
-      return candidates[0]!;
-    }
-
-    // 无损透明格式仍超 3.6 MB：合成到 #ffffff 纯白底后再跑阶梯高质量 JPEG（绝不变黑底）
-    const mattedRgba = compositeOverWhite(img.get_raw_pixels());
-    const mattedImg = new photon.PhotonImage(mattedRgba, width, height);
-    try {
-      for (const quality of JPEG_QUALITY_LADDER) {
-        const jpegBytes = mattedImg.get_bytes_jpeg(quality);
-        if (jpegBytes.byteLength <= maxBytes) {
-          return { mime: "image/jpeg", bytes: jpegBytes, width, height };
-        }
-      }
-    } finally {
-      mattedImg.free();
-    }
-    return null;
+function fitWithinBoundingBox(
+  width: number,
+  height: number,
+  maxDimension: number,
+): { width: number; height: number } {
+  if (width <= maxDimension && height <= maxDimension) {
+    return { width, height };
   }
-
-  // 完全不透明图像：小尺寸/裸位图先对比无损 PNG（保护极小图标与纯色代码图锐度）
-  let losslessCandidate: WireImageSlice | null = null;
-  if (tryLosslessPngWhenOpaque) {
-    try {
-      const pngBytes = img.get_bytes();
-      if (pngBytes.byteLength <= maxBytes) {
-        losslessCandidate = { mime: "image/png", bytes: pngBytes, width, height };
-      }
-    } catch { /* ignore */ }
+  if (width >= height) {
+    return {
+      width: maxDimension,
+      height: Math.max(1, Math.round((height * maxDimension) / width)),
+    };
   }
-
-  for (const quality of JPEG_QUALITY_LADDER) {
-    const jpegBytes = img.get_bytes_jpeg(quality);
-    if (jpegBytes.byteLength <= maxBytes) {
-      if (losslessCandidate && losslessCandidate.bytes.byteLength <= jpegBytes.byteLength) {
-        return losslessCandidate;
-      }
-      return { mime: "image/jpeg", bytes: jpegBytes, width, height };
-    }
-  }
-  return losslessCandidate;
+  return {
+    width: Math.max(1, Math.round((width * maxDimension) / height)),
+    height: maxDimension,
+  };
 }
 
 /**
- * 将单张（或单个切片）RGBA 图像压入尺寸与字节预算：
- *   1. 若尺寸已在 maxDimension & maxPixels 内，先尝试 100% 原尺寸编码（Stage 2）；
- *   2. 若超尺寸或原尺寸编码仍超 maxBytes，按 Lanczos3 几何缩放直至落入预算（Stage 3B）。
+ * 按 Codex 原格式保持 + t3code 超限纯白底 JPEG 降级规则，将 RGBA 图像编码进 maxDimension 与 maxBytes 内：
+ *   - 源格式本身为 image/jpeg：直接编码 JPEG [85, 75, 60, 45]；
+ *   - 源格式非 JPEG（PNG / GIF / BMP / TIFF 或超限 WebP）：先编码无损 image/png，
+ *     只要 <= maxBytes 即直接采用无损 PNG（100% 保护 4K 代码截图锐度与透明通道）；
+ *     仅当无损 PNG > maxBytes 时，合成 #ffffff 纯白底后走 JPEG [85, 75, 60, 45]；
+ *   - 若极端预算下 q=45 仍超出 maxBytes，则按 × 0.75 递减边长直至达标。
  */
-function encodeRgbaIntoSingleWireSlice(
+function encodeRgbaForModelWire(
   photon: PhotonModule,
   srcRgba: Uint8Array,
   srcW: number,
   srcH: number,
-  hasAlpha: boolean,
   sourceMime: string,
   maxBytes: number,
   maxDimension: number,
-  maxPixels: number,
-  minDimension: number,
-): WireImageSlice {
-  const fitsGeometry = srcW <= maxDimension && srcH <= maxDimension && srcW * srcH <= maxPixels;
+): EncodedWireImage {
+  const preferJpegOnly = sourceMime === "image/jpeg";
+  const initialFit = fitWithinBoundingBox(srcW, srcH, maxDimension);
+  let currentW = initialFit.width;
+  let currentH = initialFit.height;
+
   const baseImg = new photon.PhotonImage(srcRgba, srcW, srcH);
   try {
-    if (fitsGeometry) {
-      const tryOpaquePng =
-        srcW * srcH <= 524_288 ||
-        sourceMime === "image/bmp" ||
-        sourceMime === "image/tiff";
-      const nativeHit = tryEncodePhotonWithinBytes(photon, baseImg, maxBytes, hasAlpha, tryOpaquePng);
-      if (nativeHit) return nativeHit;
-    }
+    let smallestFallback: EncodedWireImage | null = null;
 
-    // 计算初始几何缩放比（若原图仅字节超限且 Stage 2 未命中，则从 0.85× 开始收缩）
-    const geomScale = Math.min(
-      1,
-      maxDimension / Math.max(srcW, srcH),
-      Math.sqrt(maxPixels / Math.max(1, srcW * srcH)),
-    );
-    let currentScale = fitsGeometry ? 0.85 : geomScale;
-    let fallbackSmallest: WireImageSlice | null = null;
+    while (true) {
+      const isNativeSize = currentW === srcW && currentH === srcH;
+      const workImg = isNativeSize
+        ? baseImg
+        : photon.resize(baseImg, currentW, currentH, photon.SamplingFilter.Lanczos3);
 
-    // 若存在透明通道但需要走多轮缩放压体积，缩放后仍自动保留透明或白底合成
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const targetW = Math.max(minDimension, Math.min(maxDimension, Math.floor(srcW * currentScale)));
-      const targetH = Math.max(minDimension, Math.min(maxDimension, Math.floor(srcH * currentScale)));
-      const resized = photon.resize(baseImg, targetW, targetH, photon.SamplingFilter.Lanczos3);
       try {
-        const resizedHasAlpha = hasAlpha && hasAnyTransparentPixel(resized.get_raw_pixels());
-        const hit = tryEncodePhotonWithinBytes(
-          photon,
-          resized,
-          maxBytes,
-          resizedHasAlpha,
-          targetW * targetH <= 262_144,
-        );
-        if (hit) return hit;
-
-        // 记录当前最小兜底产物（白底 q=52）以防极端噪点图
-        if (resizedHasAlpha) {
-          const matted = new photon.PhotonImage(compositeOverWhite(resized.get_raw_pixels()), targetW, targetH);
-          try {
-            const bytes = matted.get_bytes_jpeg(52);
-            fallbackSmallest = { mime: "image/jpeg", bytes, width: targetW, height: targetH };
-          } finally {
-            matted.free();
+        if (!preferJpegOnly) {
+          const pngBytes = workImg.get_bytes();
+          if (pngBytes.byteLength <= maxBytes) {
+            return {
+              mime: "image/png",
+              bytes: pngBytes,
+              width: currentW,
+              height: currentH,
+            };
           }
-        } else {
-          const bytes = resized.get_bytes_jpeg(52);
-          fallbackSmallest = { mime: "image/jpeg", bytes, width: targetW, height: targetH };
         }
-        if (fallbackSmallest.bytes.byteLength <= maxBytes) {
-          return fallbackSmallest;
+
+        let jpegTarget: PhotonImageInstance = workImg;
+        if (!preferJpegOnly) {
+          const pixels = workImg.get_raw_pixels();
+          if (hasAnyTransparentPixel(pixels)) {
+            jpegTarget = new photon.PhotonImage(compositeOverWhite(pixels), currentW, currentH);
+          }
+        }
+
+        try {
+          for (const quality of JPEG_QUALITY_LADDER) {
+            const jpegBytes = jpegTarget.get_bytes_jpeg(quality);
+            smallestFallback = {
+              mime: "image/jpeg",
+              bytes: jpegBytes,
+              width: currentW,
+              height: currentH,
+            };
+            if (jpegBytes.byteLength <= maxBytes) {
+              return smallestFallback;
+            }
+          }
+        } finally {
+          if (jpegTarget !== workImg) {
+            jpegTarget.free();
+          }
         }
       } finally {
-        resized.free();
+        if (workImg !== baseImg) {
+          workImg.free();
+        }
       }
-      if (targetW <= minDimension && targetH <= minDimension) break;
-      currentScale *= 0.8;
+
+      if (currentW === 1 && currentH === 1) break;
+      const nextW = currentW === 1 ? 1 : Math.max(1, Math.floor(currentW * 0.75));
+      const nextH = currentH === 1 ? 1 : Math.max(1, Math.floor(currentH * 0.75));
+      if (nextW === currentW && nextH === currentH) break;
+      currentW = nextW;
+      currentH = nextH;
     }
 
-    if (fallbackSmallest) return fallbackSmallest;
-    const emergencyBytes = baseImg.get_bytes_jpeg(52);
-    return { mime: "image/jpeg", bytes: emergencyBytes, width: srcW, height: srcH };
+    if (smallestFallback) return smallestFallback;
+    return {
+      mime: "image/jpeg",
+      bytes: baseImg.get_bytes_jpeg(45),
+      width: srcW,
+      height: srcH,
+    };
   } finally {
     baseImg.free();
   }
 }
 
-// ── 对外主入口一：发往上游模型的三阶图像线规处理 ─────────────────────────────
+// ── 对外主入口一：发往上游模型的单档图像线规处理 ─────────────────────────────
 
 export async function prepareImageForModelWire(
   inputBytes: Uint8Array,
@@ -1027,26 +896,20 @@ export async function prepareImageForModelWire(
 ): Promise<PreparedWireImageResult> {
   const maxBytes = options?.maxBytes ?? MODEL_WIRE_MAX_BYTES;
   const maxDimension = options?.maxDimension ?? MODEL_WIRE_MAX_DIMENSION;
-  const maxPixels = options?.maxPixels ?? MODEL_WIRE_MAX_PIXELS;
-  const minDimension = options?.minDimension ?? MODEL_WIRE_MIN_DIMENSION;
 
   const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
   const sniffed = sniffImageHeader(bytes);
 
-  // 第一阶：合规四大通用格式 0ms 原字节直通（不唤醒 WASM）
+  // 快路径：PNG / JPEG / WebP 合规原图 0ms 原字节直通（不唤醒 WASM）
   if (canHeaderPassthroughModelWire(sniffed, bytes.byteLength, options)) {
     return {
       passthrough: true,
       originalWidth: sniffed.width,
       originalHeight: sniffed.height,
-      slices: [
-        {
-          mime: sniffed.mime,
-          bytes,
-          width: sniffed.width,
-          height: sniffed.height,
-        },
-      ],
+      mime: sniffed.mime,
+      bytes,
+      width: sniffed.width,
+      height: sniffed.height,
       wasResized: false,
     };
   }
@@ -1064,114 +927,31 @@ export async function prepareImageForModelWire(
     decoded.free();
   }
 
-  // 1. EXIF 2..8 自动旋转/翻转摆正
+  // EXIF 2..8 自动旋转/翻转摆正
   const oriented = orientRgbaPixels(rawRgba, decodedW, decodedH, sniffed?.orientation ?? 1);
   const originalWidth = oriented.width;
   const originalHeight = oriented.height;
-
-  // 2. < 15px 极小图纯白底居中补齐
-  const padded = padTinyRgbaOverWhite(oriented.rgba, oriented.width, oriented.height, minDimension);
-  const workW = padded.width;
-  const workH = padded.height;
-  const workRgba = padded.rgba;
   const effectiveSourceMime = (sniffed?.mime ?? declaredMime ?? "").toLowerCase();
 
-  // 第三阶分支 3A：超限极长图（单边 > 7680px 且长宽比 >= 3.2）自动 120px 接缝重叠切片
-  const longEdge = Math.max(workW, workH);
-  const shortEdge = Math.min(workW, workH);
-  if (longEdge > maxDimension && longEdge / Math.max(1, shortEdge) >= EXTREME_LONG_ASPECT_RATIO) {
-    const isVertical = workH >= workW;
-    const maxCoverableLength =
-      MAX_LONG_IMAGE_SLICES * TARGET_SLICE_LENGTH - (MAX_LONG_IMAGE_SLICES - 1) * SLICE_SEAM_OVERLAP;
-    const preScale = Math.min(
-      1,
-      maxCoverableLength / longEdge,
-      maxDimension / Math.max(1, shortEdge),
-      maxPixels / Math.max(1, shortEdge * TARGET_SLICE_LENGTH),
-    );
-
-    let sliceSourceRgba = workRgba;
-    let sliceSourceW = workW;
-    let sliceSourceH = workH;
-    if (preScale < 1) {
-      const baseForPreScale = new photon.PhotonImage(workRgba, workW, workH);
-      const scaledW = Math.max(minDimension, Math.floor(workW * preScale));
-      const scaledH = Math.max(minDimension, Math.floor(workH * preScale));
-      const preScaledImg = photon.resize(baseForPreScale, scaledW, scaledH, photon.SamplingFilter.Lanczos3);
-      baseForPreScale.free();
-      try {
-        sliceSourceW = preScaledImg.get_width();
-        sliceSourceH = preScaledImg.get_height();
-        sliceSourceRgba = preScaledImg.get_raw_pixels();
-      } finally {
-        preScaledImg.free();
-      }
-    }
-
-    const axisLen = isVertical ? sliceSourceH : sliceSourceW;
-    const ranges = computeLongImageSliceRanges(
-      axisLen,
-      Math.min(TARGET_SLICE_LENGTH, maxDimension),
-      Math.min(SLICE_SEAM_OVERLAP, Math.floor(maxDimension / 4)),
-      MAX_LONG_IMAGE_SLICES,
-    );
-
-    const slices: WireImageSlice[] = [];
-    for (const range of ranges) {
-      const cropX = isVertical ? 0 : range.start;
-      const cropY = isVertical ? range.start : 0;
-      const cropW = isVertical ? sliceSourceW : range.length;
-      const cropH = isVertical ? range.length : sliceSourceH;
-      const subRgba = extractRgbaSubRect(sliceSourceRgba, sliceSourceW, sliceSourceH, cropX, cropY, cropW, cropH);
-      const sliceHasAlpha = hasAnyTransparentPixel(subRgba);
-      const encodedSlice = encodeRgbaIntoSingleWireSlice(
-        photon,
-        subRgba,
-        cropW,
-        cropH,
-        sliceHasAlpha,
-        effectiveSourceMime,
-        maxBytes,
-        maxDimension,
-        maxPixels,
-        minDimension,
-      );
-      slices.push(encodedSlice);
-    }
-
-    return {
-      passthrough: false,
-      originalWidth,
-      originalHeight,
-      slices,
-      wasResized: preScale < 1,
-    };
-  }
-
-  // 第二阶（100% 原始分辨率保真减重）& 第三阶分支 3B（常规超清大图 Lanczos3 等比降采样）
-  const hasAlpha = hasAnyTransparentPixel(workRgba);
-  const singleSlice = encodeRgbaIntoSingleWireSlice(
+  const encoded = encodeRgbaForModelWire(
     photon,
-    workRgba,
-    workW,
-    workH,
-    hasAlpha,
+    oriented.rgba,
+    originalWidth,
+    originalHeight,
     effectiveSourceMime,
     maxBytes,
     maxDimension,
-    maxPixels,
-    minDimension,
   );
-  const wasResized =
-    (oriented.width >= minDimension && oriented.height >= minDimension) &&
-    (singleSlice.width !== originalWidth || singleSlice.height !== originalHeight);
 
   return {
     passthrough: false,
     originalWidth,
     originalHeight,
-    slices: [singleSlice],
-    wasResized,
+    mime: encoded.mime,
+    bytes: encoded.bytes,
+    width: encoded.width,
+    height: encoded.height,
+    wasResized: encoded.width !== originalWidth || encoded.height !== originalHeight,
   };
 }
 

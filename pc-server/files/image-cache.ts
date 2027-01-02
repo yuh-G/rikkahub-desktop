@@ -122,15 +122,12 @@ function readValidWireManifest(wireKey: string, touchLru = false): WireImageCach
   if (!existsSync(manifestFile)) return null;
   try {
     const raw = JSON.parse(readFileSync(manifestFile, "utf8")) as WireImageCacheManifest;
-    if (!raw || raw.version !== IMAGE_WIRE_POLICY_VERSION || !Array.isArray(raw.slices)) {
+    if (!raw || raw.version !== IMAGE_WIRE_POLICY_VERSION) {
       return null;
     }
     if (!raw.passthrough) {
-      if (raw.slices.length === 0) return null;
-      for (const slice of raw.slices) {
-        if (!slice?.file || !existsSync(join(modelImagesCacheDir, slice.file))) {
-          return null;
-        }
+      if (!raw.file || !raw.mime || !existsSync(join(modelImagesCacheDir, raw.file))) {
+        return null;
       }
     }
     if (touchLru) {
@@ -442,37 +439,20 @@ export async function ensureModelImageFileReady(
   });
 }
 
-export interface ModelWirePreparedReadResult {
-  urls: string[];
-  originalWidth?: number;
-  originalHeight?: number;
-}
-
 /**
- * 同步读取本地图像文件对应的 1..N 条合规模型出站 data: URL 及原始视觉宽高：
- *   - 若存在 model-images 旁车清单（超限大图 / EXIF 旋转 / 极小图补白 / 极长图多片切片），直接读旁车分片；
- *   - 否则直接读原始文件字节（并用真实头部 MIME 校准 Content-Type）。
+ * 同步读取本地图像文件对应的单条合规模型出站 data: URL：
+ *   - 若存在 model-images 旁车衍生图（>2000px / >3.375MiB / GIF·BMP·TIFF 转静态 / EXIF 旋转），直接读取 <wireKey>.bin；
+ *   - 否则直接读取原始文件字节（并用真实头部 MIME 校准 Content-Type）。
  */
-export function readModelWirePreparedFromFile(
-  filePath: string,
-  fallbackMime?: string,
-): ModelWirePreparedReadResult {
-  if (!filePath || !existsSync(filePath)) return { urls: [] };
+export function readModelWireDataUrlFromFile(filePath: string, fallbackMime?: string): string {
+  if (!filePath || !existsSync(filePath)) return "";
   const wireKey = computeModelImageCacheKey(filePath);
   if (wireKey) {
     const manifest = readValidWireManifest(wireKey, true);
-    if (manifest && !manifest.passthrough && manifest.slices.length > 0) {
-      const urls: string[] = [];
-      for (const slice of manifest.slices) {
-        const slicePath = join(modelImagesCacheDir, slice.file);
-        const data = readFileSync(slicePath).toString("base64");
-        urls.push(`data:${slice.mime};base64,${data}`);
-      }
-      return {
-        urls,
-        originalWidth: manifest.originalWidth,
-        originalHeight: manifest.originalHeight,
-      };
+    if (manifest && !manifest.passthrough && manifest.file && manifest.mime) {
+      const binPath = join(modelImagesCacheDir, manifest.file);
+      const data = readFileSync(binPath).toString("base64");
+      return `data:${manifest.mime};base64,${data}`;
     }
   }
 
@@ -480,41 +460,7 @@ export function readModelWirePreparedFromFile(
   const sniffed = sniffImageHeader(rawBytes);
   const mime: string =
     (sniffed && isWireSafeImageMime(sniffed.mime) ? sniffed.mime : fallbackMime) || "image/png";
-  return {
-    urls: [`data:${mime};base64,${rawBytes.toString("base64")}`],
-    ...(sniffed ? { originalWidth: sniffed.width, originalHeight: sniffed.height } : {}),
-  };
-}
-
-export function readModelWireDataUrlsFromFile(filePath: string, fallbackMime?: string): string[] {
-  return readModelWirePreparedFromFile(filePath, fallbackMime).urls;
-}
-
-/**
- * 零大内存分配估算一张本地图片的出站 Base64 字节数（供 24 MiB 历史总载荷水位裁决消费）。
- */
-export function estimateModelWireBase64BytesFromFile(filePath: string, knownSize?: number): number {
-  if (!filePath) return 0;
-  const wireKey = computeModelImageCacheKey(filePath);
-  if (wireKey) {
-    const manifest = readValidWireManifest(wireKey, false);
-    if (manifest && !manifest.passthrough && manifest.slices.length > 0) {
-      let total = 0;
-      for (const slice of manifest.slices) {
-        total += Math.ceil(slice.bytes / 3) * 4;
-      }
-      return total;
-    }
-  }
-  let rawBytes = knownSize ?? 0;
-  if (rawBytes <= 0) {
-    try {
-      rawBytes = statSync(filePath).size;
-    } catch {
-      return 0;
-    }
-  }
-  return Math.ceil(rawBytes / 3) * 4;
+  return `data:${mime};base64,${rawBytes.toString("base64")}`;
 }
 
 // ── 删除联动与 256 MB LRU 自动淘汰 ───────────────────────────────────────────
@@ -524,7 +470,16 @@ function removeWireCacheGroup(wireKey: string): void {
   try {
     if (existsSync(manifestFile)) {
       try {
-        const parsed = JSON.parse(readFileSync(manifestFile, "utf8")) as Partial<WireImageCacheManifest>;
+        const parsed = JSON.parse(readFileSync(manifestFile, "utf8")) as Partial<WireImageCacheManifest> & {
+          slices?: Array<{ file?: string }>;
+        };
+        if (parsed.file) {
+          try {
+            unlinkSync(join(modelImagesCacheDir, parsed.file));
+          } catch {
+            /* ignore */
+          }
+        }
         for (const slice of parsed.slices ?? []) {
           if (slice?.file) {
             try {
@@ -542,7 +497,13 @@ function removeWireCacheGroup(wireKey: string): void {
   } catch {
     /* ignore */
   }
-  // 兜底扫前缀 <wireKey>-*.bin，防清单损坏时残留分片
+  try {
+    const directBin = join(modelImagesCacheDir, `${wireKey}.bin`);
+    if (existsSync(directBin)) unlinkSync(directBin);
+  } catch {
+    /* ignore */
+  }
+  // 兼容清理旧版 v1 分片 <wireKey>-*.bin
   try {
     if (existsSync(modelImagesCacheDir)) {
       const prefix = `${wireKey}-`;
@@ -666,7 +627,7 @@ export function pruneModelImagesCacheLru(maxBytes: number = MODEL_IMAGES_CACHE_M
       continue;
     }
 
-    const keyMatch = name.match(/^([0-9a-f]{32})(?:-\d+\.bin|\.json)$/);
+    const keyMatch = name.match(/^([0-9a-f]{32})(?:\.bin|-\d+\.bin|\.json)$/);
     if (!keyMatch) continue;
     const key = keyMatch[1]!;
     const group = groups.get(key) ?? { mtimeMs: 0, hasManifest: false, size: 0, files: [] };

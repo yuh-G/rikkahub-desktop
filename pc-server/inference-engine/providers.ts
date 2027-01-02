@@ -32,8 +32,17 @@ const llmFetchWithWatchdog = (url: string, init?: RequestInit): Promise<Response
 import { capturePassiveProviderUsageHeaders } from "../model-providers/usage/passive-headers";
 import { addLog } from "../api/logs";
 import { touchStream } from "../api/sse";
-import { MAX_TOOL_STEPS, mergeTokenUsage, runStreamingToolLoop, toolCallContext, STREAM_IDLE_TIMEOUT_MS, type ProviderRoundAdapter, type NormalizedToolCall } from "./tool-loop";
-export { mergeTokenUsage } from "./tool-loop";
+import {
+  MAX_TOOL_STEPS,
+  mergeTokenUsage,
+  runStreamingToolLoop,
+  toolCallContext,
+  upstreamHttpError,
+  STREAM_IDLE_TIMEOUT_MS,
+  type ProviderRoundAdapter,
+  type NormalizedToolCall,
+} from "./tool-loop";
+export { mergeTokenUsage, upstreamHttpError } from "./tool-loop";
 
 // P1-5:工具循环骨架迁至 tool-loop.ts,这里重导出维持既有导入方。
 export { MAX_TOOL_STEPS, toolCallContext };
@@ -43,20 +52,6 @@ export { MAX_TOOL_STEPS, toolCallContext };
  *  fragment——用类型判别替代字符串前缀匹配(前缀匹配曾把 Anthropic 的
  *  overloaded/rate_limit 错误当碎片吞掉,残缺回答被当正常完成落库)。 */
 export class UpstreamStreamError extends Error {}
-
-/** 上游非 2xx 统一报文(B:404 形态诊断)。404 几乎总是「URL 打错了地方」——Base URL
- *  缺/多路径段(最常见漏 /v1)、chatCompletionsPath 拼写、中转平台改版,或模型 ID 不存在
- *  (Anthropic 的 model not_found 也走 404)。这类错误的响应正文往往是一页 HTML 或空串,
- *  毫无线索,故报文带上最终请求 URL 让用户一眼定位;其他状态码语义清晰(401/403 鉴权、
- *  429 限流、400 参数),厂商正文自带解释,保持原样拼接。 */
-export function upstreamHttpError(providerItem: Provider, url: string, status: number, bodyText: string): Error {
-  const body = bodyText.slice(0, 500);
-  if (status !== 404) return new Error(`${providerItem.name} ${status}: ${body}`);
-  return new Error(
-    `${providerItem.name} 404: 接口路径不存在。实际请求 URL: ${url}\n` +
-      `请检查 Base URL 形态(是否缺少或多了 /v1 等路径段)与模型 ID 是否存在。${body ? `\n${body}` : ""}`,
-  );
-}
 
 // models.dev 开源模型目录缓存 —— 用于查询模型的最大上下文窗口,显示在对话统计行
 // (分子 = 当前上下文 = promptTokens,分母 = 模型 contextLimit)。
