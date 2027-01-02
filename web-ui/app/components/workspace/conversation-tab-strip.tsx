@@ -5,7 +5,6 @@ import { Pencil, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { RenameConversationDialog } from "~/components/rename-conversation-dialog";
-import { Button } from "~/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,

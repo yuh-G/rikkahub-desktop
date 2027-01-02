@@ -330,9 +330,8 @@ export function loadConversationNodesFromDb(db: InstanceType<typeof Database>, c
 }
 
 /** 读取全部会话(会话行 + 各自节点),组装成内存 Conversation[]。
- *  PC zip 恢复路径用:dump 读回须全量进内存当替换基底(backup/import.ts)。
- *  ⚠️ 安卓 zip 的「合并」基底改用 listAllConversationMetas + 逐会话 checkout 流式合并,
- *  不再走本函数全量驻留(B1:海量会话 + 全量节点 messages 会在导入时把 JS 堆打爆)。 */
+ *  仅供测试断言与小规模诊断使用;生产环境备份导入导出均走磁盘暂存库 SQLite 游标流式管线
+ *  (`backup/commit/staged-conversations-db.ts` + `stmt.iterate()`),严禁在海量会话路径调用本函数。 */
 export function loadAllConversationsFromDb(db: InstanceType<typeof Database>): Conversation[] {
   const conversations = loadConversationMetasFromDb(db);
   for (const conv of conversations) conv.messages = loadConversationNodesFromDb(db, conv.id);

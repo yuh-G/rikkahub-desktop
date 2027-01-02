@@ -27,14 +27,14 @@ export type ModelCallErrorAnnotation = {
 /** 压缩发生点标记:压缩完成时打在"当时的最新一条消息"上(对话模式 auxiliary.ts /
  *  工作区 orchestrator applyCapturedEngineCompactions)。前端据此在该消息下方渲染
  *  "上下文已压缩"分割线——锚定用户发起压缩的位置,线上的会话已被压缩处理。
- *  PC 特有注解,安卓导出时过滤(backup/export.ts PC_ONLY_ANNOTATION_TYPES)。 */
+ *  PC 特有注解,安卓导出时过滤(backup/android-codec/message-codec.ts)。 */
 export type CompactionBoundaryAnnotation = {
   type: "compaction_boundary";
 };
 
 /** 纯文本对话模型遇到用户上传图片、本轮未调用生图工具且未拿到有效 OCR 文本时的后置重提示注解:
  *  落在模型(ASSISTANT)回复消息上而非用户气泡下,引导一键绑定视觉模型为 OCR 或跳转场景模型设置。
- *  PC 特有注解,安卓导出时过滤(backup/export.ts PC_ONLY_ANNOTATION_TYPES)。 */
+ *  PC 特有注解,安卓导出时过滤(backup/android-codec/message-codec.ts)。 */
 export type OcrFallbackErrorAnnotation = {
   type: "ocr_fallback_error";
   reason: "unconfigured" | "failed";

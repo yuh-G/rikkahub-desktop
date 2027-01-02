@@ -265,14 +265,13 @@ cd rikkahub-app
 | `libayatana-appindicator3`（選用） | 系統匣圖示（未安裝時仍可正常執行，關閉視窗會自動退化為直接結束） |
 | `espeak-ng`（選用） | 系統文字轉語音 |
 | `xclip`（X11）或 `wl-clipboard`（Wayland）（選用） | 剪貼簿工具 |
-| `unzip`、`zip`（選用） | 備份匯出與還原、從 ZIP 匯入技能 |
 
 ```bash
 # Debian / Ubuntu
-sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 espeak-ng xclip unzip zip
+sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 espeak-ng xclip
 
 # Fedora / RHEL
-sudo dnf install webkit2gtk4.1 libayatana-appindicator-gtk3 espeak-ng xclip unzip zip
+sudo dnf install webkit2gtk4.1 libayatana-appindicator-gtk3 espeak-ng xclip
 ```
 
 ### Docker
@@ -309,7 +308,7 @@ services:
 - **映像檔標籤**跟隨發布版本（`v2.0.0-preview-v7` 等），`latest` 為最新發布版，`main` 跟隨主分支。映像檔使用 cosign 簽章。
 - **更新**時拉取新映像檔並重建容器即可，容器內不提供應用程式內更新。
 - **代理**跟隨容器的 `HTTP_PROXY`、`HTTPS_PROXY` 與 `NO_PROXY` 環境變數。
-- 映像檔已內建 `unzip` / `zip`；無頭容器中沒有剪貼簿和系統語音。
+- 無頭容器中沒有剪貼簿和系統語音。
 - 如需自行建置，在儲存庫根目錄執行 `docker build -t rikkahub .`。
 
 > [!IMPORTANT]

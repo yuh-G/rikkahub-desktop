@@ -78,12 +78,12 @@ import {
   TITLE_CHARACTER_LIMIT,
 } from "../app-config/prompts";
 
-// 1.1.1 内置供应商重排迁移标记。模块级导出:恢复备份时由 backup/import.ts 预置
+// 1.1.1 内置供应商重排迁移标记。模块级导出:恢复备份时由 backup/commit/restore-committer.ts 预置
 // (备份里的 providers 顺序就是用户排好的顺序,恢复后重排只会破坏它,见 R4-1)。
 export const PROVIDER_REORDER_MIGRATION = "provider-reorder-1.1.1";
 
 // 2.0.0-preview-v4 二次重排(2026-09-26 用户拍板:钠API 前置 DeepSeek、智谱/月之暗面
-// 紧随、MiniMax/MIMO 贴腾讯混元、硅基流动下架)。同样登记进 import.ts 的恢复保证清单。
+// 紧随、MiniMax/MIMO 贴腾讯混元、硅基流动下架)。同样登记进 restore-committer.ts 的恢复保证清单。
 export const PROVIDER_REORDER_MIGRATION_V2 = "provider-reorder-2.0.0-preview-v4";
 
 // 「Claude 提示缓存」改成三态、官方端点默认开(方案 §5.17.3,D31)。此前加载时把不填压成 false,官方端点上存着的
@@ -91,7 +91,7 @@ export const PROVIDER_REORDER_MIGRATION_V2 = "provider-reorder-2.0.0-preview-v4"
 // 带走(BACKUP_CARRIED_MIGRATIONS):恢复新备份不再改用户的选择;旧备份没带标记,恢复后与升级同口径再跑一次。
 export const PROMPT_CACHE_OFFICIAL_DEFAULT_MIGRATION = "prompt-cache-official-default-2.0.0-preview-v6";
 
-// 描述设置数据形状(而非本机安装史)的迁移标记:写进 pc-backup.json,恢复时随设置一起回来(backup/export.ts)。
+// 描述设置数据形状(而非本机安装史)的迁移标记:写进 pc-backup.json,恢复时随设置一起回来(backup/pc-snapshot)。
 // 含供应商/搜索引擎预置目录收纳标记:新备份带走后不会误收用户手动添加的空供应商/搜索项;旧备份不带标记,恢复时自动收纳。
 export const BACKUP_CARRIED_MIGRATIONS: readonly string[] = [
   PROMPT_CACHE_OFFICIAL_DEFAULT_MIGRATION,
@@ -472,7 +472,7 @@ export function normalizeState(input: Partial<State>): State {
   // 引用,settings(助手/用户头像等)漏改,安卓私有路径在 PC 上永远无法解析(头像丢失)。
   // file ledger 的 fileName 保留安卓原始文件名,可精确回链成 /api/files/<id>/content。
   // 只动 file:// 形态字符串(fileSchemeOnly),改写后不再匹配 → 天然幂等;新导入已在
-  // backup/import.ts 就地改写,此处专救存量数据。
+  // backup/android-codec 就地改写,此处专救存量数据。
   if (JSON.stringify(normalized.settings).includes("file://")) {
     const uploadNameToId = new Map<string, number>();
     for (const f of normalized.files) {

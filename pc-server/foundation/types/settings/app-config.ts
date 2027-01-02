@@ -17,7 +17,7 @@ export interface AppConfig {
   webPasswordHash?: string;
   /** PC-only:自定义 bash 可执行文件路径(如 C:\cygwin64\bin\bash.exe)。
    *  空串 = 未指定,getShellConfig 走自动探测(系统 Git Bash → 内嵌兜底)。
-   *  机器级绝对路径,导出备份时剥离(PC→APP/跨机无意义,见 backup/export.ts stripPcOnly)。 */
+   *  机器级绝对路径,导出备份时剥离(PC→APP/跨机无意义,见 backup/pc-snapshot 与 backup/android-codec)。 */
   shellPath?: string;
   /** PC-only 开发者字段:工作区引擎(pi)额外加载的插件位置(入口文件或包目录的绝对路径),不经插件记录与
    *  助手绑定,对所有工作区会话生效(插件开发与验收用,无界面;正式入口是 enginePlugins)。空数组 = 不加载。

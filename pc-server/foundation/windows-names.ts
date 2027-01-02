@@ -10,7 +10,7 @@
 //
 // 防线三层(调用方分布):
 //   ①写入阻断 — workspace/boundary.ts(模型工具写/建目录)、workspace/files.ts(重命名)、
-//     backup/export.ts(staging 清洗,行为冻结:保留名加 _ 前缀);
+//     backup/archive/path-safety.ts(ZIP 归档清洗,行为冻结:保留名加 _ 前缀);
 //   ②出生点清扫 — workspace/files.ts 的 sweepWorkspaceReservedNameArtifacts
 //     (bash 工具执行后 + 每轮生成开始时,对工作区根做顶层清扫,存量残留自愈);
 //   ③处置能力 — workspace/files.ts 的文件面板 list/preview/rename/delete 经
@@ -19,8 +19,8 @@
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 
-/** 裸名或带任意扩展名(nul、nul.txt、conin$、com¹ 都命中),大小写不敏感。与 backup/export.ts 的
- *  staging 清洗规则同源(该处行为冻结:Android 互导契约)。 */
+/** 裸名或带任意扩展名(nul、nul.txt、conin$、com¹ 都命中),大小写不敏感。与 backup/archive/path-safety.ts 的
+ *  归档清洗规则同源(该处行为冻结:Android 互导契约)。 */
 const WINDOWS_RESERVED_NAME_RE =
   /^(con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(\.|$)/i;
 

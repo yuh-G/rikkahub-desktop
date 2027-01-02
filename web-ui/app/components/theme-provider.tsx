@@ -277,7 +277,7 @@ function scopeCssForTheme(value: string, dataThemeId: string, mode: "light" | "d
 
 // ─── 持久化(专题8:重置/遗忘专项) ───────────────────────────────────────
 // 主题的权威存储从 localStorage 迁至后端 settings.displaySetting(PC-only 键,
-// 导出安卓时剥离,见 pc-server/backup/export.ts pcOnlyDisplayFields)。
+// 导出安卓时剥离,见 pc-server/backup/android-codec/settings-contracts.ts)。
 // 动机:Tauri 窗口的 origin 是 http://localhost:<端口>,localStorage 按 origin 隔离,
 // 用户改端口(或首选端口被占、启动时自动顺延)后自定义主题/明暗模式全部"消失"。
 // 首帧同步初值来自 settings 镜像(store 初值,见 lib/settings-mirror.ts),权威快照

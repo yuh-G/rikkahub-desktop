@@ -979,7 +979,7 @@ export function useListReveal() {
 
 export function SettingsListRow({
   id,
-  index,
+  index: _index,
   active,
   flash,
   onFlashEnd,

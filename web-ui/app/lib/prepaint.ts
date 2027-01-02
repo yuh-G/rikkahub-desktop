@@ -75,7 +75,7 @@ export function patchPrepaintSnapshot(patch: Partial<PrepaintSnapshot>): void {
     }
     if (!changed) return;
   }
-  const next: PrepaintSnapshot = { ...(prev ?? {}), ...patch };
+  const next: PrepaintSnapshot = { ...prev, ...patch };
   memorySnapshot = next;
   try {
     localStorage.setItem(PREPAINT_STORAGE_KEY, JSON.stringify(next));

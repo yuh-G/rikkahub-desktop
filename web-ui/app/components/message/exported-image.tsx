@@ -427,7 +427,6 @@ function ExportedMessage({
               key={i}
               part={part}
               expandReasoning={expandReasoning}
-              isUser={isUser}
               t={t}
             />
           ))}
@@ -440,12 +439,10 @@ function ExportedMessage({
 function PartView({
   part,
   expandReasoning,
-  isUser,
   t,
 }: {
   part: UIMessagePart;
   expandReasoning: boolean;
-  isUser: boolean;
   t: (k: string, p?: Record<string, unknown>) => string;
 }) {
   if (part.type === "text") {

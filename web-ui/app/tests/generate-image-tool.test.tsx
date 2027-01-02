@@ -15,7 +15,6 @@ import { GenerateImageToolCard } from "~/components/message/parts/generate-image
 import { TooltipProvider } from "~/components/ui/tooltip";
 import "~/i18n";
 import { groupMessageParts } from "~/lib/message-grouping";
-import { useSettingsStore } from "~/stores";
 import type { Settings, ToolPart, UIMessagePart } from "~/types";
 
 function makeGenerateImageToolPart(

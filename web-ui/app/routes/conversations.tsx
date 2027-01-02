@@ -1711,7 +1711,7 @@ const ConversationTimeline = React.memo(
         ? entry.detail.latestCheckpointNodeIndex
         : -1;
     const lastCheckpointGlobalIdxAt = React.useMemo(() => {
-      const result: number[] = new Array(selectedNodeMessages.length);
+      const result = Array.from<number>({ length: selectedNodeMessages.length });
       let latest =
         serverLatestCheckpointIdx > 0 && serverLatestCheckpointIdx < nodesOffset
           ? serverLatestCheckpointIdx

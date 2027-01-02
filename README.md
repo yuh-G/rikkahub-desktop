@@ -266,14 +266,13 @@ Runtime system packages:
 | `libayatana-appindicator3` (optional) | System tray icon (without it, the app still runs and closes cleanly on window exit) |
 | `espeak-ng` (optional) | System text to speech |
 | `xclip` (X11) or `wl-clipboard` (Wayland) (optional) | The clipboard tool |
-| `unzip`, `zip` (optional) | Backup export and restore, skill import from ZIP |
 
 ```bash
 # Debian / Ubuntu
-sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 espeak-ng xclip unzip zip
+sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 espeak-ng xclip
 
 # Fedora / RHEL
-sudo dnf install webkit2gtk4.1 libayatana-appindicator-gtk3 espeak-ng xclip unzip zip
+sudo dnf install webkit2gtk4.1 libayatana-appindicator-gtk3 espeak-ng xclip
 ```
 
 ### Docker
@@ -310,7 +309,7 @@ Then open `http://localhost:8080`.
 - **Tags** follow releases (`v2.0.0-preview-v7`, …), `latest` is the newest release and `main` tracks the main branch. Images are signed with cosign.
 - **To update**, pull the new image and recreate the container. The in-app updater is disabled in containers.
 - **Proxy** settings come from the container's `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` environment variables.
-- `unzip` and `zip` are included. Clipboard and system speech are not available in a headless container.
+- Clipboard and system speech are not available in a headless container.
 - To build the image yourself, run `docker build -t rikkahub .` in the repository root.
 
 > [!IMPORTANT]

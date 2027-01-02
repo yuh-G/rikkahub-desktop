@@ -1,23 +1,8 @@
-#  — Stage 0: System tools for runtime (unzip, zip) —
-# Use the same Debian version as distroless/base-debian12 (bookworm)
-#
-# 运行时依赖登记(distroless 极简,这些二进制/库不在基础镜像里,须显式 bund 或接受降级):
-#   - zip/unzip:备份导出 pc-server/backup/zip.ts:146 在非 Windows 平台 spawn `zip` CLI ——
-#     缺它导出即崩。本 Stage bund 进镜像(见下)。
-#   - fc-list(fontconfig):系统字体枚举 pc-server/assets/fonts.ts:176 —— 未 bund,缺失时
+# 运行时依赖登记(distroless 极简,这些二进制/库不在基础镜像里):
+#   - ZIP 归档/解包:备份导入导出(pc-server/backup/archive/)、Skill 导入与 DOCX 提取均已收敛为
+#     纯 Bun/node:zlib 流式引擎,零外部 zip/unzip 二进制依赖。
+#   - fc-list(fontconfig):系统字体枚举 pc-server/assets/fonts.ts —— 未 bund,缺失时
 #     静默回退内置兜底清单,PDF 导出可选字体变少,不致命。
-FROM debian:bookworm-slim AS tools
-RUN apt-get update && apt-get install -y --no-install-recommends unzip zip && \
-    rm -rf /var/lib/apt/lists/*
-
-# Bundle binaries and every shared library they depend on into /tools
-RUN mkdir -p /tools/bin && \
-    cp /usr/bin/unzip /usr/bin/zip /tools/bin/ && \
-    ldd /usr/bin/unzip /usr/bin/zip 2>/dev/null | \
-    awk '/=> \// {print $3}' | sort -u | \
-    while read -r lib; do \
-      install -D "$lib" "/tools$lib"; \
-    done
 
 #  — Stage 1: Build —
 # --platform=$BUILDPLATFORM ensures Bun runs natively (no QEMU emulation).
@@ -102,7 +87,6 @@ RUN set -eux; \
 FROM gcr.io/distroless/base-debian12
 WORKDIR /app
 
-COPY --from=tools /tools/ /
 COPY --from=builder /build/pc-server/rikkahub-pc ./
 COPY --from=builder /build/build/client/ ./web-ui/build/client/
 # 8-5:品牌图标与内置字体随镜像分发(Tauri 形态经 bundle resources 携带,Docker 需显式拷)

@@ -32,8 +32,6 @@ export const AUR_OPTDEPENDS = [
   "espeak-ng: system text-to-speech",
   "wl-clipboard: clipboard tool support on Wayland",
   "xclip: clipboard tool support on X11",
-  "unzip: backup restore and skill import from ZIP",
-  "zip: backup export to ZIP",
 ] as const;
 export const AUR_PROVIDES = ["rikkahub-desktop", "rikkahub-pc"] as const;
 export const AUR_CONFLICTS = ["rikkahub-desktop", "rikkahub-pc"] as const;

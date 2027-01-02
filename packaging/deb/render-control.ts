@@ -32,8 +32,6 @@ export const DEB_RECOMMENDS = [
 export const DEB_SUGGESTS = [
   "espeak-ng",
   "xclip | wl-clipboard",
-  "unzip",
-  "zip",
 ] as const;
 
 /**
