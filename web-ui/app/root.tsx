@@ -24,7 +24,10 @@ import { UpdateDialog, type UpdateInfo } from "./components/update-dialog";
 import { WebAuthGate } from "./components/web-auth-gate";
 import { ExposedBanner } from "./components/exposed-banner";
 import { StartupGate } from "./components/startup-gate";
-import Logo from "./components/logo";
+import {
+  StartupSplashCurtain,
+  StartupSplashView,
+} from "./components/startup-splash-curtain";
 import { FontFaceInjector } from "./components/font-face-injector";
 import { openExternal } from "./lib/external-link";
 import { createId } from "./lib/id";
@@ -133,6 +136,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
               ".dark #rikkahub-splash .sp-dots i{background:rgba(235,237,234,.46)}",
               "@keyframes rikkahub-splash-pulse{0%,100%{opacity:.3}40%{opacity:1}}",
               "@media (prefers-reduced-motion:reduce){#rikkahub-splash .sp-dots i{animation-duration:2.4s}}",
+              '#rikkahub-splash[data-exiting="true"]{opacity:0;pointer-events:none;transition:opacity 180ms cubic-bezier(.22,1,.36,1)}',
+              '@media (prefers-reduced-motion:reduce){#rikkahub-splash[data-exiting="true"]{transition:none}}',
             ].join("\n"),
           }}
         />
@@ -233,11 +238,21 @@ function AppContent() {
       window.removeEventListener("keydown", onKeyDown, { capture: true });
     };
   }, []);
+  const [fontFacesSettled, setFontFacesSettled] = React.useState(false);
+  const [splashReleased, setSplashReleased] = React.useState(false);
+  const markFontFacesSettled = React.useCallback(() => {
+    setFontFacesSettled(true);
+  }, []);
+  const markSplashReleased = React.useCallback(() => {
+    setSplashReleased(true);
+  }, []);
+
   // KaTeX 字体预热:字体本来在首条数学公式渲染时才按需加载,加载完成又触发
   // 全列表重排,恰好压在打开会话的关键路径上(探针实测:点击后 ~570ms 才开始
-  // 拉字体,随后一波重排)。启动后的空闲期提前拉取,打开会话时字体已就位。
+  // 拉字体,随后一波重排)。待启动幕布揭幕后再进入空闲期拉取:既保证打开会话时字体已就位,
+  // 又绝不混入首屏 document.fonts.ready 队列拖慢主界面揭幕。
   React.useEffect(() => {
-    if (typeof document === "undefined" || !document.fonts?.load) return;
+    if (!splashReleased || typeof document === "undefined" || !document.fonts?.load) return;
     const warm = () => {
       void document.fonts.load('400 16px "KaTeX_Main"');
       void document.fonts.load('italic 400 16px "KaTeX_Math"');
@@ -256,7 +271,7 @@ function AppContent() {
     }
     const t = window.setTimeout(warm, 1000);
     return () => window.clearTimeout(t);
-  }, []);
+  }, [splashReleased]);
   useSettingsSubscription();
   React.useEffect(() => startGitHubStarPromptSync(), []);
   useMemorySubscription();
@@ -456,7 +471,11 @@ function AppContent() {
       <ExposedBanner />
       <WebAuthGate />
       <StartupGate />
-      <FontFaceInjector />
+      <FontFaceInjector onSettled={markFontFacesSettled} />
+      <StartupSplashCurtain
+        fontFacesSettled={fontFacesSettled}
+        onRelease={markSplashReleased}
+      />
       <Toaster position="top-center" />
       <GlobalConfirmDialog />
       <SilentUpdateChecker />
@@ -482,21 +501,7 @@ export default function App() {
 // 占位)与本屏逐像素一致——版式/色值/字号/动画任一处改动,两边同步改(那里是原生
 // HTML,暗色走 prefers-color-scheme 而非 .dark 类)。
 export function HydrateFallback() {
-  return (
-    <div id="rikkahub-splash">
-      <div className="sp-brand">
-        {/* viewBox 紧贴 N2 双翼交织锋刃墨迹边界(x99 y73 w314 h345),
-            SVG 盒 = 徽标可见边界,flex 垂直居中即墨迹居中,文字对齐才有可靠基准 */}
-        <Logo aria-hidden viewBox="99 73 314 345" />
-        <span>RikkaHub</span>
-      </div>
-      <div className="sp-dots">
-        {[0, 1, 2].map((i) => (
-          <i key={i} style={{ animationDelay: `${i * 0.22}s` }} />
-        ))}
-      </div>
-    </div>
-  );
+  return <StartupSplashView />;
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
