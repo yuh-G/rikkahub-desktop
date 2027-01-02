@@ -22,14 +22,32 @@ describe("consumeParentShellPid", () => {
 });
 
 describe("startParentShellWatchdog", () => {
-  test("win32 平台默认不启动轮询（由 Windows Job Object 接管）", () => {
+  test("win32 平台作为 Job Object 双保险同样启用 ESRCH 探活，且不因 ppid 静态不等而误触发停机", async () => {
+    let alive = true;
     let called = 0;
-    const timer = startParentShellWatchdog(1234, () => { called += 1; }, {
+    const timer = startParentShellWatchdog(1234, () => {
+      called += 1;
+    }, {
       platform: "win32",
-      intervalMs: 10,
+      intervalMs: 15,
+      // Windows 下进程 ppid 静态不变,即使后续不等于 parentPid 也绝不能单凭 ppid 误判父壳死亡
+      getPpid: () => 9999,
+      probe: () => {
+        if (!alive) {
+          const err = new Error("No such process") as Error & { code: string };
+          err.code = "ESRCH";
+          throw err;
+        }
+      },
     });
-    expect(timer).toBeNull();
+    expect(timer).not.toBeNull();
+    await Bun.sleep(35);
     expect(called).toBe(0);
+
+    alive = false;
+    await Bun.sleep(45);
+    if (timer) clearInterval(timer);
+    expect(called).toBe(1);
   });
 
   test("kill(pid, 0) 抛出 ESRCH 时立即触发优雅停机回调且只触发一次", async () => {

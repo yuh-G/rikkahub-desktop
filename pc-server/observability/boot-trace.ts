@@ -73,18 +73,35 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+export interface CaptureBootTraceOptions {
+  /**
+   * 当调用方已持有当前 dataDir 的 OS 排他内核锁时传入自身 PID(如 process.pid)。
+   * 此时同一 logsDir 下不可能存在第二个合法运行中的主程序实例,凡 pid !== exclusiveOwnerPid 的
+   * server.boot.pending.<pid>.log 均属前次未干净退出残留,不再受开机后系统服务复用旧 PID 干扰。
+   */
+  exclusiveOwnerPid?: number;
+}
+
 /** 列出目录里的全部尸体 pending(排除仍存活实例的),按 mtime 升序。 */
-function deadPendingFilesIn(dir: string): string[] {
+function deadPendingFilesIn(dir: string, options?: CaptureBootTraceOptions): string[] {
   let names: string[] = [];
   try {
     names = readdirSync(dir).filter((f) => f.startsWith(PENDING_PREFIX) && f.endsWith(".log"));
   } catch {
     return [];
   }
+  const exclusiveOwnerPid = options?.exclusiveOwnerPid;
   const dead: string[] = [];
   for (const name of names) {
     const match = name.match(/^server\.boot\.pending\.(\d+)\.log$/);
-    if (match && isPidAlive(Number(match[1]))) continue; // 邻居实例活着:不是尸体
+    if (match) {
+      const filePid = Number(match[1]);
+      if (typeof exclusiveOwnerPid === "number") {
+        if (filePid === exclusiveOwnerPid) continue;
+      } else if (isPidAlive(filePid)) {
+        continue; // 未声明排他持有者时保留多实例活性过滤
+      }
+    }
     dead.push(name); // 含旧固定名(无 pid 无从判活,视为尸体——升级后首启一次性收编)
   }
   return dead.sort((a, b) => {
@@ -158,9 +175,9 @@ function verdictOf(body: string): { text: string; level: CrashVerdictLevel } {
  * 随后删除尸体。多具尸体(dev 与壳并跑后双亡,罕见)按时间合并,等级取最重(任一
  * abnormal 即 abnormal)。仍存活实例的 pending 绝不触碰。返回是否发生了转存。
  */
-export function capturePreviousBootTraceIn(dir: string): boolean {
+export function capturePreviousBootTraceIn(dir: string, options?: CaptureBootTraceOptions): boolean {
   try {
-    const dead = deadPendingFilesIn(dir);
+    const dead = deadPendingFilesIn(dir, options);
     if (!dead.length) return false;
     const sections: string[] = [];
     let worst: CrashVerdictLevel = "external";
@@ -246,9 +263,9 @@ export function engineHostTracePathIn(dir: string, pid: number): string {
 /** 本进程正在写的 pending 前缀;null = 没开(或已干净退出)。 */
 let activePrefix: string | null = null;
 
-/** 启动最早期调用:先转存上次崩溃残留(若有),再为本次开 pending。 */
+/** 启动早期(拿到 dataDir 排他锁后)调用:先转存上次崩溃残留(若有),再为本次开 pending。 */
 export function bootTraceStartup(): void {
-  capturePreviousBootTraceIn(logsDir);
+  capturePreviousBootTraceIn(logsDir, { exclusiveOwnerPid: process.pid });
   activePrefix = beginBootTraceIn(logsDir) ? PENDING_PREFIX : null;
 }
 

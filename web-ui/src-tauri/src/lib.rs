@@ -128,17 +128,70 @@ fn request_sidecar_shutdown(port: u16) -> bool {
     }
 }
 
-/// Take the child out of the state and shut it down: graceful HTTP first, hard kill after.
+/// 等待指定 PID 的子进程在操作系统内核中真正终结(句柄表与文件锁已全部回收)。
+#[cfg(windows)]
+fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+
+    if pid == 0 {
+        return true;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return true;
+        };
+        let timeout_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+        let wait_rc = WaitForSingleObject(handle, timeout_ms);
+        let _ = CloseHandle(handle);
+        wait_rc == WAIT_OBJECT_0
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return true;
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        let rc = unsafe { libc::kill(pid as i32, 0) };
+        if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        thread::sleep((deadline - now).min(Duration::from_millis(15)));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn wait_for_process_exit(_pid: u32, timeout: Duration) -> bool {
+    thread::sleep(timeout.min(Duration::from_millis(300)));
+    false
+}
+
+/// Take the child out of the state and shut it down: graceful HTTP first, hard kill only on timeout.
 fn shutdown_sidecar(state: &SidecarState) {
     let Some(child) = state.child.lock().unwrap().take() else {
         return;
     };
+    let pid = child.pid();
     let port = state.port.load(Ordering::Relaxed);
     if port != 0 && request_sidecar_shutdown(port) {
-        // 200 已确认数据落盘,服务端随即自退;稍等让它体面退出,kill 只是兜底清理。
-        thread::sleep(Duration::from_millis(300));
+        // 200 已确认数据落盘,服务端随即在 ~100ms 后关闭监听/引擎宿主并 process.exit(0);
+        // 用内核同步原语等它真正终结(句柄表与 pc-server.lock 内核锁同步释放),
+        // 既省去固定盲睡 300ms 的额外延迟,又避免对已体面自退的进程补发 TerminateProcess。
+        if wait_for_process_exit(pid, Duration::from_millis(1200)) {
+            return;
+        }
     }
     let _ = child.kill();
+    let _ = wait_for_process_exit(pid, Duration::from_millis(500));
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -502,7 +555,9 @@ fn bind_to_kill_on_close_job(child_pid: u32) {
         JobObjectExtendedLimitInformation, JOBOBJECT_BASIC_LIMIT_INFORMATION,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
 
     static JOB_HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
@@ -534,7 +589,9 @@ fn bind_to_kill_on_close_job(child_pid: u32) {
             return;
         }
         let job = HANDLE(job_raw as *mut _);
-        let proc = match OpenProcess(PROCESS_ALL_ACCESS, false, child_pid) {
+        // AssignProcessToJobObject 仅需 PROCESS_SET_QUOTA | PROCESS_TERMINATE(微软官方最小权限契约),
+        // 避免请求 PROCESS_ALL_ACCESS(含 WRITE_DAC/WRITE_OWNER)被企业级杀软/EDR 误拦截导致绑定静默失败。
+        let proc = match OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, child_pid) {
             Ok(h) => h,
             Err(err) => {
                 eprintln!("[sidecar:job] OpenProcess failed: {err:?}");

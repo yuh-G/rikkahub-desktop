@@ -13,7 +13,14 @@ import { error, json } from "./api/request";
 import { startAnalytics } from "./app-config/analytics";
 import { bootstrap } from "./bootstrap";
 import { getStartupStatus, isStartupReady, markStartupFailed, markStartupReady } from "./foundation/startup-gate";
-import { DataDirLockedError, acquireDataDirLock, releaseDataDirLock } from "./persistence/instance-lock";
+import {
+  DataDirLockedError,
+  acquireDataDirLock,
+  releaseDataDirLock,
+  updateDataDirLockMetadata,
+  type ServerRuntimeMode,
+} from "./persistence/instance-lock";
+import { APP_VERSION } from "./updates/index";
 import { runDataDirHygiene } from "./persistence/data-dir-hygiene";
 import { generating } from "./conversations/generation-state";
 import { handleAuthTokenRequest, handleWebAuthStatus, isWebAuthAuthorized, warnIfExposedWithoutAuth } from "./api/auth";
@@ -36,13 +43,23 @@ import { disposeEngineHosts } from "./engines";
 // 定时器/游离 Promise 顶层抛错(SIGINT/SIGTERM 的优雅停机在文件尾另行注册)。
 installProcessSafetyNet();
 
-// R1 取证:启动/崩溃黑匣子。尽早开——子进程角色已在入口 server.ts 分走,此处是主程序的真正起点。
-// 内部先把上次可能残留的崩溃 pending 转存成 server.log,再为本次会话开 pending 标记;
-// 任何 IO 失败都静默降级(取证绝不阻塞启动)。干净退出时由 bootCleanExit 删净,正常用下来
-// logs/ 里什么都不留。
-bootTraceStartup();
-bootMilestone("进程拉起");
 const parentShellPid = consumeParentShellPid();
+
+const args = new Set(Bun.argv.slice(1));
+const portIndex = Bun.argv.findIndex((arg) => arg === "--port");
+const portEqualsArg = Bun.argv.find((arg) => arg.startsWith("--port="));
+const portValue = portEqualsArg?.split("=")[1] ?? (portIndex >= 0 ? Bun.argv[portIndex + 1] : undefined);
+
+// 界面消费者:Tauri 壳 spawn sidecar 时带 --ui-shell,或便携模式会自动开浏览器。二者都
+// 没有(如 Linux 上 --no-open 的无头服务、--dev)时绝不启用 origin 接力——旧端口可能正被
+// nginx 指着,为无头实例挂临时监听只会添乱。
+const willOpenBrowser = !args.has("--dev") && !args.has("--no-open");
+const uiConsumer = args.has("--ui-shell") || willOpenBrowser;
+const runtimeMode: ServerRuntimeMode = RUNNING_IN_CONTAINER
+  ? "container"
+  : args.has("--ui-shell")
+    ? "desktop"
+    : "cli";
 
 // R1-4:壳(lib.rs)在 stdout 解析的单行诊断标记。release 壳下 stderr 不可见,启动失败
 // 的真实原因全靠它带出去;消息压成单行,壳原样弹窗展示。code 对齐 process.exit 码,
@@ -50,7 +67,7 @@ const parentShellPid = consumeParentShellPid();
 function emitStartupFatal(code: number, message: string): void {
   console.log(`RIKKAHUB_FATAL:${code}:${message.replace(/\s*\r?\n\s*/g, " ")}`);
   // R1 取证:JS 启动失败点也往 pending 落一行——进程即便在退出前来不及走干净路径,
-  // 这句也已留在 pending 里,下次启动 capture 转存后能看到真实原因。
+  // 这句也已留在 pending 里,下次启动 capture 转存后能看到真实原因(未拿锁前 activePrefix 为 null 自动空转)。
   bootNote("startupFatal", `[code ${code}] ${message}`);
 }
 
@@ -61,21 +78,33 @@ function abortStartup(code: number, message: string, logLine = message): never {
   process.exit(code);
 }
 
-// 1-5/R1-1:dataDir 单实例互斥必须先于绑端口——若后到实例先绑了端口再发现锁被占,
-// 壳已拿到端口标记并导航,只会看到一扇死窗口。锁是纯文件操作,不拖慢端口标记。
-// bootstrap(状态装载+迁移链)则移到 Bun.serve 之后异步执行,见文件尾。
+// 1-5/R1-1:dataDir OS 内核级排他锁必须先于 bootTraceStartup 与端口绑定——
+// 未拿到排他锁前严禁读写或清扫 dataDir/logs/,否则撞锁退出的第二实例会在活实例的 logs/ 下
+// 种下伪崩溃 pending 导致下次启动误报异常退出;若锁路径权限异常或损坏,也在绑端口前发 FATAL:1。
 try {
-  acquireDataDirLock();
-  bootMilestone("已拿数据目录锁");
+  acquireDataDirLock({
+    metadata: {
+      version: APP_VERSION,
+      mode: runtimeMode,
+    },
+  });
+  // 持锁至进程真正退出的最后一刻(覆盖优雅停机 HTTP 响应尾窗与 engine-host 停机收尾)
+  process.once("exit", () => releaseDataDirLock());
 } catch (err) {
   if (err instanceof DataDirLockedError) abortStartup(3, err.message);
-  throw err;
+  const reason = err instanceof Error ? err.message : String(err);
+  abortStartup(
+    1,
+    `无法锁定数据目录 ${dataDir}（${reason}）。请检查目录读写权限或该路径是否被异常占用。`,
+  );
 }
 
-const args = new Set(Bun.argv.slice(1));
-const portIndex = Bun.argv.findIndex((arg) => arg === "--port");
-const portEqualsArg = Bun.argv.find((arg) => arg.startsWith("--port="));
-const portValue = portEqualsArg?.split("=")[1] ?? (portIndex >= 0 ? Bun.argv[portIndex + 1] : undefined);
+// R1 取证:确认独占 dataDir 后立即开启启动/崩溃黑匣子。
+// 内部先把上次可能残留的崩溃 pending 转存成 server.log(已持排他锁,无视旧 PID 是否被系统服务复用),
+// 再为本次会话开 pending 标记;任何 IO 失败都静默降级。干净退出时由 bootCleanExit 删净。
+bootTraceStartup();
+bootMilestone("进程拉起");
+bootMilestone("已拿数据目录锁");
 
 if (process.platform === "linux") {
   const missing: string[] = [];
@@ -128,12 +157,7 @@ function resolveBindHostname(): string {
 
 const bindHostname = resolveBindHostname();
 // warnIfExposedWithoutAuth 读 state.settings(是否已设访问密码),在 bootstrap 就绪后执行。
-
-// 界面消费者:Tauri 壳 spawn sidecar 时带 --ui-shell,或便携模式会自动开浏览器。二者都
-// 没有(如 Linux 上 --no-open 的无头服务、--dev)时绝不启用 origin 接力——旧端口可能正被
-// nginx 指着,为无头实例挂临时监听只会添乱。
-const willOpenBrowser = !args.has("--dev") && !args.has("--no-open");
-const uiConsumer = args.has("--ui-shell") || willOpenBrowser;
+let httpShutdownTimerArmed = false;
 
 // Origin 白名单：拦截恶意网页对本机服务的跨站请求（浏览器会自动带上 Origin，
 // 而 localhost 服务默认不受同源策略保护——任意网页都能 fetch http://127.0.0.1:8080）。
@@ -234,13 +258,17 @@ function serveOn(hostname: string, port: number) {
             return error("Forbidden: shutdown is loopback-only", 403);
           }
           await flushAllStateBeforeExit();
-          // 响应发出后再停服自退;100ms 让 200 先落到壳侧。引擎宿主进程限时停掉(壳先硬杀了也无妨:主程序没了它自己结束)
-          setTimeout(async () => {
-            originRelay.stopAll();
-            stopListeners(listeners);
-            await disposeEngineHosts();
-            process.exit(0);
-          }, 100);
+          // 响应发出后再停服自退;100ms 让 200 先落到壳侧。同步清扫工作区 detached 进程组与引擎宿主进程。
+          if (!httpShutdownTimerArmed) {
+            httpShutdownTimerArmed = true;
+            setTimeout(async () => {
+              originRelay.stopAll();
+              stopListeners(listeners);
+              killTrackedDetachedChildren();
+              await disposeEngineHosts();
+              process.exit(0);
+            }, 100);
+          }
           return json({ ok: true });
         }
         // Web 鉴权（阶段 5.2）：仅在配置了访问密码时生效。auth/token 端点先于
@@ -383,6 +411,7 @@ if (relayPlan.kind === "relay") {
 // 时同为最终 origin 根路径)。顺序固定:UI_* 在前,RIKKAHUB_PORT 收尾(端口标记语义不变,
 // e2e 助手与优雅停机依赖它)。均保持单行、前缀逐字。
 setActualServingPort(port);
+updateDataDirLockMetadata({ port, uiOrigin: currentOrigin });
 bootMilestone("端口已绑定", `port=${port} hosts=${servedHostnames.join(",")}${relaySession ? ` relay=${relaySession.fromOrigin}` : ""}`);
 console.log(`RIKKAHUB_UI_ORIGIN:${currentOrigin}`);
 console.log(`RIKKAHUB_UI_ENTRY:${relaySession ? relaySession.entryUrl : `${currentOrigin}/`}`);
@@ -465,7 +494,6 @@ async function flushAllStateBeforeExit(): Promise<void> {
   // 会对未初始化的 state 抛错。迁移链本身崩溃安全(完成标记后置+逐会话幂等),直接
   // 放行退出,只释放实例锁。
   if (!isStartupReady()) {
-    releaseDataDirLock();
     bootCleanExit(); // R1 取证:未就绪干净退出(启动即被关)也算正常,删 pending 不留假报警。
     return;
   }
@@ -490,10 +518,8 @@ async function flushAllStateBeforeExit(): Promise<void> {
   } catch (err) {
     console.warn("[conv-db] 关停刷库失败", err);
   }
-  // 1-5:全部刷盘完成后释放 dataDir 锁(只删自己的;崩溃残留的陈旧锁由下次启动接管)。
-  releaseDataDirLock();
   // R1 取证:干净退出收尾——删本次 pending + 上次可能残留的 server.log("下次正常退出则
-  // 日志清除",关机/强退的假报警就此归零)。此后进程才 exit,文件生灭即"是否干净退出"的判据。
+  // 日志清除",关机/强退的假报警就此归零)。dataDir 锁保持至 process.once("exit") 最后一刻释放。
   bootCleanExit();
 }
 

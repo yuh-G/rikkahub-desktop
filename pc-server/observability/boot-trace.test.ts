@@ -105,6 +105,24 @@ describe("boot-trace 取证黑匣子", () => {
     }
   });
 
+  test("已持数据目录排他锁(exclusiveOwnerPid):即便前次崩溃残留的 PID 已被当前系统活进程复用,仍能精准收编不泄漏", () => {
+    const ownerPid = process.pid + 100_000;
+    // 用当前必活的 process.pid 模拟"上次崩溃留下的旧 PID 恰好在开机后被 svchost.exe 等活进程复用"
+    beginBootTraceIn(dir, process.pid);
+    appendBootTraceIn(dir, "进程拉起", process.pid);
+    appendBootTraceIn(dir, "已拿数据目录锁", process.pid);
+    // 同时放置当前排他持有者自身的 pending(极极端重入保护验证)
+    beginBootTraceIn(dir, ownerPid);
+    appendBootTraceIn(dir, "进程拉起", ownerPid);
+
+    expect(capturePreviousBootTraceIn(dir, { exclusiveOwnerPid: ownerPid })).toBe(true);
+    expect(existsSync(PENDING(process.pid))).toBe(false); // 复用活 PID 的前世尸体被成功转存清除
+    expect(existsSync(PENDING(ownerPid))).toBe(true); // 自身 pending 不受影响
+    const log = readPreviousCrashLogIn(dir)!;
+    expect(log.level).toBe("abnormal");
+    expect(log.content).toContain("最后完成「已拿数据目录锁」");
+  });
+
   test("引擎宿主进程的黑匣子另用前缀:主程序启动时的转存与干净退出都不碰它(归监管器按 pid 读)", () => {
     beginBootTraceIn(dir, DEAD_PID, "engine-host.pending");
     appendBootTraceIn(dir, "已连上通道", DEAD_PID, "engine-host.pending");
