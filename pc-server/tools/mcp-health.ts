@@ -288,6 +288,16 @@ export class McpHealthSupervisor {
     void this.probe(server);
   }
 
+  /** 备份恢复后全量重置并重探活(修复 D-15:同 ID 但 URL/请求头已随备份变更的服务器必须强制重探)。 */
+  resetAndReconcile(): void {
+    if (this.disposed) return;
+    for (const rt of this.runtimes.values()) {
+      if (rt.reconnectTimer) clearTimeout(rt.reconnectTimer);
+    }
+    this.runtimes.clear();
+    this.reconcile();
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const rt of this.runtimes.values()) {
@@ -318,6 +328,11 @@ export function startMcpHealthSupervisor(deps: Omit<McpHealthDeps, "probe"> & { 
 /** 配置变化时调用（updateSettings 后）：重评探活集合。 */
 export function reconcileMcpHealth(): void {
   singleton?.reconcile();
+}
+
+/** 备份恢复提交完成后调用：清空全部旧连接态并按新配置重新探活。 */
+export function resetAndReconcileMcpHealth(): void {
+  singleton?.resetAndReconcile();
 }
 
 /** 前端"立即重连"按钮。 */

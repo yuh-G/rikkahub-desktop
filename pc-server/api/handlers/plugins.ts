@@ -19,6 +19,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { updateSettings } from "../../app-config";
+import { getRestoreEpoch, isRestoreEpochCurrent } from "../../backup/mutex";
 import { reportEngineError } from "../../engines/host";
 import { enginePluginsChanged, inspectEnginePlugin } from "../../engines/index";
 import { pluginAudit } from "../../engines/plugin-audit";
@@ -42,7 +43,14 @@ import {
   syncPluginMcpServers,
   type PluginMcpDeclaration,
 } from "../../engines/plugin-mcp";
-import { isPackageSource, isUploadedScript, locateEnginePlugin, pluginNameFromPath } from "../../engines/plugins";
+import {
+  enginePluginUploadsDir,
+  isPackageSource,
+  isSafeUploadSpec,
+  isUploadedScript,
+  locateEnginePlugin,
+  pluginNameFromPath,
+} from "../../engines/plugins";
 import { CodedError } from "../../foundation/errors";
 import { resolveEffectiveProxy } from "../../foundation/net";
 import type { JsonValue } from "../../foundation/types";
@@ -133,6 +141,7 @@ async function pluginMcpDeclarations(record: EnginePluginRecord): Promise<Plugin
 
 /** 插件服务器的工具清单在后台同步(连不上不拖住安装;结果经设置推送到 MCP 页)。同步期间服务器被改过就丢弃这次结果。 */
 async function refreshPluginMcpTools(pluginId: string): Promise<void> {
+  const capturedEpoch = getRestoreEpoch();
   const current = () => state.settings.mcpServers as Array<Record<string, JsonValue>>;
   const targets = current().filter((server) => pluginMcpSource(server)?.pluginId === pluginId);
   const results = await Promise.all(
@@ -141,6 +150,7 @@ async function refreshPluginMcpTools(pluginId: string): Promise<void> {
       return { fresh, next: await syncMcpServerTools(fresh, addLog) };
     }),
   );
+  if (!isRestoreEpochCurrent(capturedEpoch)) return;
   const replacements = new Map(results.filter(({ fresh }) => current().includes(fresh)).map(({ fresh, next }) => [fresh as JsonValue, next as JsonValue]));
   if (replacements.size === 0) return;
   updateSettings({ ...state.settings, mcpServers: current().map((server) => replacements.get(server) ?? server) });
@@ -359,8 +369,15 @@ export function reinstallMissingPlugins(): Promise<void> {
 }
 
 async function reinstallMissingOnce(): Promise<void> {
+  const capturedEpoch = getRestoreEpoch();
   const missing = records().filter((record) => isPluginEngine(record.engine) && !existsSync(locateEnginePlugin(record)));
-  const auto = missing.filter((record) => record.source.kind === "npm" || record.source.kind === "git");
+  const hasRestoredUploadArchive = (record: EnginePluginRecord): boolean =>
+    record.source.kind === "upload" &&
+    isSafeUploadSpec(record.source.spec) &&
+    existsSync(join(enginePluginUploadsDir(record.engine), ...record.source.spec.split("/")));
+  const auto = missing.filter(
+    (record) => record.source.kind === "npm" || record.source.kind === "git" || hasRestoredUploadArchive(record),
+  );
   const manual = missing.filter((record) => !auto.includes(record));
   if (manual.length > 0) {
     const plugins = manual.map((record) => record.name).join("、");
@@ -372,21 +389,35 @@ async function reinstallMissingOnce(): Promise<void> {
   const failed: string[] = [];
   const details: string[] = [];
   for (const { id: pluginId } of auto) {
+    if (!isRestoreEpochCurrent(capturedEpoch)) {
+      setPluginReinstallState([]);
+      return;
+    }
     const record = findRecord(pluginId);
     try {
       // 排队期间可能已被再次恢复换掉,或已被手动装好。
       if (record && !existsSync(locateEnginePlugin(record))) {
         const next = await install(record.engine, record.source, record, undefined, progressReporter(pluginId));
-        if (findRecord(pluginId)) saveInstalled(next, await pluginMcpDeclarations(next));
+        if (!isRestoreEpochCurrent(capturedEpoch)) {
+          setPluginReinstallState([]);
+          return;
+        }
+        const decls = await pluginMcpDeclarations(next);
+        if (!isRestoreEpochCurrent(capturedEpoch)) {
+          setPluginReinstallState([]);
+          return;
+        }
+        if (findRecord(pluginId)) saveInstalled(next, decls);
       }
     } catch (err) {
       failed.push(record?.name ?? pluginId);
       details.push(`${record?.name ?? pluginId}:${err instanceof Error ? err.message : String(err)}`);
     }
-    pending.splice(pending.indexOf(pluginId), 1);
+    const idx = pending.indexOf(pluginId);
+    if (idx >= 0) pending.splice(idx, 1);
     setPluginReinstallState([...pending]);
   }
-  if (failed.length > 0) {
+  if (failed.length > 0 && isRestoreEpochCurrent(capturedEpoch)) {
     const plugins = failed.join("、");
     reportError("backup", "warn", `恢复备份后没能自动重新安装:${plugins}`, details.join("\n"), "plugin_restore_failed", { plugins });
   }

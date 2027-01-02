@@ -14,6 +14,7 @@
 
 import { existsSync } from "node:fs";
 import process from "node:process";
+import { getRestoreEpoch, isRestoreEpochCurrent } from "../backup/mutex";
 import { spawnSelf } from "../foundation/process-roles";
 import type { StoredFile } from "../foundation/types";
 import {
@@ -90,6 +91,12 @@ export function getExtractionStatus(entry: StoredFile): ExtractionStatus {
   return { status: "pending", done: null, total: null };
 }
 
+/** 备份恢复后清空文档提取排队队列与进程内状态登记表,避免旧 fileId 状态污染重分配后的新文件。 */
+export function resetExtractionRegistry(): void {
+  queue.length = 0;
+  registry.clear();
+}
+
 function pump(): void {
   while (activeCount < MAX_CONCURRENT_EXTRACTIONS && queue.length > 0) {
     const entry = queue.shift();
@@ -103,6 +110,7 @@ function pump(): void {
 }
 
 async function runExtractionChild(entry: StoredFile): Promise<void> {
+  const capturedEpoch = getRestoreEpoch();
   const t0 = Date.now();
   let result: "ok" | "empty" | null = null;
   try {
@@ -147,6 +155,7 @@ async function runExtractionChild(entry: StoredFile): Promise<void> {
         const line = lineBuffer.slice(0, newlineIdx).trim();
         lineBuffer = lineBuffer.slice(newlineIdx + 1);
         if (line.startsWith("EXTRACT_PROGRESS ")) {
+          if (!isRestoreEpochCurrent(capturedEpoch)) continue;
           const [doneRaw, totalRaw] = line.slice("EXTRACT_PROGRESS ".length).split(" ");
           const done = Number(doneRaw);
           const total = Number(totalRaw);
@@ -161,6 +170,7 @@ async function runExtractionChild(entry: StoredFile): Promise<void> {
     const exitCode = await child.exited;
     if (stallTimer) clearTimeout(stallTimer);
     await stderrDone.catch(() => { /* stderr 读取失败不影响结果判定 */ });
+    if (!isRestoreEpochCurrent(capturedEpoch)) return;
 
     if (exitCode === 0 && result === "ok" && existsSync(extractedTextPath(entry.id))) {
       registry.set(entry.id, { status: "done" });
@@ -174,6 +184,7 @@ async function runExtractionChild(entry: StoredFile): Promise<void> {
       console.warn(`[extract] ${entry.fileName} failed (${reason}) ${stderrText.slice(0, 1000)}`);
     }
   } catch (err) {
+    if (!isRestoreEpochCurrent(capturedEpoch)) return;
     registry.set(entry.id, { status: "failed" });
     console.warn(`[extract] ${entry.fileName} spawn failed:`, err);
   }

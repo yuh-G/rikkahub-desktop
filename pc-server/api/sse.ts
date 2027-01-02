@@ -7,7 +7,7 @@ import { initWorkingSetSseGuard, markConversationRowDirty, markMessageNodeDirty,
 import { initAppErrorBroadcast, reportError } from "../observability/app-errors";
 import { initProviderAuthBroadcast } from "../model-providers/auth";
 import { initProviderUsageBroadcast } from "../model-providers/usage/executor";
-import type { Conversation, ConversationListInvalidateEventDto, ConversationNodeUpdateEventDto, ConversationSnapshotEventDto, ConversationTextDeltaEventDto, EngineStatusEventDto, EngineUiNotifyEventDto, EngineUiStateEventDto, JsonValue, MessageNode, TaskNotificationClearEventDto, TaskNotificationEventDto } from "../foundation/types";
+import type { BackupRestoredEventDto, Conversation, ConversationListInvalidateEventDto, ConversationNodeUpdateEventDto, ConversationSnapshotEventDto, ConversationTextDeltaEventDto, EngineStatusEventDto, EngineUiNotifyEventDto, EngineUiStateEventDto, JsonValue, MessageNode, TaskNotificationClearEventDto, TaskNotificationEventDto } from "../foundation/types";
 import type { PluginInstallProgressEventDto, PluginReinstallStateEventDto } from "../foundation/types/plugins";
 import { diffFingerprints, fingerprintNode, type NodeBroadcastFingerprint } from "./node-delta";
 import { conversationNegotiationToken } from "./snapshot-negotiation";
@@ -241,6 +241,38 @@ export function broadcastList() {
   broadcastTo(appClients, sseFrame("invalidate", payload));
 }
 
+/** 备份恢复落盘提交完成事件(触发前端单一热刷新协调器 `backup-refresh.ts` 执行 10 路零 F5 刷新)。 */
+export function broadcastBackupRestored(payload: BackupRestoredEventDto) {
+  broadcastTo(appClients, sseFrame("backup_restored", payload));
+}
+
+/**
+ * 备份恢复提交后同步所有当前打开的会话详情 SSE 连接:
+ * - 已不在活库中的会话连接立即 `dropConversationSse(id)` 干净断开;
+ * - 仍存活的会话推送最新恢复快照并清除残留瞬态忙碌条。
+ */
+export function reconcileOpenConversationStreams(
+  resolveConversation: (conversationId: string) => Conversation | undefined,
+): void {
+  for (const convId of Array.from(conversationClients.keys())) {
+    const conv = resolveConversation(convId);
+    if (!conv) {
+      dropConversationSse(convId);
+      continue;
+    }
+    broadcastEngineStatus(convId, { busy: false });
+    broadcastEngineUi({ conversationId: convId, dialogs: [], statuses: [], widgets: [], working: null });
+    const payload: ConversationSnapshotEventDto = {
+      type: "snapshot",
+      seq: Date.now(),
+      conversation: toSnapshotConversationDto(conv, generating.has(conv.id)),
+      serverTime: Date.now(),
+      negotiationToken: conversationNegotiationToken(conv),
+    };
+    broadcastTo(conversationClients.get(convId), sseFrame("snapshot", payload));
+  }
+}
+
 /** 推送对话/工作区任务完成或待用户反馈提醒事件(走单一 /api/events 通道,非快照类增量事件,重连不重放)。 */
 export function broadcastTaskNotification(payload: TaskNotificationEventDto) {
   broadcastTo(appClients, sseFrame("task_notification", payload));
@@ -307,6 +339,11 @@ export function pluginReinstallStateFrame(): [string, JsonValue | object] {
 // 引用,设上限防泄漏(超出淘汰最旧;淘汰的代价只是下一帧退化为一次关键帧)。
 const MAX_NODE_FINGERPRINTS = 64;
 const lastBroadcastFingerprints = new Map<string, NodeBroadcastFingerprint>();
+
+/** 备份恢复清库后整表清空节点流式增量指纹基线,防止同名节点下一帧相对旧指纹发错误 text_delta。 */
+export function clearBroadcastFingerprints(): void {
+  lastBroadcastFingerprints.clear();
+}
 
 function rememberFingerprint(key: string, fp: NodeBroadcastFingerprint | null) {
   lastBroadcastFingerprints.delete(key);

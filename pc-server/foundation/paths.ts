@@ -85,6 +85,12 @@ export const engineHostRecordsDir = join(dataDir, "engine-hosts");
 // agentsFilesOverride 虚拟文件注入原生上下文件管线,未来引擎直接 import agents/ 域同源消费)。
 export const globalAgentsPath = join(dataDir, "AGENTS.md");
 export const statePath = join(dataDir, "state.json");
+// APP 端结构化扩展资产旁车（彻底取代旧二进制僵尸模板库 rikka_hub_cached.db）：
+// 持久化 Android 独有顶层/显示/助手/会话/账户供应商字段与 Room v36 扩展实体表及非 /profile.md 记忆文件，
+// 随 PC→PC 的 pc-backup.json 无损携带、随 PC→APP 的 settings.json & rikka_hub.db 外键过滤还原。
+export const androidSidecarPath = join(dataDir, "android-sidecar.json");
+// APP 端多轮画室媒体目录（APP→PC→APP 无损透传，排除 *.part 残片）。
+export const mediaCreationDir = join(dataDir, "media_creation");
 // 界面 origin 接力的落脚点记录(api/origin-relay.ts 读写):只描述「这台机器上的浏览器
 // 存储在哪」,跨机恢复带过去只会误导——绝不进任何备份(备份是 export.ts 显式组装的,
 // 不会扫到这里;改动备份逻辑时保持这一点)。

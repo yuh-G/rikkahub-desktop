@@ -9,6 +9,7 @@
 
 import type { OAuthCredential, ProviderAuthInteraction } from "../../../pi/packages/ai/src/auth/types.ts";
 import { updateSettings } from "../../app-config";
+import { getRestoreEpoch, isRestoreEpochCurrent } from "../../backup/mutex";
 import { invalidateProviderUsage } from "../usage/executor";
 import type { OAuthFlowId, Provider } from "../../foundation/types";
 import { reportError } from "../../observability/app-errors";
@@ -134,11 +135,13 @@ export async function syncOAuthModelsAfterLogin(
   providerId: string,
   expectedSignedInAt?: number,
 ): Promise<boolean> {
+  const capturedEpoch = getRestoreEpoch();
   const snapshot = state.settings.providers.find((p) => p.id === providerId);
   if (!snapshot?.oauth) return false;
   if (expectedSignedInAt != null && snapshot.oauth.signedInAt !== expectedSignedInAt) return false;
 
   const discovered = await discoverOAuthProviderModels(snapshot);
+  if (!isRestoreEpochCurrent(capturedEpoch)) return false;
   if (discovered.endpoint.startsWith("bundled-catalog://") || discovered.models.length === 0) {
     return false;
   }
@@ -195,6 +198,13 @@ export function cancelLogin(providerId: string): void {
   attempt.pendingPrompt?.reject(new Error("Login cancelled"));
   attempt.controller.abort();
   finish(providerId, { providerId, flow: flowOf(providerId), phase: "cancelled", message: "已取消登录" });
+}
+
+/** 备份恢复静默期取消全部进行中的供应商 OAuth 登录流程。 */
+export function cancelAllProviderLogins(): void {
+  for (const providerId of Array.from(attempts.keys())) {
+    cancelLogin(providerId);
+  }
 }
 
 function flowOf(providerId: string): string {

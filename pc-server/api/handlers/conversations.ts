@@ -43,7 +43,8 @@ import { collectMessagePartFileIds, releaseFilesOfRemovedMessages, releaseUnrefe
 import { forkConversationTitle } from "../../conversations/fork-title";
 import { editQueuedMessage, enqueueMessage, holdMessageQueue, pauseMessageQueue, peekQueuedMessageParts, releaseMessageQueueHold, removeQueuedMessage, resumeMessageQueue, waitForQueuedReply } from "../../conversations/message-queue";
 import { pushSteeringMessage, removeSteeringMessage } from "../../conversations/steering-channel";
-import { abortGeneration, compressing, generating, standingEngineStatuses } from "../../conversations/generation-state";
+import { getRestoreEpoch, isRestoreEpochCurrent } from "../../backup/mutex";
+import { abortGeneration, compressing, compressingControllers, generating, GenerationAborted, standingEngineStatuses } from "../../conversations/generation-state";
 import { retryImageToolCall, ImageToolRetryError } from "../../conversations/image-tool-retry";
 import { getWorkspace } from "../../workspace";
 import { allowToolForSession, resolveToolApproval } from "../../inference-engine/approval-gate";
@@ -625,6 +626,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       conversation.updateAt = Date.now();
       persistConversation(conversation);
       broadcastConversation(conversation);
+      const translateEpoch = getRestoreEpoch();
       void (async () => {
         // R2-2:续体自持引用(流式翻译可长于 60s sweep 闲置期),理由同 messages POST 续体。
         checkoutConversation(conversation.id);
@@ -657,6 +659,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
             // persistConversation(全表删插)+saveState(全量序列化)+broadcastConversation
             // (全量快照帧),长会话流式翻译=每秒几十次全表重写,事件循环被持续占用。
             onDelta: (delta) => {
+              if (!isRestoreEpochCurrent(translateEpoch)) return;
               streamedTranslation += delta;
               msg.translation = streamedTranslation || "正在翻译...";
               const now = Date.now();
@@ -672,7 +675,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
           // 2-3:落库收口到 finally 一次。同时修复原缺陷:非流式路径(Qwen-MT)与失败
           // 路径的 translation 从未 persistConversation,重启即丢。
           // 批6复审 G1:会话在翻译期间被删除/被导入替换时跳过落库,防无条件 upsert 复活。
-          if (getConversation(conversation.id) === conversation) {
+          if (isRestoreEpochCurrent(translateEpoch) && getConversation(conversation.id) === conversation) {
             conversation.updateAt = Date.now();
             persistConversation(conversation);
             // I-2:终帧按 id 推 node_update——33ms 节流可能吞掉最后一段流式增量,且
@@ -702,8 +705,17 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       // 压缩状态服务端权威(内测反馈:切页回来"过程条消失",误以为压缩被取消):
       // 开始/结束广播 engine-status(对话模式 UI 压缩从此与工作区引擎压缩同一状态条),
       // compressing 集合供 SSE 连接期补发快照(engine-status 帧瞬态,重连即重置)。
+      const compressEpoch = getRestoreEpoch();
+      const compressController = new AbortController();
+      const forwardAbort = () => compressController.abort(request.signal.reason ?? new DOMException("Aborted", "AbortError"));
+      if (request.signal.aborted) {
+        forwardAbort();
+      } else {
+        request.signal.addEventListener("abort", forwardAbort, { once: true });
+      }
       const compressStartedAt = Date.now();
       compressing.set(conversation.id, compressStartedAt);
+      compressingControllers.set(conversation.id, compressController);
       broadcastEngineStatus(conversation.id, { busy: true, phase: "compacting", startedAt: compressStartedAt });
       broadcastList(); // 侧边栏绿灯即时点亮(列表 isGenerating 含压缩中)
       try {
@@ -713,37 +725,43 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
         // 压缩路由收编:经注册表分发(与生成路由同源),每个引擎自带压缩机制;
         // 命中引擎无 compact 能力(chat)或工作区不可用(pi 不命中、落 chat 兜底)
         // 返回 null → 回落 UI 历史压缩,与生成路由降级一致。engine 报真实命中引擎。
-        const engineResult = await compactEngineConversation(conversation, String(body.additionalPrompt ?? ""), request.signal);
+        const engineResult = await compactEngineConversation(conversation, String(body.additionalPrompt ?? ""), compressController.signal);
         if (engineResult) {
           return json({ status: "compressed", engine: engineResult.engine, summaries: [engineResult.summary] });
         }
-        // R7-4:透传 request.signal——客户端取消(压缩框取消键)后,compressConversation
-        // 在分块间与落库前检查,保证取消后不改写会话。
+        // R7-4:透传 compressController.signal——客户端取消或备份恢复静默中止后,
+        // compressConversation 在分块间与落库前检查,保证取消后不改写会话。
         const summaries = await compressConversation(
           conversation,
           String(body.additionalPrompt ?? ""),
           Math.max(256, Number(body.targetTokens ?? 2000) || 2000),
           Math.max(0, Number(body.keepRecentMessages ?? 32) || 0),
-          request.signal,
+          compressController.signal,
         );
         return json({ status: "compressed", summaries });
       } catch (err) {
-        // 用户中止(请求 signal 断)是正常路径不是故障:静默吞掉,不写错误中心、不刷全局
-        // toast——前端的取消 feedback 在发起侧(取消键/Esc 的 toast.info)。其余错误照常上浮。
-        if (err instanceof DOMException && err.name === "AbortError") {
+        // 用户中止(请求 signal 断)或恢复静默中止是正常路径不是故障:静默吞掉,不写错误中心、不刷全局 toast。
+        if ((err instanceof DOMException && err.name === "AbortError") || err instanceof GenerationAborted) {
           return json({ status: "aborted" });
         }
         // CodedError 透传业务码,前端按码查 i18n 文案(message 兜底,通道见 foundation/errors)。
         const errorCode = err instanceof CodedError ? err.errorCode : undefined;
         return error(err instanceof Error ? err.message : String(err), 400, errorCode);
       } finally {
-        compressing.delete(conversation.id);
-        // 与工作区路径 orchestrator 的 finally busy:false 重复广播,幂等无害。
-        broadcastEngineStatus(conversation.id, { busy: false });
-        broadcastList(); // 绿灯熄灭
-        // 压缩窗口关闭 → 排队消息接续派发(派发在压缩期间被 dispatchMessageQueue 的
-        // compressing 门拦住,这里是解锁后的唯一续跑点;门控条件不满足时幂等空转)。
-        dispatchMessageQueue(conversation.id);
+        request.signal.removeEventListener("abort", forwardAbort);
+        const stillOwned = compressingControllers.get(conversation.id) === compressController;
+        if (stillOwned) {
+          compressingControllers.delete(conversation.id);
+          compressing.delete(conversation.id);
+        }
+        if (stillOwned && isRestoreEpochCurrent(compressEpoch)) {
+          // 与工作区路径 orchestrator 的 finally busy:false 重复广播,幂等无害。
+          broadcastEngineStatus(conversation.id, { busy: false });
+          broadcastList(); // 绿灯熄灭
+          // 压缩窗口关闭 → 排队消息接续派发(派发在压缩期间被 dispatchMessageQueue 的
+          // compressing 门拦住,这里是解锁后的唯一续跑点;门控条件不满足时幂等空转)。
+          dispatchMessageQueue(conversation.id);
+        }
       }
     }
     if (sub === "fork" && request.method === "POST") {

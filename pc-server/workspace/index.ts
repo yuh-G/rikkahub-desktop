@@ -60,8 +60,25 @@ export function workspaceTmpDir(workspaceId: string): string {
   return join(hostDir(workspaceId), "tmp");
 }
 
-function managedRoot(workspaceId: string): string {
+export function managedRoot(workspaceId: string): string {
   return join(hostDir(workspaceId), "files");
+}
+
+/**
+ * 备份恢复落库后的工作区宿主目录自愈（产品决策 2 & 修复 D-16）：
+ * - 所有恢复的 `pc_workspace` 行自动补建 `workspaces/<id>/tmp/`；
+ * - `type === "managed"` 自动补建空 `workspaces/<id>/files/`，保证恢复后 `workspaceStatus === "ready"` 立即可用；
+ * - `type === "folder"` 绝不在用户真实路径乱建目录，原路径不存在时保持 `"missing"` 由前端引导重新绑定。
+ */
+export function ensureRestoredWorkspaceDirectories(workspaces: readonly PcWorkspaceRow[]): void {
+  for (const row of workspaces) {
+    const id = typeof row?.id === "string" ? row.id.trim() : "";
+    if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) continue;
+    mkdirSync(workspaceTmpDir(id), { recursive: true });
+    if (normalizeType(row.type) === "managed") {
+      mkdirSync(managedRoot(id), { recursive: true });
+    }
+  }
 }
 
 // ----- 行映射 -----

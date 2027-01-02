@@ -263,6 +263,17 @@ describe("插件管理端点", () => {
     appClients.delete(listener);
     expect(frames).toEqual([]);
     expect((await call("plugins/uninstall", { id: plugin.id })).status).toBe(200);
+
+    // 新备份携带 pc-engine-uploads/<engine>/<spec> 恢复落位后:uploads/ 存档在、node_modules 不在的 upload .tgz 插件同样自动重装!
+    const upPkgJson = JSON.stringify({ name: "restored-upload-pkg", version: "1.2.0", pi: { extensions: ["./main.js"] } });
+    const uploadedPkg = await upload("restored-upload.tgz", await tgzOf({ "package.json": upPkgJson, "main.js": PLUGIN_SOURCE }));
+    const upPlugin = uploadedPkg.body.plugin;
+    expect(upPlugin.installed).toBe(true);
+    rmSync(upPlugin.path, { recursive: true, force: true });
+    expect(((await call("plugins")).body.plugins as Array<{ id: string; installed: boolean }>).find((p) => p.id === upPlugin.id)?.installed).toBe(false);
+    await reinstallMissingPlugins();
+    expect(((await call("plugins")).body.plugins as Array<{ id: string; installed: boolean }>).find((p) => p.id === upPlugin.id)?.installed).toBe(true);
+    expect((await call("plugins/uninstall", { id: upPlugin.id })).status).toBe(200);
   }, 120_000);
 
   test("插件声明的 MCP 服务登记进应用的 MCP 列表:启停跟随、重装保留用户开关、卸载移除;不支持的写审计", async () => {

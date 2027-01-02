@@ -3,6 +3,7 @@
 
 import type { ApiMessage, Assistant, Conversation, JsonValue, Message, MessageNode, Model, Provider, ToolPendingOutput } from "../foundation/types";
 import { bumpAnalyticsErrCount } from "../app-config/analytics";
+import { getRestoreEpoch, isRestoreEpochCurrent } from "../backup/mutex";
 import type { GenerationEventSink, GenerationTarget, ToolExecutor } from "../inference-engine/events";
 import { id, isRecord, message, textFromParts } from "../foundation/utils";
 import { CodedError } from "../foundation/errors";
@@ -380,6 +381,27 @@ setOnQueuedGenerationDispatched((conversationId, item) => {
 /** 正在执行引擎特色指令的会话 → 执行期间引擎请求开的轮次(指令正常结束后按到达顺序处理)。 */
 const commandTurnRequests = new Map<string, EngineTurnRequest[]>();
 
+/**
+ * 备份恢复静默期清扫编排器全部内存瞬态表与活跃任务提醒卡片(修复 D-14):
+ * 清除 `commandTurnRequests`、`queuedGenerationSource`、`deliveredQueuedGenerations`、`activeGenerationMessages`，
+ * 并对活跃会话发出提醒消解事件。
+ */
+export function clearAllOrchestratorTransientState(activeConversationIds?: Iterable<string>): void {
+  const ids = new Set<string>([
+    ...commandTurnRequests.keys(),
+    ...queuedGenerationSource.keys(),
+    ...activeGenerationMessages.keys(),
+    ...(activeConversationIds ?? []),
+  ]);
+  commandTurnRequests.clear();
+  queuedGenerationSource.clear();
+  deliveredQueuedGenerations.clear();
+  activeGenerationMessages.clear();
+  for (const convId of ids) {
+    emitTaskNotificationClear(convId);
+  }
+}
+
 /** 引擎发起的轮次(host.turn.request)。插件以用户身份发的消息进发送队列,按普通轮次派发(空闲即发、
  *  忙时排队)。其余请求只在会话空闲时开轮:忙、压缩中、队列暂停或被打断冻结时不开,引擎把挂起的内容
  *  并进下一轮;正在执行指令时先记下,指令结束后再判。会话已不归发起的引擎(切了工作区)时一律忽略。 */
@@ -421,13 +443,20 @@ function onEngineHostState(hostState: string, conversationIds: string[]): void {
 }
 setEngineHostStateHandler(onEngineHostState);
 
-async function runPostGenerationTasks(conversationId: string, snapshot: Conversation, assistantMessageId: string) {
-  const liveConversation = () => getConversation(conversationId);
+async function runPostGenerationTasks(
+  conversationId: string,
+  snapshot: Conversation,
+  assistantMessageId: string,
+  capturedEpoch: number = getRestoreEpoch(),
+) {
+  if (!isRestoreEpochCurrent(capturedEpoch)) return;
+  const liveConversation = () => (isRestoreEpochCurrent(capturedEpoch) ? getConversation(conversationId) : undefined);
   // 对话中原生直出的内联图片(Gemini inlineData / OpenAI Responses image_generation_call)原位外部化为
   // 会话域独立文件;图片只归会话所有,作品库经只读投影展示。
   await externalizeConversationInlineImages(conversationId, assistantMessageId).catch((err) => {
     console.warn("[conv-image] 内联图片外部化失败", conversationId, err);
   });
+  if (!isRestoreEpochCurrent(capturedEpoch)) return;
   // 快速模型解析一次,两个后台任务共用。null = 没配(空/出厂哨兵/指向已删模型)或对应
   // 子功能被用户在设置里关停 → 两者都静默跳过:标题退成首条消息文本,建议不生成,不弹
   // 任何失败提示,也不擅自拿主模型跑(建议回复每轮一次,用主模型不划算)。用户想要 AI
@@ -936,6 +965,7 @@ export async function runEngineCommand(conversation: Conversation, commandId: st
   if (generating.has(conversation.id) || compressing.has(conversation.id)) {
     throw new CodedError("会话正在生成或压缩,稍后再执行指令", "command_busy");
   }
+  const capturedEpoch = getRestoreEpoch();
   const route = resolveEngine(conversation);
   const { driver } = route;
   if (!driver.capabilities.commands || !driver.runCommand) throw new Error(`引擎 ${driver.kind} 没有引擎特色指令`);
@@ -1004,9 +1034,16 @@ export async function runEngineCommand(conversation: Conversation, commandId: st
     clearSteeringChannel(conversation.id);
     const deferred = commandTurnRequests.get(conversation.id) ?? [];
     commandTurnRequests.delete(conversation.id);
-    const owned = generating.get(conversation.id) === controller;
-    completeConversationGeneration(conversation.id, controller);
-    if (conversationStillExists(conversation.id)) broadcastConversation(conversation);
+    const epochCurrent = isRestoreEpochCurrent(capturedEpoch);
+    const abortReason = signal.aborted ? abortReasonOf(signal) ?? "interrupted" : null;
+    const owned = epochCurrent && abortReason !== "deleted" && generating.get(conversation.id) === controller;
+    if (epochCurrent && abortReason !== "deleted") {
+      completeConversationGeneration(conversation.id, controller);
+      if (conversationStillExists(conversation.id)) broadcastConversation(conversation);
+    } else if (generating.get(conversation.id) === controller) {
+      generating.delete(conversation.id);
+      activeGenerationMessages.delete(conversation.id);
+    }
     releaseConversation(conversation.id);
     // 被停止、接管或删除时不开插件要的轮次(挂起的内容由引擎并进下一轮)。
     if (completed && owned) for (const req of deferred) handleEngineTurnRequest(req);
@@ -1191,6 +1228,7 @@ export async function generateAnswer(
   // 把端点级纪律下沉为编排器不变式:同会话已有登记流,先 abort 再接管(后到者胜,与端点
   // 语义一致)。completeConversationGeneration 按 controller 身份幂等,旧流收尾不会误删新登记。
   // 意图 replaced:接管即继续对话,旧流收尾不冻结队列。
+  const capturedEpoch = getRestoreEpoch();
   abortGeneration(conversation.id, "replaced");
   emitTaskNotificationClear(conversation.id);
   const controller = new AbortController();
@@ -1240,6 +1278,11 @@ export async function generateAnswer(
   let turnFailureText: string | null = null;
   let wasAwaitingUserFeedback = false;
   const finalizeOutcome = (applyParts: () => void): boolean => {
+    // 恢复升代或会话删除中止守卫(修复 D-14):旧流在备份恢复清库后被微任务唤醒时,
+    // 严禁落库或向 SSE 广播旧内存会话树覆盖刚恢复的新消息!
+    if (!isRestoreEpochCurrent(capturedEpoch) || abortReasonOf(controller.signal) === "deleted") {
+      return false;
+    }
     // 批6复审 G2:接管守卫——被新流接管且新流复用同一消息对象时,旧流的收尾若继续执行,
     // 会对新流正在写的回答做 transforms/盖 finishedAt/写估算 usage,失败分支甚至把
     // "请求失败"文本和 model_call_error 注解追加进去。此时静默退出(消息已易主,由新流
@@ -1451,7 +1494,7 @@ export async function generateAnswer(
     // 只有正常结束的轮次封存,且按收尾后的内容(输出变换会改正文)。
     if (finalized) sessionWriter.seal(conversation);
     const snapshot = buildPostGenerationSnapshot(conversation);
-    void runPostGenerationTasks(conversation.id, snapshot, session.message.id);
+    void runPostGenerationTasks(conversation.id, snapshot, session.message.id, capturedEpoch);
     // 语音模式回复通道:本条若源自「等回复的排队生成」,把该轮 assistant 文本交付等待方。
     // 空正文交付 null(语音模式据此跳过播报)。已交付集合防「同消息被接管重跑」重复交付。
     const replySourceId = queuedGenerationSource.get(conversation.id);
@@ -1543,11 +1586,12 @@ export async function generateAnswer(
     // 同理无事可做(队列已随会话清除)。interrupted/正常/失败收尾照常尝试派发,由
     // dispatchMessageQueue 的门控(占用/压缩/失败暂停/打断冻结)各自停稳。
     const abortReason = controller.signal.aborted ? abortReasonOf(controller.signal) ?? "interrupted" : null;
-    const continuationOwnedByReplacer = abortReason === "replaced" || abortReason === "deleted";
+    const invalidatedByRestoreOrDelete = !isRestoreEpochCurrent(capturedEpoch) || abortReason === "deleted";
+    const continuationOwnedByReplacer = abortReason === "replaced" || invalidatedByRestoreOrDelete;
     // P5:生成终局兜底清引擎状态条——压缩/重试进行中 abort/失败时,end 事件可能永远
     // 不来,不清会挂死"压缩中"。幂等,聊天引擎路径广播空集合无副作用。T1:判定改读
     // resumeSemantics——只有 run-and-suspend 引擎(pi)会发瞬态状态条,聊天引擎不发。
-    if (isRunAndSuspend) broadcastEngineStatus(conversation.id, { busy: false });
+    if (isRunAndSuspend && !invalidatedByRestoreOrDelete) broadcastEngineStatus(conversation.id, { busy: false });
     if (wasAwaitingUserFeedback) {
       wasAwaitingUserFeedback = false;
       emitTaskNotificationClear(conversation.id);
@@ -1555,17 +1599,19 @@ export async function generateAnswer(
     // 域4-1:审批等待注册表兜底清除——gateToolApproval 的正常路径(决定/中止)已注销,
     // 这里是"生成终局但审批仍挂着"的防御(引擎 run 因故结束而 execute 未走到注销)。
     // 幂等(delete 不存在键无副作用),与 busy:false 同点收口。「引擎无响应」登记同理。
-    awaitingApproval.delete(conversation.id);
-    engineUnresponsive.delete(conversation.id);
-    // steering 通道残留清扫:生成收尾时仍未被注入的补发(引擎无轮边界可注入:纯文本
-    // 流无工具轮、pi 会话收束竞态等)直接作废——FIFO 队列仍持有同一条消息,上方
-    // dispatchMessageQueue 派发兜底,零丢失。不清扫会让残留漂到下一轮生成被误注入。
-    clearSteeringChannel(conversation.id);
-    if (!finalizedBroadcastSent && conversationStillExists(conversation.id)) {
-      broadcastNodeUpdate(conversation, session.node);
-      broadcastConversation(conversation);
+    if (!invalidatedByRestoreOrDelete) {
+      awaitingApproval.delete(conversation.id);
+      engineUnresponsive.delete(conversation.id);
+      clearSteeringChannel(conversation.id);
+      if (!finalizedBroadcastSent && conversationStillExists(conversation.id)) {
+        broadcastNodeUpdate(conversation, session.node);
+        broadcastConversation(conversation);
+      }
+      completeConversationGeneration(conversation.id, controller);
+    } else if (generating.get(conversation.id) === controller) {
+      generating.delete(conversation.id);
+      activeGenerationMessages.delete(conversation.id);
     }
-    completeConversationGeneration(conversation.id, controller);
     releaseConversation(conversation.id);
     // 生成真正结束(登记已清)→ 派发队列下一条。终局三态门控(对齐 Codex
     // ThreadIdleCause):失败已在 catch 里 pause、用户中止已在 abort 分支 hold——

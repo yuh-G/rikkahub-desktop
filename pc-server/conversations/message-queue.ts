@@ -23,7 +23,7 @@
 import type { MessagePart } from "../foundation/types";
 import { id } from "../foundation/utils";
 import { textFromParts } from "../foundation/utils";
-import { clearSteeringChannel } from "./steering-channel";
+import { clearAllSteeringChannels, clearSteeringChannel } from "./steering-channel";
 
 /** 单个排队项(引擎无关)。parts 即下一条 generateAnswer 的用户输入快照(入队时已不可变拷贝)。
  *  waitingReply:语音模式标记——派发此项生成后,需把该轮 assistant 文本经回复通道交付等待方。 */
@@ -207,6 +207,21 @@ export function clearMessageQueue(conversationId: string): MessagePart[][] {
   // 但直接清更干净——省一次必败的过滤)。
   clearSteeringChannel(conversationId);
   return droppedParts;
+}
+
+/** 备份恢复静默期整表清空全部会话的排队消息与语音回复等待者(防止语音模式死锁)。 */
+export function clearAllMessageQueues(): void {
+  queues.clear();
+  for (const [key, resolve] of Array.from(queuedReplyWaiters.entries())) {
+    queuedReplyWaiters.delete(key);
+    try {
+      resolve(null);
+    } catch {
+      /* ignore */
+    }
+  }
+  queuedReplyWaiters.clear();
+  clearAllSteeringChannels();
 }
 
 /** 收集全部内存中尚未落库的排队消息部件(供单源附件存活引用扫描,避免生成中入队的附件被误判孤儿回收)。 */

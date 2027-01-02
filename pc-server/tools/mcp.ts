@@ -61,6 +61,12 @@ const mcpSessionCache = new Map<string, { sessionId: string; protocolVersion?: s
 // settings——服务器重启后旧 endpoint 失效,持久化会让重启 PC 也救不回来。改为与
 // mcpSessionCache 同级的内存 Map,与 session 同生命周期(清 session 时一并清)。
 const mcpSsePostEndpointCache = new Map<string, string>();
+
+/** 备份恢复后清空全部 MCP 会话缓存与 SSE POST 端点缓存,强制同 ID 新配置服务器重新握手。 */
+export function clearMcpSessionCaches(): void {
+  mcpSessionCache.clear();
+  mcpSsePostEndpointCache.clear();
+}
 const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 // R3-10:tools/call 是唯一还卡在 30s 的慢任务通道(本地生图 300s、ASR/TTS 120s、辅助流

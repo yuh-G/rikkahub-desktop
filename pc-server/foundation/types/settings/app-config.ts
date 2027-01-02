@@ -23,13 +23,19 @@ export interface AppConfig {
    *  助手绑定,对所有工作区会话生效(插件开发与验收用,无界面;正式入口是 enginePlugins)。空数组 = 不加载。
    *  机器级路径,导出给 APP 时剥离,APP→桌面端导入保留桌面端的值。 */
   devPiPluginPaths?: string[];
-  /** PC-only:最近一次云端(WebDAV/S3)恢复的结构化降级报告(B2)。流式恢复路径无导入
-   *  汇总卡,把跳过/降级计数暂存于此,经设置 SSE 推到前端数据页展示。仅记录、不参与导出。 */
+  /** PC-only:最近一次备份恢复的结构化降级与安全报告(B2)。把跳过/降级计数与 customJsWarning
+   *  持久化于此,经设置 SSE 推到前端数据页展示。仅记录、不参与导出。 */
   lastRestoreReport?: {
     finishedAt: string;
     source: string;
+    format?: "pc-zip" | "android-zip";
+    appliedItems?: Array<"DATABASE" | "FILES">;
     filesDeduped: number;
+    placeholdersCreated?: number;
+    placeholdersHealed?: number;
     dbReadError: string | null;
     messageNodesUnreadable: number;
+    warnings?: string[];
+    customJsWarning?: string | null;
   } | null;
 }

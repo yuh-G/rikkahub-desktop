@@ -107,6 +107,138 @@ export const memoryStore = {
     return run;
   },
 
+  /** 等待当前串行写队列排空（不触发额外空写，供备份导出/恢复前对齐磁盘）。 */
+  async flush(): Promise<void> {
+    await this.writeQueue;
+  },
+
+  /** 导出桌面端三文件完整无损快照（保留 `source: "ai" | "manual"`、助手分组与 `pending` 待确认队列）。 */
+  exportThreeFileSnapshot(): {
+    global: GlobalMemoryFile;
+    assistants: AssistantMemoryFile;
+    pending: PendingMemoryFile;
+  } {
+    this.recomputeNextId();
+    return {
+      global: {
+        version: 1,
+        nextMemoryId: this.nextMemoryId,
+        memories: structuredClone(this.globalMemories),
+      },
+      assistants: {
+        version: 1,
+        assistants: structuredClone(this.assistantGroups),
+      },
+      pending: {
+        version: 1,
+        pending: structuredClone(this.pending),
+      },
+    };
+  },
+
+  /** 从桌面端三文件无损快照整体替换恢复（保留 `source` 与 `pending` 队列，重算全局唯一 ID 防碰撞）。 */
+  async replaceFromThreeFileSnapshot(
+    snapshot: {
+      global?: Partial<GlobalMemoryFile> | null;
+      assistants?: Partial<AssistantMemoryFile> | null;
+      pending?: Partial<PendingMemoryFile> | null;
+    },
+    assistantsList: Assistant[],
+  ): Promise<void> {
+    this.clearAll();
+    const now = Date.now();
+    const usedIds = new Set<number>();
+    let nextFallbackId = 1;
+    const allocSafeId = (rawId: unknown): number => {
+      const candidate = Number(rawId);
+      if (Number.isFinite(candidate) && candidate > 0 && Number.isInteger(candidate) && !usedIds.has(candidate)) {
+        usedIds.add(candidate);
+        if (candidate >= nextFallbackId) nextFallbackId = candidate + 1;
+        return candidate;
+      }
+      while (usedIds.has(nextFallbackId)) nextFallbackId += 1;
+      const allocated = nextFallbackId;
+      usedIds.add(allocated);
+      nextFallbackId += 1;
+      return allocated;
+    };
+
+    const rawGlobal = Array.isArray(snapshot.global?.memories) ? snapshot.global.memories : [];
+    for (const item of rawGlobal) {
+      if (!isRecord(item)) continue;
+      const content = String(item.content ?? "").trim();
+      if (!content) continue;
+      this.globalMemories.push({
+        id: allocSafeId(item.id),
+        content,
+        createdAt: Number(item.createdAt) || now,
+        updatedAt: Number(item.updatedAt) || now,
+        source: item.source === "ai" ? "ai" : "manual",
+      });
+    }
+
+    const rawGroups = Array.isArray(snapshot.assistants?.assistants) ? snapshot.assistants.assistants : [];
+    for (const rawGroup of rawGroups) {
+      if (!isRecord(rawGroup)) continue;
+      const assistantId = String(rawGroup.assistantId ?? "").trim();
+      if (!assistantId) continue;
+      const entries: MemoryEntry[] = [];
+      const rawEntries = Array.isArray(rawGroup.memories) ? rawGroup.memories : [];
+      for (const item of rawEntries) {
+        if (!isRecord(item)) continue;
+        const content = String(item.content ?? "").trim();
+        if (!content) continue;
+        entries.push({
+          id: allocSafeId(item.id),
+          content,
+          createdAt: Number(item.createdAt) || now,
+          updatedAt: Number(item.updatedAt) || now,
+          source: item.source === "ai" ? "ai" : "manual",
+        });
+      }
+      if (entries.length === 0) continue;
+      const existingGroup = this.assistantGroups.find((g) => g.assistantId === assistantId);
+      if (existingGroup) {
+        existingGroup.memories.push(...entries);
+      } else {
+        this.assistantGroups.push({
+          assistantId,
+          assistantName: String(rawGroup.assistantName ?? "未知助手"),
+          memories: entries,
+        });
+      }
+    }
+
+    const rawPending = Array.isArray(snapshot.pending?.pending) ? snapshot.pending.pending : [];
+    const seenPendingContent = new Set<string>();
+    for (const item of rawPending) {
+      if (!isRecord(item) || this.pending.length >= PENDING_MAX) break;
+      const content = String(item.content ?? "").trim();
+      if (!content || seenPendingContent.has(content)) continue;
+      seenPendingContent.add(content);
+      this.pending.push({
+        pendingId: typeof item.pendingId === "string" && item.pendingId.trim()
+          ? item.pendingId.trim()
+          : `p-${crypto.randomUUID()}`,
+        conversationId: String(item.conversationId ?? ""),
+        ...(typeof item.conversationTitle === "string" && item.conversationTitle
+          ? { conversationTitle: item.conversationTitle }
+          : {}),
+        assistantId: String(item.assistantId ?? ""),
+        assistantName: String(item.assistantName ?? "未知助手"),
+        content,
+        proposedAt: Number(item.proposedAt) || now,
+        ...(typeof item.messageNodeId === "string" && item.messageNodeId
+          ? { messageNodeId: item.messageNodeId }
+          : {}),
+      });
+    }
+
+    this.refreshAssistantNames(assistantsList);
+    this.recomputeNextId();
+    await this.persistAll();
+  },
+
   /** 全量落盘三个文件。先写 global（含 nextMemoryId 计数器）、再写 assistant/pending——
    *  保证 S1 顺序：计数器先于记忆持久化。崩在 global 写完、assistant 写之前，
    *  重启 recompute 会从不完整的 assistant 文件重算 nextMemoryId，已落盘 id 永不重用。 */

@@ -530,6 +530,9 @@ export interface StoredFile {
   /** 仅存在于备份 zip 的元数据里:zip 内 upload/ 的实际文件名(导出端去重/重名规避后),
    *  恢复端据此把字节精确回链到本条目的原 id。运行时 state 中不携带。 */
   backupName?: string;
+  /** 文件字节 SHA-256 十六进制指纹:供跨机恢复按内容复用、防串号虚条目占位(`path: ""`)
+   *  及后续 `[false, true]` 补导 `FILES` 时原地治愈裂图使用。 */
+  sha256?: string;
 }
 
 export interface ImageCreationSession {

@@ -6,7 +6,9 @@
 //   ① SQLite 消息行不再背负大段 Base64;② 备份导入导出的 /api/files/ 扫描器自动打包与重映射;
 //   ③ 作品库只读投影直接读到轻量 URL 与元数据。图片始终只归会话所有,不进画室账本。
 
+import { unlinkSync } from "node:fs";
 import { broadcastConversation, broadcastNodeUpdate } from "../api/sse";
+import { getRestoreEpoch, isRestoreEpochCurrent } from "../backup/mutex";
 import { collectMessagePartFileIds, releaseUnreferencedFileIds } from "../files/live-refs";
 import type { Conversation, JsonValue } from "../foundation/types";
 import { isRecord } from "../foundation/utils";
@@ -57,6 +59,7 @@ export async function externalizeConversationInlineImages(
   conversationId: string,
   assistantMessageId: string,
 ): Promise<number> {
+  const capturedEpoch = getRestoreEpoch();
   const live = getConversation(conversationId);
   if (!live) return 0;
   const nodeIndex = live.messages.findIndex((node) => node.messages.some((m) => m.id === assistantMessageId));
@@ -74,8 +77,9 @@ export async function externalizeConversationInlineImages(
 
   const prompt = precedingUserPrompt(live, nodeIndex);
   const modelMeta = modelMetadata(message.modelId);
-  const replacements = new Map<number, { original: string; next: Record<string, JsonValue> }>();
+  const replacements = new Map<number, { original: string; next: Record<string, JsonValue>; filePath: string }>();
   for (const { part, index } of targets) {
+    if (!isRestoreEpochCurrent(capturedEpoch)) break;
     const record = part as Record<string, JsonValue>;
     const original = String(record.url);
     const match = original.trim().match(DATA_IMAGE_RE);
@@ -86,6 +90,7 @@ export async function externalizeConversationInlineImages(
     const existingMeta = isRecord(record.metadata) ? record.metadata : {};
     replacements.set(index, {
       original,
+      filePath: file.path,
       next: {
         ...record,
         url: `/api/files/${file.id}/content`,
@@ -103,6 +108,15 @@ export async function externalizeConversationInlineImages(
     });
   }
   if (replacements.size === 0) return 0;
+
+  if (!isRestoreEpochCurrent(capturedEpoch)) {
+    for (const { filePath } of replacements.values()) {
+      if (filePath && !state.files.some((f) => f.path === filePath)) {
+        try { unlinkSync(filePath); } catch { /* ignore */ }
+      }
+    }
+    return 0;
+  }
 
   // 落盘是异步的:写回前重新取活实例并按消息 ID 精确定位;期间被删除/截断则新文件无人持有,当即回收。
   const newFileIds = [...replacements.values()].flatMap(({ next }) => [...collectMessagePartFileIds(next.url)]);

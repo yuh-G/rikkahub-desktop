@@ -447,3 +447,12 @@ export type EngineUiNotifyEventDto = {
 
 /** POST /api/conversations/:id/ui-response:回答插件对话框。select / input / editor 的 value 是字符串,confirm 是布尔。 */
 export type EngineUiResponseDto = { requestId: string; cancelled: true } | { requestId: string; cancelled?: false; value: string | boolean };
+
+/** 全局 /api/events SSE:备份恢复落盘提交完成通知(触发前端 10 路零 F5 热刷新协调器)。 */
+export type BackupRestoredEventDto = {
+  type: "backup_restored";
+  timestamp: number;
+  source: string;
+  format: "pc-zip" | "android-zip";
+  appliedItems: Array<"DATABASE" | "FILES">;
+};

@@ -189,6 +189,17 @@ export function enginePluginsChanged(): void {
   piHosts.recycle();
 }
 
+/**
+ * 备份恢复静默期立即回收常驻引擎宿主子进程(修复 D-15):
+ * 清除失败计数并同步停掉当前 `engine-host`(不置 `disposed = true`),杜绝旧 `AgentSession`、
+ * 旧 `AGENTS.md`、旧技能或旧插件闭包残留在子进程内存中;后续新对话轮次按需拉起干净新进程。
+ */
+export async function recycleEngineHosts(): Promise<void> {
+  piHosts.reset();
+  piHosts.recycle();
+  await Promise.race([piHosts.stop(), Bun.sleep(2_000)]);
+}
+
 /** 设置变了:代理配置变了就推给正在跑的宿主进程(它的网络壳读这份)。 */
 export function syncEngineProxyConfig(config: ProxyConfig): void {
   piHosts.whenRunning(async (host) => pushProxyIfChanged(host, config)).catch((err: unknown) => {

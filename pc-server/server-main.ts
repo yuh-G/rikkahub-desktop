@@ -28,6 +28,7 @@ import process from "node:process";
 import { existsSync } from "node:fs";
 import { installProcessSafetyNet, reportError } from "./observability/app-errors";
 import { bootCleanExit, bootMilestone, bootNote, bootTraceStartup, readPreviousCrashLog } from "./observability/boot-trace";
+import { waitForActiveRestoreCommit } from "./backup/mutex";
 import { killTrackedDetachedChildren } from "./workspace/tools/shell";
 import { disposeEngineHosts } from "./engines";
 
@@ -446,6 +447,8 @@ async function flushAllStateBeforeExit(): Promise<void> {
     bootCleanExit(); // R1 取证:未就绪干净退出(启动即被关)也算正常,删 pending 不留假报警。
     return;
   }
+  // 若恰在备份恢复原子提交临界区内收到停机信号,最多等待 5s 让恢复事务干净收尾再刷盘退出。
+  await waitForActiveRestoreCommit(5_000);
   try {
     saveState();
     await flushSaveState();

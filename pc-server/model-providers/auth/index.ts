@@ -7,7 +7,7 @@ import type { Provider } from "../../foundation/types";
 
 export { createPiCredentialStore } from "./credential-store";
 export { OAUTH_FLOWS, oauthFlowFor } from "./flows";
-export { activeLoginEvents, cancelLogin, currentLoginEvent, initProviderAuthBroadcast, loginInProgress, logoutProvider, resumePrompt, startLogin } from "./login";
+export { activeLoginEvents, cancelAllProviderLogins, cancelLogin, currentLoginEvent, initProviderAuthBroadcast, loginInProgress, logoutProvider, resumePrompt, startLogin } from "./login";
 export {
   forceRefreshProviderAuthForProvider,
   forceRefreshSubscriptionCredential,

@@ -135,3 +135,18 @@ export function isToolAllowedForSession(conversationId: string, key: string): bo
 export function forgetSessionToolAllowances(conversationId: string): void {
   sessionAllowances.delete(conversationId);
 }
+
+/** 备份恢复静默期整表清空所有在途工具审批等待者与会话级免问记录。 */
+export function clearAllToolApprovalState(): void {
+  for (const [key, waiter] of Array.from(waiters.entries())) {
+    waiters.delete(key);
+    try {
+      waiter.cleanup();
+      waiter.reject(new DOMException("Backup restore interrupted approval", "AbortError"));
+    } catch {
+      /* ignore */
+    }
+  }
+  waiters.clear();
+  sessionAllowances.clear();
+}

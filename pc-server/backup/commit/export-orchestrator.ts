@@ -1,0 +1,131 @@
+// backup/commit/export-orchestrator.ts — 第 4 层双轨流式备份导出编排器
+//
+// 核心职责（第三章 & 第四章 §4.1~§4.3）：
+//   1. 导出前统一对齐刷盘：`flushConvDirtyNow()` + `await flushSaveState()` + `await memoryStore.flush()`；
+//   2. 先流式写同目录 `.part` 临时文件，`ZipWriter.finalize()` 完整落定后再原子 `renameSync` 为目标路径，
+//      彻底杜绝中断或磁盘满时在用户目录留下半截损坏的 `.zip`；
+//   3. 按 `BackupScope` (`DATABASE` / `FILES`) 驱动桌面端 `pc-snapshot` 无损轨与可选 Android `android-codec` 兼容轨
+//      共享同一份附件命名计划 `PcUploadExportPlan` 直写单份归档，汇总条目数、字节数与结构化 `warnings`。
+
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { flushConvDirtyNow } from "../../conversations";
+import type { Settings } from "../../foundation/types/settings";
+import { memoryStore } from "../../memory";
+import { flushSaveState } from "../../persistence/json-store";
+import { ZipWriter, type ZipWriterOptions } from "../archive/zip-writer";
+import { withBackupLock, type BackupOperationKind } from "../mutex";
+import {
+  writePcSnapshotTrackToZip,
+  type PcSnapshotExportOptions,
+  type PcUploadExportPlan,
+} from "../pc-snapshot/snapshot-export";
+import {
+  scopeFromItems,
+  type BackupItem,
+  type BackupProgressCallback,
+  type BackupScope,
+  type ExportResult,
+} from "../types";
+
+export interface AndroidExportTrackContext {
+  readonly writer: ZipWriter;
+  readonly scope: BackupScope;
+  /** 100% 未修改的原生 Settings 快照（android-codec 内部复制后按编译期白名单转换为 settings.json）。 */
+  readonly nativeSettings: Settings;
+  readonly uploadPlan: PcUploadExportPlan;
+  readonly onProgress?: BackupProgressCallback;
+}
+
+export type AndroidExportTrackWriter = (
+  ctx: AndroidExportTrackContext,
+) => Promise<{ warnings: string[] }> | { warnings: string[] };
+
+export interface ExportOrchestratorOptions extends PcSnapshotExportOptions {
+  items?: readonly BackupItem[] | readonly string[] | null;
+  onProgress?: BackupProgressCallback;
+  zipOptions?: ZipWriterOptions;
+  /**
+   * 阶段四接入 `android-codec` 后注入：在同一个 `ZipWriter` 内写入 `settings.json`、`rikka_hub.db`（Room v36）
+   * 以及跨持有域共享附件的独立 `<stem>_c<k>.<ext>` 物理副本。
+   */
+  androidTrackWriter?: AndroidExportTrackWriter;
+}
+
+/**
+ * 在调用方已持有备份锁（或单测无锁场景）下执行完整流式导出。
+ */
+export async function executeBackupExportToPath(
+  targetZipPath: string,
+  options?: ExportOrchestratorOptions,
+): Promise<ExportResult> {
+  const scope = scopeFromItems(options?.items);
+  options?.onProgress?.("正在同步内存状态到磁盘...", 2);
+  flushConvDirtyNow();
+  await flushSaveState();
+  await memoryStore.flush();
+
+  mkdirSync(dirname(targetZipPath), { recursive: true });
+  const tempZipPath = `${targetZipPath}.${process.pid}.${Date.now()}.part`;
+  const writer = new ZipWriter(tempZipPath, options?.zipOptions);
+  const warnings: string[] = [];
+
+  try {
+    const pcTrack = await writePcSnapshotTrackToZip(writer, scope, {
+      dataDirPath: options?.dataDirPath,
+      filesDirPath: options?.filesDirPath,
+      skillsDirPath: options?.skillsDirPath,
+      fontsDirPath: options?.fontsDirPath,
+      wallpapersDirPath: options?.wallpapersDirPath,
+      mediaCreationDirPath: options?.mediaCreationDirPath,
+      sidecarFilePath: options?.sidecarFilePath,
+      onProgress: options?.onProgress,
+    });
+    warnings.push(...pcTrack.warnings);
+
+    if (options?.androidTrackWriter) {
+      const androidResult = await options.androidTrackWriter({
+        writer,
+        scope,
+        nativeSettings: pcTrack.nativeSettings,
+        uploadPlan: pcTrack.uploadPlan,
+        onProgress: options?.onProgress,
+      });
+      warnings.push(...androidResult.warnings);
+    }
+
+    options?.onProgress?.("正在封存归档目录索引...", 96);
+    const finalized = writer.finalize();
+    if (existsSync(targetZipPath)) {
+      rmSync(targetZipPath, { force: true });
+    }
+    renameSync(tempZipPath, targetZipPath);
+    options?.onProgress?.("备份导出完成", 100);
+
+    return {
+      size: finalized.size,
+      entryCount: finalized.entryCount,
+      includedItems: [...scope.items],
+      warnings,
+    };
+  } catch (err) {
+    writer.abort();
+    try {
+      if (existsSync(tempZipPath)) rmSync(tempZipPath, { force: true });
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}
+
+/**
+ * 在全局 `backupMutex` 保护下执行流式备份导出（并发冲突立即抛 409 `BackupConflictError`）。
+ */
+export async function exportBackupToPathWithLock(
+  operationKind: BackupOperationKind,
+  targetZipPath: string,
+  options?: ExportOrchestratorOptions,
+): Promise<ExportResult> {
+  return withBackupLock(operationKind, () => executeBackupExportToPath(targetZipPath, options));
+}

@@ -77,3 +77,8 @@ export function removeSteeringMessage(conversationId: string, itemId: string): v
 export function clearSteeringChannel(conversationId: string): void {
   channels.delete(conversationId);
 }
+
+/** 备份恢复静默期整表清空所有会话的 steering 注入通道。 */
+export function clearAllSteeringChannels(): void {
+  channels.clear();
+}

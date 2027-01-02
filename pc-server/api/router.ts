@@ -2,6 +2,7 @@
 // 纪律：调度顺序与拆分前 routeApi 的分支求值顺序一致；跨领域匹配器不相交（exact 路径互斥、
 // regex 带 method 门控），领域内严格保序 → 行为不变。
 
+import { isRestoreCommitActive } from "../backup/mutex";
 import { JsonBodyError, error } from "./request";
 import { handleCommandRoutes } from "./handlers/commands";
 import { handleConversationRoutes } from "./handlers/conversations";
@@ -35,6 +36,14 @@ const handlers = [
 
 export async function routeApi(request: Request, url: URL) {
   const path = url.pathname.replace(/^\/api\/?/, "");
+  if (
+    isRestoreCommitActive() &&
+    request.method !== "GET" &&
+    request.method !== "HEAD" &&
+    request.method !== "OPTIONS"
+  ) {
+    return error("数据恢复正在落盘提交中，请稍候再试", 409, "restore_in_progress");
+  }
   for (const handler of handlers) {
     let response: Response | null;
     try {

@@ -152,14 +152,16 @@ function refineInspectionWithPcManifest(
     };
   }
 
-  // v2 兼容：若极少数老包内含非空 state.memories / state.conversations（无独立 .db）也识别为含 DATABASE
+  // v2 兼容：若极少数老包内含非空 state.memories / state.conversations（无独立 .db）也识别为含 DATABASE；
+  // 若老包无 upload/ 或 skills/ 目录但 pc-backup.json 顶层携带非空内联 skills 数组，也识别为含 FILES
   const rawState = isRecord(parsed.state) ? parsed.state : null;
   const hasLegacyInlineDb =
     Boolean(rawState && Array.isArray(rawState.memories) && rawState.memories.length > 0) ||
     Boolean(rawState && Array.isArray(rawState.conversations) && rawState.conversations.length > 0) ||
     Boolean(rawState && Array.isArray(rawState.generatedImages) && rawState.generatedImages.length > 0);
+  const hasLegacyInlineFiles = Array.isArray(parsed.skills) && parsed.skills.length > 0;
   const hasDatabase = base.hasDatabase || hasLegacyInlineDb;
-  const hasFiles = base.hasFiles;
+  const hasFiles = base.hasFiles || hasLegacyInlineFiles;
   const includedItems: BackupItem[] = [];
   if (hasDatabase) includedItems.push("DATABASE");
   if (hasFiles) includedItems.push("FILES");

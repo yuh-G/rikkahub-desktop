@@ -22,6 +22,20 @@ interface UiState {
 }
 
 const live = new Map<string, UiState>();
+const liveSessions = new Set<EngineInteractionSession>();
+
+/** 备份恢复静默期关闭全部会话上的引擎插件交互界面与挂起对话框。 */
+export function closeAllEngineInteractions(): void {
+  for (const session of Array.from(liveSessions)) {
+    try {
+      session.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  liveSessions.clear();
+  live.clear();
+}
 
 function snapshotOf(conversationId: string, ui: UiState): EngineUiStateEventDto {
   return {
@@ -87,7 +101,7 @@ export function createEngineInteraction(conversationId: string, sink: Generation
     sink({ kind: "engine_status", status: { busy: true, phase: "awaiting_approval", ...waiting } });
   }
 
-  return {
+  const session: EngineInteractionSession = {
     interaction: {
       async dialog(call) {
         if (closed || signal?.aborted) return { cancelled: true };
@@ -136,6 +150,7 @@ export function createEngineInteraction(conversationId: string, sink: Generation
       if (closed) return;
       const hadContent = !isEmpty(ui);
       closed = true;
+      liveSessions.delete(session);
       if (live.get(conversationId) === ui) live.delete(conversationId);
       // 还开着的对话框按取消回答(等待的续体在 closed 之后才跑,不再广播)。
       if (ui.dialogs.size && sink) awaitingApproval.delete(conversationId);
@@ -143,4 +158,6 @@ export function createEngineInteraction(conversationId: string, sink: Generation
       if (hadContent) broadcastEngineUi({ conversationId, dialogs: [], statuses: [], widgets: [], working: null });
     },
   };
+  liveSessions.add(session);
+  return session;
 }

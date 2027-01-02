@@ -78,9 +78,9 @@ export function releaseUnreferencedFileIds(candidateFileIds: Iterable<number>): 
     if (!entry) continue;
     state.files = state.files.filter((file) => file.id !== fid);
     released++;
-    const exclusivePath = !state.files.some((file) => file.path === entry.path);
+    const exclusivePath = Boolean(entry.path) && !state.files.some((file) => file.path === entry.path);
     purgeCachedImageArtifactsForFile(fid, exclusivePath ? entry.path : null);
-    if (exclusivePath) {
+    if (exclusivePath && entry.path) {
       try {
         unlinkSync(entry.path);
       } catch {

@@ -45,6 +45,21 @@ export function abortReasonOf(signal: AbortSignal): GenerationAbortReason | null
  *  SPA 内切路由不断 fetch,压缩照常跑完)。 */
 export const compressing = new Map<string, number>();
 
+/** 在途压缩任务的取消控制器注册表（备份恢复 Stage 2 静默期一键中止所有在途压缩，防落库覆写）。 */
+export const compressingControllers = new Map<string, AbortController>();
+
+export function abortAllCompressing(): void {
+  for (const controller of Array.from(compressingControllers.values())) {
+    try {
+      controller.abort(new GenerationAborted("deleted"));
+    } catch {
+      /* ignore */
+    }
+  }
+  compressingControllers.clear();
+  compressing.clear();
+}
+
 /** 域4-1(专题-交互审查 2A):审批等待中的会话 → {开始时刻, 工具名, 审批对象摘要}。
  *  与 compressing 同哲学:engine-status 帧是瞬态语义(重连即重置),审批挂起可能跨
  *  切页/失焦存活很久,没有这份注册表,SSE 重连后"等待审批"的琥珀态就丢失、桌面

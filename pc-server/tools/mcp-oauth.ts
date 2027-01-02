@@ -6,6 +6,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 
+import { getRestoreEpoch, isRestoreEpochCurrent } from "../backup/mutex";
 import { isRecord } from "../foundation/utils";
 import { state } from "../persistence/json-store";
 import { updateSettings } from "../app-config";
@@ -504,6 +505,7 @@ const REFRESH_FAILURE_COOLDOWN_MS = 60_000;
 const refreshFailureAt = new Map<string, number>();
 
 async function refreshServerToken(serverId: string): Promise<void> {
+  const capturedEpoch = getRestoreEpoch();
   // 拿到"锁"后重读最新配置:排队期间可能已被并发刷新过。
   const server = findServer(serverId);
   if (!server) return;
@@ -519,6 +521,7 @@ async function refreshServerToken(serverId: string): Promise<void> {
       ...(oauth.clientSecret ? { client_secret: oauth.clientSecret } : {}),
       ...(oauth.scope ? { scope: oauth.scope } : {}),
     });
+    if (!isRestoreEpochCurrent(capturedEpoch)) return;
     persistOauth(serverId, {
       ...oauth,
       accessToken: token.access_token,
@@ -547,4 +550,12 @@ export async function ensureFreshMcpToken(server: Record<string, JsonValue>): Pr
   await run;
   return findServer(serverId) ?? server;
 }
+
+/** 备份恢复静默期清空待完成 MCP OAuth 授权会话、刷新串行链与失败冷却表。 */
+export function resetMcpOAuthRuntime(): void {
+  pendingAuthorizations.clear();
+  refreshChains.clear();
+  refreshFailureAt.clear();
+}
+
 
