@@ -653,12 +653,12 @@ so we can agree on the approach.
   <img src="https://contrib.rocks/image?repo=yuh-G/rikkahub-desktop" alt="Contributors" />
 </a>
 
+Thanks to [@karuboniru](https://github.com/karuboniru) for the Linux port and Docker support, [@DeepslateQAQ](https://github.com/DeepslateQAQ) for the initial Linux Tauri desktop contribution, [@liyu428](https://github.com/liyu428) for backup validation and restore safety contributions, and every contributor and community packager listed above.
+
 ## 🙏 Credits
 
 - [RikkaHub][rikkahub] by [RE][re-ovo], the Android app whose product design and brand this project is built on.
 - [Pi][pi] by Mario Zechner, the coding agent behind workspace sessions.
-- [@karuboniru](https://github.com/karuboniru) for the Linux port and Docker support, [@DeepslateQAQ](https://github.com/DeepslateQAQ) for the initial Linux Tauri desktop contribution, and every contributor and
-  community packager listed above.
 - [LobeHub Icons](https://github.com/lobehub/lobe-icons) for the provider and model logos.
 
 ## ⭐ Star history

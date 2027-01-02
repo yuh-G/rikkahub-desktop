@@ -628,11 +628,12 @@ Pi 以源码形式固定在一个上游提交上，本项目的改动以补丁�
   <img src="https://contrib.rocks/image?repo=yuh-G/rikkahub-desktop" alt="贡献者" />
 </a>
 
+感谢 [@karuboniru](https://github.com/karuboniru) 完成了 Linux 移植与 Docker 支持，[@DeepslateQAQ](https://github.com/DeepslateQAQ) 贡献了早期 Linux Tauri 桌面端原型，[@liyu428](https://github.com/liyu428) 贡献了备份校验与恢复安全改进；也感谢每一位贡献者，以及上文列出的社区打包者。
+
 ## 🙏 致谢
 
 - [RE][re-ovo] 的 [RikkaHub][rikkahub]：本项目的产品设计与品牌以这款安卓应用为基础。
 - Mario Zechner 的 [Pi][pi]：工作区会话背后的编程 Agent。
-- [@karuboniru](https://github.com/karuboniru) 完成了 Linux 移植与 Docker 支持，[@DeepslateQAQ](https://github.com/DeepslateQAQ) 贡献了早期 Linux Tauri 桌面端原型；也感谢每一位贡献者，以及上文列出的社区打包者。
 - [LobeHub Icons](https://github.com/lobehub/lobe-icons) 提供供应商与模型图标。
 
 ## ⭐ Star 历史
