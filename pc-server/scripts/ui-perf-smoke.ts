@@ -377,6 +377,52 @@ try {
   const backwardJumps = await evalJs(`window.__jumps`);
   assertBudget("6x CPU 快速向下滚轮零反向回跳", Array.isArray(backwardJumps) && backwardJumps.length === 0, { backwardJumps });
 
+  // Issue #103: Windows 11 关闭系统动画效果(prefers-reduced-motion: reduce)下从历史中后段滚轮滑到底部 0 回弹且完整触底
+  await send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  await evalJs(`(async () => {
+    const root = document.querySelector('[data-timeline-shown]');
+    const sc = root.querySelector('[data-virtuoso-scroller="true"]');
+    root.querySelector('[data-jump-index="18"]')?.click();
+    let prevTop = -1;
+    let stable = 0;
+    const t0 = performance.now();
+    while (performance.now() - t0 < 2400 && stable < 5) {
+      await new Promise(r => requestAnimationFrame(() => r(true)));
+      const cur = Math.round(sc.scrollTop);
+      if (cur === prevTop) stable += 1;
+      else { prevTop = cur; stable = 0; }
+    }
+    window.__reducedStartTop = Math.round(sc.scrollTop);
+    window.__reducedJumps = [];
+    let prev = sc.scrollTop;
+    sc.addEventListener('scroll', () => {
+      const cur = sc.scrollTop;
+      if (cur < prev - 1) window.__reducedJumps.push([Math.round(prev), Math.round(cur)]);
+      prev = cur;
+    }, { passive: true });
+  })()`);
+  for (let i = 0; i < 28; i++) {
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 700, y: 420, deltaX: 0, deltaY: 680 });
+    await sleep(25);
+  }
+  await sleep(500);
+  const reducedMotionScroll = await evalJs(`(() => {
+    const sc = document.querySelector('[data-timeline-shown] [data-virtuoso-scroller="true"]');
+    return {
+      distFromBottomPx: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight),
+      jumps: window.__reducedJumps,
+    };
+  })()`);
+  assertBudget(
+    "prefers-reduced-motion: reduce 关闭系统动画下滚轮滑到底部零回弹且完整触底 (#103)",
+    Array.isArray(reducedMotionScroll.jumps) &&
+      reducedMotionScroll.jumps.length === 0 &&
+      reducedMotionScroll.distFromBottomPx <= 2,
+    reducedMotionScroll,
+  );
+
   ws.close();
 } finally {
   try { browserProc?.kill(); } catch {}

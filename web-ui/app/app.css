@@ -1921,8 +1921,12 @@
   animation: rikkahub-icon-in var(--ds-duration-fast) var(--ds-ease-soft) backwards;
 }
 
-/* 减少动态效果:所有过渡与动画压到一瞬(用 .01ms 而非 none,Radix Presence 才能照常收到
-   animationend 卸载浮层)。转圈与低频呼吸保留——它们承载"还在进行"的信息,不是装饰。 */
+/* 减少动态效果:
+   - @keyframes 动画压到 0.01ms(仅对显式声明了 animation-name 的元素生效,确保 Radix Presence
+     照常收到 animationend 卸载浮层);转圈与低频呼吸保留——它们承载"还在进行"的信息,不是装饰。
+   - CSS Transition 必须用 transition: none !important 彻底关闭,严禁对通配 * 设 0.01ms 非零时长:
+     W3C 规范下所有普通 DOM 节点的初始 transition-property 为 all,非零时长会让虚拟列表
+     paddingTop/paddingBottom 补偿慢 1 帧生效,引发 scrollHeight 瞬时坍缩与滚动条闪回(#103)。 */
 @layer utilities {
   /* 关闭中的 tw-animate-css 浮层锁住尾帧,避免 animationend 到 React 卸载之间闪回 1 帧全不透明。 */
   [data-state="closed"].animate-out {
@@ -1978,7 +1982,7 @@
     ::after {
       animation-duration: 0.01ms !important;
       animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
+      transition: none !important;
     }
     .animate-spin {
       animation-duration: 1s !important;
@@ -2012,11 +2016,6 @@
     .rk-msg-enter-assistant {
       animation: none !important;
     }
-    .rk-message-actions-reveal,
-    .rk-scroll-edge-fade-top,
-    .rk-scroll-edge-fade-bottom {
-      transition: none !important;
-    }
   }
 
   /* 双轨降低动效：应用根级 [data-reduce-motion="true"] 与 OS 媒体查询完全等价 */
@@ -2025,7 +2024,7 @@
   [data-reduce-motion="true"] ::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
   }
   [data-reduce-motion="true"] .animate-spin {
     animation-duration: 1s !important;
@@ -2059,11 +2058,6 @@
   [data-reduce-motion="true"] .rk-content-enter,
   [data-reduce-motion="true"] [data-settings-flash] {
     animation: none !important;
-  }
-  [data-reduce-motion="true"] .rk-message-actions-reveal,
-  [data-reduce-motion="true"] .rk-scroll-edge-fade-top,
-  [data-reduce-motion="true"] .rk-scroll-edge-fade-bottom {
-    transition: none !important;
   }
 }
 

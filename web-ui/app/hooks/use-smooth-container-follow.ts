@@ -154,6 +154,49 @@ export function evaluateScrollPinTransition(
   };
 }
 
+function isElementNode(node: unknown): node is HTMLElement {
+  return (
+    typeof node === "object" &&
+    node !== null &&
+    (node as { nodeType?: unknown }).nodeType === 1
+  );
+}
+
+/**
+ * 收集滚动追随器的 O(1) 常数级浅层 ResizeObserver 观察目标：
+ *   - 严禁深入遍历消息行或 Markdown 段落/代码行子节点（保持常数级观察开销）；
+ *   - 针对 Virtuoso 视口壳内并列渲染 `[Header, virtuoso-item-list, Footer]` 的三段结构
+ *     （`firstChild` 定高 `100%`、`firstElementChild` 仅命中定高 `Header`），显式纳入
+ *     `[data-testid="virtuoso-item-list"]` 与 `runwayEl`，确保减少动效模式下休眠后仍能随任意行增高即时唤醒(#103)。
+ */
+export function collectShallowFollowObserveTargets(
+  scrollerEl: HTMLElement,
+  runwayEl: HTMLElement | null = null,
+): HTMLElement[] {
+  const targets: HTMLElement[] = [scrollerEl];
+  const pushUnique = (candidate: Element | null | undefined) => {
+    if (isElementNode(candidate) && !targets.includes(candidate)) {
+      targets.push(candidate);
+    }
+  };
+  pushUnique(runwayEl);
+  const firstChild = scrollerEl.firstElementChild;
+  if (isElementNode(firstChild)) {
+    pushUnique(firstChild);
+    pushUnique(firstChild.firstElementChild);
+    for (let i = 0; i < firstChild.children.length; i += 1) {
+      const child = firstChild.children[i];
+      if (
+        isElementNode(child) &&
+        child.getAttribute("data-testid") === "virtuoso-item-list"
+      ) {
+        pushUnique(child);
+      }
+    }
+  }
+  return targets;
+}
+
 let globalMouseDown = false;
 let mouseListenersAttached = false;
 
@@ -897,17 +940,19 @@ export function useSmoothContainerFollow({
     };
 
     let ro: ResizeObserver | null = null;
+    let mo: MutationObserver | null = null;
+    let observedFirstChild: HTMLElement | null = null;
     const observedEls = new Set<Element>();
     const syncObservedChildren = () => {
-      if (!ro) return;
-      const desired = new Set<Element>([scrollerEl]);
-      const firstChild = scrollerEl.firstElementChild;
-      if (firstChild instanceof HTMLElement) {
-        desired.add(firstChild);
-        if (firstChild.firstElementChild instanceof HTMLElement) {
-          desired.add(firstChild.firstElementChild);
-        }
+      const firstChild = isElementNode(scrollerEl.firstElementChild)
+        ? scrollerEl.firstElementChild
+        : null;
+      if (mo && firstChild && firstChild !== observedFirstChild) {
+        observedFirstChild = firstChild;
+        mo.observe(firstChild, { childList: true });
       }
+      if (!ro) return;
+      const desired = new Set<Element>(collectShallowFollowObserveTargets(scrollerEl, runway));
       for (const el of observedEls) {
         if (!desired.has(el)) {
           ro.unobserve(el);
@@ -924,21 +969,18 @@ export function useSmoothContainerFollow({
 
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(wakeFollower);
-      syncObservedChildren();
     }
-    const mo = new MutationObserver(() => {
+    mo = new MutationObserver(() => {
       syncObservedChildren();
       wakeFollower();
     });
     mo.observe(scrollerEl, { childList: true });
-    if (scrollerEl.firstElementChild instanceof HTMLElement) {
-      mo.observe(scrollerEl.firstElementChild, { childList: true });
-    }
+    syncObservedChildren();
 
     return () => {
       ro?.disconnect();
       observedEls.clear();
-      mo.disconnect();
+      mo?.disconnect();
       unsubscribe();
       releaseBackpressure();
       if (runway) runway.style.height = "";

@@ -304,6 +304,35 @@ describe("前端约定门禁", () => {
     ).toEqual([]);
   });
 
+  test("减少动态效果与全局样式严禁对通配选择器 * 设置非零 transition-duration(#103 虚拟列表 paddingTop 滞后坍缩回弹门禁)", () => {
+    const violations: string[] = [];
+    const checkCss = (label: string, rawCss: string) => {
+      const css = stripCssComments(rawCss);
+      for (const match of css.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+        const selector = match[1]!.trim();
+        const body = match[2]!;
+        if (!/(?:^|[\s,])\*(?:$|[\s,:])/.test(selector)) continue;
+        for (const td of body.matchAll(/transition-duration\s*:\s*([^;!]+)[;!]/g)) {
+          const val = td[1]!.trim();
+          if (!/^0(?:s|ms)?$/i.test(val)) {
+            violations.push(`${label} (${selector}): transition-duration: ${val}`);
+          }
+        }
+      }
+    };
+    for (const file of CSS_SOURCES) {
+      checkCss(relative(APP_ROOT, file).replaceAll("\\", "/"), readFileSync(file, "utf8"));
+    }
+    checkCss(
+      "public/desktop-notification.html",
+      readFileSync(join(APP_ROOT, "..", "public", "desktop-notification.html"), "utf8"),
+    );
+    expect(
+      violations,
+      "W3C 规范下所有元素默认 transition-property 为 all;给通配 * 设 0.01ms 等非零 transition-duration 会让虚拟列表 paddingTop 慢 1 帧生效引发闪回,必须用 transition: none。",
+    ).toEqual([]);
+  });
+
   test("独立桌面提醒小窗的动效令牌与全局 lib/motion.ts 单源严格对齐(禁止散落硬编码时长与贝塞尔曲线)", async () => {
     const { MOTION_DURATION_MS, MOTION_EASE } = await import("~/lib/motion");
     const notifHtml = stripCssComments(

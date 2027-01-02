@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { collectShallowFollowObserveTargets } from "../hooks/use-smooth-container-follow";
 import {
   createStreamFollowSignal,
   pickStreamFollowSource,
@@ -1090,5 +1091,60 @@ describe("stream-follow-trajectory (滚动域提词器轨迹)", () => {
     // 首帧由 C⁰ 残差平滑吸收，绝不单帧猛蹿 >8px，而是呈平滑渐升曲线
     expect(postBlockDeltas[0]!).toBeLessThan(6);
     expect(postBlockDeltas[4]!).toBeGreaterThan(postBlockDeltas[0]!);
+  });
+
+  test("Issue #103 减少动态效果契约：reducedMotion 逐帧同步落底，且浅层观察器精确纳入 Virtuoso 三段式 virtuoso-item-list 并保持 O(1) 上限", () => {
+    const ctrl = new FollowTrajectoryController();
+    for (const floor of [0, 320, 960, 2400]) {
+      const out = ctrl.step({
+        dtMs: 16.67,
+        floorPx: floor,
+        scrollTopPx: Math.max(0, floor - 320),
+        revealedUnits: null,
+        speedCps: 180,
+        terminal: false,
+        reducedMotion: true,
+      });
+      expect(out.scrollTopPx).toBe(floor);
+      expect(out.lagPx).toBe(0);
+      expect(out.mode).toBe("settled");
+      expect(out.revealScale).toBe(1);
+    }
+
+    const makeFakeEl = (
+      attrs: Record<string, string> = {},
+      children: unknown[] = [],
+    ): HTMLElement => {
+      const el = {
+        nodeType: 1,
+        children,
+        firstElementChild: children[0] ?? null,
+        getAttribute: (name: string) => attrs[name] ?? null,
+      };
+      return el as unknown as HTMLElement;
+    };
+
+    const manyRows = Array.from({ length: 120 }, (_, idx) =>
+      makeFakeEl({ "data-index": String(idx) }),
+    );
+    const header = makeFakeEl({ class: "h-4" });
+    const virtuosoList = makeFakeEl({ "data-testid": "virtuoso-item-list" }, manyRows);
+    const runway = makeFakeEl({ class: "h-4" });
+    const footer = makeFakeEl({}, [runway]);
+    const viewportWrapper = makeFakeEl({ style: "height: 100%; position: absolute;" }, [
+      header,
+      virtuosoList,
+      footer,
+    ]);
+    const scroller = makeFakeEl({ "data-virtuoso-scroller": "true" }, [viewportWrapper]);
+
+    const targets = collectShallowFollowObserveTargets(scroller, runway);
+    expect(targets).toContain(scroller);
+    expect(targets).toContain(viewportWrapper);
+    expect(targets).toContain(header);
+    expect(targets).toContain(virtuosoList);
+    expect(targets).toContain(runway);
+    // 严格保持 O(1) 浅层观察：即使内部挂载了 120 行消息，观察节点总数绝不超过 5
+    expect(targets.length).toBe(5);
   });
 });
