@@ -21,7 +21,7 @@ import {
   registerBackupRestoreNavigator,
 } from "~/services/backup-refresh";
 import api, { ApiError } from "~/services/api";
-import { useChatInputStore } from "~/stores/app-store";
+import { useChatInputStore, useSettingsStore } from "~/stores/app-store";
 import {
   patchBackupTask,
   sanitizeBackupItems,
@@ -432,6 +432,45 @@ describe("阶段五：10 路零 F5 热刷新协调器", () => {
     expect(useChatInputStore.getState().drafts["conv-keep"]?.parts).toHaveLength(1);
     // 纯设置恢复 [] 不误杀画室在途批次，但自动清空已不存在的 studioModelOverrideId
     expect(studioBatchCtrl.signal.aborted).toBe(false);
+    expect(useImageStudioStore.getState().studioModelOverrideId).toBeNull();
+  });
+
+  test("handleBackupRestored 时序竞态防护：SSE backup_restored 先于新 settings 到达时，去重窗口内的后续 settings 回调仍能淘汰旧画室模型", async () => {
+    resetBackupRefreshCoordinatorForTest();
+    // 模拟恢复前旧 settings 中存在 old-removed-model，且画室正选中该模型
+    useSettingsStore.getState().setSettings({
+      providers: [{ id: "p-old", models: [{ id: "old-removed-model" }] }],
+    } as never);
+    useImageStudioStore.setState({
+      studioModelOverrideId: "old-removed-model",
+      pendingBatches: [],
+    });
+
+    // 1) 服务端先发出 backup_restored SSE（此时 options.settings 为 undefined，store 中仍是旧 settings）
+    await handleBackupRestored({
+      event: {
+        type: "backup_restored",
+        timestamp: 1700000188888,
+        source: "local:restore.zip",
+        format: "pc-zip",
+        appliedItems: [],
+      },
+    });
+
+    // 2) 5ms 后流式恢复 done 事件携带全新恢复后的 settings 到达（命中相同 timestamp 去重窗口）
+    await handleBackupRestored({
+      event: {
+        timestamp: 1700000188888,
+        source: "local:restore.zip",
+        format: "pc-zip",
+        appliedItems: [],
+      },
+      settings: {
+        providers: [{ id: "p-new", models: [{ id: "new-valid-model" }] }],
+      } as never,
+    });
+
+    // 即使第二次调用命中 800ms 去重窗口，新 settings 中已不存在的 old-removed-model 也必须被清理为 null！
     expect(useImageStudioStore.getState().studioModelOverrideId).toBeNull();
   });
 });

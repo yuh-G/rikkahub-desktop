@@ -166,6 +166,60 @@ export function locateEocdInTail(
   return { entryCount, centralDirSize, centralDirOffset, isZip64 };
 }
 
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+let gb18030FallbackDecoder: TextDecoder | null | undefined;
+
+function getLegacyCjkDecoder(): TextDecoder | null {
+  if (gb18030FallbackDecoder !== undefined) return gb18030FallbackDecoder;
+  try {
+    gb18030FallbackDecoder = new TextDecoder("gb18030");
+  } catch {
+    gb18030FallbackDecoder = null;
+  }
+  return gb18030FallbackDecoder;
+}
+
+function decodeZipEntryFileName(
+  nameBytes: Buffer,
+  extraBytes: Buffer,
+  flags: number,
+): string {
+  // 优先解析 Info-ZIP 0x7075 Unicode Path Extra Field（若存在且 CRC32 与原始名匹配）
+  if (extraBytes.length >= 9) {
+    let ep = 0;
+    while (ep + 4 <= extraBytes.length) {
+      const fieldId = extraBytes.readUInt16LE(ep);
+      const fieldSize = extraBytes.readUInt16LE(ep + 2);
+      const fieldEnd = ep + 4 + fieldSize;
+      if (fieldEnd > extraBytes.length) break;
+      if (fieldId === 0x7075 && fieldSize >= 5 && extraBytes[ep + 4] === 1) {
+        const expectedNameCrc = extraBytes.readUInt32LE(ep + 5) >>> 0;
+        const actualNameCrc = nameBytes.length > 0 ? (Bun.hash.crc32(nameBytes) >>> 0) : 0;
+        if (expectedNameCrc === actualNameCrc) {
+          return extraBytes.subarray(ep + 9, fieldEnd).toString("utf8");
+        }
+      }
+      ep = fieldEnd;
+    }
+  }
+
+  if ((flags & 0x0800) !== 0) {
+    return nameBytes.toString("utf8");
+  }
+
+  try {
+    return utf8FatalDecoder.decode(nameBytes);
+  } catch {
+    const legacyDecoder = getLegacyCjkDecoder();
+    if (legacyDecoder) {
+      return legacyDecoder.decode(nameBytes);
+    }
+    return nameBytes.toString("utf8");
+  }
+}
+
+const MAX_CENTRAL_DIRECTORY_BYTES = 256 * 1024 * 1024;
+
 /**
  * 解析中央目录字节块，校验路径合法性、符号链接与同名重复条目。
  */
@@ -204,7 +258,9 @@ export function parseCentralDirectoryEntries(
       throw new ArchiveCorruptError(`Central Directory record ${i} overflows directory bounds`);
     }
 
-    const rawName = cd.subarray(off + 46, off + 46 + nameLen).toString("utf8");
+    const nameBytes = cd.subarray(off + 46, off + 46 + nameLen);
+    const extraBytes = cd.subarray(off + 46 + nameLen, off + 46 + nameLen + extraLen);
+    const rawName = decodeZipEntryFileName(nameBytes, extraBytes, flags);
     const needUncomp64 = uncompressedSize === UINT32_MAX;
     const needComp64 = compressedSize === UINT32_MAX;
     const needOffset64 = localHeaderOffset === UINT32_MAX;
@@ -250,7 +306,8 @@ export function parseCentralDirectoryEntries(
       continue;
     }
 
-    const unixMode = (madeBy >> 8) === 3 ? (externalAttributes >>> 16) : 0;
+    const hostOs = madeBy >> 8;
+    const unixMode = hostOs === 3 || hostOs === 19 ? (externalAttributes >>> 16) : 0;
     if (isZipEntrySymlink(unixMode)) {
       throw new ArchivePathError(`Symbolic link entries are forbidden in backup archives: ${rawName}`);
     }
@@ -383,6 +440,11 @@ export class ZipReader {
         located.centralDirOffset + located.centralDirSize > this.fileSize
       ) {
         throw new ArchiveCorruptError("ZIP Central Directory offset/size exceeds file bounds");
+      }
+      if (located.centralDirSize > MAX_CENTRAL_DIRECTORY_BYTES) {
+        throw new ArchiveCorruptError(
+          `ZIP Central Directory size (${located.centralDirSize} bytes) exceeds 256 MiB safety limit`,
+        );
       }
 
       const cdBytes = located.centralDirSize > 0

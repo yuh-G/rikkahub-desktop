@@ -99,14 +99,42 @@ function parseTimestampToIsoInstant(value: unknown): string | undefined {
   return new Date(parsed).toISOString();
 }
 
+function formatDateAsLocalDateTime(d: Date): string {
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const pad3 = (n: number) => String(n).padStart(3, "0");
+  const yyyy = String(d.getFullYear()).padStart(4, "0");
+  const mm = pad2(d.getMonth() + 1);
+  const dd = pad2(d.getDate());
+  const hh = pad2(d.getHours());
+  const mi = pad2(d.getMinutes());
+  const ss = pad2(d.getSeconds());
+  const ms = d.getMilliseconds();
+  return ms > 0
+    ? `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss}.${pad3(ms)}`
+    : `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss}`;
+}
+
 /**
- * Android `kotlinx.datetime.LocalDateTime` 不接受末尾 `Z` 或 `+08:00` 偏移，且要求合法 `YYYY-MM-DDTHH:mm:ss` 结构。
+ * Android `kotlinx.datetime.LocalDateTime`（`Message.kt:23`：`Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())`）
+ * 不接受末尾 `Z` 或 `+08:00` 偏移，且语义为**本地墙上时钟时间**：
+ * - 若入参已是无时区尾缀的 `LocalDateTime`（如从 APP 导入的原始时间串），原样保留零漂移；
+ * - 若入参带 `Z`、显式时区偏移或为毫秒时间戳（如 PC 新建消息/压缩检查点的 UTC `toISOString()`），
+ *   按本机时区转换为墙上时钟 `LocalDateTime`，确保手机端 `showDateTimeInMessage` 与 `checkpoint.createdAt > message.createdAt` 比较准确无误。
  */
 export function toAndroidLocalDateTime(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const normalizedSpace = trimmed.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/, "$1T$2");
+    if (ISO_LOCAL_DATE_TIME_RE.test(normalizedSpace)) {
+      return normalizedSpace;
+    }
+  }
   const instant = parseTimestampToIsoInstant(value);
   if (!instant) return undefined;
-  const local = instant.replace(/Z$/i, "").replace(/[+-]\d{2}:\d{2}$/, "");
-  return ISO_LOCAL_DATE_TIME_RE.test(local) ? local : new Date(Date.parse(instant)).toISOString().slice(0, -1);
+  const epoch = Date.parse(instant);
+  if (!Number.isFinite(epoch)) return undefined;
+  return formatDateAsLocalDateTime(new Date(epoch));
 }
 
 /**
@@ -285,12 +313,14 @@ function sanitizeSinglePartForAndroid(
 
     case "reasoning": {
       const createdAt = toAndroidInstant(rawPart.createdAt);
+      // 注意：Android `UIMessagePart.Reasoning.finishedAt` 的 Kotlin 默认值是 `Clock.System.now()` 而非 `null`！
+      // 若省略 `finishedAt`，手机恢复时会填入当前恢复时刻，导致历史思考块显示跨数天/数月的离谱思考耗时。
       const finishedAt =
         rawPart.finishedAt === null
           ? null
           : rawPart.finishedAt !== undefined
-            ? (toAndroidInstant(rawPart.finishedAt) ?? null)
-            : undefined;
+            ? (toAndroidInstant(rawPart.finishedAt) ?? createdAt ?? null)
+            : (createdAt ?? null);
       const rawRt = typeof rawPart.reasoningType === "string" ? rawPart.reasoningType.trim() : "";
       const reasoningType = ANDROID_REASONING_TYPES.has(rawRt) ? rawRt : "reasoning_text";
       return withMeta({
@@ -300,7 +330,7 @@ function sanitizeSinglePartForAndroid(
             ? rawPart.reasoning
             : String(rawPart.reasoning ?? ""),
         ...(createdAt ? { createdAt } : {}),
-        ...(finishedAt !== undefined ? { finishedAt } : {}),
+        finishedAt,
         reasoningType,
       });
     }
@@ -606,6 +636,7 @@ export function rewritePcUrlsToAndroidUpload(
 export function materializeWorkspaceCompactionForAndroidNodes(
   nodes: readonly MessageNode[],
   engineCompactions: Conversation["engineCompactions"],
+  conversationId?: string,
 ): MessageNode[] {
   if (!Array.isArray(engineCompactions) || engineCompactions.length === 0 || nodes.length === 0) {
     return [...nodes];
@@ -635,8 +666,10 @@ export function materializeWorkspaceCompactionForAndroidNodes(
         ? rec.createdAt.trim()
         : new Date().toISOString();
 
-    const checkpointId = toDeterministicUuid(`ws-compaction:${rec.cutMessageId}`);
-    const checkpointMsgId = toDeterministicUuid(`ws-compaction-msg:${rec.cutMessageId}`);
+    // 必须按会话（或会话内唯一的 targetNode.id）隔离确定性主键种子，杜绝 fork 工作区会话共用 cutMessageId 导致跨会话主键抢占！
+    const scopeKey = conversationId?.trim() || nodes[insertIndex]!.id;
+    const checkpointId = toDeterministicUuid(`ws-compaction:${scopeKey}:${rec.cutMessageId}`);
+    const checkpointMsgId = toDeterministicUuid(`ws-compaction-msg:${scopeKey}:${rec.cutMessageId}`);
     const checkpointNode: MessageNode = {
       id: checkpointId,
       selectIndex: 0,

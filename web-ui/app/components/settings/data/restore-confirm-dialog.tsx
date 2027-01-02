@@ -401,8 +401,8 @@ export function RestoreConfirmDialog({
               </li>
             </ul>
 
-            {/* 待确认记忆覆盖预警 */}
-            {willRestoreDb && pendingMemoryCount > 0 ? (
+            {/* 待确认记忆覆盖预警（仅桌面端替换恢复会覆盖 pending 队列；APP 端合并恢复从不触碰 pending） */}
+            {!isAndroid && willRestoreDb && pendingMemoryCount > 0 ? (
               <Notice tone="warning">
                 <div className="text-xs">
                   {t("settings:data.pending_memory_warn", { count: pendingMemoryCount })}

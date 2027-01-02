@@ -61,8 +61,21 @@ export async function executeBackupExportToPath(
   targetZipPath: string,
   options?: ExportOrchestratorOptions,
 ): Promise<ExportResult> {
+  let maxProgressPct = 0;
+  const monotonicProgress: BackupProgressCallback | undefined = options?.onProgress
+    ? (message, percent) => {
+        if (typeof percent === "number" && Number.isFinite(percent)) {
+          const clamped = Math.max(maxProgressPct, Math.min(100, Math.round(percent)));
+          maxProgressPct = clamped;
+          options.onProgress!(message, clamped);
+        } else {
+          options.onProgress!(message, maxProgressPct);
+        }
+      }
+    : undefined;
+
   const scope = scopeFromItems(options?.items);
-  options?.onProgress?.("正在同步内存状态到磁盘...", 2);
+  monotonicProgress?.("正在同步内存状态到磁盘...", 2);
   flushConvDirtyNow();
   await flushSaveState();
   await memoryStore.flush();
@@ -81,7 +94,7 @@ export async function executeBackupExportToPath(
       wallpapersDirPath: options?.wallpapersDirPath,
       mediaCreationDirPath: options?.mediaCreationDirPath,
       sidecarFilePath: options?.sidecarFilePath,
-      onProgress: options?.onProgress,
+      onProgress: monotonicProgress,
     });
     warnings.push(...pcTrack.warnings);
 
@@ -100,12 +113,12 @@ export async function executeBackupExportToPath(
         scope,
         nativeSettings: pcTrack.nativeSettings,
         uploadPlan: pcTrack.uploadPlan,
-        onProgress: options?.onProgress,
+        onProgress: monotonicProgress,
       });
       warnings.push(...androidResult.warnings);
     }
 
-    options?.onProgress?.("正在封存归档目录索引...", 96);
+    monotonicProgress?.("正在封存归档目录索引...", 96);
     const finalized = writer.finalize();
     // 原子重命名替换（含短退避重试，避免先 rmSync 旧包再撞上 Windows Defender 瞬时占锁导致新旧双丢）
     let lastRenameErr: unknown = null;
@@ -130,7 +143,7 @@ export async function executeBackupExportToPath(
     if (lastRenameErr) {
       throw lastRenameErr;
     }
-    options?.onProgress?.("备份导出完成", 100);
+    monotonicProgress?.("备份导出完成", 100);
 
     return {
       size: finalized.size,

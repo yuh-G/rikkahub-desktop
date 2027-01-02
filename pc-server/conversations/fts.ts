@@ -153,8 +153,8 @@ export function rebuildFtsFromNodeTable(db: Database): number {
         }
         if (!Array.isArray(messages) || messages.length === 0) continue;
         for (const message of messages) {
-          if (!message?.id) continue;
-          const text = textFromParts(message.parts ?? []);
+          if (typeof message?.id !== "string" || !message.id || !Array.isArray(message.parts)) continue;
+          const text = textFromParts(message.parts);
           if (!text) continue;
           const { lastInsertRowid } = insertFts.run(text, row.conversation_id, row.id, message.id);
           insertDir.run(lastInsertRowid, row.id);

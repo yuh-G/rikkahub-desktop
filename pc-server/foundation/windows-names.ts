@@ -19,9 +19,10 @@
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 
-/** 裸名或带任意扩展名(nul、nul.txt 都命中),大小写不敏感。与 backup/export.ts 的
+/** 裸名或带任意扩展名(nul、nul.txt、conin$、com¹ 都命中),大小写不敏感。与 backup/export.ts 的
  *  staging 清洗规则同源(该处行为冻结:Android 互导契约)。 */
-const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const WINDOWS_RESERVED_NAME_RE =
+  /^(con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(\.|$)/i;
 
 /** 清扫用的裸名精确集合(小写)。清扫只处置裸名:带扩展名形式(如 nul.txt)在新版 Windows
  *  上可能是合法文件,删除有误伤风险;裸名文件则确定无法被常规 Win32 应用使用。 */

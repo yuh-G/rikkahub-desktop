@@ -339,11 +339,34 @@ export function loadAllConversationsFromDb(db: InstanceType<typeof Database>): C
   return conversations;
 }
 
-/** B1:收集消息节点里引用的文件 id。先用 SQL LIKE 把「含 /api/files/ 引用」的节点在库层
- *  筛掉(海量会话库里这类节点是极少数),再对命中行在 JS 侧用与导出端同一正则抽取 id。
- *  与旧「全库 messages 文本搬进 JS 堆」相比,常驻内存从「全库文本」降到「仅命中行」。
- *  注:Bun 的 SQLite 无 regexp_extract,故抽取仍在 JS——但只在 LIKE 命中的行上做。 */
+function hasLiveSqliteTable(db: InstanceType<typeof Database>, tableName: string): boolean {
+  const stmt = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+  try {
+    return Boolean(stmt.get(tableName));
+  } finally {
+    stmt.finalize();
+  }
+}
+
+/** B1:收集会话库里全部存活的文件 id（覆盖节点消息、会话级自定义提示词/建议词以及已封存的引擎快照表）。
+ *  先用 SQL LIKE 在库层粗筛命中特征词的行（海量会话库里这类行是极少数），再通过 `stmt.iterate()` 游标
+ *  在 JS 侧逐行提取 ID，常驻内存恒定为单行且与导入端 Pass 1 引用口径 100% 对称。 */
 export function collectConversationReferencedFileIds(db: InstanceType<typeof Database>, into: Set<number>): void {
+  const convStmt = db.prepare(
+    "SELECT system_prompt, suggestions FROM pc_conversation WHERE system_prompt LIKE '%/api/files/%' OR suggestions LIKE '%/api/files/%'",
+  );
+  try {
+    for (const row of convStmt.iterate() as Iterable<{
+      system_prompt: string | null;
+      suggestions: string | null;
+    }>) {
+      if (row.system_prompt) collectPcFileRefsFromRawJsonColumn(row.system_prompt, into);
+      if (row.suggestions) collectPcFileRefsFromRawJsonColumn(row.suggestions, into);
+    }
+  } finally {
+    convStmt.finalize();
+  }
+
   const stmt = db.prepare(
     "SELECT messages FROM pc_message_node WHERE messages LIKE '%/api/files/%' OR messages LIKE '%\"fileId\"%' OR messages LIKE '%generate_image%'",
   );
@@ -354,25 +377,101 @@ export function collectConversationReferencedFileIds(db: InstanceType<typeof Dat
   } finally {
     stmt.finalize();
   }
+
+  if (hasLiveSqliteTable(db, "pc_engine_session")) {
+    const sessStmt = db.prepare(
+      "SELECT header FROM pc_engine_session WHERE conversation_id IN (SELECT id FROM pc_conversation) AND (header LIKE '%/api/files/%' OR header LIKE '%\"fileId\"%' OR header LIKE '%generate_image%')",
+    );
+    try {
+      for (const row of sessStmt.iterate() as Iterable<{ header: string }>) {
+        collectPcFileRefsFromRawJsonColumn(row.header, into);
+      }
+    } finally {
+      sessStmt.finalize();
+    }
+  }
+
+  if (hasLiveSqliteTable(db, "pc_engine_entry")) {
+    const entryStmt = db.prepare(
+      "SELECT payload FROM pc_engine_entry WHERE digest IS NOT NULL AND conversation_id IN (SELECT id FROM pc_conversation) AND (payload LIKE '%/api/files/%' OR payload LIKE '%\"fileId\"%' OR payload LIKE '%generate_image%')",
+    );
+    try {
+      for (const row of entryStmt.iterate() as Iterable<{ payload: string }>) {
+        collectPcFileRefsFromRawJsonColumn(row.payload, into);
+      }
+    } finally {
+      entryStmt.finalize();
+    }
+  }
 }
 
-/** 指定会话(全部分支)引用过的文件 id——删会话前提名孤儿候选用,同样只把命中特征词的节点搬进 JS。 */
+/** 指定会话(全部分支、自定义提示词与已封存引擎行)引用过的文件 id——删会话前提名孤儿候选用。 */
 export function collectConversationFileIdsById(
   db: InstanceType<typeof Database>,
   conversationIds: Iterable<string>,
   into: Set<number>,
 ): void {
+  const convIds = [...conversationIds];
+  if (convIds.length === 0) return;
+
+  const convStmt = db.prepare(
+    "SELECT system_prompt, suggestions FROM pc_conversation WHERE id = ? AND (system_prompt LIKE '%/api/files/%' OR suggestions LIKE '%/api/files/%')",
+  );
+  try {
+    for (const conversationId of convIds) {
+      for (const row of convStmt.iterate(conversationId) as Iterable<{
+        system_prompt: string | null;
+        suggestions: string | null;
+      }>) {
+        if (row.system_prompt) collectPcFileRefsFromRawJsonColumn(row.system_prompt, into);
+        if (row.suggestions) collectPcFileRefsFromRawJsonColumn(row.suggestions, into);
+      }
+    }
+  } finally {
+    convStmt.finalize();
+  }
+
   const stmt = db.prepare(
     "SELECT messages FROM pc_message_node WHERE conversation_id = ? AND (messages LIKE '%/api/files/%' OR messages LIKE '%\"fileId\"%' OR messages LIKE '%generate_image%')",
   );
   try {
-    for (const conversationId of conversationIds) {
+    for (const conversationId of convIds) {
       for (const row of stmt.iterate(conversationId) as Iterable<{ messages: string }>) {
         collectPcFileRefsFromRawJsonColumn(row.messages, into);
       }
     }
   } finally {
     stmt.finalize();
+  }
+
+  if (hasLiveSqliteTable(db, "pc_engine_session")) {
+    const sessStmt = db.prepare(
+      "SELECT header FROM pc_engine_session WHERE conversation_id = ? AND (header LIKE '%/api/files/%' OR header LIKE '%\"fileId\"%' OR header LIKE '%generate_image%')",
+    );
+    try {
+      for (const conversationId of convIds) {
+        for (const row of sessStmt.iterate(conversationId) as Iterable<{ header: string }>) {
+          collectPcFileRefsFromRawJsonColumn(row.header, into);
+        }
+      }
+    } finally {
+      sessStmt.finalize();
+    }
+  }
+
+  if (hasLiveSqliteTable(db, "pc_engine_entry")) {
+    const entryStmt = db.prepare(
+      "SELECT payload FROM pc_engine_entry WHERE conversation_id = ? AND digest IS NOT NULL AND (payload LIKE '%/api/files/%' OR payload LIKE '%\"fileId\"%' OR payload LIKE '%generate_image%')",
+    );
+    try {
+      for (const conversationId of convIds) {
+        for (const row of entryStmt.iterate(conversationId) as Iterable<{ payload: string }>) {
+          collectPcFileRefsFromRawJsonColumn(row.payload, into);
+        }
+      }
+    } finally {
+      entryStmt.finalize();
+    }
   }
 }
 
@@ -855,6 +954,13 @@ export function exportPcConversationsDump(targetPath: string): number {
       countStmt.finalize();
     }
   } finally {
+    if (db.inTransaction) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+    }
     db.exec("DETACH DATABASE pcdump");
   }
 }

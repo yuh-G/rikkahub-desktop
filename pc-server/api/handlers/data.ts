@@ -167,10 +167,21 @@ function createSafeBackupSseResponse(
 ): Response {
   const transferAbort = new AbortController();
   let streamClosed = false;
+  let lastProgressPct: number | null = null;
+  let lastProgressMsg = "";
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (event: string, payload: Record<string, unknown>) => {
         if (streamClosed) return;
+        if (event === "progress") {
+          const pct = typeof payload.percent === "number" ? payload.percent : -1;
+          const msg = typeof payload.message === "string" ? payload.message : "";
+          if (pct === lastProgressPct && msg === lastProgressMsg) {
+            return;
+          }
+          lastProgressPct = pct;
+          lastProgressMsg = msg;
+        }
         try {
           controller.enqueue(sseFrame(event, payload));
         } catch {
@@ -221,14 +232,74 @@ function decodeUploadedFilenameHeader(rawHeader: string | null): string {
   return clean || "backup.zip";
 }
 
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const WIN32_DEVICE_NAMESPACE_RE = /^(?:\\\\|\/\/)[.?](?:\\|\/)/;
+const WIN32_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]/;
+const WIN32_UNC_SHARE_ROOT_RE = /^(?:\\\\|\/\/)[^\\/?*:<>|]+[\\/][^\\/?*:<>|]+[\\/]/;
+
+/**
+ * 严格校验宿主机本地 `.zip` 文件绝对路径（纯函数，支持跨平台单测）：
+ * - 拒绝控制字符、非 `.zip` 扩展名、Windows 设备命名空间（`\\.\pipe\...` / `\\?\...`）、
+ *   无盘符根相对路径（`\foo.zip` / `/foo.zip`）、NTFS 备用数据流（`file.txt:stream.zip`）
+ *   以及路径任一段命中 Windows 保留设备名。
+ */
+export function checkSafeHostZipFilePath(
+  rawPath: unknown,
+  fieldName: "targetPath" | "sourcePath",
+  platform: NodeJS.Platform = process.platform,
+): { ok: true; filePath: string } | { ok: false; message: string } {
+  const filePath = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!filePath || CONTROL_CHAR_RE.test(filePath)) {
+    return { ok: false, message: `${fieldName} must be an absolute path ending in .zip` };
+  }
+  if (!filePath.toLowerCase().endsWith(".zip")) {
+    return { ok: false, message: `${fieldName} must be an absolute path ending in .zip` };
+  }
+
+  if (platform === "win32") {
+    if (WIN32_DEVICE_NAMESPACE_RE.test(filePath)) {
+      return { ok: false, message: `${fieldName} must not reference a Windows device namespace` };
+    }
+    const isDrivePath = WIN32_DRIVE_ROOT_RE.test(filePath);
+    const isUncSharePath = WIN32_UNC_SHARE_ROOT_RE.test(filePath);
+    if (!isDrivePath && !isUncSharePath) {
+      return { ok: false, message: `${fieldName} must be an absolute path ending in .zip` };
+    }
+    // 禁止盘符冒号之后的任何冒号（拦截 NTFS Alternate Data Streams 如 `app.exe:hidden.zip`）
+    const colonSearchFrom = isDrivePath ? 2 : 0;
+    if (filePath.indexOf(":", colonSearchFrom) !== -1) {
+      return { ok: false, message: `${fieldName} must not contain NTFS alternate data stream syntax` };
+    }
+    const tailAfterRoot = isDrivePath
+      ? filePath.slice(3)
+      : filePath.replace(WIN32_UNC_SHARE_ROOT_RE, "");
+    const segments = tailAfterRoot.split(/[\\/]+/).filter(Boolean);
+    if (segments.length === 0) {
+      return { ok: false, message: `${fieldName} must be an absolute path ending in .zip` };
+    }
+    for (const seg of segments) {
+      if (isWindowsReservedName(seg)) {
+        return { ok: false, message: `${fieldName} must not be a reserved Windows device name` };
+      }
+    }
+    return { ok: true, filePath };
+  }
+
+  if (!isAbsolute(filePath)) {
+    return { ok: false, message: `${fieldName} must be an absolute path ending in .zip` };
+  }
+  if (isWindowsReservedName(basename(filePath))) {
+    return { ok: false, message: `${fieldName} must not be a reserved Windows device name` };
+  }
+  return { ok: true, filePath };
+}
+
 function validateTargetExportZipPath(rawPath: unknown): { ok: true; targetPath: string } | { ok: false; response: Response } {
-  const targetPath = typeof rawPath === "string" ? rawPath : "";
-  if (!isAbsolute(targetPath) || !targetPath.toLowerCase().endsWith(".zip")) {
-    return { ok: false, response: error("targetPath must be an absolute path ending in .zip", 400) };
+  const checked = checkSafeHostZipFilePath(rawPath, "targetPath");
+  if (!checked.ok) {
+    return { ok: false, response: error(checked.message, 400) };
   }
-  if (isWindowsReservedName(basename(targetPath))) {
-    return { ok: false, response: error("targetPath must not be a reserved Windows device name", 400) };
-  }
+  const targetPath = checked.filePath;
   const targetDir = dirname(targetPath);
   try {
     if (!statSync(targetDir).isDirectory()) {
@@ -243,13 +314,11 @@ function validateTargetExportZipPath(rawPath: unknown): { ok: true; targetPath: 
 function validateSourceImportZipPath(
   rawPath: unknown,
 ): { ok: true; sourcePath: string; sizeBytes: number } | { ok: false; response: Response } {
-  const sourcePath = typeof rawPath === "string" ? rawPath.trim() : "";
-  if (!isAbsolute(sourcePath) || !sourcePath.toLowerCase().endsWith(".zip")) {
-    return { ok: false, response: error("sourcePath must be an absolute path ending in .zip", 400) };
+  const checked = checkSafeHostZipFilePath(rawPath, "sourcePath");
+  if (!checked.ok) {
+    return { ok: false, response: error(checked.message, 400) };
   }
-  if (isWindowsReservedName(basename(sourcePath))) {
-    return { ok: false, response: error("sourcePath must not be a reserved Windows device name", 400) };
-  }
+  const sourcePath = checked.filePath;
   try {
     const st = statSync(sourcePath);
     if (!st.isFile()) {
@@ -303,10 +372,16 @@ async function receiveUploadedBackupToDisk(
         watchdog.touch();
         if (done) break;
         if (value && value.byteLength > 0) {
-          writer.write(value);
+          const writeRes = writer.write(value);
+          if (writeRes instanceof Promise) {
+            await writeRes;
+          }
           bytesReceived += value.byteLength;
           onUploadProgress?.(bytesReceived);
         }
+      }
+      if (request.signal.aborted) {
+        throw new Error("Backup upload aborted by client");
       }
     } catch (err) {
       throw watchdog.unwrapError(err);
@@ -851,7 +926,11 @@ export async function handleDataRoutes(
     mkdirSync(tmpRoot, { recursive: true });
     const zipPath = join(tmpRoot, exportFileName);
     let downloadFd: number | null = null;
+    let cleanedUp = false;
     const cleanupExportTmp = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      request.signal.removeEventListener("abort", cleanupExportTmp);
       if (downloadFd !== null) {
         try {
           closeSync(downloadFd);
@@ -870,7 +949,12 @@ export async function handleDataRoutes(
       const { size, warnings } = await exportBackupToPathWithLock("local-export", zipPath, {
         items: requestedItems,
       });
+      if (request.signal.aborted) {
+        cleanupExportTmp();
+        return new Response(null, { status: 499 });
+      }
       downloadFd = openSync(zipPath, "r");
+      request.signal.addEventListener("abort", cleanupExportTmp, { once: true });
       let readPos = 0;
       const chunkBytes = 256 * 1024;
       const fileStream = new ReadableStream<Uint8Array>({

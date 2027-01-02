@@ -350,7 +350,9 @@ async function scanPcConversationsDumpFileRefs(
     }
 
     if (hasTableInSqlite(db, "pc_engine_session") && hasTableInSqlite(db, "pc_engine_entry")) {
-      const sessStmt = db.prepare("SELECT header FROM pc_engine_session");
+      const sessStmt = db.prepare(
+        "SELECT header FROM pc_engine_session WHERE conversation_id IN (SELECT id FROM pc_conversation)",
+      );
       try {
         for (const row of sessStmt.iterate() as Iterable<{ header: string }>) {
           collectPcFileRefsFromRawJsonColumn(row.header, referencedOldIds);
@@ -361,7 +363,10 @@ async function scanPcConversationsDumpFileRefs(
         sessStmt.finalize();
       }
 
-      const entryStmt = db.prepare("SELECT payload FROM pc_engine_entry");
+      // 仅扫描已封存（digest IS NOT NULL）且所属会话存活的引擎条目，避免未封存中断轮次残留已回收 fileId 产生幽灵虚条目
+      const entryStmt = db.prepare(
+        "SELECT payload FROM pc_engine_entry WHERE digest IS NOT NULL AND conversation_id IN (SELECT id FROM pc_conversation)",
+      );
       try {
         for (const row of entryStmt.iterate() as Iterable<{ payload: string }>) {
           collectPcFileRefsFromRawJsonColumn(row.payload, referencedOldIds);
@@ -712,10 +717,11 @@ async function streamTransitionalRikkaHubDbToStagedDb(
               .map((m) => decodeAndroidMessageToPc(m, uploadNameToNewId))
               .filter((m): m is Message => m !== null);
             if (messages.length > 0) sawTableNodes = true;
+            const rawSelect = typeof nr.select_index === "number" ? Math.trunc(nr.select_index) : 0;
             await feedNode({
               id: String(nr.id ?? Bun.randomUUIDv7()),
               messages,
-              selectIndex: typeof nr.select_index === "number" ? nr.select_index : 0,
+              selectIndex: rawSelect >= 0 && rawSelect < messages.length ? rawSelect : 0,
             });
           }
         }
@@ -733,10 +739,11 @@ async function streamTransitionalRikkaHubDbToStagedDb(
             const messages = rawMsgs
               .map((m) => decodeAndroidMessageToPc(m, uploadNameToNewId))
               .filter((m): m is Message => m !== null);
+            const rawSelect = typeof nr.selectIndex === "number" ? Math.trunc(nr.selectIndex) : 0;
             await feedNode({
               id: typeof nr.id === "string" && nr.id ? nr.id : Bun.randomUUIDv7(),
               messages,
-              selectIndex: typeof nr.selectIndex === "number" ? nr.selectIndex : 0,
+              selectIndex: rawSelect >= 0 && rawSelect < messages.length ? rawSelect : 0,
             });
           }
         }

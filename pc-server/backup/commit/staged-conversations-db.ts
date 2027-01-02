@@ -450,18 +450,23 @@ export class StagedConversationsDbWriter {
 
       if (typeof postMsg?.id === "string" && postMsg.id) {
         if (shouldRemap && postMsg !== preMsg) {
-          const preDigest = engineVisibleDigest([preMsg]);
-          const postDigest = engineVisibleDigest([postMsg]);
-          if (preDigest !== postDigest) {
-            this.upsertAnchorStmt.run(convId, postMsg.id, preDigest, postDigest);
-          } else {
+          try {
+            const preDigest = engineVisibleDigest([preMsg]);
+            const postDigest = engineVisibleDigest([postMsg]);
+            if (preDigest !== postDigest) {
+              this.upsertAnchorStmt.run(convId, postMsg.id, preDigest, postDigest);
+            } else {
+              this.upsertAnchorStmt.run(convId, postMsg.id, null, null);
+            }
+          } catch {
+            // 单条畸形旧消息若摘要计算失败，仅放弃该消息重封存，绝不打断全库会话恢复
             this.upsertAnchorStmt.run(convId, postMsg.id, null, null);
           }
         } else {
           this.upsertAnchorStmt.run(convId, postMsg.id, null, null);
         }
 
-        const ftsText = textFromParts(postMsg.parts ?? []);
+        const ftsText = Array.isArray(postMsg.parts) ? textFromParts(postMsg.parts) : "";
         if (ftsText) {
           this.insertFtsSourceStmt.run(ftsText, convId, nodeId, postMsg.id);
         }
@@ -669,6 +674,7 @@ export function applyStagedConversationsDbToLive(
   liveDb: Database,
   plan: RestoreConversationsPlan,
 ): void {
+  liveDb.exec("PRAGMA foreign_keys = ON");
   ensureConversationTables(liveDb);
   ensureMessageFtsTable(liveDb);
   if (plan.mode === "merge") {
@@ -728,7 +734,8 @@ export function applyStagedConversationsDbToLive(
 
           INSERT INTO main.pc_message_node (id, conversation_id, node_index, messages, select_index)
           SELECT id, conversation_id, node_index, messages, select_index
-          FROM staged.pc_message_node;
+          FROM staged.pc_message_node
+          WHERE conversation_id IN (SELECT id FROM main.pc_conversation);
 
           INSERT OR IGNORE INTO main.pc_engine_session (conversation_id, engine, format, header)
           SELECT conversation_id, engine, format, header
@@ -745,11 +752,13 @@ export function applyStagedConversationsDbToLive(
 
           INSERT INTO main.pc_message_fts (rowid, text, conversation_id, node_id, message_id)
           SELECT fts_rowid, text, conversation_id, node_id, message_id
-          FROM staged.staged_fts_source;
+          FROM staged.staged_fts_source
+          WHERE node_id IN (SELECT id FROM main.pc_message_node);
 
           INSERT INTO main.pc_message_fts_dir (fts_rowid, node_id)
           SELECT fts_rowid, node_id
-          FROM staged.staged_fts_source;
+          FROM staged.staged_fts_source
+          WHERE node_id IN (SELECT id FROM main.pc_message_node);
         `);
 
         if (plan.replaceWorkspaces) {
@@ -765,8 +774,15 @@ export function applyStagedConversationsDbToLive(
         }
       } else {
         // mode === "merge" (APP → PC 增量定点合并：零触碰本机未变更会话、节点与既有 FTS5 索引)
-        // 1) 仅删除被覆盖会话的旧节点（及任何同 node.id 冲突节点），由外键级联与触发器自动摘除其旧 FTS 行
+        // 1) 显式先清目录（触发器摘除旧 FTS 行，双重兜底防外键未启用）再删被覆盖会话的旧节点
         liveDb.exec(`
+          DELETE FROM main.pc_message_fts_dir
+           WHERE node_id IN (
+             SELECT id FROM main.pc_message_node
+              WHERE conversation_id IN (SELECT id FROM staged.pc_conversation)
+                 OR id IN (SELECT id FROM staged.pc_message_node)
+           );
+
           DELETE FROM main.pc_message_node
            WHERE conversation_id IN (SELECT id FROM staged.pc_conversation)
               OR id IN (SELECT id FROM staged.pc_message_node);
@@ -792,14 +808,15 @@ export function applyStagedConversationsDbToLive(
             update_at           = excluded.update_at,
             mode_injection_ids  = excluded.mode_injection_ids,
             lorebook_ids        = excluded.lorebook_ids,
-            workspace_id        = excluded.workspace_id,
-            workspace_cwd       = excluded.workspace_cwd,
-            engine_compactions  = excluded.engine_compactions,
+            workspace_id        = COALESCE(excluded.workspace_id, main.pc_conversation.workspace_id),
+            workspace_cwd       = COALESCE(excluded.workspace_cwd, main.pc_conversation.workspace_cwd),
+            engine_compactions  = COALESCE(excluded.engine_compactions, main.pc_conversation.engine_compactions),
             extension_selection = excluded.extension_selection;
 
           INSERT INTO main.pc_message_node (id, conversation_id, node_index, messages, select_index)
           SELECT id, conversation_id, node_index, messages, select_index
-          FROM staged.pc_message_node;
+          FROM staged.pc_message_node
+          WHERE conversation_id IN (SELECT id FROM main.pc_conversation);
         `);
 
         // 2) 计算当前 main 中最大既有 FTS 行号下界，以 `fts_rowid + rowidBase` 无碰撞追加新 FTS 行
@@ -823,6 +840,7 @@ export function applyStagedConversationsDbToLive(
           INSERT INTO main.pc_message_fts (rowid, text, conversation_id, node_id, message_id)
           SELECT fts_rowid + ?, text, conversation_id, node_id, message_id
           FROM staged.staged_fts_source
+          WHERE node_id IN (SELECT id FROM main.pc_message_node)
         `);
         try {
           insFtsStmt.run(rowidBase);
@@ -834,6 +852,7 @@ export function applyStagedConversationsDbToLive(
           INSERT INTO main.pc_message_fts_dir (fts_rowid, node_id)
           SELECT fts_rowid + ?, node_id
           FROM staged.staged_fts_source
+          WHERE node_id IN (SELECT id FROM main.pc_message_node)
         `);
         try {
           insDirStmt.run(rowidBase);
@@ -853,8 +872,15 @@ export function applyStagedConversationsDbToLive(
         `);
       }
     });
-    txn();
+    txn.immediate();
   } finally {
+    if (liveDb.inTransaction) {
+      try {
+        liveDb.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+    }
     liveDb.exec("DETACH DATABASE staged");
   }
 
@@ -895,6 +921,7 @@ export function restoreLiveConversationsFromRollbackSnapshot(
   liveDb: Database,
   snapshotDbPath: string,
 ): void {
+  liveDb.exec("PRAGMA foreign_keys = ON");
   ensureConversationTables(liveDb);
   ensureMessageFtsTable(liveDb);
 
@@ -933,14 +960,16 @@ export function restoreLiveConversationsFromRollbackSnapshot(
 
         INSERT INTO main.pc_message_node (id, conversation_id, node_index, messages, select_index)
         SELECT id, conversation_id, node_index, messages, select_index
-        FROM rbak.pc_message_node;
+        FROM rbak.pc_message_node
+        WHERE conversation_id IN (SELECT id FROM main.pc_conversation);
       `);
 
       if (rbakHasEngineSession) {
         liveDb.exec(`
           INSERT OR IGNORE INTO main.pc_engine_session (conversation_id, engine, format, header)
           SELECT conversation_id, engine, format, header
-          FROM rbak.pc_engine_session;
+          FROM rbak.pc_engine_session
+          WHERE conversation_id IN (SELECT id FROM main.pc_conversation);
         `);
       }
       if (rbakHasEngineEntry) {
@@ -950,7 +979,8 @@ export function restoreLiveConversationsFromRollbackSnapshot(
           )
           SELECT
             conversation_id, engine, seq, format, anchor_message_id, entry_id, payload, digest
-          FROM rbak.pc_engine_entry;
+          FROM rbak.pc_engine_entry
+          WHERE conversation_id IN (SELECT id FROM main.pc_conversation);
         `);
       }
 
@@ -968,23 +998,40 @@ export function restoreLiveConversationsFromRollbackSnapshot(
         liveDb.exec("DELETE FROM main.pc_workspace");
       }
 
-      if (rbakHasFts && rbakHasFtsDir) {
+      if (rbakHasFts) {
         liveDb.exec(`
           INSERT INTO main.pc_message_fts (rowid, text, conversation_id, node_id, message_id)
           SELECT rowid, text, conversation_id, node_id, message_id
-          FROM rbak.pc_message_fts;
-
-          INSERT INTO main.pc_message_fts_dir (fts_rowid, node_id)
-          SELECT fts_rowid, node_id
-          FROM rbak.pc_message_fts_dir;
+          FROM rbak.pc_message_fts
+          WHERE node_id IN (SELECT id FROM main.pc_message_node);
         `);
+        if (rbakHasFtsDir) {
+          liveDb.exec(`
+            INSERT OR REPLACE INTO main.pc_message_fts_dir (fts_rowid, node_id)
+            SELECT fts_rowid, node_id
+            FROM rbak.pc_message_fts_dir
+            WHERE node_id IN (SELECT id FROM main.pc_message_node);
+          `);
+        }
       }
     });
-    txn();
+    txn.immediate();
   } finally {
+    if (liveDb.inTransaction) {
+      try {
+        liveDb.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+    }
     liveDb.exec("DETACH DATABASE rbak");
   }
 
+  try {
+    ensureFtsDirectory(liveDb);
+  } catch {
+    /* best-effort directory sync */
+  }
   clearConvDirtyState();
   clearWorkingSet();
 }

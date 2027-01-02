@@ -174,39 +174,37 @@ export function projectConversationGeneratedImages(): GeneratedImage[] {
     /* 纯只读或未初始化场景安全忽略 */
   }
 
-  let rows: ProjectedNodeRow[];
-  try {
-    rows = db
-      .prepare(
-        `SELECT
-           n.conversation_id AS conversationId,
-           c.title           AS conversationTitle,
-           c.update_at       AS conversationUpdateAt,
-           n.id              AS nodeId,
-           n.node_index      AS nodeIndex,
-           n.select_index    AS selectIndex,
-           n.messages        AS messagesJson
-         FROM pc_message_node n
-         JOIN pc_conversation c ON c.id = n.conversation_id
-         WHERE (n.messages LIKE '%"role":"ASSISTANT"%' OR n.messages LIKE '%"role":"assistant"%')
-           AND (
-             n.messages LIKE '%"generate_image"%'
-             OR n.messages LIKE '%"native_inline_image"%'
-             OR n.messages LIKE '%"type":"image"%'
-           )
-         ORDER BY c.update_at DESC, n.node_index DESC`,
-      )
-      .all() as ProjectedNodeRow[];
-  } catch {
-    return [];
-  }
-  if (rows.length === 0) return [];
-
   const filesById = new Map<number, StoredFile>((state.files ?? []).map((f) => [f.id, f]));
   const modelCache = new Map<string, { model: string; modelId: string; providerId?: string; providerName?: string }>();
   const projected: GeneratedImage[] = [];
 
-  for (const row of rows) {
+  let stmt;
+  try {
+    stmt = db.prepare(
+      `SELECT
+         n.conversation_id AS conversationId,
+         c.title           AS conversationTitle,
+         c.update_at       AS conversationUpdateAt,
+         n.id              AS nodeId,
+         n.node_index      AS nodeIndex,
+         n.select_index    AS selectIndex,
+         n.messages        AS messagesJson
+       FROM pc_message_node n
+       JOIN pc_conversation c ON c.id = n.conversation_id
+       WHERE (n.messages LIKE '%"role":"ASSISTANT"%' OR n.messages LIKE '%"role":"assistant"%')
+         AND (
+           n.messages LIKE '%"generate_image"%'
+           OR n.messages LIKE '%"native_inline_image"%'
+           OR n.messages LIKE '%"type":"image"%'
+         )
+       ORDER BY c.update_at DESC, n.node_index DESC`,
+    );
+  } catch {
+    return [];
+  }
+
+  try {
+    for (const row of stmt.iterate() as Iterable<ProjectedNodeRow>) {
     let messages: unknown;
     try {
       messages = JSON.parse(row.messagesJson);
@@ -339,6 +337,9 @@ export function projectConversationGeneratedImages(): GeneratedImage[] {
       }
     }
   }
+  } finally {
+    stmt.finalize();
+  }
 
   projected.sort((a, b) => b.createdAt - a.createdAt);
   return projected;
@@ -365,27 +366,29 @@ export function pruneDuplicatedChatImagesFromStudioLedger(
     try {
       flushConvDirtyNow();
       collectConversationReferencedFileIds(db, convFileIds);
-      const nodeRows = db
-        .prepare(
-          `SELECT conversation_id AS cid, messages
-           FROM pc_message_node
-           WHERE messages LIKE '%"generate_image"%'
-              OR messages LIKE '%"type":"image"%'
-              OR messages LIKE '%data:image/%'`,
-        )
-        .all() as Array<{ cid: string; messages: string }>;
-      for (const row of nodeRows) {
-        try {
-          const parsed = JSON.parse(row.messages) as JsonValue;
-          if (!Array.isArray(parsed)) continue;
-          for (const msg of parsed) {
-            if (isRecord(msg) && typeof msg.id === "string") {
-              liveMessageKeys.add(`${row.cid}:${msg.id}`);
+      const nodeStmt = db.prepare(
+        `SELECT conversation_id AS cid, messages
+         FROM pc_message_node
+         WHERE messages LIKE '%"generate_image"%'
+            OR messages LIKE '%"type":"image"%'
+            OR messages LIKE '%data:image/%'`,
+      );
+      try {
+        for (const row of nodeStmt.iterate() as Iterable<{ cid: string; messages: string }>) {
+          try {
+            const parsed = JSON.parse(row.messages) as JsonValue;
+            if (!Array.isArray(parsed)) continue;
+            for (const msg of parsed) {
+              if (isRecord(msg) && typeof msg.id === "string") {
+                liveMessageKeys.add(`${row.cid}:${msg.id}`);
+              }
             }
+          } catch {
+            /* 损坏单行忽略 */
           }
-        } catch {
-          /* 损坏单行忽略 */
         }
+      } finally {
+        nodeStmt.finalize();
       }
     } catch {
       /* 会话库未初始化:仅按内存态判断 */

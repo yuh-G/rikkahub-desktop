@@ -1020,5 +1020,167 @@ describe("万轮级 SQLite 游标流式防 OOM、零内存页级回滚边界与 
     // 铁律断言：用户的原始备份 .zip 文件必须 100% 完好留在原处，绝不被误删或截断！
     expect(existsSync(userLocalZip)).toBe(true);
     expect(readFileSync(userLocalZip).byteLength).toBe(originalZipSize);
+
+    // 4) DNS Rebinding 防护：即使 remoteAddress 为 127.0.0.1，只要 Host 头为外部攻击域名，一律拒绝标记本机直连 (403)
+    const dnsRebindInspectReq = new Request("http://127.0.0.1:8710/api/data/inspect/from-path", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Host: "rebind.attacker.example:17455",
+      },
+      body: JSON.stringify({ sourcePath: userLocalZip }),
+    });
+    markRequestNetworkContext(dnsRebindInspectReq, "127.0.0.1");
+    const dnsRebindRes = await routeApi(
+      dnsRebindInspectReq,
+      new URL("http://127.0.0.1:8710/api/data/inspect/from-path"),
+    );
+    expect(dnsRebindRes.status).toBe(403);
+  });
+
+  test("对抗审查回归：畸形旧消息重映射不击穿会话恢复、历史外键孤儿不阻断 Stage 6 回滚、Windows 设备命名空间/ADS 路径拦截与双轨导出单调进度", async () => {
+    const { checkSafeHostZipFilePath } = await import("../../api/handlers/data");
+
+    // 1) Win32 宿主路径严格校验：拦截 \\.\pipe\*.zip、\\?\*、NTFS ADS (:stream.zip)、盘符根相对路径与中间段保留名
+    expect(checkSafeHostZipFilePath("\\\\.\\pipe\\evil.zip", "sourcePath", "win32").ok).toBe(false);
+    expect(checkSafeHostZipFilePath("\\\\?\\C:\\Users\\a.zip", "sourcePath", "win32").ok).toBe(false);
+    expect(checkSafeHostZipFilePath("C:\\Users\\app.exe:hidden.zip", "targetPath", "win32").ok).toBe(false);
+    expect(checkSafeHostZipFilePath("\\relative-drive.zip", "sourcePath", "win32").ok).toBe(false);
+    expect(checkSafeHostZipFilePath("C:\\Users\\CON\\backup.zip", "targetPath", "win32").ok).toBe(false);
+    expect(checkSafeHostZipFilePath("C:\\Users\\conin$\\backup.zip", "targetPath", "win32").ok).toBe(false);
+    expect(checkSafeHostZipFilePath("C:\\Users\\WhizWiz\\backup.zip", "sourcePath", "win32").ok).toBe(true);
+    expect(checkSafeHostZipFilePath("\\\\nas\\backups\\daily.zip", "sourcePath", "win32").ok).toBe(true);
+
+    // 2) 双轨导出进度百分比必须严格单调不递减（根治 80% → 14% 进度条倒退）
+    seedMachineState({
+      themeId: "progress-monotonic-theme",
+      convId: "conv-progress",
+      convTitle: "Monotonic Progress",
+      memoryText: "Progress mem",
+      sharedAvatarBytes: "P-AV",
+      uniqueChatImageBytes: "P-IMG",
+      skillName: "progress-skill",
+    });
+    const progressHistory: number[] = [];
+    const monoZip = join(scratchDir, "monotonic-progress.zip");
+    await executeBackupExportToPath(monoZip, {
+      onProgress: (_msg, pct) => {
+        if (typeof pct === "number") progressHistory.push(pct);
+      },
+    });
+    expect(progressHistory.length).toBeGreaterThanOrEqual(4);
+    for (let i = 1; i < progressHistory.length; i += 1) {
+      expect(progressHistory[i]!).toBeGreaterThanOrEqual(progressHistory[i - 1]!);
+    }
+    expect(progressHistory[progressHistory.length - 1]).toBe(100);
+
+    // 3) 即使备份库中某条含文件引用的远古消息缺 parts 或含非数组 tool.output，engineVisibleDigest 也绝不抛错丢全库
+    const { Database } = await import("bun:sqlite");
+    const { ZipWriter } = await import("../archive/zip-writer");
+    const { defaultSettings } = await import("../../app-config/defaults");
+    const malformedDumpPath = join(scratchDir, "malformed-msg-dump.db");
+    const mdb = new Database(malformedDumpPath, { create: true, readwrite: true });
+    mdb.exec(`
+      CREATE TABLE pc_conversation (
+        id TEXT PRIMARY KEY NOT NULL, assistant_id TEXT NOT NULL, title TEXT NOT NULL,
+        system_prompt TEXT NOT NULL DEFAULT '', suggestions TEXT NOT NULL DEFAULT '[]',
+        is_pinned INTEGER NOT NULL DEFAULT 0, create_at INTEGER NOT NULL, update_at INTEGER NOT NULL,
+        mode_injection_ids TEXT NOT NULL DEFAULT '[]', lorebook_ids TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE TABLE pc_message_node (
+        id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL,
+        node_index INTEGER NOT NULL, messages TEXT NOT NULL, select_index INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+    mdb
+      .prepare("INSERT INTO pc_conversation (id, assistant_id, title, create_at, update_at) VALUES ('conv-malformed', ?, 'Surviving Legacy Conv', 1, 2)")
+      .run(conversations.DEFAULT_ASSISTANT_ID);
+    mdb
+      .prepare("INSERT INTO pc_message_node VALUES ('node-malformed', 'conv-malformed', 0, ?, 0)")
+      .run(
+        JSON.stringify([
+          // 故意构造：既含需要重映射的 metadata.fileId / URL，又令 tool.output 为非数组 + 第二条消息缺 parts
+          {
+            id: "msg-legacy-bad-tool",
+            role: "ASSISTANT",
+            parts: [
+              { type: "text", text: "看图 /api/files/1/content" },
+              { type: "tool", toolCallId: "tc1", toolName: "legacy_tool", input: "{}", output: "not-an-array" },
+            ],
+          },
+          {
+            id: "msg-legacy-no-parts",
+            role: "USER",
+            metadata: { fileId: 1 },
+          },
+        ]),
+      );
+    mdb.close();
+
+    const malformedZip = join(scratchDir, "malformed-legacy.zip");
+    const zw = new ZipWriter(malformedZip);
+    zw.addJson("pc-backup.json", {
+      version: 3,
+      app: "RikkaHub PC",
+      exportedAt: new Date().toISOString(),
+      includedItems: ["DATABASE", "FILES"],
+      state: {
+        settings: defaultSettings(),
+        files: [{ id: 1, path: "", fileName: "a.png", backupName: "att_1_a.png", mime: "image/png", size: 5 }],
+      },
+    });
+    await zw.addFile("pc_conversations.db", malformedDumpPath);
+    zw.addBuffer("upload/att_1_a.png", Buffer.from("ABCDE"));
+    zw.finalize();
+
+    // 先在活库预埋一条带历史外键孤儿节点的基准状态，验证 Stage 6 回滚不受历史孤儿外键报错阻断
+    resetCleanRuntime();
+    const liveDb = conversations.getConversationsDb()!;
+    conversations.resetConversationsDbTo([
+      {
+        id: "conv-before-orphan-rbak",
+        assistantId: conversations.DEFAULT_ASSISTANT_ID,
+        systemPrompt: "使用图 /api/files/77/content",
+        title: "Before Rollback Conv",
+        messages: [],
+        chatSuggestions: [],
+        isPinned: false,
+        createAt: 10,
+        updateAt: 20,
+        modeInjectionIds: [],
+        lorebookIds: [],
+      },
+    ]);
+    liveDb.exec("PRAGMA foreign_keys = OFF");
+    liveDb.exec(
+      "INSERT INTO pc_message_node (id, conversation_id, node_index, messages, select_index) VALUES ('historical-orphan-node', 'deleted-conv-999', 0, '[]', 0)",
+    );
+    liveDb.exec("PRAGMA foreign_keys = ON");
+    jsonStore.state.settings.themeId = "before-orphan-rollback-theme";
+
+    await expect(
+      restorePcBackupFromZipPath(malformedZip, {
+        skipPluginReinstall: true,
+        skipBackgroundExtraction: true,
+        faultInjectionHook(point) {
+          if (point === "after-state") {
+            throw new Error("Simulated post-state fault with historical orphan in rbak");
+          }
+        },
+      }),
+    ).rejects.toThrow("Simulated post-state fault with historical orphan in rbak");
+
+    // Stage 6 必须自动滤除历史孤儿外键违规并 100% 还原活库会话与内存 state！
+    expect(jsonStore.state.settings.themeId).toBe("before-orphan-rollback-theme");
+    expect(conversations.getConversation("conv-before-orphan-rbak")?.title).toBe("Before Rollback Conv");
+
+    // 无故障注入正常恢复时，含畸形旧消息的会话库也必须 100% 成功导入且 dbReadError === null！
+    const okSummary = await restorePcBackupFromZipPath(malformedZip, {
+      skipPluginReinstall: true,
+      skipBackgroundExtraction: true,
+    });
+    expect(okSummary.dbReadError).toBeNull();
+    expect(okSummary.conversationsImported).toBe(1);
+    expect(conversations.getConversation("conv-malformed")?.title).toBe("Surviving Legacy Conv");
   });
 });

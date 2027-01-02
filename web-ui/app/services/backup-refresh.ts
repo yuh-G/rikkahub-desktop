@@ -192,10 +192,22 @@ export async function handleBackupRestored(options?: {
   event?: Partial<BackupRestoredEventDto>;
   settings?: Settings;
 }): Promise<void> {
-  // 通道 1a：优先清空待发 displaySetting 队列与乐观回声守卫，再灌入最新 Settings
+  // 通道 1a：优先清空待发 displaySetting 队列与乐观回声守卫，再灌入最新 Settings。
+  // 注意：服务端先推 `backup_restored` SSE、随后才推 `settings` / HTTP `done` 载荷；
+  // 因此即便命下方 800ms 去重窗口，只要本轮显式携带了新 `options.settings`，
+  // 都必须立即基于最新供应商目录复核画室 `studioModelOverrideId`，杜绝用恢复前的旧模型集合漏筛已失效模型！
   resetDisplayPatchesForRestore();
   if (options?.settings) {
     useSettingsStore.getState().setSettings(options.settings);
+    const freshValidModelIds = collectValidModelIds(options.settings);
+    const studioState = useImageStudioStore.getState();
+    if (
+      studioState.studioModelOverrideId &&
+      freshValidModelIds &&
+      !freshValidModelIds.has(studioState.studioModelOverrideId)
+    ) {
+      useImageStudioStore.setState({ studioModelOverrideId: null });
+    }
   }
 
   const now = Date.now();

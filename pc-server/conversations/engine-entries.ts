@@ -72,24 +72,34 @@ export function ensureEngineEntryTables(db: Db): void {
 const DIGEST_VERSION = "engine-visible-v1";
 
 function visibleOutput(entry: ToolOutputEntry): JsonValue {
-  if (entry.type === undefined) return "pending" in entry ? ["pending"] : ["error", entry.error];
+  if (!entry || typeof entry !== "object") return null;
+  if (entry.type === undefined) return "pending" in entry ? ["pending"] : ["error", entry.error ?? ""];
   return visiblePart(entry);
 }
 
 // 只取进模型上下文的内容。刻意排除:part metadata(计时戳 / OCR / 工作区详情是应用侧标注,
 // 封存后仍可能被补写)、approvalState(模型看到的是工具结果而不是审批态)、loading 占位。
 function visiblePart(part: MessagePart): JsonValue {
+  if (!part || typeof part !== "object") return null;
   switch (part.type) {
-    case "text": return ["text", part.text];
-    case "reasoning": return ["reasoning", part.reasoning];
+    case "text": return ["text", part.text ?? ""];
+    case "reasoning": return ["reasoning", part.reasoning ?? ""];
     case "image":
     case "video":
-    case "audio": return [part.type, part.url];
-    case "document": return ["document", part.url, part.fileName, part.mime];
-    case "tool": return ["tool", part.toolCallId, part.toolName, part.input, part.output.map(visibleOutput)];
-    case "server_tool": return ["server_tool", part.toolCallId, part.toolName, part.input ?? null, part.output ?? null, part.status];
-    case "notice": return ["notice", part.text];
+    case "audio": return [part.type, part.url ?? ""];
+    case "document": return ["document", part.url ?? "", part.fileName ?? "", part.mime ?? ""];
+    case "tool":
+      return [
+        "tool",
+        part.toolCallId ?? "",
+        part.toolName ?? "",
+        part.input ?? "",
+        (Array.isArray(part.output) ? part.output : []).map(visibleOutput).filter((item) => item !== null),
+      ];
+    case "server_tool": return ["server_tool", part.toolCallId ?? "", part.toolName ?? "", part.input ?? null, part.output ?? null, part.status ?? "completed"];
+    case "notice": return ["notice", part.text ?? ""];
     case "loading": return null;
+    default: return null;
   }
 }
 
@@ -97,11 +107,14 @@ function visiblePart(part: MessagePart): JsonValue {
  *  换选中分支即失配;不含计时戳、用量、翻译、注解与 modelId。位置数组编码,与键序无关。
  *  附件 URL 计入:跨机恢复重写文件引用后,带附件的消息会回退一次(安全方向)。 */
 export function engineVisibleDigest(messages: readonly Message[]): string {
-  const visible = messages.map((message) => [
-    message.id,
-    message.role,
-    message.parts.map(visiblePart).filter((part) => part !== null),
-  ]);
+  const visible = (Array.isArray(messages) ? messages : []).map((message) => {
+    const safeParts = (Array.isArray(message?.parts) ? message.parts : []) as readonly MessagePart[];
+    return [
+      message?.id ?? "",
+      message?.role ?? "",
+      safeParts.map(visiblePart).filter((part): part is JsonValue => part !== null),
+    ];
+  });
   return createHash("sha256").update(`${DIGEST_VERSION}\n${JSON.stringify(visible)}`).digest("hex");
 }
 

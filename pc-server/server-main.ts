@@ -19,7 +19,7 @@ import { generating } from "./conversations/generation-state";
 import { handleAuthTokenRequest, handleWebAuthStatus, isWebAuthAuthorized, warnIfExposedWithoutAuth } from "./api/auth";
 import { routeStatic } from "./api/static";
 import { routeApi } from "./api/router";
-import { hasProxyForwardHeaders, isLoopbackAddress, markRequestNetworkContext } from "./api/net-context";
+import { hasProxyForwardHeaders, isLoopbackAddress, isTrustedLocalHostHeader, markRequestNetworkContext } from "./api/net-context";
 import { loadModelsDev, modelsDevCache } from "./inference-engine/providers";
 import { backfillModelCapabilities, backfillModelDisplayNames } from "./model-providers/display-names";
 import { checkpointConversationsDb, flushConvDirtyNow, getConversation, persistConversation } from "./conversations";
@@ -142,9 +142,24 @@ const uiConsumer = args.has("--ui-shell") || willOpenBrowser;
 // - localhost / 127.0.0.1 / ::1 / tauri.localhost / tauri: 协议 → 放行（本机 UI、Vite dev、Tauri WebView）
 // - Origin 与请求 Host 完全一致 → 放行（--host 放开局域网后用 IP 访问的同源请求）
 // - 其余 → 403。只保护 /api（含 WebSocket 升级），静态资源无状态不拦。
-function isAllowedOrigin(request: Request): boolean {
+function isOAuthRedirectCallbackGet(request: Request, pathname: string): boolean {
+  return (
+    request.method === "GET" &&
+    (pathname === "/api/mcp/oauth/callback" || pathname.endsWith("/oauth/callback"))
+  );
+}
+
+function isAllowedOrigin(request: Request, pathname: string): boolean {
   const origin = request.headers.get("origin");
-  if (!origin) return true;
+  if (!origin) {
+    // 浏览器对跨站 GET（如恶意页内嵌 <iframe> / <a download> 请求 /api/data/export）不带 Origin，
+    // 但现代浏览器会附带 Sec-Fetch-Site: cross-site；除 OAuth 顶层回调跳转外一律拦截。
+    const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
+    if (secFetchSite === "cross-site" && !isOAuthRedirectCallbackGet(request, pathname)) {
+      return false;
+    }
+    return true;
+  }
   // 沙箱 iframe / file:// 页面发 "null"，一律拒绝
   if (origin === "null") return false;
   let parsed: URL;
@@ -156,8 +171,12 @@ function isAllowedOrigin(request: Request): boolean {
   if (parsed.protocol === "tauri:") return true;
   const host = parsed.hostname.toLowerCase();
   if (isLoopbackHostname(host) || host === "tauri.localhost") return true;
-  const requestHost = request.headers.get("host");
-  if (requestHost && parsed.host.toLowerCase() === requestHost.trim().toLowerCase()) return true;
+  // 仅当显式以 --host 0.0.0.0 / 局域网 IP 暴露服务时才允许 Origin === Host 同源放行；
+  // 默认回环绑定模式下严禁凭 Host 回显放行，彻底封死 DNS Rebinding 同源伪造。
+  if (!isLoopbackHostname(bindHostname)) {
+    const requestHost = request.headers.get("host");
+    if (requestHost && parsed.host.toLowerCase() === requestHost.trim().toLowerCase()) return true;
+  }
   return false;
 }
 const preferredPort = resolvePreferredPort();
@@ -182,8 +201,13 @@ function serveOn(hostname: string, port: number) {
       server.timeout(request, 0);
       const url = new URL(request.url);
       try {
-        if (url.pathname.startsWith("/api/") && !isAllowedOrigin(request)) {
-          return error("Forbidden: cross-origin request blocked", 403);
+        if (url.pathname.startsWith("/api/")) {
+          if (isLoopbackHostname(bindHostname) && !isTrustedLocalHostHeader(request)) {
+            return error("Forbidden: untrusted Host header on loopback listener", 403);
+          }
+          if (!isAllowedOrigin(request, url.pathname)) {
+            return error("Forbidden: cross-origin request blocked", 403);
+          }
         }
         // R1-1 启动闸门:端口已绑定但 bootstrap(装载+迁移)还在后台跑。状态端点
         // 始终可达且免鉴权(不含机密;state 未装载时也评估不了鉴权),供前端迁移
@@ -206,7 +230,7 @@ function serveOn(hostname: string, port: number) {
           // 停服。Tauri 壳直连本端口、绝不经代理,故带任一代理转发头的请求一定不是壳
           // 发的,直接拒绝;回环判定继续拦真正的远程直连。
           const ip = server.requestIP(request)?.address ?? "";
-          if (hasProxyForwardHeaders(request) || !isLoopbackAddress(ip)) {
+          if (hasProxyForwardHeaders(request) || !isLoopbackAddress(ip) || !isTrustedLocalHostHeader(request)) {
             return error("Forbidden: shutdown is loopback-only", 403);
           }
           await flushAllStateBeforeExit();

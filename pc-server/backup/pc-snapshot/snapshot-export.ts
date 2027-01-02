@@ -78,6 +78,27 @@ export interface PcSnapshotExportOptions {
   sidecarFilePath?: string;
 }
 
+const SAFE_PRESERVED_UPLOAD_NAME_RE = /^[A-Za-z0-9._-]+$/;
+
+function tryPreserveExistingBackupName(
+  rawBackupName: string | undefined,
+  usedNamesLower: Set<string>,
+): string | null {
+  const trimmed = typeof rawBackupName === "string" ? rawBackupName.trim() : "";
+  if (
+    !trimmed ||
+    trimmed.length > 180 ||
+    trimmed.startsWith(".") ||
+    trimmed.includes("..") ||
+    !SAFE_PRESERVED_UPLOAD_NAME_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (usedNamesLower.has(lower)) return null;
+  usedNamesLower.add(lower);
+  return trimmed;
+}
 export function buildNativeExportSettings(rawSettings: Settings): Settings {
   const cloned = structuredClone(rawSettings);
   delete cloned.lastRestoreReport;
@@ -144,7 +165,12 @@ export function planPcUploadExport(
       undefined;
 
     const fallbackName = file.fileName?.trim() || `${file.id}${extname(physicalPath) || ""}`;
-    const backupName = allocateUniqueUploadName(file.id, fallbackName, file.mime, usedUploadNamesLower);
+    // 当不打包物理文件（`[true, false]` / `[false, false]`）且该文件源自 APP 端导入已记录原物理名 `backupName` 时，
+    // 优先沿用原 `backupName`（如 `<uuid>.png`），确保仅数据库导回同一台手机时仍能命中手机本地既有 `upload/<uuid>.png`！
+    const backupName =
+      (!scope.includeFiles
+        ? tryPreserveExistingBackupName(file.backupName, usedUploadNamesLower)
+        : null) ?? allocateUniqueUploadName(file.id, fallbackName, file.mime, usedUploadNamesLower);
     primaryUploadNameById.set(file.id, backupName);
 
     if (scope.includeFiles) {
@@ -167,13 +193,14 @@ export function planPcUploadExport(
         ...(sha256 ? { sha256 } : {}),
       });
     } else {
-      // 轻量 filesMeta（无字节落包，path 置空，携带 sha256 供目标机认领或建防串号虚条目）
+      // 轻量 filesMeta（无字节落包，path 置空，携带 sha256 与 backupName 供目标机认领或建防串号虚条目）
       manifestFiles.push({
         id: file.id,
         path: "",
         fileName: file.fileName || fallbackName,
         mime: file.mime,
         size: diskSize,
+        backupName,
         ...(sha256 ? { sha256 } : {}),
       });
     }
@@ -343,7 +370,7 @@ export async function writePcSnapshotTrackToZip(
 
   // DATABASE 域：导出原生 pc_conversations.db (format 3)
   if (scope.includeDatabase && getConversationsDb()) {
-    options?.onProgress?.("正在导出桌面端会话数据库...", 20);
+    options?.onProgress?.("正在导出桌面端会话数据库...", 16);
     const tmpDumpDir = join(
       tempDir(),
       `rikkahub-pcdump-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -383,7 +410,7 @@ export async function writePcSnapshotTrackToZip(
 
     for (let i = 0; i < totalAttachments; i += 1) {
       const att = uploadPlan.attachments[i]!;
-      const pct = 35 + Math.round(((i + 1) / Math.max(1, totalAttachments)) * 40);
+      const pct = 24 + Math.round(((i + 1) / Math.max(1, totalAttachments)) * 42);
       options?.onProgress?.(`正在流式打包附件 (${i + 1}/${totalAttachments})...`, pct);
       if (!existsSync(att.srcPath)) {
         failedAttachments += 1;
@@ -436,7 +463,7 @@ export async function writePcSnapshotTrackToZip(
       );
     }
 
-    options?.onProgress?.("正在打包技能、字体、壁纸与扩展资产...", 80);
+    options?.onProgress?.("正在打包技能、字体、壁纸与扩展资产...", 72);
     // 1) skills/**（跳过原子替换留下的 `.xxx.staging.tmp` 顶层隐藏临时目录）
     await addDirectoryRecursiveToZip(writer, skillsDirPath, "skills", {
       skipHiddenRootEntries: true,

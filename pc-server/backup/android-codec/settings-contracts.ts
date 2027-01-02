@@ -1042,6 +1042,77 @@ function encodeMcpServersForAndroid(rawServers: unknown): {
           }))
       : [];
 
+    const skills = Array.isArray(rawCommon.skills)
+      ? rawCommon.skills
+          .filter(isRecord)
+          .map((sk) => ({
+            enable: sk.enable !== false,
+            uri: typeof sk.uri === "string" ? sk.uri : "",
+            name: typeof sk.name === "string" ? sk.name : "",
+            description: typeof sk.description === "string" ? sk.description : "",
+          }))
+      : [];
+
+    const oauth = isRecord(rawCommon.oauth)
+      ? {
+          enabled: rawCommon.oauth.enabled === true,
+          clientId: typeof rawCommon.oauth.clientId === "string" ? rawCommon.oauth.clientId : null,
+          clientSecret:
+            typeof rawCommon.oauth.clientSecret === "string" ? rawCommon.oauth.clientSecret : null,
+          authorizationEndpoint:
+            typeof rawCommon.oauth.authorizationEndpoint === "string"
+              ? rawCommon.oauth.authorizationEndpoint
+              : null,
+          tokenEndpoint:
+            typeof rawCommon.oauth.tokenEndpoint === "string"
+              ? rawCommon.oauth.tokenEndpoint
+              : null,
+          registrationEndpoint:
+            typeof rawCommon.oauth.registrationEndpoint === "string"
+              ? rawCommon.oauth.registrationEndpoint
+              : null,
+          redirectUri:
+            typeof rawCommon.oauth.redirectUri === "string" ? rawCommon.oauth.redirectUri : null,
+          scope: typeof rawCommon.oauth.scope === "string" ? rawCommon.oauth.scope : null,
+          accessToken:
+            typeof rawCommon.oauth.accessToken === "string" ? rawCommon.oauth.accessToken : null,
+          refreshToken:
+            typeof rawCommon.oauth.refreshToken === "string" ? rawCommon.oauth.refreshToken : null,
+          expiresAt:
+            typeof rawCommon.oauth.expiresAt === "number" &&
+            Number.isFinite(rawCommon.oauth.expiresAt)
+              ? Math.max(0, Math.trunc(rawCommon.oauth.expiresAt))
+              : 0,
+        }
+      : null;
+
+    const serverInfo = isRecord(rawCommon.serverInfo)
+      ? {
+          title: typeof rawCommon.serverInfo.title === "string" ? rawCommon.serverInfo.title : null,
+          version:
+            typeof rawCommon.serverInfo.version === "string" ? rawCommon.serverInfo.version : null,
+          description:
+            typeof rawCommon.serverInfo.description === "string"
+              ? rawCommon.serverInfo.description
+              : null,
+          websiteUrl:
+            typeof rawCommon.serverInfo.websiteUrl === "string"
+              ? rawCommon.serverInfo.websiteUrl
+              : null,
+          icons: Array.isArray(rawCommon.serverInfo.icons)
+            ? (rawCommon.serverInfo.icons as unknown[])
+                .filter(
+                  (ic): ic is Record<string, unknown> =>
+                    isRecord(ic) && typeof ic.src === "string" && ic.src.length > 0,
+                )
+                .map((ic) => ({
+                  src: String(ic.src),
+                  theme: typeof ic.theme === "string" ? ic.theme : null,
+                }))
+            : [],
+        }
+      : null;
+
     const commonOptions: Record<string, unknown> = {
       enable: rawCommon.enable !== false,
       name:
@@ -1052,9 +1123,9 @@ function encodeMcpServersForAndroid(rawServers: unknown): {
             : "",
       headers: normalizeMcpHeaders(rawCommon.headers),
       tools,
-      skills: Array.isArray(rawCommon.skills) ? rawCommon.skills : [],
-      oauth: isRecord(rawCommon.oauth) ? rawCommon.oauth : null,
-      serverInfo: isRecord(rawCommon.serverInfo) ? rawCommon.serverInfo : null,
+      skills,
+      oauth,
+      serverInfo,
     };
 
     validServerIds.add(id);
@@ -1512,7 +1583,7 @@ export function encodeSettingsForAndroid(
     translateThinkingBudget:
       typeof nativeSettings.translateThinkingBudget === "number" &&
       Number.isFinite(nativeSettings.translateThinkingBudget)
-        ? Math.max(0, Math.trunc(nativeSettings.translateThinkingBudget))
+        ? Math.max(-1, Math.trunc(nativeSettings.translateThinkingBudget))
         : 0,
     translateTargetLanguage:
       typeof topSidecar.translateTargetLanguage === "string" && topSidecar.translateTargetLanguage
@@ -1686,6 +1757,7 @@ export function decodeAndMergeAndroidSettingsIntoPc(
   options?: {
     priorSidecar?: AndroidSidecarData | null;
     androidFilenameToPcId?: ReadonlyMap<string, number>;
+    allocateUnmappedUploadPlaceholder?: (uploadFileName: string) => number | undefined;
   },
 ): {
   mergedSettings: Settings;
@@ -1888,7 +1960,11 @@ export function decodeAndMergeAndroidSettingsIntoPc(
       if (Array.isArray(rawA.presetMessages)) {
         copyA.presetMessages = rawA.presetMessages
           .map((pm) => {
-            const decodedPm = decodeAndroidMessageToPc(pm, options?.androidFilenameToPcId);
+            const decodedPm = decodeAndroidMessageToPc(
+              pm,
+              options?.androidFilenameToPcId,
+              options?.allocateUnmappedUploadPlaceholder,
+            );
             if (!decodedPm) return null;
             const allPureText = decodedPm.parts.every((p) => p.type === "text");
             if (allPureText) {

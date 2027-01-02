@@ -1713,4 +1713,264 @@ describe("4. APP → PC 与 APP → PC → APP 全链路往返 (含 WAL 归并�
     expect(assistantParts[0].output).toEqual([{ type: "text", text: "Sunny 22C" }]);
     expect(assistantParts[1].output).toEqual([{ type: "text", text: "22:15" }]);
   });
+
+  test("对照 Android v3.5.1 Kotlin 源码回归：Fork 工作区压缩检查点主键防抢占、LocalDateTime 本地墙上时钟对齐、translateThinkingBudget=-1、桌面 extensionSelection 扩展项无损合并与 [true,false] 原手机 upload 名保持", async () => {
+    resetCleanPcEnvironment();
+    const { encodeSettingsForAndroid, toAndroidLocalDateTime, encodePcMessageForAndroid } =
+      await import("./index");
+    const { withZipReader } = await import("../archive");
+
+    // 1) LocalDateTime：APP 端无时区串原样保持零漂移；PC 端 UTC `Z` 时间戳转换为本地墙上时钟，确保压缩检查点晚于此前手机消息
+    expect(toAndroidLocalDateTime("2027-01-02T20:00:00.123")).toBe("2027-01-02T20:00:00.123");
+    const localRef = new Date(2027, 0, 2, 20, 5, 6, 0); // 本地 20:05:06
+    expect(toAndroidLocalDateTime(localRef.toISOString())).toBe("2027-01-02T20:05:06");
+    expect(toAndroidLocalDateTime(localRef.toISOString())! > "2027-01-02T20:00:00.123").toBe(true);
+
+    // 2) Reasoning.finishedAt 缺省时不省略字段（防 Kotlin 默认值 Clock.System.now() 篡改历史思考时长）
+    const encodedReasoningMsg = encodePcMessageForAndroid({
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "ASSISTANT",
+      parts: [
+        {
+          type: "reasoning",
+          reasoning: "deep thought",
+          createdAt: "2027-01-02T12:00:00.000Z",
+        } as any,
+      ],
+      annotations: [],
+      createdAt: "2027-01-02T12:00:00.000Z",
+      finishedAt: null,
+      modelId: null,
+      usage: null,
+      translation: null,
+    });
+    const outReasoningPart = (encodedReasoningMsg.parts as any[])[0];
+    expect("finishedAt" in outReasoningPart).toBe(true);
+    expect(outReasoningPart.finishedAt).toBe("2027-01-02T12:00:00.000Z");
+
+    // 3) translateThinkingBudget = -1 (ReasoningLevel.AUTO) 与 MCP skills/oauth/serverInfo 非空字段清洗
+    const encodedAndroidCfg = encodeSettingsForAndroid({
+      ...defaultSettings(),
+      translateThinkingBudget: -1,
+      mcpServers: [
+        {
+          id: "22222222-2222-4222-8222-222222222222",
+          type: "streamable_http",
+          url: "https://mcp.test/http",
+          commonOptions: {
+            enable: true,
+            name: "StrictMCP",
+            headers: [],
+            tools: [],
+            skills: [{ enable: null, uri: null, name: "s1", description: null }],
+            oauth: { enabled: null, clientId: "cid", expiresAt: null },
+            serverInfo: {
+              title: "Srv",
+              icons: [{ src: "https://mcp.test/icon.png", theme: null }, { src: null }],
+            },
+          },
+        } as any,
+      ],
+    });
+    expect(encodedAndroidCfg.translateThinkingBudget).toBe(-1);
+    const outCommon = (encodedAndroidCfg.mcpServers as any[])[0].commonOptions;
+    expect(outCommon.skills).toEqual([{ enable: true, uri: "", name: "s1", description: "" }]);
+    expect(outCommon.oauth.enabled).toBe(false);
+    expect(outCommon.oauth.expiresAt).toBe(0);
+    expect(outCommon.serverInfo.icons).toEqual([{ src: "https://mcp.test/icon.png", theme: null }]);
+
+    // 4) Fork 工作区会话共用同一 cutMessageId 时，导出到 Room v36 的物化检查点节点主键绝不互相抢占！
+    const CONV_ORIG = "33333333-1111-4111-8111-000000000001";
+    const CONV_FORK = "33333333-1111-4111-8111-000000000002";
+    const SHARED_CUT_MSG = "33333333-2222-4222-8222-000000000099";
+    const sharedCompaction = [
+      {
+        cutMessageId: SHARED_CUT_MSG,
+        summary: "工作区前序历史压缩摘要",
+        createdAt: "2027-01-02T10:00:00.000Z",
+      },
+    ];
+    conversations.resetConversationsDbTo([
+      {
+        id: CONV_ORIG,
+        assistantId: conversations.DEFAULT_ASSISTANT_ID,
+        systemPrompt: null,
+        title: "Orig WS",
+        engineCompactions: sharedCompaction as any,
+        extensionSelection: {
+          mcpToolOverrides: { srv1: { danger_tool: { enable: false, needsApproval: true } } },
+          quickMessageIds: ["qm-1"],
+          enginePluginIds: [], // 显式固定为空数组（禁用助手默认插件）
+        },
+        messages: [
+          {
+            id: "33333333-3333-4333-8333-000000000001",
+            selectIndex: 0,
+            messages: [
+              {
+                id: SHARED_CUT_MSG,
+                role: "USER",
+                parts: [{ type: "text", text: "Hello WS" }],
+                annotations: [],
+                createdAt: "2027-01-02T10:01:00.000Z",
+                finishedAt: null,
+                modelId: null,
+                usage: null,
+                translation: null,
+              },
+            ],
+          },
+        ],
+        chatSuggestions: [],
+        isPinned: false,
+        createAt: 100,
+        updateAt: 200,
+        modeInjectionIds: [],
+        lorebookIds: [],
+      },
+      {
+        id: CONV_FORK,
+        assistantId: conversations.DEFAULT_ASSISTANT_ID,
+        systemPrompt: null,
+        title: "Forked WS",
+        engineCompactions: sharedCompaction as any,
+        messages: [
+          {
+            id: "33333333-3333-4333-8333-000000000002",
+            selectIndex: 0,
+            messages: [
+              {
+                id: SHARED_CUT_MSG,
+                role: "USER",
+                parts: [{ type: "text", text: "Hello WS" }],
+                annotations: [],
+                createdAt: "2027-01-02T10:01:00.000Z",
+                finishedAt: null,
+                modelId: null,
+                usage: null,
+                translation: null,
+              },
+            ],
+          },
+        ],
+        chatSuggestions: [],
+        isPinned: false,
+        createAt: 101,
+        updateAt: 201,
+        modeInjectionIds: [],
+        lorebookIds: [],
+      },
+    ]);
+
+    const forkExportZip = join(scratchRoot, "fork-ws-compaction.zip");
+    await executeBackupExportToPath(forkExportZip);
+    const verifyDir = mkdtempSync(join(scratchRoot, "fork-ws-verify-"));
+    const extractedRikkaDb = join(verifyDir, "rikka_hub.db");
+    await withZipReader(forkExportZip, async (reader) => {
+      await reader.extractEntryToFile("rikka_hub.db", extractedRikkaDb);
+    });
+    const rdb = new Database(extractedRikkaDb, { readonly: true });
+    try {
+      const origNodes = rdb
+        .query("SELECT node_index, messages FROM message_node WHERE conversation_id = ? ORDER BY node_index ASC")
+        .all(CONV_ORIG) as Array<{ node_index: number; messages: string }>;
+      const forkNodes = rdb
+        .query("SELECT node_index, messages FROM message_node WHERE conversation_id = ? ORDER BY node_index ASC")
+        .all(CONV_FORK) as Array<{ node_index: number; messages: string }>;
+      // 源会话与 Fork 会话都必须各自拥有完整的 [0: checkpoint, 1: cutMsg] 连续两节点！
+      expect(origNodes.map((n) => n.node_index)).toEqual([0, 1]);
+      expect(forkNodes.map((n) => n.node_index)).toEqual([0, 1]);
+      expect(JSON.parse(origNodes[0]!.messages)[0].isContextCheckpoint).toBe(true);
+      expect(JSON.parse(forkNodes[0]!.messages)[0].isContextCheckpoint).toBe(true);
+
+      // 仅含桌面独有 extensionSelection 键时，ConversationEntity.config 保持 ""，绝不误锁死空 mcpServers/enabledSkills
+      const origConvRow = rdb
+        .query("SELECT config FROM ConversationEntity WHERE id = ?")
+        .get(CONV_ORIG) as { config: string };
+      expect(origConvRow.config).toBe("");
+    } finally {
+      rdb.close();
+    }
+
+    // 5) 将手机包导回 PC（APP → PC merge）：CONV_ORIG 的 mcpToolOverrides、quickMessageIds 与显式空 enginePluginIds: [] 完整保真
+    const phoneSideZip = join(verifyDir, "phone-roundtrip.zip");
+    writeFileSync(
+      phoneSideZip,
+      buildZip([
+        { name: "settings.json", data: JSON.stringify(encodedAndroidCfg) },
+        { name: "rikka_hub.db", data: readFileSync(extractedRikkaDb) },
+        {
+          name: "upload/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.png",
+          data: Buffer.from("PHONE-UUID-IMAGE"),
+        },
+      ]),
+    );
+    await restoreBackupFromZipPath(phoneSideZip, {
+      skipBackgroundExtraction: true,
+      skipPluginReinstall: true,
+    });
+    const mergedOrig = conversations.getConversation(CONV_ORIG)!;
+    expect(mergedOrig.extensionSelection).toEqual({
+      mcpToolOverrides: { srv1: { danger_tool: { enable: false, needsApproval: true } } },
+      quickMessageIds: ["qm-1"],
+      enginePluginIds: [],
+    });
+
+    // 6) APP → PC 导入的物理文件名 backupName 保留：当 PC 仅导出 ["DATABASE"]（不打包 upload/）回传同台手机时，仍维持原 UUID 文件名不破图
+    const importedPhoneFile = jsonStore.state.files.find(
+      (f) => f.backupName === "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.png",
+    );
+    expect(importedPhoneFile).toBeDefined();
+    conversations.resetConversationsDbTo([
+      {
+        id: CONV_ORIG,
+        assistantId: conversations.DEFAULT_ASSISTANT_ID,
+        systemPrompt: null,
+        title: "Orig With Phone Img",
+        messages: [
+          {
+            id: "33333333-4444-4444-8444-000000000001",
+            selectIndex: 0,
+            messages: [
+              {
+                id: "33333333-4444-4444-8444-000000000002",
+                role: "USER",
+                parts: [{ type: "image", url: `/api/files/${importedPhoneFile!.id}/content` }],
+                annotations: [],
+                createdAt: "2027-01-02T20:00:00",
+                finishedAt: null,
+                modelId: null,
+                usage: null,
+                translation: null,
+              },
+            ],
+          },
+        ],
+        chatSuggestions: [],
+        isPinned: false,
+        createAt: 100,
+        updateAt: 300,
+        modeInjectionIds: [],
+        lorebookIds: [],
+      },
+    ]);
+    const dbOnlyBackToPhoneZip = join(verifyDir, "db-only-back-to-phone.zip");
+    await executeBackupExportToPath(dbOnlyBackToPhoneZip, { items: ["DATABASE"] });
+    const dbOnlyCheckPath = join(verifyDir, "db-only-rikka.db");
+    await withZipReader(dbOnlyBackToPhoneZip, async (reader) => {
+      expect(reader.entryNames().some((n) => n.startsWith("upload/"))).toBe(false);
+      await reader.extractEntryToFile("rikka_hub.db", dbOnlyCheckPath);
+    });
+    const rdb2 = new Database(dbOnlyCheckPath, { readonly: true });
+    try {
+      const msgRow = rdb2
+        .query("SELECT messages FROM message_node WHERE conversation_id = ?")
+        .get(CONV_ORIG) as { messages: string };
+      expect(msgRow.messages).toContain(
+        "file:///data/user/0/me.rerere.rikkahub/files/upload/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.png",
+      );
+    } finally {
+      rdb2.close();
+    }
+  });
 });

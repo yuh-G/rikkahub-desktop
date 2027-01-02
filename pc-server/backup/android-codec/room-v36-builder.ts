@@ -164,8 +164,13 @@ function buildConversationConfigJson(
         : null;
 
   const ext = conv.extensionSelection;
-  if (!rawSidecarCfg && !ext) {
-    // 铁律（修复 D-9）：未绑定会话配置时必须写空串 ""，严禁写 "null"！
+  const hasSharedAndroidExt =
+    ext !== null &&
+    ext !== undefined &&
+    (ext.mcpServers !== undefined || ext.enabledSkills !== undefined);
+  if (!rawSidecarCfg && !hasSharedAndroidExt) {
+    // 铁律（修复 D-9）：未绑定 Android 可识别的会话配置（或仅含桌面专属 enginePluginIds/mcpToolOverrides）时，
+    // 必须写空串 ""，严禁写 "null" 或误把未固定的 mcpServers/enabledSkills 锁死为空数组 []！
     return "";
   }
 
@@ -273,6 +278,7 @@ function safeParseNodeMessagesForExport(raw: string): Message[] {
  * - 否则按 `parsedRecords` 从新到旧挑出首个命中节点，返回 `(insertBeforeNodeId, checkpointNode)`，状态不足 1 KB。
  */
 function resolveStreamingWorkspaceCompactionCheckpoint(
+  convId: string,
   engineCompactions: Conversation["engineCompactions"],
   iterateNodes: () => Iterable<MessageNode>,
 ): { insertBeforeNodeId: string; checkpointNode: MessageNode } | null {
@@ -318,11 +324,11 @@ function resolveStreamingWorkspaceCompactionCheckpoint(
     return {
       insertBeforeNodeId: hitNodeId,
       checkpointNode: {
-        id: toDeterministicUuid(`ws-compaction:${rec.cutMessageId}`),
+        id: toDeterministicUuid(`ws-compaction:${convId}:${rec.cutMessageId}`),
         selectIndex: 0,
         messages: [
           {
-            id: toDeterministicUuid(`ws-compaction-msg:${rec.cutMessageId}`),
+            id: toDeterministicUuid(`ws-compaction-msg:${convId}:${rec.cutMessageId}`),
             role: "USER",
             parts: [{ type: "text", text: rec.summary.trim() }],
             annotations: [],
@@ -468,9 +474,15 @@ export async function buildCleanAndroidRoomV36Db(
 
     flushConvDirtyNow();
     const liveDb = getConversationsDb();
+    const liveDbFile =
+      typeof liveDb?.filename === "string" && liveDb.filename && liveDb.filename !== ":memory:"
+        ? liveDb.filename
+        : existsSync(conversationsDbPath)
+          ? conversationsDbPath
+          : null;
     const roSnapshotDb =
-      !options.conversationsOverride && liveDb && existsSync(conversationsDbPath)
-        ? new Database(conversationsDbPath, { readonly: true })
+      !options.conversationsOverride && liveDb && liveDbFile && existsSync(liveDbFile)
+        ? new Database(liveDbFile, { readonly: true })
         : null;
     const sourceReadDb = roSnapshotDb ?? liveDb;
     if (roSnapshotDb) {
@@ -534,6 +546,7 @@ export async function buildCleanAndroidRoomV36Db(
         };
 
         const compactionPlan = resolveStreamingWorkspaceCompactionCheckpoint(
+          convId,
           conv.engineCompactions,
           iterateConvNodes,
         );
@@ -649,7 +662,9 @@ export async function buildCleanAndroidRoomV36Db(
         }
         if (workPendingOps >= 400) {
           commitWorkTx();
-          await Bun.sleep(0);
+          if (roSnapshotDb || options.conversationsOverride) {
+            await Bun.sleep(0);
+          }
         }
       }
       commitWorkTx();
@@ -708,8 +723,10 @@ export async function buildCleanAndroidRoomV36Db(
       );
       const memTxn = workDb.transaction(() => {
         for (const mf of memoryFiles) {
+          const normalizedAid =
+            mf.assistantId === "__global__" ? "__global__" : toDeterministicUuid(mf.assistantId);
           insertMem.run(
-            mf.assistantId,
+            normalizedAid,
             mf.path,
             replaceLoneSurrogates(mf.content),
             mf.updatedAt,
@@ -957,7 +974,7 @@ export async function writeAndroidCompatTrackToZip(
   const sidecar = readAndroidSidecar(ctx.sidecarFilePath ?? androidSidecarPath);
   const downgradeCounter = { downgraded: 0 };
 
-  ctx.onProgress?.("正在编码 APP 端兼容设置 (settings.json)...", 14);
+  ctx.onProgress?.("正在编码 APP 端兼容设置 (settings.json)...", 78);
   const androidSettings = encodeSettingsForAndroid(ctx.nativeSettings, {
     sidecar,
     backupNameById: ctx.uploadPlan.primaryUploadNameById,
@@ -966,7 +983,7 @@ export async function writeAndroidCompatTrackToZip(
   ctx.writer.addJson("settings.json", androidSettings);
 
   if (ctx.scope.includeDatabase) {
-    ctx.onProgress?.("正在构建 APP 端兼容数据库 (Room v36)...", 28);
+    ctx.onProgress?.("正在构建 APP 端兼容数据库 (Room v36)...", 84);
     const tmpDir = join(
       tempDir(),
       `rikkahub-roomv36-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,

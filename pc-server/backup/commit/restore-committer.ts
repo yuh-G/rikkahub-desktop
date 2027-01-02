@@ -357,7 +357,9 @@ function rebuildDerivedRuntimeAndBroadcast(
   applyEffectiveProxy(state.settings.proxyConfig);
   syncEngineProxyConfig(state.settings.proxyConfig);
 
-  if (options && !options.effectiveDb && options.effectiveFiles) {
+  // 当 effectiveDb === false（纯设置 [] 或设置+文件 ["FILES"]）时，我们不强杀正在跑的流式会话，
+  // 但必须标记 piHosts 空闲时优雅换进程（piHosts.recycle()），使新恢复的 AGENTS.md 与 enginePlugins 生效。
+  if (options && !options.effectiveDb) {
     enginePluginsChanged();
   }
 
@@ -866,39 +868,65 @@ export async function executeRestoreWithFactory(
           }
         }
 
+        const domainRollbackErrors: unknown[] = [];
+
         if (liveRollbackDbPath && liveDb && existsSync(liveRollbackDbPath)) {
-          bumpConversationRestoreEpoch();
-          restoreLiveConversationsFromRollbackSnapshot(liveDb, liveRollbackDbPath);
-          const restoredWorkspaces = queryLiveWorkspacesFromDb();
-          if (restoredWorkspaces && restoredWorkspaces.length > 0) {
-            ensureRestoredWorkspaceDirectories(restoredWorkspaces);
+          try {
+            bumpConversationRestoreEpoch();
+            restoreLiveConversationsFromRollbackSnapshot(liveDb, liveRollbackDbPath);
+            const restoredWorkspaces = queryLiveWorkspacesFromDb();
+            if (restoredWorkspaces && restoredWorkspaces.length > 0) {
+              ensureRestoredWorkspaceDirectories(restoredWorkspaces);
+            }
+          } catch (dbRollbackErr) {
+            domainRollbackErrors.push(dbRollbackErr);
           }
         }
 
-        setState(priorStateSnapshot);
-        await saveStateOrThrow(targetStatePath).catch(() => {});
+        try {
+          setState(priorStateSnapshot);
+          await saveStateOrThrow(targetStatePath);
+        } catch (stateRollbackErr) {
+          domainRollbackErrors.push(stateRollbackErr);
+        }
+
         if (plan.memoryPlan !== null || memoryStore.loaded) {
-          await memoryStore
-            .replaceFromThreeFileSnapshot(
+          try {
+            await memoryStore.replaceFromThreeFileSnapshot(
               priorMemorySnapshot,
               priorStateSnapshot.settings.assistants,
-            )
-            .catch(() => {});
+            );
+          } catch (memRollbackErr) {
+            domainRollbackErrors.push(memRollbackErr);
+          }
         }
-        writeAndroidSidecarSync(priorAndroidSidecar, sidecarFilePath);
 
-        rebuildDerivedRuntimeAndBroadcast(
-          {
-            source: plan.source,
-            format: plan.format,
-            appliedItems: [],
-          },
-          {
-            effectiveDb: plan.conversationsPlan !== null,
-            effectiveFiles: true,
-            skipPluginReinstall: true,
-          },
-        );
+        try {
+          writeAndroidSidecarSync(priorAndroidSidecar, sidecarFilePath);
+        } catch (sidecarRollbackErr) {
+          domainRollbackErrors.push(sidecarRollbackErr);
+        }
+
+        try {
+          rebuildDerivedRuntimeAndBroadcast(
+            {
+              source: plan.source,
+              format: plan.format,
+              appliedItems: [],
+            },
+            {
+              effectiveDb: plan.conversationsPlan !== null,
+              effectiveFiles: true,
+              skipPluginReinstall: true,
+            },
+          );
+        } catch (broadcastRollbackErr) {
+          domainRollbackErrors.push(broadcastRollbackErr);
+        }
+
+        if (domainRollbackErrors.length > 0) {
+          throw domainRollbackErrors[0];
+        }
         reportError(
           "backup",
           "error",

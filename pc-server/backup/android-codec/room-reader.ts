@@ -430,13 +430,13 @@ export async function streamAndroidRoomDatabaseToStagedDb(
               workspaceCwd = liveRow.workspace_cwd ?? null;
               engineCompactions = safeParseJsonArray(liveRow.engine_compactions);
               const liveSelection = parseExtensionSelection(liveRow.extension_selection);
-              const preservedPluginIds = liveSelection?.enginePluginIds;
-              if (preservedPluginIds && preservedPluginIds.length > 0) {
+              // 保留桌面端独有的 `mcpToolOverrides`、`quickMessageIds` 与 `enginePluginIds`（含显式固定为空数组 `[]`），
+              // 同时在 APP 端 `config` 非空时同步更新双端共享的 `mcpServers` 与 `enabledSkills`；
+              // 若 APP 端 `config === ""` (`incomingSelection === null`)，原样保留桌面端未固定键（跟随助手默认），绝不误改为空数组。
+              if (liveSelection || incomingSelection) {
                 mergedSelection = {
-                  mcpServers: incomingSelection?.mcpServers ?? liveSelection?.mcpServers ?? [],
-                  enabledSkills:
-                    incomingSelection?.enabledSkills ?? liveSelection?.enabledSkills ?? [],
-                  enginePluginIds: preservedPluginIds,
+                  ...(liveSelection ?? {}),
+                  ...(incomingSelection ?? {}),
                 };
               }
             }
@@ -493,10 +493,11 @@ export async function streamAndroidRoomDatabaseToStagedDb(
                 )
                 .filter((m): m is Message => m !== null);
               if (messages.length > 0) sawTableNodes = true;
+              const rawSelect = typeof nr.select_index === "number" ? Math.trunc(nr.select_index) : 0;
               await feedDecodedNode({
                 id: String(nr.id ?? Bun.randomUUIDv7()),
                 messages,
-                selectIndex: typeof nr.select_index === "number" ? nr.select_index : 0,
+                selectIndex: rawSelect >= 0 && rawSelect < messages.length ? rawSelect : 0,
               });
             }
           }
@@ -521,10 +522,11 @@ export async function streamAndroidRoomDatabaseToStagedDb(
                   ),
                 )
                 .filter((m): m is Message => m !== null);
+              const rawSelect = typeof nr.selectIndex === "number" ? Math.trunc(nr.selectIndex) : 0;
               await feedDecodedNode({
                 id: typeof nr.id === "string" && nr.id ? nr.id : Bun.randomUUIDv7(),
                 messages,
-                selectIndex: typeof nr.selectIndex === "number" ? nr.selectIndex : 0,
+                selectIndex: rawSelect >= 0 && rawSelect < messages.length ? rawSelect : 0,
               });
             }
           }
@@ -799,6 +801,7 @@ export async function buildAndroidRestorePlan(
             placeholder.fileName && placeholder.fileName !== entry.name
               ? placeholder.fileName
               : displayName,
+          backupName: entry.name,
           mime: placeholder.mime || mimeType,
           size: diskSize,
           ...(sha256 ? { sha256 } : {}),
@@ -822,6 +825,7 @@ export async function buildAndroidRestorePlan(
               id: placeholder.id,
               path: destPath,
               fileName: placeholder.fileName || displayName,
+              backupName: entry.name,
               mime: placeholder.mime || mimeType,
               size: diskSize,
               sha256,
@@ -836,6 +840,12 @@ export async function buildAndroidRestorePlan(
         // 其次按尺寸 + sha256 复用本机既有物理文件（防多轮跨端导入附件翻倍）
         const existingPhysical = localIndex.findPhysicalBySizeAndSha256(diskSize, sha256);
         if (existingPhysical) {
+          if (!existingPhysical.backupName) {
+            const existingIdx = nextFiles.findIndex((f) => f.id === existingPhysical.id);
+            if (existingIdx >= 0) {
+              nextFiles[existingIdx] = { ...nextFiles[existingIdx]!, backupName: entry.name };
+            }
+          }
           androidFilenameToPcId.set(entry.name, existingPhysical.id);
           counters.filesDeduped += 1;
           continue;
@@ -849,6 +859,7 @@ export async function buildAndroidRestorePlan(
         id: allocatedId,
         path: destPath,
         fileName: displayName,
+        backupName: entry.name,
         mime: mimeType,
         size: diskSize,
         ...(sha256 ? { sha256 } : {}),
@@ -857,6 +868,35 @@ export async function buildAndroidRestorePlan(
       filesImported += 1;
     }
   }
+
+  const unmappedPlaceholderByUploadName = new Map<string, number>();
+  const allocateAndroidUploadPlaceholder = !scope.effectiveFiles
+    ? (rawUploadName: string): number | undefined => {
+        const cleanName = rawUploadName.trim();
+        if (!cleanName || cleanName.includes("/") || cleanName.includes("\\")) return undefined;
+        const existingBatch = unmappedPlaceholderByUploadName.get(cleanName);
+        if (existingBatch !== undefined) return existingBatch;
+        const existingLive = nextFiles.find((f) => !f.path && f.backupName === cleanName);
+        if (existingLive) {
+          unmappedPlaceholderByUploadName.set(cleanName, existingLive.id);
+          return existingLive.id;
+        }
+        const managed = managedUploadMeta.get(cleanName);
+        const ext = extname(cleanName) || extname(managed?.displayName ?? "") || "";
+        const pid = nextFileIdCursor++;
+        nextFiles.push({
+          id: pid,
+          path: "",
+          fileName: managed?.displayName ?? cleanName,
+          backupName: cleanName,
+          mime: managed?.mimeType ?? guessMimeFromExt(ext),
+          size: 0,
+        });
+        unmappedPlaceholderByUploadName.set(cleanName, pid);
+        counters.placeholdersCreated += 1;
+        return pid;
+      }
+    : undefined;
 
   // 2) Settings 解码与七层合并（保持 `state.settings` 纯净，Android 独有项写入 `nextSidecar`）
   let settingsImported = false;
@@ -867,6 +907,7 @@ export async function buildAndroidRestorePlan(
     const decoded = decodeAndMergeAndroidSettingsIntoPc(mergedSettings, rawSettings, {
       priorSidecar: nextSidecar,
       androidFilenameToPcId,
+      allocateUnmappedUploadPlaceholder: allocateAndroidUploadPlaceholder,
     });
     mergedSettings = decoded.mergedSettings;
     nextSidecar = decoded.nextSidecar;
@@ -891,35 +932,6 @@ export async function buildAndroidRestorePlan(
 
   if (scope.effectiveDb && existsSync(stagedDbPath)) {
     try {
-      const unmappedPlaceholderByUploadName = new Map<string, number>();
-      const allocateAndroidUploadPlaceholder = !scope.effectiveFiles
-        ? (rawUploadName: string): number | undefined => {
-            const cleanName = rawUploadName.trim();
-            if (!cleanName || cleanName.includes("/") || cleanName.includes("\\")) return undefined;
-            const existingBatch = unmappedPlaceholderByUploadName.get(cleanName);
-            if (existingBatch !== undefined) return existingBatch;
-            const existingLive = nextFiles.find((f) => !f.path && f.backupName === cleanName);
-            if (existingLive) {
-              unmappedPlaceholderByUploadName.set(cleanName, existingLive.id);
-              return existingLive.id;
-            }
-            const managed = managedUploadMeta.get(cleanName);
-            const ext = extname(cleanName) || extname(managed?.displayName ?? "") || "";
-            const pid = nextFileIdCursor++;
-            nextFiles.push({
-              id: pid,
-              path: "",
-              fileName: managed?.displayName ?? cleanName,
-              backupName: cleanName,
-              mime: managed?.mimeType ?? guessMimeFromExt(ext),
-              size: 0,
-            });
-            unmappedPlaceholderByUploadName.set(cleanName, pid);
-            counters.placeholdersCreated += 1;
-            return pid;
-          }
-        : undefined;
-
       liveContext.onProgress?.("正在流式解码 APP 端会话暂存库...", 76);
       const parsedDb = await streamAndroidRoomDatabaseToStagedDb(
         stagingDir,

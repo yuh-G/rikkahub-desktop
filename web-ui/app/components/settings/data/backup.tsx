@@ -87,6 +87,9 @@ export function BackupSection({
       return;
     }
     if (!target) return; // 用户取消:零生成零残留
+    if (!target.toLowerCase().endsWith(".zip")) {
+      target = `${target}.zip`;
+    }
 
     patchBackupTask({
       exporting: true,
