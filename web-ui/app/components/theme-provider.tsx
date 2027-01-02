@@ -9,6 +9,12 @@ import {
   useState,
 } from "react";
 import i18n from "~/i18n";
+import {
+  patchPrepaintSnapshot,
+  PREPAINT_THEME_STORAGE_KEY,
+  readPrepaintResolvedTheme,
+  readPrepaintSnapshot,
+} from "~/lib/prepaint";
 import { persistDisplayPatchSilent } from "~/lib/settings-patch";
 import {
   applyWallpaperVariablesToRoot,
@@ -399,6 +405,21 @@ async function persistDisplayPatch(patch: Partial<DisplaySetting>): Promise<bool
   return persistDisplayPatchSilent(patch);
 }
 
+function readPrepaintThemeFallback(defaults: {
+  mode: ThemeMode;
+  colorTheme: ColorTheme;
+}): ThemePrefs | null {
+  const prepaintMode = readPrepaintResolvedTheme();
+  const prepaintColor = readPrepaintSnapshot()?.colorTheme;
+  if (!prepaintMode && !prepaintColor) return null;
+  return {
+    mode: prepaintMode ?? defaults.mode,
+    colorTheme: resolveColorTheme(prepaintColor, [], defaults.colorTheme),
+    userThemes: [],
+    wallpaper: null,
+  };
+}
+
 export function ThemeProvider({
   children,
   defaultTheme = "system",
@@ -406,12 +427,13 @@ export function ThemeProvider({
   storageKey = "vite-ui-theme",
   ...props
 }: ThemeProviderProps) {
-  // 首帧解析顺序:settings 镜像(上次会话的权威值) → 旧版 localStorage → 内置默认。
+  // 首帧解析顺序:settings 镜像(上次会话的权威值) → 旧版 localStorage → origin-relay 预绘制快照 → 内置默认。
   const [prefs, setPrefs] = useState<ThemePrefs>(() => {
     const defaults = { mode: defaultTheme, colorTheme: defaultColorTheme };
     return (
       prefsFromDisplaySetting(useSettingsStore.getState().settings?.displaySetting, defaults) ??
-      readLegacyPrefs(storageKey, defaults) ?? { ...defaults, userThemes: [], wallpaper: null }
+      readLegacyPrefs(storageKey, defaults) ??
+      readPrepaintThemeFallback(defaults) ?? { ...defaults, userThemes: [], wallpaper: null }
     );
   });
   const { mode: theme, colorTheme, userThemes, wallpaper } = prefs;
@@ -548,7 +570,7 @@ export function ThemeProvider({
       // 【预绘制·写侧】把解析后的明暗值持久化,供 root.tsx <head> 内联脚本
       // (读侧,搜同键名)在下次启动首帧前重放,消除暗色用户冷启动白闪。
       try {
-        localStorage.setItem("rikkahub.prepaint.theme.v1", resolved);
+        localStorage.setItem(PREPAINT_THEME_STORAGE_KEY, resolved);
       } catch {
         /* 配额/隐私模式:缺失仅退化为旧行为(首帧 light) */
       }
@@ -573,6 +595,7 @@ export function ThemeProvider({
 
   useIsomorphicLayoutEffect(() => {
     const root = window.document.documentElement;
+    patchPrepaintSnapshot({ colorTheme });
     if (root.dataset.theme === colorTheme) return;
     withTransitionsSuppressed(root, () => {
       root.dataset.theme = colorTheme;

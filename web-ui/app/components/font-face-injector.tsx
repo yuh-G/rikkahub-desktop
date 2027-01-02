@@ -7,6 +7,7 @@ import {
   entryMatches,
   UI_CJK_OVERRIDE_FAMILY,
 } from "~/lib/font-chain";
+import { FONT_FACES_STYLE_ID, patchPrepaintSnapshot } from "~/lib/prepaint";
 import { useSettingsStore } from "~/stores/app-store";
 import type { FontEntry } from "~/types/font";
 
@@ -62,16 +63,17 @@ export function FontFaceInjector({ onSettled }: { onSettled?: () => void } = {})
     }
 
     const nextCss = rules.join("\n");
-    let style = document.getElementById("rikkahub-font-faces") as HTMLStyleElement | null;
+    let style = document.getElementById(FONT_FACES_STYLE_ID) as HTMLStyleElement | null;
     if (!style) {
       style = document.createElement("style");
-      style.id = "rikkahub-font-faces";
+      style.id = FONT_FACES_STYLE_ID;
       style.textContent = nextCss;
       document.head.appendChild(style);
     } else if (style.textContent !== nextCss) {
       // 等值跳过:避免重复赋值 textContent 让 Chromium 作废并重解析已加载的 @font-face。
       style.textContent = nextCss;
     }
+    patchPrepaintSnapshot({ fontFacesCss: nextCss || null });
     onSettled?.();
   }, [data, isError, onSettled, uiCjkValue, uiCjkCss, chatCjkValue, chatCjkCss]);
   return null;
