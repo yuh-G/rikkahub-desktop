@@ -963,3 +963,21 @@
   font-display: swap;
   src: url(/fonts/CascadiaCodeItalic.woff2) format('woff2-variations');
 }
+
+/* 同度量本机中文回退族(Metric-Matched CJK Fallback):
+   实测 Noto Sans SC Variable (UPM=1000, hhea/win ascent=1160 / descent=-288 / lineGap=0, size-adjust=95.5%)
+   在未加载冷门分片的毫秒级空窗内,将本机中文字体缩放与上下行盒严格对齐至 95.5% × (116% / 28.8% / 0%),
+   确保单字字宽(0.955em)与行盒高度同源守恒,冷门生僻字分片按需交换时 0 像素排版位移。 */
+@font-face {
+  font-family: 'RikkaHub CJK Fallback';
+  font-style: normal;
+  font-weight: 100 900;
+  size-adjust: 95.5%;
+  ascent-override: 116%;
+  descent-override: 28.8%;
+  line-gap-override: 0%;
+  src: local('Noto Sans SC'), local('Noto Sans CJK SC'), local('PingFang SC'),
+    local('Microsoft YaHei UI'), local('Microsoft YaHei');
+  unicode-range: U+00B7, U+2014, U+2018-2019, U+201C-201D, U+2026, U+2E80-303F, U+3040-33FF,
+    U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-2CEAF;
+}

@@ -250,4 +250,23 @@ describe("初启动零跳变预绘制与就绪幕布契约", () => {
     expect(rootSrc).toContain("suppressHydrationWarning");
     expect(rootSrc).toContain("sync(i18n.language)");
   });
+
+  test("同度量本机中文回退族(RikkaHub CJK Fallback)紧随 Noto Sans SC Variable 并严格锁定 95.5% 与 116%/28.8% 行盒比例", () => {
+    const fontsCss = readFileSync(resolve(appDir, "fonts.css"), "utf8");
+    const appCss = readFileSync(resolve(appDir, "app.css"), "utf8");
+
+    expect(fontsCss).toContain("font-family: 'RikkaHub CJK Fallback';");
+    expect(fontsCss).toContain("size-adjust: 95.5%;");
+    expect(fontsCss).toContain("ascent-override: 116%;");
+    expect(fontsCss).toContain("descent-override: 28.8%;");
+    expect(fontsCss).toContain("line-gap-override: 0%;");
+
+    const fontSansBlock = appCss.match(/--font-sans:\s*([^;]+);/s)?.[1] ?? "";
+    const notoVarIdx = fontSansBlock.indexOf('"Noto Sans SC Variable"');
+    const fallbackIdx = fontSansBlock.indexOf('"RikkaHub CJK Fallback"');
+    const rawYaHeiIdx = fontSansBlock.indexOf('"Microsoft YaHei UI"');
+    expect(notoVarIdx).toBeGreaterThan(-1);
+    expect(fallbackIdx).toBeGreaterThan(notoVarIdx);
+    expect(rawYaHeiIdx).toBeGreaterThan(fallbackIdx);
+  });
 });

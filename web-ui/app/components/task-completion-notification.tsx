@@ -196,7 +196,11 @@ function extractBuiltinUiFontFacesCss(): string {
     for (const rule of Array.from(rules)) {
       if (typeof CSSFontFaceRule !== "undefined" && rule instanceof CSSFontFaceRule) {
         const text = rule.cssText;
-        if (text.includes("Inter Variable") || text.includes("Noto Sans SC Variable")) {
+        if (
+          text.includes("Inter Variable") ||
+          text.includes("Noto Sans SC Variable") ||
+          text.includes("RikkaHub CJK Fallback")
+        ) {
           chunks.push(text);
         }
       }
