@@ -1,3 +1,4 @@
+import { inlineReadImages } from "~/lib/inline-read-images";
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
@@ -76,7 +77,7 @@ interface MessagePartsProps {
 }
 
 function renderContentPart(
-  part: UIMessagePart,
+  part: UIMessagePart | UIMessagePart[],
   t: (key: string, options?: Record<string, unknown>) => string,
   loading?: boolean,
   onClickCitation?: (id: string) => void,
@@ -84,7 +85,14 @@ function renderContentPart(
   role?: "USER" | "ASSISTANT" | "SYSTEM" | "TOOL",
   citationOrdinalMap?: Map<string, number>,
   citationInfoMap?: Map<string, string>,
-) {
+): React.ReactNode {
+  if (Array.isArray(part)) {
+    return part.map((item, index) => (
+      <React.Fragment key={index}>
+        {renderContentPart(item, t, loading, onClickCitation, assistant, role, citationOrdinalMap, citationInfoMap)}
+      </React.Fragment>
+    ));
+  }
   switch (part.type) {
     case "text":
       return (
@@ -296,10 +304,13 @@ export const MessageParts = React.memo(
             );
           }
 
+          const inline = isWorkspace && role === "ASSISTANT" && !loading
+            ? inlineReadImages(parts, block.index)
+            : null;
           return (
             <React.Fragment key={`content-${block.index}`}>
               {renderContentPart(
-                block.part,
+                inline ?? block.part,
                 t,
                 loading,
                 onClickCitation,
