@@ -4,20 +4,8 @@ const MOBILE_BREAKPOINT = 768;
 // 与 Tailwind 的 md 断点同值(48rem;媒体查询里的 rem 按浏览器初始字号算,不受 UI 缩放影响)。
 const DESKTOP_QUERY = `(min-width: ${MOBILE_BREAKPOINT}px)`;
 
-export function useIsMobile() {
-  const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined);
-
-  React.useEffect(() => {
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`);
-    const onChange = () => {
-      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
-    };
-    mql.addEventListener("change", onChange);
-    setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
-    return () => mql.removeEventListener("change", onChange);
-  }, []);
-
-  return !!isMobile;
+export function useIsMobile(): boolean {
+  return !useIsDesktop();
 }
 
 // 模块级共享单例 MediaQueryList + 订阅集合:避免侧栏数百个会话行各自创建独立的 matchMedia 实例与原生监听器。

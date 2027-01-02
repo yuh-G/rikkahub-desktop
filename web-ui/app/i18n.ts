@@ -1,6 +1,7 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 
+import { readPrepaintSnapshot } from "./lib/prepaint";
 import { readSettingsMirror } from "./lib/settings-mirror";
 
 import enUSCommon from "./locales/en-US/common.json";
@@ -24,10 +25,16 @@ function getInitialLanguage(): (typeof SUPPORTED_LANGUAGES)[number] {
   }
 
   // 专题8:语言的权威存储在后端 displaySetting.language(root.tsx 负责快照跟随与
-  // 用户切换时的上报)。首帧从 settings 镜像同步取上次会话的权威值,避免语言闪动。
+  // 用户切换时的上报)。首帧从 settings 镜像同步取上次会话的权威值,避免语言闪动;
+  // 端口接力后镜像未随迁时从 prepaint 快照兜底,确保跨端口冷启动同样零语言跳变。
   const fromMirror = readSettingsMirror()?.displaySetting?.language;
   if (fromMirror === "zh-CN" || fromMirror === "en-US") {
     return fromMirror;
+  }
+
+  const fromPrepaint = readPrepaintSnapshot()?.language;
+  if (fromPrepaint === "zh-CN" || fromPrepaint === "en-US") {
+    return fromPrepaint;
   }
 
   // 旧版把语言直接存 localStorage("lang",按 origin 隔离,改端口即丢)。留作迁移

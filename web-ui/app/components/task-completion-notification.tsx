@@ -26,6 +26,7 @@ import { AppBrandIcon } from "~/components/logo";
 import { PresenceSurface } from "~/components/ui/motion";
 import i18n from "~/i18n";
 import { prefersReducedMotion, useStableDialogData } from "~/lib/motion";
+import { FONT_FACES_STYLE_ID } from "~/lib/prepaint";
 import { isTauriEnvironment } from "~/lib/system-info";
 import { cn } from "~/lib/utils";
 import { onAppEvent } from "~/services/app-events";
@@ -196,7 +197,11 @@ function extractBuiltinUiFontFacesCss(): string {
     for (const rule of Array.from(rules)) {
       if (typeof CSSFontFaceRule !== "undefined" && rule instanceof CSSFontFaceRule) {
         const text = rule.cssText;
-        if (text.includes("Inter Variable") || text.includes("Noto Sans SC Variable")) {
+        if (
+          text.includes("Inter Variable") ||
+          text.includes("Noto Sans SC Variable") ||
+          text.includes("RikkaHub CJK Fallback")
+        ) {
           chunks.push(text);
         }
       }
@@ -250,7 +255,7 @@ function captureLiveNotificationTheme(): NotificationThemePayload | null {
     bodyStyles.fontFamily?.trim() ||
     '"Inter Variable", "Noto Sans SC Variable", system-ui, sans-serif';
   const builtinFaces = extractBuiltinUiFontFacesCss();
-  const customFaces = document.getElementById("rikkahub-font-faces")?.textContent?.trim() ?? "";
+  const customFaces = document.getElementById(FONT_FACES_STYLE_ID)?.textContent?.trim() ?? "";
   const fontFacesCss = [builtinFaces, customFaces].filter(Boolean).join("\n");
 
   const rootStyles = window.getComputedStyle(root);
@@ -530,7 +535,7 @@ export function TaskCompletionNotificationHost() {
       attributes: true,
       attributeFilter: ["class", "data-theme", "data-reduce-motion", "style"],
     });
-    const fontEl = document.getElementById("rikkahub-font-faces");
+    const fontEl = document.getElementById(FONT_FACES_STYLE_ID);
     if (fontEl) {
       observer.observe(fontEl, { childList: true, characterData: true, subtree: true });
     }
@@ -540,8 +545,10 @@ export function TaskCompletionNotificationHost() {
     };
   }, [
     displaySetting?.fontSizeRatio,
+    displaySetting?.uiFontSize,
     displaySetting?.uiFontFamily,
     displaySetting?.uiFontFamilyCss,
+    displaySetting?.uiFontFamilyCjk,
     displaySetting?.uiFontFamilyCjkCss,
     syncContextToDesktopShell,
   ]);

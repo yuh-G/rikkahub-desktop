@@ -76,9 +76,10 @@ export function defaultSettings(): Settings {
       // PC-only:在消息链接中显示站点/品牌图标（默认开启；导出安卓备份时经 pcOnlyDisplayFields 剥离）。
       showMessageLinkIcons: true,
       showThinkingContent: true,
-      uiFontFamily: "Noto Sans SC",
+      // 默认空串 = 跟随应用内置标准排版栈 var(--font-sans)(Inter Variable + Noto Sans SC Variable 95.5% + RikkaHub CJK Fallback)。
+      uiFontFamily: "",
       chatFontFamily: "",
-      uiFontFamilyCss: "\"Noto Sans SC\", \"Microsoft YaHei\", sans-serif",
+      uiFontFamilyCss: "",
       chatFontFamilyCss: "",
       autoCloseThinking: true,
       codeBlockAutoWrap: false,

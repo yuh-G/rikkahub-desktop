@@ -51,9 +51,9 @@
   --sidebar-border: rgba(45, 71, 57, 0.07);
   --sidebar-ring: color-mix(in srgb, #2d4739 58%, transparent);
   --font-sans:
-    "Inter Variable", "Inter", "Noto Sans SC Variable", "Noto Sans SC", "PingFang SC",
-    "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
+    "Inter Variable", "Inter", "Noto Sans SC Variable", "RikkaHub CJK Fallback", "Noto Sans SC",
+    "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
   --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
   /* 全应用唯一的等宽令牌:font-mono 工具类与 --rikkahub-code-font 同源,一处改全屏改。
      等宽西文兜底栈置于对话/界面比例字体之前,确保 Cascadia Code 尚未加载或字形回退时仍严格保持等宽度量,

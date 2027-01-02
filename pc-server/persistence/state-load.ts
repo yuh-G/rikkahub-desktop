@@ -290,9 +290,17 @@ export function normalizeState(input: Partial<State>): State {
     mergedKeybindings[action] = { ...def, ...user };
   }
   normalized.settings.keybindings = mergedKeybindings;
-  if (!String(normalized.settings.displaySetting.uiFontFamily ?? "").trim()) {
-    normalized.settings.displaySetting.uiFontFamily = defaults.displaySetting.uiFontFamily;
-    normalized.settings.displaySetting.uiFontFamilyCss = defaults.displaySetting.uiFontFamilyCss;
+  // G10 默认字体收敛(R1-11 同款无状态精确匹配):早期(≤2026-08)出厂默认曾写入裸 uiFontFamily="Noto Sans SC"
+  // 与 uiFontFamilyCss='"Noto Sans SC", "Microsoft YaHei", sans-serif',导致 Windows 端(无系统 Noto Sans SC)
+  // 直接跌落 100% 微软雅黑,旁路内置 Inter Variable + Noto Sans SC Variable(95.5%) + RikkaHub CJK Fallback。
+  // 用户在字体选择器主动选系统字体存的是 id="system:Noto Sans SC" 与 family='"Noto Sans SC", system-ui, sans-serif',
+  // 仅当两字段与旧出厂默认逐字相等时才无损收敛为空串("跟随系统" = var(--font-sans)),任何用户自定义原样保留。
+  if (
+    normalized.settings.displaySetting.uiFontFamily === "Noto Sans SC" &&
+    normalized.settings.displaySetting.uiFontFamilyCss === "\"Noto Sans SC\", \"Microsoft YaHei\", sans-serif"
+  ) {
+    normalized.settings.displaySetting.uiFontFamily = "";
+    normalized.settings.displaySetting.uiFontFamilyCss = "";
   }
   normalized.settings.titlePrompt = normalized.settings.titlePrompt || DEFAULT_TITLE_PROMPT;
   normalized.settings.translatePrompt = normalized.settings.translatePrompt || DEFAULT_TRANSLATION_PROMPT;

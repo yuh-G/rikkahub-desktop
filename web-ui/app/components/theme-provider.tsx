@@ -3,12 +3,19 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import i18n from "~/i18n";
+import { useIsomorphicLayoutEffect } from "~/hooks/use-isomorphic-layout-effect";
+import {
+  CUSTOM_THEME_STYLE_ID,
+  patchPrepaintSnapshot,
+  PREPAINT_THEME_STORAGE_KEY,
+  readPrepaintResolvedTheme,
+  readPrepaintSnapshot,
+} from "~/lib/prepaint";
 import { persistDisplayPatchSilent } from "~/lib/settings-patch";
 import {
   applyWallpaperVariablesToRoot,
@@ -19,8 +26,6 @@ import {
 import api from "~/services/api";
 import { useSettingsStore } from "~/stores/app-store";
 import type { DisplaySetting, WallpaperMode, WallpaperSetting } from "~/types";
-
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export type ThemeMode = "dark" | "light" | "system";
 export type Theme = ThemeMode;
@@ -195,7 +200,6 @@ const COLOR_THEME_STORAGE_SUFFIX = "-color";
 const USER_THEMES_STORAGE_SUFFIX = "-user-themes";
 const LEGACY_CUSTOM_LIGHT_SUFFIX = "-custom-light";
 const LEGACY_CUSTOM_DARK_SUFFIX = "-custom-dark";
-const CUSTOM_THEME_STYLE_ID = "rikkahub-custom-theme";
 
 let themeSwitchOuterRaf: number | null = null;
 let themeSwitchInnerRaf: number | null = null;
@@ -399,6 +403,35 @@ async function persistDisplayPatch(patch: Partial<DisplaySetting>): Promise<bool
   return persistDisplayPatchSilent(patch);
 }
 
+function buildScopedUserThemeBlock(ut: UserTheme): string {
+  const light = scopeCssForTheme(ut.css.light, ut.id, "light");
+  const dark = scopeCssForTheme(ut.css.dark, ut.id, "dark");
+  return [light, dark].filter(Boolean).join("\n\n");
+}
+
+function readPrepaintThemeFallback(defaults: {
+  mode: ThemeMode;
+  colorTheme: ColorTheme;
+}): ThemePrefs | null {
+  const prepaintSnap = readPrepaintSnapshot();
+  const prepaintMode = readPrepaintResolvedTheme();
+  const prepaintColor = prepaintSnap?.colorTheme;
+  const hasPrepaintCustomCss = Boolean(prepaintSnap?.customThemeCss?.trim());
+  if (!prepaintMode && !prepaintColor) return null;
+  const resolvedColor =
+    typeof prepaintColor === "string" &&
+    prepaintColor.startsWith("user-") &&
+    hasPrepaintCustomCss
+      ? prepaintColor
+      : resolveColorTheme(prepaintColor, [], defaults.colorTheme);
+  return {
+    mode: prepaintMode ?? defaults.mode,
+    colorTheme: resolvedColor,
+    userThemes: [],
+    wallpaper: null,
+  };
+}
+
 export function ThemeProvider({
   children,
   defaultTheme = "system",
@@ -406,12 +439,13 @@ export function ThemeProvider({
   storageKey = "vite-ui-theme",
   ...props
 }: ThemeProviderProps) {
-  // 首帧解析顺序:settings 镜像(上次会话的权威值) → 旧版 localStorage → 内置默认。
+  // 首帧解析顺序:settings 镜像(上次会话的权威值) → 旧版 localStorage → origin-relay 预绘制快照 → 内置默认。
   const [prefs, setPrefs] = useState<ThemePrefs>(() => {
     const defaults = { mode: defaultTheme, colorTheme: defaultColorTheme };
     return (
       prefsFromDisplaySetting(useSettingsStore.getState().settings?.displaySetting, defaults) ??
-      readLegacyPrefs(storageKey, defaults) ?? { ...defaults, userThemes: [], wallpaper: null }
+      readLegacyPrefs(storageKey, defaults) ??
+      readPrepaintThemeFallback(defaults) ?? { ...defaults, userThemes: [], wallpaper: null }
     );
   });
   const { mode: theme, colorTheme, userThemes, wallpaper } = prefs;
@@ -419,13 +453,27 @@ export function ThemeProvider({
   wallpaperRef.current = wallpaper;
   // 滑杆连续拖拽实时预览窗口内屏蔽在途旧 SSE 快照对 wallpaper 的回弹覆盖;松手 commit 时立即归零解封。
   const wallpaperPreviewGuardUntilRef = useRef(0);
+  const userMutatedThemeRef = useRef(false);
 
-  // 权威快照(或其他窗口的改动)到达 → 跟随。本组件自己的改动经 persistDisplayPatch
-  // 乐观写入 store,回到这里是等值 no-op,不会成环。
+  // 权威快照(或其他窗口/备份热恢复的改动)到达 → 绘制前同步跟随。
+  // 当后端权威 displaySetting 已到达但未携带任何主题/壁纸可选键(例如恢复出厂默认或导入 Android 备份)时,
+  // 只要不存在待迁移的旧版 localStorage 主题键,即权威收敛回默认主题/无壁纸态,杜绝旧自定义主题或暗色状态残留分裂。
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
-  useEffect(() => {
-    const next = prefsFromDisplaySetting(displaySetting, { mode: defaultTheme, colorTheme: defaultColorTheme });
-    if (!next) return;
+  const hasAuthoritativeTheme =
+    displaySetting !== undefined ||
+    readLegacyPrefs(storageKey, { mode: defaultTheme, colorTheme: defaultColorTheme }) !== null;
+  useIsomorphicLayoutEffect(() => {
+    if (displaySetting === undefined) return;
+    const defaults = { mode: defaultTheme, colorTheme: defaultColorTheme };
+    const fromDisplay = prefsFromDisplaySetting(displaySetting, defaults);
+    if (!fromDisplay && readLegacyPrefs(storageKey, defaults) !== null) {
+      return;
+    }
+    const next: ThemePrefs = fromDisplay ?? {
+      ...defaults,
+      userThemes: [],
+      wallpaper: null,
+    };
     const preserveLiveWallpaper = Date.now() < wallpaperPreviewGuardUntilRef.current;
     setPrefs((prev) => {
       const effectiveWallpaper = preserveLiveWallpaper ? prev.wallpaper : next.wallpaper;
@@ -436,7 +484,7 @@ export function ThemeProvider({
         ? prev
         : { ...next, wallpaper: effectiveWallpaper };
     });
-  }, [displaySetting, defaultTheme, defaultColorTheme]);
+  }, [displaySetting, defaultTheme, defaultColorTheme, storageKey]);
 
   // 一次性迁移:旧版数据还躺在本 origin 的 localStorage 里 → 若后端尚无主题记录,
   // 上传旧值;随后清掉旧键(后端已有记录时同样清,权威以后端为准)。
@@ -485,30 +533,36 @@ export function ThemeProvider({
   // 置于 data-theme / 明暗类同步之前且统一走 useLayoutEffect(浏览器绘制前同步生效),
   // 消除 React 选中勾已切到新主题、但 <html data-theme> 滞后一帧才变色造成的桌面 WebView 双帧闪烁。
   useIsomorphicLayoutEffect(() => {
-    const blocks = userThemes
-      .map((ut) => {
-        const light = scopeCssForTheme(ut.css.light, ut.id, "light");
-        const dark = scopeCssForTheme(ut.css.dark, ut.id, "dark");
-        return [light, dark].filter(Boolean).join("\n\n");
-      })
-      .filter(Boolean)
-      .join("\n\n");
+    const blocks = userThemes.map(buildScopedUserThemeBlock).filter(Boolean).join("\n\n");
 
     const existing = document.getElementById(CUSTOM_THEME_STYLE_ID);
 
     if (!blocks) {
+      // 端口接力/无镜像冷启动期间(权威 settings 尚未到达),保留 <head> 预绘制注入的当前自定义主题样式表,
+      // 避免先把 #rikkahub-custom-theme 删掉再等 SSE 补回造成闪烁。
+      if (
+        !hasAuthoritativeTheme &&
+        !userMutatedThemeRef.current &&
+        colorTheme.startsWith("user-")
+      ) {
+        return;
+      }
       existing?.remove();
       return;
     }
 
     const styleElement = existing ?? document.createElement("style");
     styleElement.id = CUSTOM_THEME_STYLE_ID;
-    styleElement.textContent = blocks;
+    if (styleElement.textContent !== blocks) {
+      styleElement.textContent = blocks;
+    }
 
-    if (!existing) {
+    if (!existing || existing !== document.head.lastElementChild) {
+      // 水合完成后将 <head> 首部预绘制样式表归位至 <head> 末尾(置于所有编译样式表之后),
+      // 保证首次创建会话与重启预绘制会话在任意同特异度自定义选择器下拥有完全一致的 CSS 层叠顺序。
       document.head.appendChild(styleElement);
     }
-  }, [userThemes]);
+  }, [userThemes, hasAuthoritativeTheme, colorTheme]);
 
   useIsomorphicLayoutEffect(() => {
     const root = window.document.documentElement;
@@ -545,12 +599,14 @@ export function ThemeProvider({
         syncDom();
       }
 
-      // 【预绘制·写侧】把解析后的明暗值持久化,供 root.tsx <head> 内联脚本
-      // (读侧,搜同键名)在下次启动首帧前重放,消除暗色用户冷启动白闪。
-      try {
-        localStorage.setItem("rikkahub.prepaint.theme.v1", resolved);
-      } catch {
-        /* 配额/隐私模式:缺失仅退化为旧行为(首帧 light) */
+      // 【预绘制·写侧】仅在拿到权威设置(或用户显式切换)后把解析后的明暗值持久化,
+      // 避免无镜像过渡态反覆写预绘制快照。
+      if (hasAuthoritativeTheme || userMutatedThemeRef.current) {
+        try {
+          localStorage.setItem(PREPAINT_THEME_STORAGE_KEY, resolved);
+        } catch {
+          /* 配额/隐私模式:缺失仅退化为旧行为(首帧 light) */
+        }
       }
     };
 
@@ -569,17 +625,27 @@ export function ThemeProvider({
     return () => {
       mediaQuery.removeEventListener("change", onSystemThemeChange);
     };
-  }, [theme, wallpaper]);
+  }, [theme, wallpaper, hasAuthoritativeTheme]);
 
   useIsomorphicLayoutEffect(() => {
     const root = window.document.documentElement;
+    if (hasAuthoritativeTheme || userMutatedThemeRef.current) {
+      const activeUserTheme = colorTheme.startsWith("user-")
+        ? (userThemes.find((ut) => ut.id === colorTheme) ?? null)
+        : null;
+      const customThemeCss = activeUserTheme
+        ? buildScopedUserThemeBlock(activeUserTheme) || null
+        : null;
+      patchPrepaintSnapshot({ colorTheme, customThemeCss });
+    }
     if (root.dataset.theme === colorTheme) return;
     withTransitionsSuppressed(root, () => {
       root.dataset.theme = colorTheme;
     });
-  }, [colorTheme]);
+  }, [colorTheme, userThemes, hasAuthoritativeTheme]);
 
   const setTheme = useCallback((next: ThemeMode) => {
+    userMutatedThemeRef.current = true;
     const currentWallpaper = wallpaperRef.current;
     if (next !== "system" && currentWallpaper?.enabled && currentWallpaper.autoThemeSync) {
       const updatedWallpaper = sanitizeWallpaperSetting({
@@ -597,12 +663,14 @@ export function ThemeProvider({
   }, []);
 
   const setColorTheme = useCallback((next: ColorTheme) => {
+    userMutatedThemeRef.current = true;
     setPrefs((prev) => ({ ...prev, colorTheme: next }));
     void persistDisplayPatch({ colorTheme: next });
   }, []);
 
   const addUserTheme = useCallback(
     ({ name, css }: { name: string; css: CustomThemeCss }): UserTheme => {
+      userMutatedThemeRef.current = true;
       const created: UserTheme = {
         id: generateUserThemeId(),
         name: name.trim() || i18n.t("common:theme.unnamed"),
@@ -618,6 +686,7 @@ export function ThemeProvider({
 
   const updateUserTheme = useCallback(
     (id: string, patch: { name?: string; css?: CustomThemeCss }) => {
+      userMutatedThemeRef.current = true;
       const next = userThemes.map((u) =>
         u.id === id
           ? {
@@ -635,6 +704,7 @@ export function ThemeProvider({
 
   const deleteUserTheme = useCallback(
     (id: string) => {
+      userMutatedThemeRef.current = true;
       const next = userThemes.filter((u) => u.id !== id);
       const patch: Partial<DisplaySetting> = { userThemes: next };
       // 删的恰好是当前主题 → 回退到默认,避免界面卡在一个已无 CSS 的作用域上
@@ -647,6 +717,7 @@ export function ThemeProvider({
   );
 
   const setWallpaper = useCallback((next: WallpaperSetting | null) => {
+    userMutatedThemeRef.current = true;
     const sanitized = next ? sanitizeWallpaperSetting(next) : null;
     wallpaperPreviewGuardUntilRef.current = 0;
     wallpaperRef.current = sanitized;
@@ -665,6 +736,7 @@ export function ThemeProvider({
   }, []);
 
   const commitWallpaperPatch = useCallback((patch: Partial<WallpaperSetting>) => {
+    userMutatedThemeRef.current = true;
     const base = wallpaperRef.current;
     if (!base) return;
     const merged = sanitizeWallpaperSetting({ ...base, ...patch });

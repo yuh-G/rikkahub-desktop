@@ -67,7 +67,7 @@ const DISPLAY_TOGGLES = [
   ["notifyOnTaskComplete", "settings:general.opt.notify_on_task_complete"],
 ] as const;
 
-const FONT_PREVIEW_FALLBACK = '"Noto Sans SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif';
+const FONT_PREVIEW_FALLBACK = "var(--font-sans)";
 
 const PREVIEW_SITE_URL = "https://rikkahub-desktop.pages.dev/";
 const PREVIEW_REPO_URL = "https://github.com/yuh-G/rikkahub-desktop";

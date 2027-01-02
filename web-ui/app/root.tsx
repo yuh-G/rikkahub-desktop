@@ -13,8 +13,15 @@ import i18n from "~/i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MotionConfig } from "motion/react";
 import type { Route } from "./+types/root";
-import { useSettingsStore, useSettingsSubscription, useMemorySubscription, useAppErrorsSubscription, useMcpHealthSubscription } from "~/stores";
+import {
+  useSettingsStore,
+  useSettingsSubscription,
+  useMemorySubscription,
+  useAppErrorsSubscription,
+  useMcpHealthSubscription,
+} from "~/stores";
 import { useHotkeys } from "~/hooks/use-hotkeys";
+import { useIsomorphicLayoutEffect } from "~/hooks/use-isomorphic-layout-effect";
 import "./app.css";
 import "./i18n";
 import { Toaster } from "./components/ui/sonner";
@@ -25,15 +32,22 @@ import { UpdateDialog, type UpdateInfo } from "./components/update-dialog";
 import { WebAuthGate } from "./components/web-auth-gate";
 import { ExposedBanner } from "./components/exposed-banner";
 import { StartupGate } from "./components/startup-gate";
-import Logo from "./components/logo";
+import {
+  SPLASH_EXIT_DURATION_MS,
+  StartupSplashCurtain,
+  StartupSplashView,
+} from "./components/startup-splash-curtain";
 import { FontFaceInjector } from "./components/font-face-injector";
 import { openExternal } from "./lib/external-link";
 import { createId } from "./lib/id";
 import {
   CHAT_CJK_OVERRIDE_FAMILY,
   composeFontChain,
+  hasExplicitFontSelection,
+  resolveConfiguredBaseFontCss,
   UI_CJK_OVERRIDE_FAMILY,
 } from "./lib/font-chain";
+import { MOTION_EASE } from "./lib/motion";
 import { toast } from "sonner";
 import { GlobalConfirmDialog } from "./components/global-confirm-dialog";
 import { SettingsDialog } from "./components/settings/settings-dialog";
@@ -43,6 +57,11 @@ import { useAppErrorsStore } from "./stores/app-errors-store";
 import { startUsageActivityBeacon } from "./services/usage-activity";
 import { TaskCompletionNotificationHost } from "./components/task-completion-notification";
 import { followPluginReinstalls } from "./lib/plugins-api";
+import {
+  patchPrepaintSnapshot,
+  PREPAINT_HEAD_SCRIPT,
+  PREPAINT_THEME_HEAD_SCRIPT,
+} from "./lib/prepaint";
 import { persistDisplayPatchSilent } from "./lib/settings-patch";
 import { appQueryClient } from "./lib/query-client";
 import { useBackupRestoredSubscription } from "./services/backup-refresh";
@@ -67,23 +86,29 @@ const ORIGIN_RELAY_IMPORT_SCRIPT =
   `u.searchParams.delete(${JSON.stringify(RELAY_QUERY_KEY)});` +
   `history.replaceState(history.state,"",u.pathname+u.search+u.hash)}}catch(e){}`;
 
+const SPLASH_EXIT_EASE_CSS = `cubic-bezier(${MOTION_EASE.soft.join(",")})`;
+
 export const links: Route.LinksFunction = () => [
   { rel: "icon", href: "/favicon.ico", type: "image/x-icon", sizes: "any" },
 ];
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  // 7-1:lang 跟随 i18n 当前语言(此前硬编码 "en");切换语言时同步 <html lang>。
-  React.useEffect(() => {
+  // 7-1:lang 跟随 i18n 当前语言(此前硬编码 "en");首次挂载与后续切换语言均同步 <html lang>
+  // (React 19 hydrateRoot 不会改写 HostSingleton <html> 上预渲染的静态 lang="zh-CN",必须挂载即对齐)。
+  useIsomorphicLayoutEffect(() => {
     const sync = (lng: string) => {
-      document.documentElement.lang = lng;
+      if (document.documentElement.lang !== lng) {
+        document.documentElement.lang = lng;
+      }
     };
+    sync(i18n.language);
     i18n.on("languageChanged", sync);
     return () => {
       i18n.off("languageChanged", sync);
     };
   }, []);
   return (
-    <html lang={i18n.language}>
+    <html lang={i18n.language} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -96,33 +121,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
         {/* R1-1:Tauri 壳(lib.rs)用此旗标区分"本应用已加载"与"连接失败错误页",
             决定是否需要重导航到 sidecar 实际端口。必须内联在 <head> 里尽早执行。 */}
         <script dangerouslySetInnerHTML={{ __html: "window.__RIKKAHUB_APP__=1" }} />
-        {/* 【预绘制·读侧】A 族闪动修复:重放上次会话由 AppContent 字体/缩放效果器
-            (本文件,搜 "rikkahub.prepaint.v1" 写侧)算出的最终 CSS 值,让首帧根字号与
-            字体链就是正确值 —— 根治"settings 快照到达后根字号突变、rem 布局(含侧边栏
-            16rem 宽度)整体跳一档"的启动闪动。本脚本零业务逻辑,只做重放;计算单源在
-            效果器,改键名/字段必须两侧同步。scale 与字体都写在 <html> 上:此刻 body 尚未
-            解析,CSS 自定义属性沿继承链生效;效果器挂载后会在 body 覆写同值字体,html
-            层仅作首帧兜底。必须内联在 <head> 里、样式表之前,保证先于首次绘制执行。 */}
-        <script
-          dangerouslySetInnerHTML={{
-            __html:
-              'try{var p=JSON.parse(localStorage.getItem("rikkahub.prepaint.v1"));if(p){var d=document.documentElement;if(typeof p.scale==="number"&&isFinite(p.scale)&&p.scale>0)d.style.setProperty("--rikkahub-ui-scale",String(p.scale));if(p.uiFont&&p.uiFont!=="inherit")d.style.setProperty("--rikkahub-ui-font",p.uiFont);if(p.chatFont&&p.chatFont!=="inherit")d.style.setProperty("--rikkahub-chat-font",p.chatFont);if(typeof p.chatMaxWidth==="string"&&p.chatMaxWidth)d.style.setProperty("--rk-chat-max-width",p.chatMaxWidth)}}catch(e){}',
-          }}
-        />
-        {/* 【预绘制·读侧】明暗模式:重放 ThemeProvider applyMode(写侧,搜同键名)上次
-            算出的最终明暗值,首帧前把 .dark 挂上 <html> —— 根治暗色用户冷启动的白闪。
-            缺键(首次运行)不动,默认即 light,与 <ThemeProvider defaultTheme="light"> 一致。 */}
-        <script
-          dangerouslySetInnerHTML={{
-            __html:
-              'try{if(localStorage.getItem("rikkahub.prepaint.theme.v1")==="dark")document.documentElement.classList.add("dark")}catch(e){}',
-          }}
-        />
+        {/* 【预绘制·读侧】A 族闪动修复:在样式表与 <body> 解析前同步重放上次会话持久化的
+            根字号缩放、中英分设字体链、内置/自定义 @font-face 规则、宽布局列宽、主题色与语言。
+            单一来源见 lib/prepaint.ts。 */}
+        <script dangerouslySetInnerHTML={{ __html: PREPAINT_HEAD_SCRIPT }} />
+        {/* 【预绘制·读侧】明暗模式:重放 ThemeProvider 上次算出的最终明暗值,首帧前挂 .dark。 */}
+        <script dangerouslySetInnerHTML={{ __html: PREPAINT_THEME_HEAD_SCRIPT }} />
         {/* 启动加载屏关键 CSS:HydrateFallback(本文件末尾)被 SPA 预渲染进 index.html,
             在 JS 下载/解析完成前就已在 DOM 里,但它此前依赖 app.css 的 Tailwind 类 ——
             CSS 未就绪时就是白屏。这里内联自包含样式(色值取自 app.css 默认主题的
             --background/--foreground/--muted-foreground),让加载屏零依赖、随 HTML 解析
-            即刻可见;水合完成后 React Router 自动以真实应用替换,无需手动移除逻辑。
+            即刻可见;水合完成后由 StartupSplashCurtain 接棒待首屏字体与排版落稳后平滑揭幕。
             版式:品牌行(Logo + 应用名)居中,加载圆点缀于下方;translateY(-6%) 做光学
             居中——品牌组整体略高于几何中心,与成熟桌面应用启动屏的视觉重心一致。
             对齐(数据驱动,非目测):Logo 原 viewBox 四周各留 ~89 单位空白,HydrateFallback
@@ -143,6 +152,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
               ".dark #rikkahub-splash .sp-dots i{background:rgba(235,237,234,.46)}",
               "@keyframes rikkahub-splash-pulse{0%,100%{opacity:.3}40%{opacity:1}}",
               "@media (prefers-reduced-motion:reduce){#rikkahub-splash .sp-dots i{animation-duration:2.4s}}",
+              `#rikkahub-splash[data-exiting="true"]{opacity:0;pointer-events:none;transition:opacity ${SPLASH_EXIT_DURATION_MS}ms ${SPLASH_EXIT_EASE_CSS}}`,
+              '@media (prefers-reduced-motion:reduce){#rikkahub-splash[data-exiting="true"]{transition:none}}',
             ].join("\n"),
           }}
         />
@@ -244,11 +255,21 @@ function AppContent() {
       window.removeEventListener("keydown", onKeyDown, { capture: true });
     };
   }, []);
+  const [fontFacesSettled, setFontFacesSettled] = React.useState(false);
+  const [splashReleased, setSplashReleased] = React.useState(false);
+  const markFontFacesSettled = React.useCallback(() => {
+    setFontFacesSettled(true);
+  }, []);
+  const markSplashReleased = React.useCallback(() => {
+    setSplashReleased(true);
+  }, []);
+
   // KaTeX 字体预热:字体本来在首条数学公式渲染时才按需加载,加载完成又触发
   // 全列表重排,恰好压在打开会话的关键路径上(探针实测:点击后 ~570ms 才开始
-  // 拉字体,随后一波重排)。启动后的空闲期提前拉取,打开会话时字体已就位。
+  // 拉字体,随后一波重排)。待启动幕布揭幕后再进入空闲期拉取:既保证打开会话时字体已就位,
+  // 又绝不混入首屏 document.fonts.ready 队列拖慢主界面揭幕。
   React.useEffect(() => {
-    if (typeof document === "undefined" || !document.fonts?.load) return;
+    if (!splashReleased || typeof document === "undefined" || !document.fonts?.load) return;
     const warm = () => {
       void document.fonts.load('400 16px "KaTeX_Main"');
       void document.fonts.load('italic 400 16px "KaTeX_Math"');
@@ -267,7 +288,7 @@ function AppContent() {
     }
     const t = window.setTimeout(warm, 1000);
     return () => window.clearTimeout(t);
-  }, []);
+  }, [splashReleased]);
   useSettingsSubscription();
   useBackupRestoredSubscription(navigate);
   React.useEffect(() => startGitHubStarPromptSync(), []);
@@ -277,6 +298,7 @@ function AppContent() {
   React.useEffect(() => followPluginReinstalls(), []);
   useHotkeys();
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
+  const hasDisplaySetting = displaySetting !== undefined;
   // 专题8:界面语言权威在后端 displaySetting.language(localStorage 按 origin 隔离,
   // 改端口/端口顺延即丢)。快照 → i18n 跟随;后端尚无记录时把当前生效语言上报一次
   // (迁移旧 localStorage "lang"/浏览器推断值);用户切换语言经 languageChanged 上报。
@@ -285,9 +307,15 @@ function AppContent() {
     if (displaySetting === undefined) return; // settings 尚未就绪(无镜像的首次运行)
     if (dsLanguage === undefined) {
       persistLanguage(i18n.language);
+      if (i18n.language === "zh-CN" || i18n.language === "en-US") {
+        patchPrepaintSnapshot({ language: i18n.language });
+      }
     } else {
       if (dsLanguage !== i18n.language) {
         void i18n.changeLanguage(dsLanguage);
+      }
+      if (dsLanguage === "zh-CN" || dsLanguage === "en-US") {
+        patchPrepaintSnapshot({ language: dsLanguage });
       }
       // A3 收尾(专题8复查):语言权威已落在后端/镜像,旧 "lang" 键使命完成——清除,
       // 与主题侧 clearLegacyPrefs 对称(此前只删写入不删旧键,兜底读取永不失效)。
@@ -299,83 +327,98 @@ function AppContent() {
     }
   }, [displaySetting, dsLanguage]);
   React.useEffect(() => {
-    const onChanged = (lng: string) => persistLanguage(lng);
+    const onChanged = (lng: string) => {
+      if (lng === "zh-CN" || lng === "en-US") {
+        patchPrepaintSnapshot({ language: lng });
+      }
+      persistLanguage(lng);
+    };
     i18n.on("languageChanged", onChanged);
     return () => {
       i18n.off("languageChanged", onChanged);
     };
   }, []);
-  React.useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (typeof document === "undefined") return;
+    // settings 尚未就绪(例如端口接力后镜像未随迁、或首次无镜像运行)时严禁执行默认值覆写——
+    // 否则会把 <head> 预绘制脚本刚恢复的 --rikkahub-ui-scale / 字体链 / 宽布局列宽清回 16px 默认态,
+    // 待 SSE 快照到达后又跳回真实字号造成整屏闪烁重排。
+    if (displaySetting === undefined) return;
     // 中英文分别设置(Word 式):中文字体经 unicode-range 覆盖族生效(原理见 lib/font-chain.ts,
     // @font-face 注入见 FontFaceInjector):覆盖族置于链首,中文字形命中它、拉丁字形穿透到
     // 英文字体。没设中文字体 → 纯英文链,行为同前(向后兼容)。
-    const uiEn = String(
-      displaySetting?.uiFontFamilyCss ?? displaySetting?.uiFontFamily ?? "",
-    ).trim();
-    const chatEn = String(
-      displaySetting?.chatFontFamilyCss ?? displaySetting?.chatFontFamily ?? "",
-    ).trim();
-    const uiCjk = String(displaySetting?.uiFontFamilyCjkCss ?? "").trim();
-    const chatCjk = String(displaySetting?.chatFontFamilyCjkCss ?? "").trim();
+    const uiEn = resolveConfiguredBaseFontCss(
+      displaySetting.uiFontFamilyCss,
+      displaySetting.uiFontFamily,
+    );
+    const chatEn = resolveConfiguredBaseFontCss(
+      displaySetting.chatFontFamilyCss,
+      displaySetting.chatFontFamily,
+    );
+    const hasUiCjk = hasExplicitFontSelection(
+      displaySetting.uiFontFamilyCjk,
+      displaySetting.uiFontFamilyCjkCss,
+    );
+    const hasChatCjk = hasExplicitFontSelection(
+      displaySetting.chatFontFamilyCjk,
+      displaySetting.chatFontFamilyCjkCss,
+    );
     // 默认(跟随系统)= var(--font-sans):即参考项目默认链(Inter Variable 起链,
-    // 中文由链内 Noto Sans SC Variable 兜底)。曾把 Noto Sans SC/微软雅黑 排链首,
-    // 拉丁字形永远命中中文字体、轮不到 Inter,英文观感与设计不符(G10)。
+    // 中文由链内 Noto Sans SC Variable + RikkaHub CJK Fallback 兜底)。
     const uiFont = composeFontChain(
       uiEn || "var(--font-sans)",
       UI_CJK_OVERRIDE_FAMILY,
-      Boolean(uiCjk),
+      hasUiCjk,
     );
     // 对话字体:英文未设时基链取界面链(继承观感);都未设时取界面链实值而非
     // "inherit"——该变量现被嵌入 --rikkahub-code-font 字体栈中间(代码中文字形
     // 穿透到对话字体),"inherit" 混进栈里会毒化整条 font-family 声明。
-    const chatFont = chatCjk
+    const chatFont = hasChatCjk
       ? composeFontChain(chatEn || uiFont, CHAT_CJK_OVERRIDE_FAMILY, true)
       : chatEn || uiFont;
-    document.body.style.setProperty("--rikkahub-ui-font", uiFont);
-    document.body.style.setProperty("--rikkahub-chat-font", chatFont);
+    const root = document.documentElement;
+    // 统一写在 :root(<html>)上:既与 <head> 预绘制读侧完全同层,又让定义在 :root 上的
+    // --rikkahub-code-font 能即时解析到最新的 --rikkahub-chat-font。
+    root.style.setProperty("--rikkahub-ui-font", uiFont);
+    root.style.setProperty("--rikkahub-chat-font", chatFont);
+    document.body?.style.removeProperty("--rikkahub-ui-font");
+    document.body?.style.removeProperty("--rikkahub-chat-font");
     // 界面字号缩放:写到 <html>(documentElement)上,app.css 的 :root 规则会用它计算根字号。
     // null/未配置 = 不写变量 = CSS fallback 为 1,根字号保持 16px 浏览器默认,视觉零差异。
-    const uiScale = Number(displaySetting?.uiFontSize);
-    if (Number.isFinite(uiScale) && uiScale > 0 && uiScale !== 1) {
-      document.documentElement.style.setProperty("--rikkahub-ui-scale", String(uiScale));
+    const uiScale = Number(displaySetting.uiFontSize);
+    const effectiveScale =
+      Number.isFinite(uiScale) && uiScale > 0 && uiScale !== 1 ? uiScale : null;
+    if (effectiveScale !== null) {
+      root.style.setProperty("--rikkahub-ui-scale", String(effectiveScale));
     } else {
       // 显式清掉,确保从"已缩放"回到"默认"时根字号恢复 16px。
-      document.documentElement.style.removeProperty("--rikkahub-ui-scale");
+      root.style.removeProperty("--rikkahub-ui-scale");
     }
-    const isWideLayout = displaySetting?.wideLayout === true;
+    const isWideLayout = displaySetting.wideLayout === true;
     const chatMaxWidth = isWideLayout
-      ? resolveChatColumnCssMaxWidth(true, displaySetting?.wideLayoutMargin)
+      ? resolveChatColumnCssMaxWidth(true, displaySetting.wideLayoutMargin)
       : null;
     if (chatMaxWidth) {
-      document.documentElement.style.setProperty("--rk-chat-max-width", chatMaxWidth);
+      root.style.setProperty("--rk-chat-max-width", chatMaxWidth);
     } else {
-      document.documentElement.style.removeProperty("--rk-chat-max-width");
+      root.style.removeProperty("--rk-chat-max-width");
     }
-    // 【预绘制·写侧】把本效果器算出的最终 CSS 值持久化,供 Layout <head> 内联脚本
-    // (搜 "rikkahub.prepaint.v1" 读侧)在下次启动首帧前原样重放。settings 尚未就绪
-    // (无镜像的首次运行)时跳过,避免用默认值覆盖上次的真实值。失败静默(尽力而为)。
-    if (displaySetting !== undefined) {
-      try {
-        localStorage.setItem(
-          "rikkahub.prepaint.v1",
-          JSON.stringify({
-            scale: Number.isFinite(uiScale) && uiScale > 0 && uiScale !== 1 ? uiScale : null,
-            uiFont,
-            chatFont,
-            chatMaxWidth,
-          }),
-        );
-      } catch {
-        /* 配额/隐私模式:预绘制缓存缺失仅退化为旧行为 */
-      }
-    }
+    // 【预绘制·写侧】把本效果器算出的最终 CSS 值持久化,供 Layout <head> 内联脚本在下次启动首帧前原样重放。
+    patchPrepaintSnapshot({
+      scale: effectiveScale,
+      uiFont,
+      chatFont,
+      chatMaxWidth,
+    });
   }, [
+    hasDisplaySetting,
     displaySetting?.chatFontFamily,
     displaySetting?.chatFontFamilyCss,
     displaySetting?.uiFontFamily,
     displaySetting?.uiFontFamilyCss,
+    displaySetting?.uiFontFamilyCjk,
     displaySetting?.uiFontFamilyCjkCss,
+    displaySetting?.chatFontFamilyCjk,
     displaySetting?.chatFontFamilyCjkCss,
     displaySetting?.uiFontSize,
     displaySetting?.wideLayout,
@@ -455,7 +498,11 @@ function AppContent() {
       <ExposedBanner />
       <WebAuthGate />
       <StartupGate />
-      <FontFaceInjector />
+      <FontFaceInjector onSettled={markFontFacesSettled} />
+      <StartupSplashCurtain
+        fontFacesSettled={fontFacesSettled}
+        onRelease={markSplashReleased}
+      />
       <Toaster position="top-center" />
       <GlobalConfirmDialog />
       <SilentUpdateChecker />
@@ -481,21 +528,7 @@ export default function App() {
 // 占位)与本屏逐像素一致——版式/色值/字号/动画任一处改动,两边同步改(那里是原生
 // HTML,暗色走 prefers-color-scheme 而非 .dark 类)。
 export function HydrateFallback() {
-  return (
-    <div id="rikkahub-splash">
-      <div className="sp-brand">
-        {/* viewBox 紧贴 N2 双翼交织锋刃墨迹边界(x99 y73 w314 h345),
-            SVG 盒 = 徽标可见边界,flex 垂直居中即墨迹居中,文字对齐才有可靠基准 */}
-        <Logo aria-hidden viewBox="99 73 314 345" />
-        <span>RikkaHub</span>
-      </div>
-      <div className="sp-dots">
-        {[0, 1, 2].map((i) => (
-          <i key={i} style={{ animationDelay: `${i * 0.22}s` }} />
-        ))}
-      </div>
-    </div>
-  );
+  return <StartupSplashView />;
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {

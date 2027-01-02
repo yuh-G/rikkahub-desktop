@@ -6,6 +6,7 @@ import type {
   PreviewOffset,
   UseImagePreviewTransformResult,
 } from "~/hooks/use-image-preview-transform";
+import { useIsomorphicLayoutEffect } from "~/hooks/use-isomorphic-layout-effect";
 import { cn } from "~/lib/utils";
 
 const TRANSPARENT_CHECKERBOARD_STYLE: React.CSSProperties = {
@@ -16,9 +17,6 @@ const TRANSPARENT_CHECKERBOARD_STYLE: React.CSSProperties = {
 };
 
 const DRAG_SLOP_PX = 4;
-
-const useIsomorphicLayoutEffect =
-  typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
 
 function isOverlayControlTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("[data-preview-overlay-control]"));

@@ -23,6 +23,40 @@ export const UI_CJK_OVERRIDE_FAMILY = "rikkahub-cjk-ui";
 /** 对话字体的中文覆盖合成族名。 */
 export const CHAT_CJK_OVERRIDE_FAMILY = "rikkahub-cjk-chat";
 
+/** 判断字体选择项是否为"跟随系统/未单独指定"占位哨兵(含空串、__system 及旧版中文存盘值)。 */
+export function isFollowSystemFontValue(value: string | undefined | null): boolean {
+  const trimmed = String(value ?? "").trim();
+  return trimmed === "" || trimmed === "__system" || trimmed === "跟随系统";
+}
+
+/** 判断某组字体配置(value + css)是否显式启用了非"跟随系统"的自定义/内置/系统字体。 */
+export function hasExplicitFontSelection(
+  value: string | undefined | null,
+  css: string | undefined | null,
+): boolean {
+  if (String(css ?? "").trim() !== "") return true;
+  return !isFollowSystemFontValue(value);
+}
+
+/**
+ * 解析西文/基链 CSS font-family 字符串:
+ * - 优先取 `css`(当用户选择"跟随系统"时 `css === ""`、返回 `""` 交由上层回退 `var(--font-sans)`);
+ * - 仅在历史数据缺失 `css` 字段时回退 `value`,并自动剥除 `system:` 前缀、过滤 `__system` 与裸 `builtin:`/`custom:` ID,
+ *   杜绝无效标识符混入 CSS `font-family`。
+ */
+export function resolveConfiguredBaseFontCss(
+  css: string | undefined | null,
+  value: string | undefined | null,
+): string {
+  if (css !== undefined && css !== null) {
+    return String(css).trim();
+  }
+  if (isFollowSystemFontValue(value)) return "";
+  const raw = String(value).trim();
+  if (/^(builtin|custom):/i.test(raw)) return "";
+  return raw.replace(/^system:/i, "").trim();
+}
+
 /**
  * 宽松匹配 catalog 条目:容忍老版本存下来的 value(可能是 id、family 名、cssName
  * 或抽 i18n key 前的中文 label)。font-picker 与 font-face-injector 共用。
