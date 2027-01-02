@@ -172,22 +172,54 @@ let cachedRawSystemFamilies: string[] | null = null;
 let inFlightSystemFamilies: Promise<string[]> | null = null;
 
 async function spawnStdoutWithTimeout(cmd: string[], timeoutMs: number): Promise<string> {
-  const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try {
-      proc.kill();
-    } catch {
-      /* already exited */
-    }
-  }, timeoutMs);
-  timer.unref?.();
+  let proc: Bun.Subprocess<"ignore", "pipe", "ignore"> | null = null;
   try {
-    const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-    return timedOut ? "" : out;
+    proc = Bun.spawn(cmd, {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      // Tauri GUI 发行版无控制台:必须置 CREATE_NO_WINDOW,否则 Windows 首次枚举系统字体会闪现黑框。
+      windowsHide: true,
+    });
+  } catch {
+    return "";
+  }
+
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<string>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc?.kill(9);
+      } catch {
+        try {
+          proc?.kill();
+        } catch {
+          /* already exited */
+        }
+      }
+      if (proc?.stdout) {
+        void proc.stdout.cancel().catch(() => {});
+      }
+      resolve("");
+    }, timeoutMs);
+    timer.unref?.();
+  });
+
+  try {
+    return await Promise.race([
+      (async () => {
+        const out = proc?.stdout ? await new Response(proc.stdout).text() : "";
+        const exitCode = proc ? await proc.exited : 1;
+        return timedOut || exitCode !== 0 ? "" : out;
+      })(),
+      timeoutPromise,
+    ]);
+  } catch {
+    return "";
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -209,9 +241,9 @@ async function readSystemFontFamilies(): Promise<string[]> {
         }
       } else if (process.platform === "win32") {
         // powershell.exe = Windows PowerShell 5.1,全 Windows 自带,System.Drawing 开箱即用。
-        // InstalledFontCollection 返回干净的族名(无需解析字体二进制 name 表)。
+        // 无控制台 sidecar 下 CP936 系统默认输出 GBK 字节,必须显式切无 BOM UTF-8 避免中文字体名解码成乱码并写入缓存。
         const script =
-          "Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }";
+          "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }";
         const out = await spawnStdoutWithTimeout(
           ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
           15_000,

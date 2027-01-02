@@ -9,6 +9,7 @@ import {
   StartupSplashView,
 } from "~/components/startup-splash-curtain";
 import {
+  CUSTOM_THEME_STYLE_ID,
   FONT_FACES_STYLE_ID,
   patchPrepaintSnapshot,
   PREPAINT_HEAD_SCRIPT,
@@ -47,7 +48,10 @@ function createMockHeadDocument() {
   const props = new Map<string, string>();
   const classes = new Set<string>();
   const styleNodes = new Map<string, { id: string; textContent: string }>();
-  let appendCount = 0;
+  const headChildren: Array<{ id: string; textContent: string }> = [
+    { id: "existing-first-script", textContent: "" },
+  ];
+  let insertCount = 0;
 
   const doc = {
     documentElement: {
@@ -67,8 +71,22 @@ function createMockHeadDocument() {
       },
     },
     head: {
+      get firstChild() {
+        return headChildren[0] ?? null;
+      },
+      insertBefore: (
+        node: { id: string; textContent: string },
+        refNode: { id: string; textContent: string } | null,
+      ) => {
+        insertCount += 1;
+        const idx = refNode ? headChildren.indexOf(refNode) : -1;
+        if (idx >= 0) headChildren.splice(idx, 0, node);
+        else headChildren.push(node);
+        styleNodes.set(node.id, node);
+      },
       appendChild: (node: { id: string; textContent: string }) => {
-        appendCount += 1;
+        insertCount += 1;
+        headChildren.push(node);
         styleNodes.set(node.id, node);
       },
     },
@@ -76,26 +94,36 @@ function createMockHeadDocument() {
     createElement: (_tag: string) => ({ id: "", textContent: "" }),
   };
 
-  return { doc, props, classes, styleNodes, getAppendCount: () => appendCount };
+  return {
+    doc,
+    props,
+    classes,
+    styleNodes,
+    headChildren,
+    getInsertCount: () => insertCount,
+  };
 }
 
 describe("初启动零跳变预绘制与就绪幕布契约", () => {
-  test("PREPAINT_HEAD_SCRIPT 在首帧绘制前同步恢复字号缩放、字体链、@font-face 样式表、宽布局、主题色与语言", () => {
+  test("PREPAINT_HEAD_SCRIPT 在首帧绘制前同步恢复字号缩放、字体链、@font-face、自定义主题 CSS、宽布局与语言，并插入于 <head> 最前", () => {
     const fontCss =
       '@font-face { font-family: "HarmonyOS Sans"; src: url("/api/fonts/builtin/HarmonyOS_Sans_Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }';
+    const customThemeCss = ':root[data-theme="user-forest"] { --primary: #1f4d3a; }';
     const { storage } = createMockStorage({
       [PREPAINT_STORAGE_KEY]: JSON.stringify({
         scale: 0.9,
         uiFont: '"HarmonyOS Sans", var(--font-sans)',
         chatFont: '"rikkahub-cjk-chat", "Inter Variable", sans-serif',
         chatMaxWidth: "min(100%, 84%)",
-        colorTheme: "claude",
+        colorTheme: "user-forest",
+        customThemeCss,
         language: "en-US",
         fontFacesCss: fontCss,
       }),
       [PREPAINT_THEME_STORAGE_KEY]: "dark",
     });
-    const { doc, props, classes, styleNodes, getAppendCount } = createMockHeadDocument();
+    const { doc, props, classes, styleNodes, headChildren, getInsertCount } =
+      createMockHeadDocument();
 
     const runPrepaint = new Function("localStorage", "document", PREPAINT_HEAD_SCRIPT);
     const runTheme = new Function("localStorage", "document", PREPAINT_THEME_HEAD_SCRIPT);
@@ -108,15 +136,20 @@ describe("初启动零跳变预绘制与就绪幕布契约", () => {
       '"rikkahub-cjk-chat", "Inter Variable", sans-serif',
     );
     expect(props.get("--rk-chat-max-width")).toBe("min(100%, 84%)");
-    expect(doc.documentElement.dataset.theme).toBe("claude");
+    expect(doc.documentElement.dataset.theme).toBe("user-forest");
     expect(doc.documentElement.lang).toBe("en-US");
     expect(classes.has("dark")).toBe(true);
     expect(styleNodes.get(FONT_FACES_STYLE_ID)?.textContent).toBe(fontCss);
-    expect(getAppendCount()).toBe(1);
+    expect(styleNodes.get(CUSTOM_THEME_STYLE_ID)?.textContent).toBe(customThemeCss);
+    expect(getInsertCount()).toBe(2);
+    // 预绘制 <style> 必须插在 <head> 原首个节点之前，绝不干扰 React 19 单例 <head> 水合游标
+    expect(headChildren.indexOf(styleNodes.get(FONT_FACES_STYLE_ID)!)).toBeLessThan(
+      headChildren.findIndex((n) => n.id === "existing-first-script"),
+    );
 
-    // 幂等重跑不会在 <head> 重复插入第二个 #rikkahub-font-faces 节点;损坏 JSON 静默兜底不抛错
+    // 幂等重跑不会在 <head> 重复插入节点;损坏 JSON 静默兜底不抛错
     runPrepaint(storage, doc);
-    expect(getAppendCount()).toBe(1);
+    expect(getInsertCount()).toBe(2);
     const broken = createMockStorage({ [PREPAINT_STORAGE_KEY]: "{broken-json" });
     expect(() => runPrepaint(broken.storage, doc)).not.toThrow();
   });
@@ -213,5 +246,8 @@ describe("初启动零跳变预绘制与就绪幕布契约", () => {
     expect(injectorSrc).toContain("useBundledFontCatalog");
     expect(injectorSrc).toContain("style.textContent !== nextCss");
     expect(catalogSrc).toContain("fonts/list?includeSystem=0");
+    // 5) Layout <html> 挂载即同步 i18n.language 并声明 suppressHydrationWarning 兼容预绘制属性注入
+    expect(rootSrc).toContain("suppressHydrationWarning");
+    expect(rootSrc).toContain("sync(i18n.language)");
   });
 });

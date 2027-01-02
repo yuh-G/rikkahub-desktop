@@ -10,6 +10,7 @@
 export const PREPAINT_STORAGE_KEY = "rikkahub.prepaint.v1";
 export const PREPAINT_THEME_STORAGE_KEY = "rikkahub.prepaint.theme.v1";
 export const FONT_FACES_STYLE_ID = "rikkahub-font-faces";
+export const CUSTOM_THEME_STYLE_ID = "rikkahub-custom-theme";
 
 export interface PrepaintSnapshot {
   scale?: number | null;
@@ -17,19 +18,21 @@ export interface PrepaintSnapshot {
   chatFont?: string | null;
   chatMaxWidth?: string | null;
   colorTheme?: string | null;
+  customThemeCss?: string | null;
   language?: "zh-CN" | "en-US" | null;
   fontFacesCss?: string | null;
 }
 
 export const PREPAINT_HEAD_SCRIPT = [
-  'try{var p=JSON.parse(localStorage.getItem("rikkahub.prepaint.v1"));if(p&&typeof p==="object"){var d=document.documentElement;',
+  'try{var p=JSON.parse(localStorage.getItem("rikkahub.prepaint.v1"));if(p&&typeof p==="object"){var d=document.documentElement,h=document.head;',
   'if(typeof p.scale==="number"&&isFinite(p.scale)&&p.scale>0&&p.scale!==1)d.style.setProperty("--rikkahub-ui-scale",String(p.scale));',
   'if(typeof p.uiFont==="string"&&p.uiFont&&p.uiFont!=="inherit")d.style.setProperty("--rikkahub-ui-font",p.uiFont);',
   'if(typeof p.chatFont==="string"&&p.chatFont&&p.chatFont!=="inherit")d.style.setProperty("--rikkahub-chat-font",p.chatFont);',
   'if(typeof p.chatMaxWidth==="string"&&p.chatMaxWidth)d.style.setProperty("--rk-chat-max-width",p.chatMaxWidth);',
   'if(typeof p.colorTheme==="string"&&p.colorTheme)d.dataset.theme=p.colorTheme;',
   'if(typeof p.language==="string"&&(p.language==="zh-CN"||p.language==="en-US"))d.lang=p.language;',
-  'if(typeof p.fontFacesCss==="string"&&p.fontFacesCss){var s=document.getElementById("rikkahub-font-faces");if(!s){s=document.createElement("style");s.id="rikkahub-font-faces";document.head.appendChild(s)}s.textContent=p.fontFacesCss}',
+  'if(typeof p.customThemeCss==="string"&&p.customThemeCss&&h){var c=document.getElementById("rikkahub-custom-theme");if(!c){c=document.createElement("style");c.id="rikkahub-custom-theme";h.insertBefore(c,h.firstChild)}c.textContent=p.customThemeCss}',
+  'if(typeof p.fontFacesCss==="string"&&p.fontFacesCss&&h){var s=document.getElementById("rikkahub-font-faces");if(!s){s=document.createElement("style");s.id="rikkahub-font-faces";h.insertBefore(s,h.firstChild)}s.textContent=p.fontFacesCss}',
   "}}catch(e){}",
 ].join("");
 

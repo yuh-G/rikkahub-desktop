@@ -81,18 +81,22 @@ export const links: Route.LinksFunction = () => [
 ];
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  // 7-1:lang 跟随 i18n 当前语言(此前硬编码 "en");切换语言时同步 <html lang>。
-  React.useEffect(() => {
+  // 7-1:lang 跟随 i18n 当前语言(此前硬编码 "en");首次挂载与后续切换语言均同步 <html lang>
+  // (React 19 hydrateRoot 不会改写 HostSingleton <html> 上预渲染的静态 lang="zh-CN",必须挂载即对齐)。
+  useIsomorphicLayoutEffect(() => {
     const sync = (lng: string) => {
-      document.documentElement.lang = lng;
+      if (document.documentElement.lang !== lng) {
+        document.documentElement.lang = lng;
+      }
     };
+    sync(i18n.language);
     i18n.on("languageChanged", sync);
     return () => {
       i18n.off("languageChanged", sync);
     };
   }, []);
   return (
-    <html lang={i18n.language}>
+    <html lang={i18n.language} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
