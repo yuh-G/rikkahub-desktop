@@ -164,47 +164,83 @@ export function listCustomFonts(): FontEntry[] {
   }
 }
 
-// 系统字体枚举结果缓存(平台层一次)。去重(剔除与 builtin 重名的)在 listFontCatalog 做,
-// 因为那依赖 builtin 列表,而 builtin 可能随 manifest 变化。
+// 系统字体枚举结果缓存(平台层一次,异步非阻塞 + 并发单飞去重)。
+// 启动期前端注入内置/自定义 @font-face 走 ?includeSystem=0 快路径,不触发本枚举;
+// 用户打开「设置 → 常规 → 字体选择器」首次请求完整目录时才后台拉起 fc-list / PowerShell,
+// 绝不阻塞 Bun.serve 主事件循环(旧 Bun.spawnSync 在 Windows 冷启动会硬卡主线程 400~1000ms)。
 let cachedRawSystemFamilies: string[] | null = null;
-function readSystemFontFamilies(): string[] {
-  if (cachedRawSystemFamilies) return cachedRawSystemFamilies;
-  const families = new Set<string>();
+let inFlightSystemFamilies: Promise<string[]> | null = null;
+
+async function spawnStdoutWithTimeout(cmd: string[], timeoutMs: number): Promise<string> {
+  const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      proc.kill();
+    } catch {
+      /* already exited */
+    }
+  }, timeoutMs);
+  timer.unref?.();
   try {
-    if (process.platform === "linux") {
-      // fc-list 的 family 字段:每行一个或多个族名(逗号分隔)。
-      const proc = Bun.spawnSync(["fc-list", ":", "family"], { stdout: "pipe", stderr: "pipe", timeout: 5_000 });
-      const out = proc.stdout instanceof Buffer ? proc.stdout.toString("utf8") : String(proc.stdout ?? "");
-      for (const line of out.split(/\r?\n/)) {
-        for (const f of line.split(",")) {
-          const name = f.trim();
-          if (name && !name.includes(":")) families.add(name);
+    const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    return timedOut ? "" : out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readSystemFontFamilies(): Promise<string[]> {
+  if (cachedRawSystemFamilies) return cachedRawSystemFamilies;
+  if (inFlightSystemFamilies) return inFlightSystemFamilies;
+
+  inFlightSystemFamilies = (async () => {
+    const families = new Set<string>();
+    try {
+      if (process.platform === "linux") {
+        // fc-list 的 family 字段:每行一个或多个族名(逗号分隔)。
+        const out = await spawnStdoutWithTimeout(["fc-list", ":", "family"], 5_000);
+        for (const line of out.split(/\r?\n/)) {
+          for (const f of line.split(",")) {
+            const name = f.trim();
+            if (name && !name.includes(":")) families.add(name);
+          }
+        }
+      } else if (process.platform === "win32") {
+        // powershell.exe = Windows PowerShell 5.1,全 Windows 自带,System.Drawing 开箱即用。
+        // InstalledFontCollection 返回干净的族名(无需解析字体二进制 name 表)。
+        const script =
+          "Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }";
+        const out = await spawnStdoutWithTimeout(
+          ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+          15_000,
+        );
+        for (const line of out.split(/\r?\n/)) {
+          const name = line.trim();
+          if (name) families.add(name);
         }
       }
-    } else if (process.platform === "win32") {
-      // powershell.exe = Windows PowerShell 5.1,全 Windows 自带,System.Drawing 开箱即用。
-      // InstalledFontCollection 返回干净的族名(无需解析字体二进制 name 表)。
-      const script = "Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }";
-      const proc = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { stdout: "pipe", stderr: "pipe", timeout: 15_000 });
-      const out = proc.stdout instanceof Buffer ? proc.stdout.toString("utf8") : String(proc.stdout ?? "");
-      for (const line of out.split(/\r?\n/)) {
-        const name = line.trim();
-        if (name) families.add(name);
-      }
+    } catch {
+      /* 枚举失败 → families 为空 → 走兜底清单 */
     }
-  } catch {
-    /* 枚举失败 → families 为空 → 走兜底清单 */
-  }
-  cachedRawSystemFamilies = families.size > 0 ? [...families].sort((a, b) => a.localeCompare(b)) : null;
-  // 枚举失败时返回 []（而非 null）：签名是 string[]，null 会让调用方遍历崩溃；
-  // 缓存仍存 null 保持"失败不缓存、下次重试"语义。（strictNullChecks 暴露的真实缺陷）
-  return cachedRawSystemFamilies ?? [];
+    cachedRawSystemFamilies =
+      families.size > 0 ? [...families].sort((a, b) => a.localeCompare(b)) : null;
+    // 枚举失败时返回 []（而非 null），缓存仍存 null 保持"失败不缓存、下次重试"语义。
+    return cachedRawSystemFamilies ?? [];
+  })().finally(() => {
+    inFlightSystemFamilies = null;
+  });
+
+  return inFlightSystemFamilies;
 }
 
 // 系统 FontEntry:剔除与 builtin/custom 同名的(用户:自带与系统重合的用自带的,不重复显示)。
-export function listSystemFonts(excludeNames: Set<string>): FontEntry[] {
-  const raw = readSystemFontFamilies();
-  if (!raw) return COMMON_FONTS_FALLBACK.filter((entry) => !excludeNames.has(entry.cssName.toLowerCase()));
+export async function listSystemFonts(excludeNames: Set<string>): Promise<FontEntry[]> {
+  const raw = await readSystemFontFamilies();
+  if (raw.length === 0) {
+    return COMMON_FONTS_FALLBACK.filter((entry) => !excludeNames.has(entry.cssName.toLowerCase()));
+  }
   return raw
     .filter((name) => !excludeNames.has(name.toLowerCase()))
     .map((name) => ({

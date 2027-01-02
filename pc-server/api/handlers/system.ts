@@ -215,13 +215,18 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     return serveSiteFavicon(domain);
   }
   // 字体目录:三层来源一起返回,前端拼下拉框 + 注入 @font-face。
+  // ?includeSystem=0 快路径仅供根级 FontFaceInjector 使用(只需 builtin + custom 文件字体规则,
+  // 系统字体由浏览器原生识别或经 local() 覆盖),冷启动零子进程开销。
   // 系统/自定义字体去重:与 builtin 同名(cssName)的系统字体不返回,避免重复显示。
   if (path === "fonts/list" && request.method === "GET") {
     const builtin = listBuiltinFonts();
     const custom = listCustomFonts();
+    if (url.searchParams.get("includeSystem") === "0") {
+      return json({ builtin, custom, system: [] });
+    }
     const exclude = new Set<string>();
     for (const entry of [...builtin, ...custom]) exclude.add(entry.cssName.toLowerCase());
-    const system = listSystemFonts(exclude);
+    const system = await listSystemFonts(exclude);
     return json({ builtin, custom, system });
   }
   const fontServe = path.match(/^fonts\/(builtin|custom)\/(.+)$/);
