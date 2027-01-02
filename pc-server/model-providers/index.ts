@@ -76,6 +76,7 @@ export interface ModelFactLookupOptions {
 }
 
 const KNOWN_DISABLED_ABILITIES = new Set(["TOOL", "REASONING"]);
+const KNOWN_DISABLED_MODALITIES = new Set(["TEXT", "IMAGE", "AUDIO", "VIDEO", "DOCUMENT"]);
 
 export function normalizeDisabledAbilities(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
@@ -83,6 +84,16 @@ export function normalizeDisabledAbilities(raw: unknown): string[] | undefined {
     raw
       .map((item) => String(item ?? "").trim().toUpperCase())
       .filter((item) => KNOWN_DISABLED_ABILITIES.has(item)),
+  );
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function normalizeDisabledModalities(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = uniqueStrings(
+    raw
+      .map((item) => String(item ?? "").trim().toUpperCase())
+      .filter((item) => KNOWN_DISABLED_MODALITIES.has(item)),
   );
   return cleaned.length > 0 ? cleaned : undefined;
 }
@@ -223,6 +234,10 @@ export function enrichModel(input: Model, raw?: any, options?: ModelFactLookupOp
 
   const disabledAbilities = normalizeDisabledAbilities(input.disabledAbilities);
   const disabledSet = new Set(disabledAbilities ?? []);
+  const disabledInputModalities = normalizeDisabledModalities(input.disabledInputModalities);
+  const disabledInSet = new Set(disabledInputModalities ?? []);
+  const disabledOutputModalities = normalizeDisabledModalities(input.disabledOutputModalities);
+  const disabledOutSet = new Set(disabledOutputModalities ?? []);
   const abilities = uniqueStrings([
     ...(input.abilities ?? []),
     ...liveAbilities,
@@ -231,19 +246,27 @@ export function enrichModel(input: Model, raw?: any, options?: ModelFactLookupOp
   const inputModalities = uniqueStrings([
     ...(input.inputModalities ?? []),
     ...inferInputModalities(input.modelId, raw, options),
-  ]);
+  ]).filter((m) => !disabledInSet.has(m.toUpperCase()));
   const outputModalities = uniqueStrings([
     ...(input.outputModalities ?? []),
     ...inferOutputModalities(input.modelId, raw, options),
-  ]);
+  ]).filter((m) => !disabledOutSet.has(m.toUpperCase()));
   const tools = (input.tools?.length ? input.tools : inferModelTools(input.modelId)) as JsonValue[];
   const sanitizedOverride =
     "reasoningOverride" in input ? normalizeModelReasoningOverride(input.reasoningOverride) : undefined;
-  const { reasoningOverride: _prevOverride, disabledAbilities: _prevDisabled, ...restInput } = input;
+  const {
+    reasoningOverride: _prevOverride,
+    disabledAbilities: _prevDisabled,
+    disabledInputModalities: _prevDisabledIn,
+    disabledOutputModalities: _prevDisabledOut,
+    ...restInput
+  } = input;
   return {
     ...restInput,
     ...(sanitizedOverride ? { reasoningOverride: sanitizedOverride } : {}),
     ...(disabledAbilities ? { disabledAbilities } : {}),
+    ...(disabledInputModalities ? { disabledInputModalities } : {}),
+    ...(disabledOutputModalities ? { disabledOutputModalities } : {}),
     abilities,
     inputModalities: inputModalities.length ? inputModalities : ["TEXT"],
     outputModalities: outputModalities.length ? outputModalities : ["TEXT"],

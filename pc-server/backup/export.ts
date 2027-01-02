@@ -316,12 +316,31 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
         if (
           Array.isArray(stripped.models) &&
           stripped.models.some(
-            (m: JsonValue) => isRecord(m) && ("reasoningOverride" in m || "disabledAbilities" in m),
+            (m: JsonValue) =>
+              isRecord(m) &&
+              ("reasoningOverride" in m ||
+                "disabledAbilities" in m ||
+                "disabledInputModalities" in m ||
+                "disabledOutputModalities" in m),
           )
         ) {
           stripped.models = stripped.models.map((m: JsonValue): JsonValue => {
-            if (!isRecord(m) || (!("reasoningOverride" in m) && !("disabledAbilities" in m))) return m;
-            const { reasoningOverride: _dropOverride, disabledAbilities: _dropDisabled, ...restModel } = m;
+            if (
+              !isRecord(m) ||
+              (!("reasoningOverride" in m) &&
+                !("disabledAbilities" in m) &&
+                !("disabledInputModalities" in m) &&
+                !("disabledOutputModalities" in m))
+            ) {
+              return m;
+            }
+            const {
+              reasoningOverride: _dropOverride,
+              disabledAbilities: _dropDisabled,
+              disabledInputModalities: _dropDisabledIn,
+              disabledOutputModalities: _dropDisabledOut,
+              ...restModel
+            } = m;
             return restModel;
           });
         }

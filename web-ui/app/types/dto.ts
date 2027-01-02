@@ -28,6 +28,7 @@ export type {
   MessageQueueItemDto,
   MessageQueueSnapshotDto,
   MessageSearchResultDto,
+  ModelSnapshot,
   PagedResult,
   TaskNotificationClearEventDto,
   TaskNotificationEventDto,

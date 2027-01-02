@@ -113,6 +113,24 @@ function renderContentPart(
       return (
         <div className="text-xs text-muted-foreground">{t("message_parts.tool_step_hint")}</div>
       );
+    case "server_tool":
+      return (
+        <div className="my-1 inline-flex max-w-full items-center gap-2 rounded-lg bg-[var(--ds-on-surface)]/75 px-3 py-1.5 text-xs text-muted-foreground">
+          <span
+            className={
+              part.status === "failed"
+                ? "size-1.5 shrink-0 rounded-full bg-destructive"
+                : part.status === "in_progress"
+                  ? "size-1.5 shrink-0 animate-pulse rounded-full bg-primary"
+                  : "size-1.5 shrink-0 rounded-full bg-emerald-500/80"
+            }
+          />
+          <span className="truncate font-medium text-foreground/85">{part.toolName}</span>
+          <span className="shrink-0 opacity-75">
+            {t(`message_parts.server_tool_${part.status}`, { defaultValue: part.status })}
+          </span>
+        </div>
+      );
     case "loading":
       return <TypingIndicator className="px-1 py-2" />;
     case "notice":

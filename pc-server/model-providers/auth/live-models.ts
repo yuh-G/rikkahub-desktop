@@ -20,6 +20,7 @@ import {
   enrichModel,
   model,
   normalizeDisabledAbilities,
+  normalizeDisabledModalities,
   normalizeFetchedModels,
   providerCustomHeaderRecords,
   textBody,
@@ -514,13 +515,27 @@ export function mergeOAuthDiscoveredModels(
     const filteredAbilities = (target.abilities ?? []).filter(
       (ability) => !disabledSet.has(ability.toUpperCase()),
     );
+    const disabledInputModalities = normalizeDisabledModalities(existing?.disabledInputModalities);
+    const disabledInSet = new Set(disabledInputModalities ?? []);
+    const filteredInputModalities = (target.inputModalities ?? ["TEXT"]).filter(
+      (m) => !disabledInSet.has(m.toUpperCase()),
+    );
+    const disabledOutputModalities = normalizeDisabledModalities(existing?.disabledOutputModalities);
+    const disabledOutSet = new Set(disabledOutputModalities ?? []);
+    const filteredOutputModalities = (target.outputModalities ?? ["TEXT"]).filter(
+      (m) => !disabledOutSet.has(m.toUpperCase()),
+    );
     return {
       ...target,
       abilities: filteredAbilities,
+      inputModalities: filteredInputModalities.length > 0 ? filteredInputModalities : ["TEXT"],
+      outputModalities: filteredOutputModalities.length > 0 ? filteredOutputModalities : ["TEXT"],
       id: existing?.id ?? bundled?.id ?? target.id,
       ...(existing?.contextLength !== undefined ? { contextLength: existing.contextLength } : {}),
       ...(existing?.reasoningOverride ? { reasoningOverride: existing.reasoningOverride } : {}),
       ...(disabledAbilities ? { disabledAbilities } : {}),
+      ...(disabledInputModalities ? { disabledInputModalities } : {}),
+      ...(disabledOutputModalities ? { disabledOutputModalities } : {}),
       ...(existing?.customHeaders?.length ? { customHeaders: existing.customHeaders } : {}),
       ...(existing?.customBodies?.length ? { customBodies: existing.customBodies } : {}),
       tools: existing?.tools?.length

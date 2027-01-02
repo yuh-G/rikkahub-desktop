@@ -21,6 +21,7 @@ import { useSmoothStreamText } from "~/hooks/use-smooth-stream-text";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "~/components/ui/dropdown-menu";
 import { ChatMessageAnnotationsRow } from "./chat-message-annotations";
 import { ChatMessageAvatarRow } from "./chat-message-avatar-row";
+import { ContextCheckpointCard } from "./context-checkpoint-card";
 import { MessageParts } from "./message-part";
 import { AudioPart } from "./parts/audio-part";
 import { NoticeCard } from "./parts/notice-part";
@@ -41,13 +42,17 @@ interface ChatMessageProps {
    *  计时存活信号,见 ToolPartProps.awaitingApproval。 */
   awaitingApproval?: boolean;
   isLastMessage?: boolean;
+  /** 该节点上方是否存在更早的消息（用于检查点提示与分叉可见性）。 */
+  hasEarlierMessages?: boolean;
+  /** 该节点及上方是否存在至少一枚非首条的检查点，支持「从最近检查点创建分叉」。 */
+  canForkFromCheckpoint?: boolean;
   assistant?: AssistantProfile | null;
   model?: ProviderModel | null;
   onEdit?: (message: MessageDto) => void | Promise<void>;
   onRegenerate?: (messageId: string) => void | Promise<void>;
   onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
   onDelete?: (messageId: string) => void | Promise<void>;
-  onFork?: (messageId: string) => void | Promise<void>;
+  onFork?: (messageId: string, options?: { fromLastCheckpoint?: boolean }) => void | Promise<void>;
   onTranslate?: (messageId: string) => void | Promise<void>;
   onToolApproval?: (
     toolCallId: string,
@@ -77,6 +82,7 @@ function hasRenderablePart(part: UIMessagePart): boolean {
     case "reasoning":
       return NON_WHITESPACE_RE.test(part.reasoning);
     case "tool":
+    case "server_tool":
       return true;
     case "notice":
     case "loading":
@@ -140,6 +146,7 @@ function formatPartForCopy(part: UIMessagePart, t: TFunction): string | null {
       // Returning null means buildCopyText.filter drops it.
       return null;
     case "tool":
+    case "server_tool":
       // Tool calls (web search, calculator, etc.) are conversation machinery, not body
       // content. The model's answer that follows is what the user wants to copy.
       return null;
@@ -231,6 +238,7 @@ function getNerdStats(
   finishedAt: string | null | undefined,
   t: TFunction,
   live = true,
+  generationTimeMs?: number | null,
 ): NerdStatItem[] {
   const items: NerdStatItem[] = [];
 
@@ -259,10 +267,15 @@ function getNerdStats(
   const durationMs = getDurationMs(createdAt, finishedAt, live);
   if (durationMs && usage.completionTokens > 0) {
     const durationSeconds = durationMs / 1000;
-    // 速度分母 = 纯生成耗时(服务端骨架累计,不含轮间工具执行/审批等待)。工具调用
-    // 回合用全程墙钟会把速度稀释到失真(内测反馈)。旧数据/工作区 pi 路径无该字段,
-    // 回退全程。时长指标仍显示全程(用户等待感知),两者语义不同属有意设计。
-    const speedMs = usage.generationMs && usage.generationMs > 0 ? usage.generationMs : durationMs;
+    // 速度分母 = 纯生成耗时(优先读取顶层 generationTimeMs,其次 usage.generationMs,均不含轮间工具执行/审批等待)。
+    // 工具调用回合用全程墙钟会把速度稀释到失真(内测反馈)。旧数据/未记录时回退全程。
+    const pureGenMs =
+      typeof generationTimeMs === "number" && generationTimeMs > 0
+        ? generationTimeMs
+        : usage.generationMs && usage.generationMs > 0
+          ? usage.generationMs
+          : null;
+    const speedMs = pureGenMs ?? durationMs;
     const tps = usage.completionTokens / (speedMs / 1000);
 
     items.push({
@@ -479,6 +492,7 @@ const ChatMessageActionsRow = React.memo(
     onTranslate,
     onShare,
     hasLaterMessages = false,
+    canForkFromCheckpoint = false,
   }: {
     node: MessageNodeDto;
     message: MessageDto;
@@ -486,11 +500,12 @@ const ChatMessageActionsRow = React.memo(
     alignRight: boolean;
     /** 下方还有消息:重新生成会把它们清掉,需要先说清楚。 */
     hasLaterMessages?: boolean;
+    canForkFromCheckpoint?: boolean;
     onEdit?: (message: MessageDto) => void | Promise<void>;
     onRegenerate?: (messageId: string) => void | Promise<void>;
     onSelectBranch?: (nodeId: string, selectIndex: number) => void | Promise<void>;
     onDelete?: (messageId: string) => void | Promise<void>;
-    onFork?: (messageId: string) => void | Promise<void>;
+    onFork?: (messageId: string, options?: { fromLastCheckpoint?: boolean }) => void | Promise<void>;
     onTranslate?: (messageId: string) => void | Promise<void>;
     onShare?: (messageId: string) => void;
   }) => {
@@ -593,12 +608,12 @@ const ChatMessageActionsRow = React.memo(
       }
     }, [message.id, onDelete, t]);
 
-    const handleFork = React.useCallback(async () => {
+    const handleFork = React.useCallback(async (fromLastCheckpoint = false) => {
       if (!onFork) return;
 
       setForking(true);
       try {
-        await onFork(message.id);
+        await onFork(message.id, fromLastCheckpoint ? { fromLastCheckpoint: true } : undefined);
       } catch {
         toast.error(t("chat_message.action_failed"));
       } finally {
@@ -825,11 +840,22 @@ const ChatMessageActionsRow = React.memo(
               <DropdownMenuItem
                 disabled={actionDisabled}
                 onSelect={() => {
-                  void handleFork();
+                  void handleFork(false);
                 }}
               >
                 <GitFork className="size-3.5" />
                 {t("chat_message.create_fork")}
+              </DropdownMenuItem>
+            )}
+            {onFork && canForkFromCheckpoint && (
+              <DropdownMenuItem
+                disabled={actionDisabled}
+                onSelect={() => {
+                  void handleFork(true);
+                }}
+              >
+                <GitFork className="size-3.5" />
+                {t("chat_message.create_fork_from_checkpoint")}
               </DropdownMenuItem>
             )}
             {onDelete && (
@@ -869,6 +895,7 @@ const ChatMessageNerdLineRow = React.memo(
       message.finishedAt,
       t,
       live,
+      message.generationTimeMs,
     );
     if (items.length === 0) return null;
 
@@ -935,6 +962,8 @@ export const ChatMessage = React.memo(
     loading = false,
     awaitingApproval,
     isLastMessage = false,
+    hasEarlierMessages = true,
+    canForkFromCheckpoint = false,
     assistant,
     model,
     onEdit,
@@ -999,6 +1028,24 @@ export const ChatMessage = React.memo(
       },
       [citationUrlMap],
     );
+
+    if (message.isContextCheckpoint) {
+      return (
+        <ContextCheckpointCard
+          conversationId={conversationId}
+          message={message}
+          hasEarlierMessages={hasEarlierMessages}
+          loading={loading}
+          selecting={selecting}
+          onDelete={onDelete}
+          onForkFromCheckpoint={
+            onFork && hasEarlierMessages
+              ? () => onFork(message.id, { fromLastCheckpoint: true })
+              : undefined
+          }
+        />
+      );
+    }
 
     if (isUser && isNoticeOnly(message.parts)) {
       return (
@@ -1121,6 +1168,7 @@ export const ChatMessage = React.memo(
               onTranslate={onTranslate}
               onShare={onShare}
               hasLaterMessages={!isLastMessage}
+              canForkFromCheckpoint={canForkFromCheckpoint}
             />
           </div>
         )}

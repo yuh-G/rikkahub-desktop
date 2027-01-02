@@ -48,6 +48,10 @@ export interface Model {
   /** PC-only:用户在设置页显式手动关闭的能力集合(如 ["REASONING"])。
    *  启动规范化、目录刷新与重拉模型列表时保留该关闭意图,避免自动能力回填违背用户选择;PC→APP 导出剥离。 */
   disabledAbilities?: string[];
+  /** PC-only:用户显式关闭的输入模态墓碑(如 ["IMAGE"]),防止 enrichModel / backfill / fetchModels 自动重新打开;PC→APP 导出剥离。 */
+  disabledInputModalities?: string[];
+  /** PC-only:用户显式关闭的输出模态墓碑(如 ["IMAGE"]);PC→APP 导出剥离。 */
+  disabledOutputModalities?: string[];
 }
 
 // ── 订阅制供应商登录(OAuth)────────────────────────────────────────────────
@@ -327,6 +331,12 @@ export interface TtsProvider {
   resourceId?: string;
 }
 
+/** 消息上保存的模型名称快照(对齐 Android Message.kt ModelSnapshot):原模型被删除或跨端导入未配置该模型时继续显示真实来源。 */
+export interface ModelSnapshot {
+  modelId: string;
+  displayName: string;
+}
+
 export interface Message {
   id: string;
   role: "USER" | "ASSISTANT" | "SYSTEM" | "TOOL";
@@ -335,8 +345,17 @@ export interface Message {
   createdAt: string;
   finishedAt: string | null;
   modelId: string | null;
+  modelSnapshot?: ModelSnapshot | null;
   usage: JsonValue | null;
+  /** 纯模型生成耗时(毫秒,不含工具执行与审批等待;对齐 Android UIMessage.generationTimeMs)。 */
+  generationTimeMs?: number | null;
+  /** 最后一次模型请求自身的单步 usage(对齐 Android UIMessage.lastUsage;多步工具循环下反映真实最终上下文占用而非多步累加)。 */
+  lastUsage?: JsonValue | null;
+  /** 本条助手消息累计请求上游模型的步数(对齐 Android UIMessage.stepCount)。 */
+  stepCount?: number | null;
   translation: string | null;
+  /** 压缩检查点(对齐 Android UIMessage.isContextCheckpoint):此消息是其上方历史的摘要,请求组装时从最后一个检查点开始取。 */
+  isContextCheckpoint?: boolean;
 }
 
 export interface MessageNode {

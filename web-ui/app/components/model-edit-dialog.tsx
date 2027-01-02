@@ -502,11 +502,19 @@ export function ModelEditDialog({
     const nextDisabledAbilities = ABILITY_OPTIONS.map((opt) => opt.value).filter((v) =>
       toArray(draft.disabledAbilities).includes(v),
     );
+    const nextDisabledInputModalities = MODALITY_OPTIONS.map((opt) => opt.value).filter((v) =>
+      toArray(draft.disabledInputModalities).includes(v),
+    );
+    const nextDisabledOutputModalities = MODALITY_OPTIONS.map((opt) => opt.value).filter((v) =>
+      toArray(draft.disabledOutputModalities).includes(v),
+    );
 
     const {
       contextLength: _prevCtx,
       reasoningOverride: _prevReasoningOverride,
       disabledAbilities: _prevDisabledAbilities,
+      disabledInputModalities: _prevDisabledIn,
+      disabledOutputModalities: _prevDisabledOut,
       ...draftRest
     } = draft;
     onSave({
@@ -514,6 +522,8 @@ export function ModelEditDialog({
       ...(nextContextLength != null ? { contextLength: nextContextLength } : {}),
       ...(nextReasoningOverride != null ? { reasoningOverride: nextReasoningOverride } : {}),
       ...(nextDisabledAbilities.length > 0 ? { disabledAbilities: nextDisabledAbilities } : {}),
+      ...(nextDisabledInputModalities.length > 0 ? { disabledInputModalities: nextDisabledInputModalities } : {}),
+      ...(nextDisabledOutputModalities.length > 0 ? { disabledOutputModalities: nextDisabledOutputModalities } : {}),
       modelId,
       displayName,
       inputModalities: toArray(draft.inputModalities),
@@ -614,7 +624,22 @@ export function ModelEditDialog({
                     inputModalitiesDirtyRef.current = true;
                   }
                   const key = direction === "input" ? "inputModalities" : "outputModalities";
-                  update(key, modalityToggle(toArray(draft[key]), modality, enabled));
+                  const disabledKey =
+                    direction === "input" ? "disabledInputModalities" : "disabledOutputModalities";
+                  setDraft((current) => {
+                    const nextModalities = modalityToggle(toArray(current[key]), modality, enabled);
+                    const prevDisabled = toArray(current[disabledKey]);
+                    const nextDisabled = enabled
+                      ? prevDisabled.filter((item) => item !== modality)
+                      : MODALITY_OPTIONS.map((opt) => opt.value).filter(
+                          (val) => prevDisabled.includes(val) || val === modality,
+                        );
+                    return {
+                      ...current,
+                      [key]: nextModalities,
+                      [disabledKey]: nextDisabled,
+                    };
+                  });
                 }}
                 onSetAbility={(ability, enabled) => {
                   setAbilitiesDirty(true);

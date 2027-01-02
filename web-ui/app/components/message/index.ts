@@ -1,5 +1,6 @@
 export { MessageParts } from "./message-part";
 export { ChatMessageAnnotationsRow } from "./chat-message-annotations";
+export { ContextCheckpointCard } from "./context-checkpoint-card";
 export { TextPart } from "./parts/text-part";
 export { ReasoningStepPart } from "./parts/reasoning-step-part";
 export { ImagePart } from "./parts/image-part";

@@ -112,21 +112,44 @@ export interface LatestContextUsage {
 }
 
 /**
- * 从会话消息节点树逆序提取最新一条有效回复的上下文 Token 快照。
- * 若先触达压缩分界消息(compaction_boundary,分割线画在该消息下方,其自身及更早消息携带的均是压缩前旧窗口体积),
- * 说明压缩后尚未产生新回复,立即返回 null 清零旧高水位告警。
+ * 从会话消息节点树逆序提取最新一条有效回复的上下文 Token 快照（对齐 Android Conversation.lastContextTokens）：
+ * - 优先读取单步真实占用 `message.lastUsage ?? message.usage`（避免多步工具循环累加 promptTokens 虚高）；
+ * - 若先触达工作区压缩分界消息（`compaction_boundary`）或检查点节点（`isContextCheckpoint`），
+ *   或会话中最新一枚 `isContextCheckpoint` 的创建时间晚于该回复（刚执行非破坏性 `/compact` 插在保留消息之前），
+ *   说明压缩后尚未产生新回复，立即返回 null 清零旧高水位告警。
  */
 export function extractLatestContextUsage(
   nodes: MessageNodeDto[] | undefined,
 ): LatestContextUsage | null {
   if (!nodes || nodes.length === 0) return null;
+
+  let latestCheckpointIdx = -1;
+  let latestCheckpointTime = NaN;
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i]!;
+    const msg = node.messages[node.selectIndex] ?? node.messages[0];
+    if (msg?.isContextCheckpoint) {
+      latestCheckpointIdx = i;
+      latestCheckpointTime = Date.parse(msg.createdAt);
+      break;
+    }
+  }
+
   for (let i = nodes.length - 1; i >= 0; i--) {
     const node = nodes[i]!;
     const message = node.messages[node.selectIndex] ?? node.messages[0];
     if (!message) continue;
-    if (isCompactionBoundaryMessage(message)) return null;
-    const usage = message.usage;
+    if (message.isContextCheckpoint || isCompactionBoundaryMessage(message)) return null;
+    if (latestCheckpointIdx >= 0 && i < latestCheckpointIdx) return null;
+
+    const usage = message.lastUsage ?? message.usage;
     if (!usage) continue;
+    if (latestCheckpointIdx >= 0 && Number.isFinite(latestCheckpointTime)) {
+      const msgTime = Date.parse(message.createdAt);
+      if (Number.isFinite(msgTime) && latestCheckpointTime > msgTime) {
+        return null;
+      }
+    }
     const promptTokens = Number(usage.promptTokens ?? 0) || 0;
     const completionTokens = Number(usage.completionTokens ?? 0) || 0;
     if (promptTokens + completionTokens <= 0) continue;

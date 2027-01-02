@@ -306,6 +306,9 @@ function steerBoundary(conversationId: string, session: GenerationSession): stri
   // 3) 新开 continuation assistant 节点 ai_2 接管后续流式（整批只开一个）。与生成入口
   //    同款 loading 占位:用户看到的是「新一轮正在思考」的打字点,首个 delta 自动摘除。
   const continuationMessage = message("ASSISTANT", [], prevMessage.modelId);
+  if (prevMessage.modelSnapshot) {
+    continuationMessage.modelSnapshot = { ...prevMessage.modelSnapshot };
+  }
   continuationMessage.finishedAt = null; // 新节点进入生成态
   continuationMessage.annotations = [];
   setMessageLoading(continuationMessage);
@@ -1210,14 +1213,18 @@ export async function generateAnswer(
   let assistantNode: MessageNode;
   if (regenerateAtNodeId) {
     const found = conversation.messages.find((n) => n.id === regenerateAtNodeId);
-    assistantNode = found ?? ensureAssistantGenerationNode(conversation, picked.model.id);
+    assistantNode = found ?? ensureAssistantGenerationNode(conversation, picked.model);
   } else if (options.engineTrigger) {
     // 引擎发起的轮次接在上一条回答之后,另起一个回答节点(不复用末尾的助手消息)。
-    assistantNode = appendAssistantGenerationNode(conversation, picked.model.id);
+    assistantNode = appendAssistantGenerationNode(conversation, picked.model);
   } else {
-    assistantNode = ensureAssistantGenerationNode(conversation, picked.model.id);
+    assistantNode = ensureAssistantGenerationNode(conversation, picked.model);
   }
   const currentMessage = assistantNode.messages[assistantNode.selectIndex];
+  currentMessage.modelSnapshot = {
+    modelId: picked.model.modelId,
+    displayName: picked.model.displayName,
+  };
   // Steer 边界节点分裂：本次生成的流式落点句柄。初始 = ai_1；steer 边界由 steerBoundary
   // 经 retarget 换绑到 ai_2。下方 sink/applyEvent/finalization/abort/失败/审批判定全部改读
   // session 当前值，不再硬编码 assistantNode/currentMessage——steer 后延续输出自然落进新节点。
@@ -1287,6 +1294,9 @@ export async function generateAnswer(
     // mergeTokenUsage 的“新值>0 才覆盖”会把上一代的 cachedTokens/completionTokens
     // 带进本轮统计。续跑(工具审批恢复)是同一请求的延续,保留。
     currentMessage.usage = null;
+    currentMessage.lastUsage = null;
+    currentMessage.stepCount = null;
+    currentMessage.generationTimeMs = null;
     // Show a loading placeholder immediately so the UI has visual feedback during the
     // upstream first-token wait. addStreamText / replaceLoadingReasoningWithTool will
     // strip this placeholder as soon as the first real delta arrives.
@@ -1587,20 +1597,30 @@ export async function generateAnswer(
   }
 }
 
-export function ensureAssistantGenerationNode(conversation: Conversation, modelId: string): MessageNode {
+export function ensureAssistantGenerationNode(conversation: Conversation, modelOrId: Model | string): MessageNode {
+  const modelId = typeof modelOrId === "string" ? modelOrId : modelOrId.id;
+  const snapshot = typeof modelOrId === "string"
+    ? undefined
+    : { modelId: modelOrId.modelId, displayName: modelOrId.displayName };
   const last = conversation.messages[conversation.messages.length - 1];
   if (last?.messages[last.selectIndex]?.role === "ASSISTANT") {
     const msg = last.messages[last.selectIndex];
     msg.modelId = modelId;
+    if (snapshot) msg.modelSnapshot = snapshot;
     return last;
   }
-  return appendAssistantGenerationNode(conversation, modelId);
+  return appendAssistantGenerationNode(conversation, modelOrId);
 }
 
-function appendAssistantGenerationNode(conversation: Conversation, modelId: string): MessageNode {
+function appendAssistantGenerationNode(conversation: Conversation, modelOrId: Model | string): MessageNode {
+  const modelId = typeof modelOrId === "string" ? modelOrId : modelOrId.id;
+  const msg = message("ASSISTANT", [], modelId);
+  if (typeof modelOrId !== "string") {
+    msg.modelSnapshot = { modelId: modelOrId.modelId, displayName: modelOrId.displayName };
+  }
   const assistantNode: MessageNode = {
     id: id(),
-    messages: [message("ASSISTANT", [], modelId)],
+    messages: [msg],
     selectIndex: 0,
   };
   conversation.messages.push(assistantNode);

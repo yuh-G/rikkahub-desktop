@@ -95,6 +95,11 @@ export function applyTimeReminders(
   let firstUserReminderInjected = false;
   let previous = previousUserMessage;
   for (const selected of messages) {
+    // 压缩检查点是前序历史的合成摘要而非真实用户发言:不前置 <time_reminder>,也不顶替首条真实 USER 的时间基准。
+    if (selected.isContextCheckpoint) {
+      out.push(selected);
+      continue;
+    }
     if (selected.role === "USER") {
       const reminder = timeReminderContent(selected, firstUserReminderInjected ? previous : undefined, context);
       if (reminder) {
@@ -248,7 +253,15 @@ export interface EnrichResult {
   syntheticIds: Set<string>;
 }
 
-/** 消息富化主管线:窗口化(滞回截断 ∨ 压缩切点锚) → 模板/占位符 → 时间提醒 →
+/** 检查点后紧跟非 USER 消息时追加的中继提示(逐字对齐 Android ChatRequestFactory.kt CONTINUATION_HINT):
+ *  防止一轮中途压缩(检查点后紧跟 ASSISTANT 或检查点位于末尾)时模型把摘要误当成用户刚发的问题去寒暄回应。
+ *  按"后面不是 USER"而非"是否在末尾"判定:后续轮次请求前缀恒定不变,100% 保住提示词缓存。 */
+export const CHECKPOINT_CONTINUATION_HINT =
+  "The conversation history before this point was replaced by the summary above. " +
+  "If a task was in progress, continue it from where it left off: do not reply to the summary itself, " +
+  "and do not ask the user to repeat anything.";
+
+/** 消息富化主管线:窗口化(检查点截断 ∨ 滞回截断 ∨ 压缩切点锚) → 模板/占位符 → 时间提醒 →
  *  注入(聊天位)。系统位注入单列返回。产物 messages 已完成模板渲染——调用方(聊天
  *  编码器/pi 编码器)直接消费,不得再套 applyMessageTemplateToParts,否则 {{message}}
  *  会被双重包装。纯函数:不改 conversation/assistant,合成消息 id 经 syntheticIds
@@ -257,21 +270,48 @@ export function enrichMessages(baseMessages: Message[], options: EnrichOptions):
   const { assistant, model } = options;
   const template = assistant.messageTemplate?.trim() || "{{ message }}";
 
-  // 1. 窗口化:滞回截断与压缩切点锚取 max(锚不在序列中视为无锚)。与聊天引擎
-  //    "先截断、后提醒/注入"同序——合成行天然落在窗口内、压缩切点之后。
-  const hysteresisStart = truncationStartFor(baseMessages.length, assistant.contextMessageLimit);
+  // 1. 窗口化:
+  //    - 若存在 isContextCheckpoint(且未被更晚的工作区引擎压缩切点 anchorIndex 超越):
+  //      对齐 Android Message.kt limitContext —— 先丢弃最后一个检查点之前的旧消息(仅留给用户翻阅),
+  //      检查点自身作为前序历史唯一摘要恒保留在窗口首项,contextMessageLimit 仅截断检查点之后的新消息;
+  //      若紧随检查点之后不是 USER 消息,在内存副本上追加 CHECKPOINT_CONTINUATION_HINT(不改 DB 原对象)。
+  //    - 否则按滞回截断与压缩切点锚取 max,再经 alignContextStart 回退防劈开 tool call/result。
+  let checkpointIndex = -1;
+  for (let i = baseMessages.length - 1; i >= 0; i -= 1) {
+    if (baseMessages[i]?.isContextCheckpoint) {
+      checkpointIndex = i;
+      break;
+    }
+  }
   const anchorIndex = options.windowStartMessageId
     ? baseMessages.findIndex((msg) => msg.id === options.windowStartMessageId)
     : -1;
-  // 算术起点再经 alignContextStart 回退:保证切点不劈开任何 tool call/result 配对
-  // (对齐安卓 limitContext),否则编码侧会发出"无 call 的孤儿 result"触发上游 400。
-  const rawStart = Math.max(hysteresisStart, anchorIndex >= 0 ? anchorIndex : 0);
-  const start = alignContextStart(baseMessages, rawStart);
-  const windowed = start > 0 ? baseMessages.slice(start) : baseMessages;
+
+  let windowed: Message[];
+  if (checkpointIndex >= 0 && !(anchorIndex > checkpointIndex)) {
+    const rawCheckpoint = baseMessages[checkpointIndex]!;
+    const afterCheckpoint = baseMessages.slice(checkpointIndex + 1);
+    const afterHysteresis = truncationStartFor(afterCheckpoint.length, assistant.contextMessageLimit);
+    const afterStart = alignContextStart(afterCheckpoint, afterHysteresis);
+    const keptAfter = afterStart > 0 ? afterCheckpoint.slice(afterStart) : afterCheckpoint;
+    const needsContinuationHint = keptAfter[0]?.role !== "USER";
+    const clonedParts = rawCheckpoint.parts.map((part) => cloneJson(part));
+    if (needsContinuationHint) {
+      clonedParts.push({ type: "text", text: CHECKPOINT_CONTINUATION_HINT });
+    }
+    windowed = [{ ...rawCheckpoint, parts: clonedParts }, ...keptAfter];
+  } else {
+    const hysteresisStart = truncationStartFor(baseMessages.length, assistant.contextMessageLimit);
+    const rawStart = Math.max(hysteresisStart, anchorIndex >= 0 ? anchorIndex : 0);
+    const start = alignContextStart(baseMessages, rawStart);
+    windowed = start > 0 ? baseMessages.slice(start) : baseMessages;
+  }
 
   // 2. 模板/占位符逐消息渲染(一次到位:pi 编码器与聊天编码器吃同一份渲染产物)。整个请求共用一个渲染上下文。
+  //    检查点摘要保持纯净原文(不套用用户角色扮演模板),避免把系统摘要包装成用户人设台词。
   const templateContext = createTemplateContext();
   const templated = windowed.map((msg) => {
+    if (msg.isContextCheckpoint) return msg;
     const role = msg.role === "SYSTEM" ? "system" : msg.role === "TOOL" ? "tool" : msg.role === "ASSISTANT" ? "assistant" : "user";
     return { ...msg, parts: applyTemplateToMessage(msg, template, role, assistant, model, templateContext) };
   });

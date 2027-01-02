@@ -221,6 +221,125 @@ describe("专题六 Composer 工具栏、双行附件卡与上下文水位环契
     });
   });
 
+  test("extractLatestContextUsage 优先采用单步 lastUsage 并对新插入的 isContextCheckpoint 自动清零旧水位", () => {
+    // 1. 多步工具循环消息：usage 是多步累加 (500k)，lastUsage 是最后一步真实上下文窗口占用 (42k)
+    const multiStepNodes: MessageNodeDto[] = [
+      {
+        id: "n-user",
+        selectIndex: 0,
+        messages: [
+          {
+            id: "m-u1",
+            role: "USER",
+            createdAt: "2027-01-02T10:00:00Z",
+            parts: [{ type: "text", text: "run 10 tools" }],
+            annotations: [],
+            finishedAt: null,
+            modelId: null,
+            usage: null,
+            translation: null,
+          },
+        ],
+      },
+      {
+        id: "n-assistant",
+        selectIndex: 0,
+        messages: [
+          {
+            id: "m-a1",
+            role: "ASSISTANT",
+            createdAt: "2027-01-02T10:00:10Z",
+            parts: [{ type: "text", text: "done" }],
+            annotations: [],
+            finishedAt: "2027-01-02T10:00:20Z",
+            modelId: "m1",
+            stepCount: 10,
+            usage: {
+              promptTokens: 500000,
+              completionTokens: 12000,
+              cachedTokens: 420000,
+              totalTokens: 512000,
+              contextLimit: 200000,
+            },
+            lastUsage: {
+              promptTokens: 42000,
+              completionTokens: 800,
+              cachedTokens: 36000,
+              totalTokens: 42800,
+              contextLimit: 200000,
+            },
+            translation: null,
+          },
+        ],
+      },
+    ];
+    expect(extractLatestContextUsage(multiStepNodes)).toEqual({
+      promptTokens: 42000,
+      completionTokens: 800,
+      cachedTokens: 36000,
+      snapLimit: 200000,
+    });
+
+    // 2. 非破坏性 /compact 在保留节点(m-a1)之前插入一枚 createdAt 更新的 isContextCheckpoint：水位环立即清零
+    const rightAfterNonDestructiveCompact: MessageNodeDto[] = [
+      multiStepNodes[0]!,
+      {
+        id: "n-checkpoint",
+        selectIndex: 0,
+        messages: [
+          {
+            id: "m-cp",
+            role: "USER",
+            isContextCheckpoint: true,
+            createdAt: "2027-01-02T10:05:00Z", // 晚于 m-a1 (10:00:10Z)
+            parts: [{ type: "text", text: "Summary of earlier turns" }],
+            annotations: [],
+            finishedAt: null,
+            modelId: null,
+            usage: null,
+            translation: null,
+          },
+        ],
+      },
+      multiStepNodes[1]!,
+    ];
+    expect(extractLatestContextUsage(rightAfterNonDestructiveCompact)).toBeNull();
+
+    // 3. 压缩后继续对话产出新回复(10:06:00Z > 10:05:00Z)：立即恢复新窗口水位计量
+    const afterNextReply: MessageNodeDto[] = [
+      ...rightAfterNonDestructiveCompact,
+      {
+        id: "n-a2",
+        selectIndex: 0,
+        messages: [
+          {
+            id: "m-a2",
+            role: "ASSISTANT",
+            createdAt: "2027-01-02T10:06:00Z",
+            parts: [{ type: "text", text: "post-checkpoint reply" }],
+            annotations: [],
+            finishedAt: "2027-01-02T10:06:05Z",
+            modelId: "m1",
+            usage: {
+              promptTokens: 3200,
+              completionTokens: 150,
+              cachedTokens: 1500,
+              totalTokens: 3350,
+              contextLimit: 200000,
+            },
+            translation: null,
+          },
+        ],
+      },
+    ];
+    expect(extractLatestContextUsage(afterNextReply)).toEqual({
+      promptTokens: 3200,
+      completionTokens: 150,
+      cachedTokens: 1500,
+      snapLimit: 200000,
+    });
+  });
+
   test("上下文水位环统一收口至输入框 ConversationContextPill：消息尾移除冗余 ContextGauge 且 Popover 统一 text-xs 排版", () => {
     expect(formatTokenCount(950)).toBe("950");
     expect(formatTokenCount(2000)).toBe("2k");

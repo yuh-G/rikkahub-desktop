@@ -4,7 +4,9 @@
 // 承载,线上契约在 DTO 层收窄为真实产出形状),显式写在 Omit 里。
 // 前端 web-ui/app/types/dto.ts 只做 type-only re-export;字段增删属冻结契约变更。
 
-import type { Conversation, Message, MessageNode } from "./index";
+import type { Conversation, Message, MessageNode, ModelSnapshot } from "./index";
+
+export type { ModelSnapshot };
 
 // ── 消息级线上明细类型 ──────────────────────────────────────────────
 
@@ -85,10 +87,11 @@ export type TokenUsage = {
 
 // ── 会话/消息 DTO ──────────────────────────────────────────────────
 
-/** 消息线上形状 = 领域 Message 原样出线,仅 annotations/usage 收窄(见文件头)。 */
-export type MessageDto = Omit<Message, "annotations" | "usage"> & {
+/** 消息线上形状 = 领域 Message 原样出线,仅 annotations/usage/lastUsage 收窄(见文件头)。 */
+export type MessageDto = Omit<Message, "annotations" | "usage" | "lastUsage"> & {
   annotations: UIMessageAnnotation[];
   usage: TokenUsage | null;
+  lastUsage?: TokenUsage | null;
 };
 
 export type MessageNodeDto = Omit<MessageNode, "messages"> & {

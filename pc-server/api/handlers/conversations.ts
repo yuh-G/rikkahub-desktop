@@ -473,6 +473,10 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
             const assistant = findAssistant(conversation.assistantId);
             const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
             const newMsg = message("ASSISTANT", [], picked.model.id);
+            newMsg.modelSnapshot = {
+              modelId: picked.model.modelId,
+              displayName: picked.model.displayName,
+            };
             targetNode.messages.push(newMsg);
             targetNode.selectIndex = targetNode.messages.length - 1;
             regenerateAtNodeId = targetNode.id;
@@ -550,17 +554,29 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
         return error("已有压缩正在进行，请稍候", 409, "compress_in_progress");
       }
       const body = await readJson<{ parts?: JsonValue[] }>(request);
+      const messageId = decodeURIComponent(messageEdit[1]);
+      const nodeIndex = conversation.messages.findIndex((node) => node.messages.some((msg) => msg.id === messageId));
+      if (nodeIndex < 0) return error("Message not found", 404);
+      const node = conversation.messages[nodeIndex];
+      const msg = node.messages.find((item) => item.id === messageId)!;
+
+      // 压缩检查点原地改写(对齐 Android ConversationMessages.kt:33):
+      // 不建新分支(否则会丢失检查点标记或删摘要时露出旧版本)、不中止/截断后续消息、不触发重生成。
+      if (msg.isContextCheckpoint) {
+        msg.parts = (body.parts ?? msg.parts) as MessagePart[];
+        conversation.updateAt = Date.now();
+        persistConversation(conversation);
+        broadcastNodeUpdate(conversation, node);
+        broadcastConversation(conversation);
+        return json({ status: "updated" }, { status: 200 });
+      }
+
       // 2-1:对齐 send 入口——先中止进行中的旧流。否则 generateAnswer 的 generating.set
       // 直接顶掉旧 controller,旧流成为无主流:与新流同写一个节点,或对已摘除节点持续
       // touchStream 广播幽灵帧。UI 虽屏蔽流式中的按钮,但 API 层必须自带守卫。
       abortGeneration(conversation.id, "replaced");
       generating.delete(conversation.id);
       finishInterruptedPendingToolsInConversation(conversation);
-      const messageId = decodeURIComponent(messageEdit[1]);
-      const nodeIndex = conversation.messages.findIndex((node) => node.messages.some((msg) => msg.id === messageId));
-      if (nodeIndex < 0) return error("Message not found", 404);
-      const node = conversation.messages[nodeIndex];
-      const msg = node.messages.find((item) => item.id === messageId)!;
       const assistant = findAssistant(conversation.assistantId);
       // 边界断言：body.parts 来自前端，契约即 UIMessagePart[]
       const editedParts = msg.role === "USER"
@@ -571,6 +587,9 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       // (等价安卓的 编辑+重新发送 两步):截断后续并重新生成;ASSISTANT 编辑对齐安卓,
       // 只加分支,不截断后续、不重新生成。
       const edited = message(msg.role, editedParts, msg.modelId);
+      if (msg.modelSnapshot) {
+        edited.modelSnapshot = { ...msg.modelSnapshot };
+      }
       node.messages.push(edited);
       node.selectIndex = node.messages.length - 1;
       if (msg.role === "USER") {
@@ -728,14 +747,27 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       }
     }
     if (sub === "fork" && request.method === "POST") {
-      const body = await readJson<{ messageId?: string }>(request);
+      const body = await readJson<{ messageId?: string; fromLastCheckpoint?: boolean }>(request);
       const messageId = String(body.messageId ?? "");
       const nodeIndex = conversation.messages.findIndex((node) => node.messages.some((msg) => msg.id === messageId));
       if (nodeIndex < 0) return error("Message not found", 404);
+      // fromLastCheckpoint=true(对齐 Android ConversationFork.kt:42):从目标节点之前最近的
+      // isContextCheckpoint(含)起复制;无检查点时自动回退从头(0)复制。
+      let startIndex = 0;
+      if (body.fromLastCheckpoint === true) {
+        for (let i = nodeIndex; i >= 0; i -= 1) {
+          const n = conversation.messages[i];
+          const selected = n?.messages[n.selectIndex] ?? n?.messages[0];
+          if (selected?.isContextCheckpoint) {
+            startIndex = i;
+            break;
+          }
+        }
+      }
       // 节点必须换新 id:pc_message_node.id 是全局主键,沿用源节点 id 会让 upsert 的
       // ON CONFLICT 把源会话的节点行改挂到分支名下(源会话从 DB 重载后变空)。对齐 Android
       // forkConversationAtMessage 的 Uuid.random() 行为;消息 id 与 Android 一致保留。
-      const forkedNodes = (JSON.parse(JSON.stringify(conversation.messages.slice(0, nodeIndex + 1))) as MessageNode[])
+      const forkedNodes = (JSON.parse(JSON.stringify(conversation.messages.slice(startIndex, nodeIndex + 1))) as MessageNode[])
         .map((node) => ({ ...node, id: id() }));
       const forkId = id();
       const fork: Conversation = {

@@ -75,6 +75,7 @@ export function createGenerationEventApplier(target: GenerationApplyTarget): Gen
             };
           });
         } else {
+          const startedAt = new Date().toISOString();
           replaceLoadingReasoningWithTool(currentMessage, {
             type: "tool",
             toolCallId: event.toolCallId,
@@ -82,12 +83,11 @@ export function createGenerationEventApplier(target: GenerationApplyTarget): Gen
             input: event.input,
             output: [],
             approvalState: event.approvalState,
-            // issue #59:每工具计时起点。徽章此前用消息级 createdAt/finishedAt 计时,
-            // 工具完成后秒数随整条消息的流式墙钟继续涨("加载技能用时X秒一直增加")。
-            // 按契约纪律挂 metadata(不新增顶层字段,安卓端安全)。幂等重建(流内建卡
-            // 后终局再发建卡事件)不改写起点——首个时间戳即真实建卡时刻。
+            startedAt,
+            // issue #59 & Android UIMessagePart.Tool.startedAt 双轨:同时写顶层 startedAt 与
+            // metadata.toolStartedAt,确保新旧前端读取与跨端备份均 100% 精确。
             metadata: {
-              toolStartedAt: new Date().toISOString(),
+              toolStartedAt: startedAt,
               ...(event.metadata ?? {}),
             },
           });
@@ -130,22 +130,63 @@ export function createGenerationEventApplier(target: GenerationApplyTarget): Gen
             return { ...part, output: event.output };
           }
           const meta = (isRecord(part.metadata) ? part.metadata : {}) as Record<string, JsonValue>;
-          if (meta.toolFinishedAt != null) return { ...part, output: event.output };
+          const existingFinish =
+            typeof part.finishedAt === "string"
+              ? part.finishedAt
+              : typeof meta.toolFinishedAt === "string"
+                ? meta.toolFinishedAt
+                : null;
+          if (existingFinish != null) {
+            return {
+              ...part,
+              output: event.output,
+              finishedAt: existingFinish,
+              metadata: meta.toolFinishedAt != null ? meta : { ...meta, toolFinishedAt: existingFinish },
+            };
+          }
+          const finishedAt = new Date().toISOString();
           return {
             ...part,
             output: event.output,
-            metadata: { ...meta, toolFinishedAt: new Date().toISOString() },
+            finishedAt,
+            metadata: { ...meta, toolFinishedAt: finishedAt },
           };
         });
         touchStream(streamHooks as StreamHooksWithSink);
         break;
-      case "usage":
+      case "usage": {
         // P1-3:多轮工具调用时每轮都发 usage 事件,merge 防后轮缺字段清零已知值。
         currentMessage.usage = mergeTokenUsage(currentMessage.usage, event.usage);
         // P5 统计对齐:pi 路径的 usage 不经 providers 的填充点,在应用器统一补
         // contextLimit(分母);已填则内部跳过,chat 路径幂等。
         fillContextLimit(currentMessage);
+        // 对齐 Android UIMessage.{stepCount, lastUsage, generationTimeMs}:
+        // 每收到一轮模型完成 usage 事件即计一步,并记录该步独立上下文快照与累计纯生成耗时。
+        currentMessage.stepCount =
+          (typeof currentMessage.stepCount === "number" && currentMessage.stepCount > 0
+            ? currentMessage.stepCount
+            : 0) + 1;
+        if (isRecord(event.usage)) {
+          const genMs = Number(event.usage.generationMs ?? 0);
+          if (Number.isFinite(genMs) && genMs > 0) {
+            currentMessage.generationTimeMs = Math.round(genMs);
+          }
+          const pTok = Number(event.usage.promptTokens ?? 0) || 0;
+          const cTok = Number(event.usage.completionTokens ?? 0) || 0;
+          if (pTok + cTok > 0) {
+            const mergedRec = isRecord(currentMessage.usage) ? currentMessage.usage : null;
+            const contextLimit =
+              event.usage.contextLimit !== undefined
+                ? event.usage.contextLimit
+                : mergedRec?.contextLimit;
+            currentMessage.lastUsage = {
+              ...event.usage,
+              ...(contextLimit !== undefined ? { contextLimit } : {}),
+            };
+          }
+        }
         break;
+      }
       // engine_status:瞬态状态不落库不产 part,由协调器 sink 包装直通 SSE(P5)。
       case "engine_status":
         break;

@@ -21,7 +21,7 @@ import type { Model, Provider } from "../foundation/types";
 import { uniqueStrings } from "../foundation/utils";
 import { updateSettings } from "../app-config";
 import { state } from "../persistence/json-store";
-import { inferInputModalities, inferModelAbilities, normalizeDisabledAbilities } from "./index";
+import { inferInputModalities, inferModelAbilities, normalizeDisabledAbilities, normalizeDisabledModalities } from "./index";
 import { hostOfProvider, resolveCatalogKeys, type ModelCatalog } from "./model-spec";
 import { isTypographicVariant, isUnclaimedModelDisplayName } from "./model-name-heuristic";
 
@@ -102,23 +102,29 @@ export function backfillModelCapabilities(catalog: ModelCatalog | null): void {
         (a) => !disabled.has(a.toUpperCase()),
       );
 
+      const disabledInputs = new Set(normalizeDisabledModalities(modelItem.disabledInputModalities) ?? []);
       const curInputs = Array.isArray(modelItem.inputModalities) ? modelItem.inputModalities : ["TEXT"];
-      const inferredInputs = inferInputModalities(modelItem.modelId, undefined, { catalog, host });
-      const nextInputs = uniqueStrings([...curInputs, ...inferredInputs]);
+      const inferredInputs = inferInputModalities(modelItem.modelId, undefined, { catalog, host }).filter(
+        (m) => !disabledInputs.has(m.toUpperCase()),
+      );
+      const nextInputs = uniqueStrings([...curInputs, ...inferredInputs]).filter(
+        (m) => !disabledInputs.has(m.toUpperCase()),
+      );
+      const safeNextInputs = nextInputs.length > 0 ? nextInputs : ["TEXT"];
 
       const abilitiesSame =
         nextAbilities.length === curAbilities.length &&
         nextAbilities.every((val, idx) => val === curAbilities[idx]);
       const inputsSame =
-        nextInputs.length === curInputs.length &&
-        nextInputs.every((val, idx) => val === curInputs[idx]);
+        safeNextInputs.length === curInputs.length &&
+        safeNextInputs.every((val, idx) => val === curInputs[idx]);
 
       if (abilitiesSame && inputsSame) return modelItem;
       providerChanged = true;
       return {
         ...modelItem,
         abilities: nextAbilities,
-        inputModalities: nextInputs.length > 0 ? nextInputs : ["TEXT"],
+        inputModalities: safeNextInputs,
       };
     });
     if (!providerChanged) return providerItem;

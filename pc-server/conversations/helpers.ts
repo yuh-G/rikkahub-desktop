@@ -191,7 +191,16 @@ function toolPartsTextVolume(parts: MessagePart[]) {
 }
 
 export function estimatePromptTokensForConversation(conversation: Conversation) {
-  return selectedConversationMessages(conversation).reduce((sum, msg) => {
+  const all = selectedConversationMessages(conversation);
+  let start = 0;
+  for (let i = all.length - 1; i >= 0; i -= 1) {
+    if (all[i]?.isContextCheckpoint) {
+      start = i;
+      break;
+    }
+  }
+  const active = start > 0 ? all.slice(start) : all;
+  return active.reduce((sum, msg) => {
     // 原口径保留:助手回答文本不计(历史近似),但挂在助手消息里的工具往返必须计。
     const textTokens = msg.role !== "ASSISTANT" ? estimateTokens(textFromParts(msg.parts)) : 0;
     return sum + textTokens + estimateTokens(toolPartsTextVolume(msg.parts));
@@ -256,7 +265,7 @@ export function hasPendingToolApproval(msg: Message) {
 
 export function canResumeToolExecution(part: JsonValue) {
   const type = toolApprovalType(part);
-  return type === "approved" || type === "denied" || type === "answered";
+  return type === "approved" || type === "auto_approved" || type === "denied" || type === "answered";
 }
 
 export function hasResumableToolParts(msg: Message) {

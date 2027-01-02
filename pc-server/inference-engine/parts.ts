@@ -44,8 +44,18 @@ export function finishToolParts(msg: Message) {
     if (!isRecord(part) || part.type !== "tool") return part;
     if (!Array.isArray(part.output) || part.output.length === 0) return part;
     if (isRecord(part.approvalState) && String(part.approvalState.type ?? "") === "pending") return part;
-    if (isRecord(part.metadata) && typeof part.metadata.toolFinishedAt === "string") return part;
-    return { ...part, metadata: { ...(isRecord(part.metadata) ? part.metadata : {}), toolFinishedAt: now } };
+    const meta = isRecord(part.metadata) ? part.metadata : {};
+    const existingFinish =
+      typeof part.finishedAt === "string"
+        ? part.finishedAt
+        : typeof meta.toolFinishedAt === "string"
+          ? meta.toolFinishedAt
+          : null;
+    if (existingFinish) {
+      if (part.finishedAt === existingFinish && meta.toolFinishedAt === existingFinish) return part;
+      return { ...part, finishedAt: existingFinish, metadata: { ...meta, toolFinishedAt: existingFinish } };
+    }
+    return { ...part, finishedAt: now, metadata: { ...meta, toolFinishedAt: now } };
   });
 }
 
@@ -157,7 +167,7 @@ export function isEmptyAssistantPlaceholder(msg: Message | undefined): boolean {
   return !msg.parts.some((part) => {
     if (!isRecord(part)) return false;
     const t = part.type;
-    if (t === "tool" || t === "notice" || t === "image" || t === "document" || t === "audio" || t === "video") return true;
+    if (t === "tool" || t === "server_tool" || t === "notice" || t === "image" || t === "document" || t === "audio" || t === "video") return true;
     if (t === "text") return String(part.text ?? "").trim().length > 0;
     if (t === "reasoning") return String(part.reasoning ?? "").trim().length > 0;
     return false;

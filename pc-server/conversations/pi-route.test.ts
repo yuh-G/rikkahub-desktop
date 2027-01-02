@@ -780,15 +780,15 @@ describe("压缩状态服务端权威 + 保留条数降级", () => {
     expect(response?.status).toBe(200);
     const body = (await response?.json()) as { status: string };
     expect(body.status).toBe("compressed");
-    // 降级语义:floor(6/2)=3 条保留原文,其余压成 1 条摘要 → 4 个消息节点。
-    expect(conversation.messages.length).toBe(4);
-    const summaryMessage = conversation.messages[0].messages[0];
-    expect(JSON.stringify(summaryMessage.parts)).toContain("早期历史的压缩摘要");
-    // 压缩发生点注解落在"当时的最新一条消息"(前端在其下方画"上下文已压缩"分割线);
-    // 摘要与其余保留消息不带。
-    const tailMessage = conversation.messages.at(-1)!.messages[0];
-    expect(tailMessage.annotations).toContainEqual({ type: "compaction_boundary" });
-    expect(summaryMessage.annotations ?? []).not.toContainEqual({ type: "compaction_boundary" });
+    // 非破坏性检查点语义(Stage 2 对齐 Android isContextCheckpoint):
+    // 原 6 条消息完整保留,floor(6/2)=3 条旧消息之后插入 1 条 isContextCheckpoint 摘要节点 + 3 条保留近期消息 → 共 7 个节点。
+    expect(conversation.messages.length).toBe(7);
+    const checkpointMessage = conversation.messages[3]!.messages[0]!;
+    expect(checkpointMessage.isContextCheckpoint).toBe(true);
+    expect(JSON.stringify(checkpointMessage.parts)).toContain("早期历史的压缩摘要");
+    // 检查点上方原前 3 条历史消息(含 seed 的首条与第0轮超长消息)仍完整保存在会话树中供用户翻阅,零历史损毁。
+    expect(JSON.stringify(conversation.messages[0]!.messages[0]!.parts)).toContain("请干活");
+    expect(JSON.stringify(conversation.messages[1]!.messages[0]!.parts)).toContain("第0轮超长消息");
     // 结束后服务端压缩态归零(finally 清理)。
     expect(compressing.has(conversation.id)).toBe(false);
   }, 30_000);

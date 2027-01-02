@@ -307,6 +307,7 @@ function getQuickJumpPreview(
       return reasoningPreview ?? t("conversations.preview.thinking");
     }
     case "tool":
+    case "server_tool":
       return fallbackPart.toolName.trim().length > 0
         ? t("conversations.preview.tool_with_name", {
             name: truncatePreviewText(fallbackPart.toolName.trim(), 32),
@@ -885,7 +886,7 @@ const ConversationTimeline = React.memo(
     contentClassName?: string;
     onEdit: (message: MessageDto) => void | Promise<void>;
     onDelete: (messageId: string) => Promise<void>;
-    onFork: (messageId: string) => Promise<void>;
+    onFork: (messageId: string, options?: { fromLastCheckpoint?: boolean }) => Promise<void>;
     onRegenerate: (messageId: string) => Promise<void>;
     onSelectBranch: (nodeId: string, selectIndex: number) => Promise<void>;
     onTranslate: (messageId: string) => Promise<void>;
@@ -1666,15 +1667,18 @@ const ConversationTimeline = React.memo(
       const nextItems = selectedNodeMessages.map(({ message }) => {
         const hit = map.get(message);
         if (hit) return hit;
-        const preview = getQuickJumpPreview(message, t);
+        const effectiveRole = message.isContextCheckpoint ? "CHECKPOINT" : message.role;
+        const preview = message.isContextCheckpoint
+          ? t("conversations.compaction_divider")
+          : getQuickJumpPreview(message, t);
         const prevById = byId.get(message.id);
-        if (prevById && prevById.role === message.role && prevById.preview === preview) {
+        if (prevById && prevById.role === effectiveRole && prevById.preview === preview) {
           map.set(message, prevById);
           return prevById;
         }
         const item: ConversationQuickJumpItem = {
           id: message.id,
-          role: message.role,
+          role: effectiveRole,
           preview,
         };
         map.set(message, item);
@@ -1700,23 +1704,46 @@ const ConversationTimeline = React.memo(
     const fadeBottomVisible = !isAtBottom && !isSmoothFollowing;
     const loadedMessageCount = selectedNodeMessages.length;
 
+    // 预计算每个已加载位置之前(含自身)最近检查点的全局下标:用于 O(1) 判定「从最近检查点创建分叉」是否可用。
+    const lastCheckpointGlobalIdxAt = React.useMemo(() => {
+      const result: number[] = new Array(selectedNodeMessages.length);
+      let latest = -1;
+      for (let i = 0; i < selectedNodeMessages.length; i += 1) {
+        if (selectedNodeMessages[i]?.message.isContextCheckpoint) {
+          latest = nodesOffset + i;
+        }
+        result[i] = latest;
+      }
+      return result;
+    }, [nodesOffset, selectedNodeMessages]);
+
     const renderTimelineItem = React.useCallback(
       (index: number, { node, message }: SelectedNodeMessage) => {
-        const model = message.modelId
-          ? (modelById.get(message.modelId) ?? fallbackModel)
-          : fallbackModel;
+        const liveModel = message.modelId ? modelById.get(message.modelId) : undefined;
+        const snapshotModel: ProviderModel | null =
+          !liveModel && message.modelId && message.modelSnapshot
+            ? {
+                id: message.modelId,
+                modelId: message.modelSnapshot.modelId,
+                displayName: message.modelSnapshot.displayName,
+                type: "CHAT",
+              }
+            : null;
+        const model = liveModel ?? snapshotModel ?? fallbackModel;
         // I-2:index 携带 firstItemIndex 全局偏移,换算回已加载数组的本地下标
         const localIndex = index - nodesOffset;
         const isLastLoaded = localIndex === loadedMessageCount - 1;
-        // 压缩发生点分割线:压缩完成时服务端在"当时的最新消息"上落
-        // compaction_boundary 注解,线画在该消息下方(两模式统一)。
+        const hasEarlierMessages = index > 0;
+        const canForkFromCheckpoint = (lastCheckpointGlobalIdxAt[localIndex] ?? -1) > 0;
+        // 压缩发生点分割线:工作区压缩完成时服务端在"当时的最新消息"上落
+        // compaction_boundary 注解,线画在该消息下方(普通对话使用内联 ContextCheckpointCard)。
         const dividerBelow = isCompactionBoundaryMessage(message);
         return (
           <MessageRow
             id={getConversationMessageAnchorId(message.id)}
             messageId={message.id}
             nodeId={node.id}
-            role={message.role}
+            role={message.isContextCheckpoint ? "CHECKPOINT" : message.role}
             knownIds={knownMessageIds}
             freezeMeasurement={isGenerating && isLastLoaded}
             onRegisterMeasure={handleRegisterRowMeasure}
@@ -1729,6 +1756,8 @@ const ConversationTimeline = React.memo(
               loading={isGenerating && isLastLoaded}
               awaitingApproval={awaitingApproval}
               isLastMessage={isLastLoaded}
+              hasEarlierMessages={hasEarlierMessages}
+              canForkFromCheckpoint={canForkFromCheckpoint}
               assistant={assistant}
               model={model}
               onEdit={onEdit}
@@ -1758,6 +1787,7 @@ const ConversationTimeline = React.memo(
         handleToggleSelect,
         isGenerating,
         knownMessageIds,
+        lastCheckpointGlobalIdxAt,
         loadedMessageCount,
         modelById,
         nodesOffset,
@@ -2298,12 +2328,13 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   );
 
   const handleForkMessage = React.useCallback(
-    async (messageId: string) => {
+    async (messageId: string, options?: { fromLastCheckpoint?: boolean }) => {
       if (!activeId) return;
       const response = await api.post<{ conversationId: string }>(
         `conversations/${activeId}/fork`,
         {
           messageId,
+          ...(options?.fromLastCheckpoint ? { fromLastCheckpoint: true } : {}),
         },
       );
       // fork 结果在本窗格打开:先聚焦,路由同步效应会把新会话挂进聚焦窗格。
@@ -2403,11 +2434,12 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     const detailNow = useConversationStore.getState().entries[activeId]?.detail;
     const editedNodeIndex =
       detailNow?.messages.findIndex((node) => node.messages.some((m) => m.id === editingSession.messageId)) ?? -1;
-    const editedRole = editedNodeIndex >= 0
-      ? detailNow?.messages[editedNodeIndex]?.messages.find((m) => m.id === editingSession.messageId)?.role
+    const editedMsg = editedNodeIndex >= 0
+      ? detailNow?.messages[editedNodeIndex]?.messages.find((m) => m.id === editingSession.messageId)
       : undefined;
     if (
-      editedRole === "USER" &&
+      editedMsg?.role === "USER" &&
+      !editedMsg.isContextCheckpoint &&
       detailNow &&
       editedNodeIndex < detailNow.messages.length - 1 &&
       !(await confirmDialog({ title: t("message:chat_message.edit_truncate_confirm"), danger: true }))

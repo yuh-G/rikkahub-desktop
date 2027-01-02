@@ -53,18 +53,45 @@ function toolPartOf(message: Message) {
 }
 
 describe("generation-apply:每工具计时戳(issue #59)", () => {
-  test("建卡落 toolStartedAt;终局 tool_result 落 toolFinishedAt", () => {
+  test("建卡同时落顶层 startedAt 与 metadata.toolStartedAt;终局 tool_result 落顶层 finishedAt 与 toolFinishedAt", () => {
     const target = makeTarget();
     const apply = createGenerationEventApplier(target);
     apply({ kind: "tool_call_created", toolCallId: "c1", toolName: "use_skill", input: "{}", approvalState: { type: "auto" } });
-    const startedAt = toolPartOf(target.message).metadata?.toolStartedAt;
+    const createdPart = toolPartOf(target.message);
+    const startedAt = createdPart.metadata?.toolStartedAt;
     expect(typeof startedAt).toBe("string");
+    expect(createdPart.startedAt).toBe(startedAt as string);
+    expect(createdPart.finishedAt).toBeUndefined();
 
     apply({ kind: "tool_result", toolCallId: "c1", output: [{ type: "text", text: "ok" }] });
-    const meta = toolPartOf(target.message).metadata as Record<string, unknown>;
+    const finishedPart = toolPartOf(target.message);
+    const meta = finishedPart.metadata as Record<string, unknown>;
     expect(typeof meta.toolFinishedAt).toBe("string");
+    expect(finishedPart.finishedAt).toBe(meta.toolFinishedAt as string);
     // 起点不因终局帧漂移
     expect(meta.toolStartedAt).toBe(startedAt);
+    expect(finishedPart.startedAt).toBe(startedAt as string);
+  });
+
+  test("多轮 usage 事件累计 stepCount、更新单步 lastUsage 与顶层 generationTimeMs", () => {
+    const target = makeTarget();
+    const apply = createGenerationEventApplier(target);
+    apply({
+      kind: "usage",
+      usage: { promptTokens: 12000, completionTokens: 300, cachedTokens: 8000, totalTokens: 12300, generationMs: 1400 },
+    });
+    expect(target.message.stepCount).toBe(1);
+    expect(target.message.generationTimeMs).toBe(1400);
+    expect((target.message.lastUsage as { promptTokens?: number })?.promptTokens).toBe(12000);
+
+    apply({
+      kind: "usage",
+      usage: { promptTokens: 14500, completionTokens: 520, cachedTokens: 11000, totalTokens: 15020, generationMs: 2850 },
+    });
+    expect(target.message.stepCount).toBe(2);
+    expect(target.message.generationTimeMs).toBe(2850);
+    expect((target.message.lastUsage as { promptTokens?: number; completionTokens?: number })?.promptTokens).toBe(14500);
+    expect((target.message.lastUsage as { completionTokens?: number })?.completionTokens).toBe(520);
   });
 
   test("partial(final:false)只刷 output,不落 toolFinishedAt", () => {

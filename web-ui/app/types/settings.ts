@@ -310,6 +310,10 @@ export interface ProviderModel {
   reasoningOverride?: ModelReasoningOverride;
   /** PC-only: 用户显式手动关闭的能力集合(如 ["REASONING"])。 */
   disabledAbilities?: ModelAbility[];
+  /** PC-only: 用户显式手动关闭的输入模态墓碑(如 ["IMAGE"])。 */
+  disabledInputModalities?: ModelModality[];
+  /** PC-only: 用户显式手动关闭的输出模态墓碑(如 ["IMAGE"])。 */
+  disabledOutputModalities?: ModelModality[];
   [key: string]: unknown;
 }
 

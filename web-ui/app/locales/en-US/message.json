@@ -6,7 +6,10 @@
     "deep_thinking": "Deep Thinking",
     "thinking_seconds": "Thought for {{seconds}} seconds",
     "elapsed_running_seconds": "Running for {{seconds}}s",
-    "elapsed_done_seconds": "Took {{seconds}}s"
+    "elapsed_done_seconds": "Took {{seconds}}s",
+    "server_tool_in_progress": "Running on server…",
+    "server_tool_completed": "Completed",
+    "server_tool_failed": "Failed"
   },
   "chat_message": {
     "copy_image": "Image",
@@ -31,6 +34,7 @@
     "next_branch": "Next branch",
     "more_actions": "More actions",
     "create_fork": "Create fork",
+    "create_fork_from_checkpoint": "Fork from checkpoint",
     "delete": "Delete",
     "export_markdown": "Export as Markdown",
     "share": "Share",
@@ -115,6 +119,8 @@
     "search_results_count": "{{count}} results found",
     "denied": "Denied",
     "denied_with_reason": "Denied: {{reason}}",
+    "auto_approved": "Auto-approved by review policy",
+    "auto_approved_with_reason": "Auto-approved: {{reason}}",
     "mcp_failed_auth_expired": "{{server}} authorization expired — re-authorize it in Settings",
     "mcp_failed_config_error": "{{server}} address is misconfigured",
     "mcp_failed_server_unavailable": "{{server}} is persistently unreachable",
@@ -254,5 +260,12 @@
     "resume": "Resume",
     "speed": "Playback speed",
     "stop": "Stop reading"
+  },
+  "checkpoint": {
+    "title": "Context compacted",
+    "earlier_hint": "Messages and attachments above this line remain available to browse, while the summary below replaces them in the model's context. Delete this checkpoint to restore full history.",
+    "delete_confirm_restore": "Deleting this checkpoint restores all earlier messages back into the model context. Continue?",
+    "save": "Save summary",
+    "cancel": "Cancel"
   }
 }

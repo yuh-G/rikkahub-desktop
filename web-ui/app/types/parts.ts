@@ -10,6 +10,8 @@ export type {
   DocumentPart,
   ReasoningPart,
   ToolPart,
+  ServerToolPart,
+  ServerToolStatus,
   ToolCardAttribution,
   NoticePart,
   LoadingPart,

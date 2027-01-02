@@ -46,7 +46,6 @@ import {
 } from "../app-config/prompts";
 import { compressing } from "./generation-state";
 import { getConversation, persistConversation, selectedConversationMessages } from "./index";
-import { releaseFilesOfRemovedMessages } from "../files/live-refs";
 import { reportError } from "../observability/app-errors";
 import { findAssistant, summaryAsText } from "./helpers";
 import { agentSummaryAsText, buildAgentCompactionContext, extractAgentActivity } from "../workspace/compaction";
@@ -600,33 +599,45 @@ export function markCompactionBoundary(conversation: Conversation): void {
 }
 
 export async function compressConversation(conversation: Conversation, additionalPrompt = "", targetTokens = 2000, keepRecentMessages = 32, signal?: AbortSignal) {
-  const allMessages = selectedConversationMessages(conversation);
-  if (allMessages.length === 0) throw new Error("当前会话没有可压缩的消息");
-  // 审计防线快照:压缩是"按开头快照整体覆盖 messages"的破坏性替换,期间任何写入
-  // (发消息/重新生成/删除节点等)都会在覆盖时被静默吞掉。API 三写入口已 409 互斥,
-  // 这里再记引用+长度,落库前比对——防住未来新增的绕过入口的写路径(fail-safe:
-  // 宁可压缩作废重来,不可丢用户数据)。
+  // 对齐 Android Conversation.insertContextCheckpoint 非破坏性检查点机制(修复 P0-5 & D-6):
+  // - 从上一个 isContextCheckpoint(含)起算增量压缩窗口,之前更早的历史已由上一枚检查点概括;
+  // - 压缩完成后在保留窗口起点之前插入一枚 `isContextCheckpoint: true` 的摘要节点,
+  //   完整保留上方全部历史 MessageNode 与历史图片附件(绝不删除历史节点、绝不调 releaseFilesOfRemovedMessages 毁图);
+  // - 模型请求组装时由 enrichMessages 自动从最新一枚 isContextCheckpoint 开始截取上下文。
+  let prevCheckpointNodeIdx = -1;
+  for (let i = conversation.messages.length - 1; i >= 0; i -= 1) {
+    const node = conversation.messages[i];
+    const selected = node?.messages[node.selectIndex] ?? node?.messages[0];
+    if (selected?.isContextCheckpoint) {
+      prevCheckpointNodeIdx = i;
+      break;
+    }
+  }
+
+  const activeNodes = prevCheckpointNodeIdx >= 0
+    ? conversation.messages.slice(prevCheckpointNodeIdx)
+    : conversation.messages;
+  const activeMessages = activeNodes
+    .map((node) => node.messages[node.selectIndex] ?? node.messages[0])
+    .filter(Boolean) as Message[];
+  if (activeMessages.length === 0) throw new Error("当前会话没有可压缩的消息");
+
+  // 审计防线快照:摘要生成可达数十秒,期间若有并发写入(发消息/重生成/删除节点)则放弃落库,防错位插入。
   const messagesRefBefore = conversation.messages;
   const messagesLengthBefore = conversation.messages.length;
 
-  // 内测反馈(310K 会话 /compact 报"消息数量不足"):按条数保留的语义对"少而长"的会话
-  // 不成立——20 条超长消息的会话 token 巨大,却因条数 ≤ 默认保留 32 条被整体划进保留区,
-  // 直接拒绝。压缩的目的是省上下文,"保留最近 N 条"是手段不是目的:条数不足时自动降级
-  // 为保留一半(至少压掉一半旧消息),恒可压。单条消息 floor(1/2)=0 → 全压成摘要,同样成立。
+  // 内测反馈(310K 会话 /compact 报"消息数量不足"):条数不足默认保留数时自动降级为保留一半,恒可压。
   let effectiveKeepRecent = keepRecentMessages;
-  if (effectiveKeepRecent > 0 && allMessages.length <= effectiveKeepRecent) {
-    effectiveKeepRecent = Math.floor(allMessages.length / 2);
+  if (effectiveKeepRecent > 0 && activeMessages.length <= effectiveKeepRecent) {
+    effectiveKeepRecent = Math.floor(activeMessages.length / 2);
   }
 
-  let messagesToCompress: Message[];
-  let messagesToKeep: Message[];
-  if (effectiveKeepRecent > 0) {
-    messagesToCompress = allMessages.slice(0, -effectiveKeepRecent);
-    messagesToKeep = allMessages.slice(-effectiveKeepRecent);
-  } else {
-    messagesToCompress = allMessages;
-    messagesToKeep = [];
-  }
+  const messagesToCompress = effectiveKeepRecent > 0
+    ? activeMessages.slice(0, -effectiveKeepRecent)
+    : activeMessages;
+  const insertAtNodeIndex = effectiveKeepRecent > 0
+    ? conversation.messages.length - effectiveKeepRecent
+    : conversation.messages.length;
 
   const splitMessages = (messages: Message[]): Message[][] => {
     if (messages.length <= 256) return [messages];
@@ -641,15 +652,8 @@ export async function compressConversation(conversation: Conversation, additiona
   const summarize = isAgent ? (msg: Message) => agentSummaryAsText(msg, summaryAsText(msg)) : summaryAsText;
   const chunks = splitMessages(messagesToCompress);
   const summaries: string[] = [];
-  // 失败/取消的 UI 收尾无需在此处理:进度在 engine-status 帧里(compress 端点 finally
-  // 统一广播 busy:false),不再有落在会话对象上的瞬态标签需要清理。
   for (const chunk of chunks) {
-    // R7-4:每个分块前查取消——用户中途取消不再烧后续分块的 LLM 轮次。
     if (signal?.aborted) throw new DOMException("Compression cancelled", "AbortError");
-    // 分块进度走 engine-status 帧(状态条统一渲染"正在压缩上下文 (n/m) · 已处理 xx秒")。
-    // 原实现借 chatSuggestions 建议条展示进度文本——挪用了建议区的语义位,且文案
-    // 无法 i18n;进度本就是引擎状态的一部分,并入 engine-status 后该 hack 退役。
-    // startedAt 从 compressing 注册表回读(compress 端点开始时写入),进度帧不重置计时。
     broadcastEngineStatus(conversation.id, {
       busy: true,
       phase: "compacting",
@@ -667,9 +671,6 @@ export async function compressConversation(conversation: Conversation, additiona
       additional_context: contextSections.join("\n\n"),
       locale: localeDisplayName(),
     });
-    // 压缩模型未配置(空/AUTO 哨兵)或已被删除 → 回退会话模型。不能直接把哨兵交给
-    // findModel:它查不到就兜底"第一个供应商 + 猜 auto→gpt-4o-mini",对不提供该模型的
-    // 服务商必 400(与标题/建议同一根因)。
     summaries.push(cleanAuxiliaryText(await fetchAuxiliaryText(
       modelExists(state.settings.compressModelId) ? state.settings.compressModelId : conversationModelIdFor(conversation),
       prompt,
@@ -681,28 +682,32 @@ export async function compressConversation(conversation: Conversation, additiona
       },
     )));
   }
-  // R7-4:落库前最后一道闸——取消后 LLM 结果作废,绝不改写会话(压缩是破坏性替换,
-  // 取消语义必须硬保证)。
   if (signal?.aborted) throw new DOMException("Compression cancelled", "AbortError");
-  // 批6复审 G1:会话在压缩期间被删除/被导入替换时结果同样作废——下方 persistConversation
-  // 是无条件 upsert,会把已删会话复活成"只剩摘要"的僵尸。
   if (getConversation(conversation.id) !== conversation) throw new Error("会话已被删除,压缩结果作废");
-  // 审计防线:期间有写入(push 改长度 / delete-filter 换引用)则整体作废,绝不覆盖。
   if (conversation.messages !== messagesRefBefore || conversation.messages.length !== messagesLengthBefore) {
     throw new Error("会话在压缩期间发生变更,压缩结果作废,请重试");
   }
 
-  const nodesBeforeCompaction = conversation.messages;
+  const combinedSummary = summaries.map((item) => item.trim()).filter(Boolean).join("\n\n");
+  if (!combinedSummary) {
+    throw new Error("压缩模型未返回有效摘要");
+  }
+  const checkpointMessage = message("USER", [{ type: "text", text: combinedSummary }]);
+  checkpointMessage.isContextCheckpoint = true;
+  const checkpointNode = {
+    id: id(),
+    messages: [checkpointMessage],
+    selectIndex: 0,
+  };
+
   conversation.messages = [
-    ...summaries.filter(Boolean).map((summary) => ({ id: id(), messages: [message("USER", [{ type: "text", text: summary }])], selectIndex: 0 })),
-    ...messagesToKeep.map((msg) => ({ id: id(), messages: [JSON.parse(JSON.stringify(msg))], selectIndex: 0 })),
+    ...conversation.messages.slice(0, insertAtNodeIndex),
+    checkpointNode,
+    ...conversation.messages.slice(insertAtNodeIndex),
   ];
-  markCompactionBoundary(conversation);
   conversation.chatSuggestions = [];
   conversation.updateAt = Date.now();
   persistConversation(conversation);
-  // 压缩是破坏性替换:被摘要掉的消息所引用的附件 / 生成图不再有人持有,交由单源裁决回收。
-  releaseFilesOfRemovedMessages(nodesBeforeCompaction, conversation.messages);
   broadcastConversation(conversation);
   return summaries;
 }

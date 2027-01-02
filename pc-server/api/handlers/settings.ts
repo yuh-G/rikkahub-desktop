@@ -34,7 +34,7 @@ import { state } from "../../persistence/json-store";
 import { defaultAssistant, SECOND_DEFAULT_ASSISTANT_ID } from "../../assistants/index";
 import { pickNonRepeatingAssistantId, resolveAssistantBauhausPresets } from "../../assets/icon-rules";
 import { selectionOf, withMcpServerSelected, withMcpToolOverride, type McpSelection } from "../../assistants/extension-selection";
-import { effectiveProviderForModel, firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, normalizeDisabledAbilities, presetIdOfProvider, providerTestModel } from "../../model-providers/index";
+import { effectiveProviderForModel, firstProviderModel, CORE_PROVIDER_IDS, companionParentIdOfProvider, isCoreProviderId, normalizeDisabledAbilities, normalizeDisabledModalities, presetIdOfProvider, providerTestModel } from "../../model-providers/index";
 import { oauthFlowFor } from "../../model-providers/auth/flows";
 import { loadModelsDev, modelsDevCache, resetModelsDevRetryCooldown } from "../../inference-engine/providers";
 import { normalizeUserContextLength } from "../../model-providers/model-limits";
@@ -565,6 +565,8 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
         ...body,
         id: serverId,
         commonOptions: {
+          ...(prevCommon ?? {}),
+          ...common,
           enable: willEnable,
           name: String(common.name ?? body.name ?? "MCP Server"),
           // 落盘统一成安卓 Pair 形状({first,second}),历史元组/键值写法在此收敛。
@@ -1061,6 +1063,24 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
                 next = { ...next, disabledAbilities: validDisabled };
               } else {
                 const { disabledAbilities: _drop, ...rest } = next;
+                next = rest;
+              }
+            }
+            if ("disabledInputModalities" in next) {
+              const validIn = normalizeDisabledModalities(next.disabledInputModalities);
+              if (validIn != null) {
+                next = { ...next, disabledInputModalities: validIn };
+              } else {
+                const { disabledInputModalities: _drop, ...rest } = next;
+                next = rest;
+              }
+            }
+            if ("disabledOutputModalities" in next) {
+              const validOut = normalizeDisabledModalities(next.disabledOutputModalities);
+              if (validOut != null) {
+                next = { ...next, disabledOutputModalities: validOut };
+              } else {
+                const { disabledOutputModalities: _drop, ...rest } = next;
                 next = rest;
               }
             }

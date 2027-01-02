@@ -1,5 +1,6 @@
 import type { MessageRole, TokenUsage } from "./core";
 import type { UIMessageAnnotation } from "./annotations";
+import type { ModelSnapshot } from "./dto";
 import type { UIMessagePart } from "./parts";
 
 /**
@@ -14,6 +15,11 @@ export interface UIMessage {
   createdAt: string;
   finishedAt?: string | null;
   modelId?: string | null;
+  modelSnapshot?: ModelSnapshot | null;
   usage?: TokenUsage | null;
+  generationTimeMs?: number | null;
+  lastUsage?: TokenUsage | null;
+  stepCount?: number | null;
   translation?: string | null;
+  isContextCheckpoint?: boolean;
 }

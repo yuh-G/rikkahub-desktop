@@ -814,6 +814,9 @@ export const ToolPart = React.memo(function ToolPart({
   const isDenied = tool.approvalState.type === "denied";
   const deniedReason =
     tool.approvalState.type === "denied" ? (tool.approvalState.reason ?? "") : "";
+  const isAutoApproved = tool.approvalState.type === "auto_approved";
+  const autoApprovedReason =
+    tool.approvalState.type === "auto_approved" ? (tool.approvalState.reason ?? "") : "";
   const isExecuted = tool.output.length > 0;
   const attribution = React.useMemo(() => readToolAttribution(tool), [tool]);
   const veto = attribution?.blockedBy ?? null;
@@ -1008,6 +1011,13 @@ export const ToolPart = React.memo(function ToolPart({
         description={t("tool_part.tool_name_label", { toolName: tool.toolName })}
       >
         {attribution?.pluginId ? <PluginSourceTag pluginId={attribution.pluginId} className="mb-3 max-w-full text-xs" /> : null}
+        {isAutoApproved ? (
+          <div className="mb-3 rounded-lg bg-[var(--ds-on-surface)]/75 px-3 py-2 text-xs text-muted-foreground">
+            {autoApprovedReason
+              ? t("tool_part.auto_approved_with_reason", { reason: autoApprovedReason })
+              : t("tool_part.auto_approved")}
+          </div>
+        ) : null}
         {tool.toolName === TOOL_NAMES.SEARCH_WEB && isExecuted ? (
           <SearchWebPreview args={args} content={outputContent} />
         ) : tool.toolName === TOOL_NAMES.SCRAPE_WEB && isExecuted ? (

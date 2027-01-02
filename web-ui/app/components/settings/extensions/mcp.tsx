@@ -219,6 +219,7 @@ function McpServerEditor({
       return {
         ...prev,
         commonOptions: {
+          ...serverCommon,
           ...prevCommon,
           tools: serverCommon.tools ?? prevCommon.tools ?? [],
           lastSyncAt: serverCommon.lastSyncAt ?? prevCommon.lastSyncAt,
@@ -226,6 +227,8 @@ function McpServerEditor({
           connected: serverCommon.connected ?? prevCommon.connected,
           enable:
             serverCommon.enable !== undefined ? serverCommon.enable : prevCommon.enable,
+          ...(serverCommon.skills !== undefined ? { skills: serverCommon.skills } : {}),
+          ...(serverCommon.serverInfo !== undefined ? { serverInfo: serverCommon.serverInfo } : {}),
         },
       };
     });

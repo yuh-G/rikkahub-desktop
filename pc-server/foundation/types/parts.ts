@@ -20,6 +20,8 @@ export type ToolApprovalState =
   // "档位要求逐项确认"。安卓端多态解码按 type 判别,新增可选字段不破契约。
   | { type: "pending"; reason?: string }
   | { type: "approved" }
+  /** 自动审核放行,未经过人工点击(对齐 Android ToolApprovalState.AutoApproved)。 */
+  | { type: "auto_approved"; reason?: string }
   | { type: "denied"; reason: string }
   | { type: "answered"; answer: string };
 
@@ -84,6 +86,18 @@ export type ToolCardAttribution = {
   blockedBy?: { pluginId: string; reason: string };
 };
 
+export type ServerToolStatus = "in_progress" | "completed" | "failed";
+
+/** 由模型服务商在服务端原生执行的内置工具调用(如网页搜索、文件检索、代码解释器;对齐 Android UIMessagePart.ServerTool)。 */
+export type ServerToolPart = BaseMessagePart & {
+  type: "server_tool";
+  toolCallId: string;
+  toolName: string;
+  input?: JsonValue | null;
+  output?: JsonValue | null;
+  status: ServerToolStatus;
+};
+
 export type ToolPart = BaseMessagePart & {
   type: "tool";
   toolCallId: string;
@@ -91,6 +105,9 @@ export type ToolPart = BaseMessagePart & {
   input: string;
   output: ToolOutputEntry[];
   approvalState: ToolApprovalState;
+  /** 本地工具执行的起止时间(ISO-8601,对齐 Android UIMessagePart.Tool.startedAt / finishedAt)。 */
+  startedAt?: string | null;
+  finishedAt?: string | null;
 };
 
 /** 运行时通知(APP 端工作区的后台命令退出时产生;桌面端不产生,只承载从 APP 备份导进来的)。title 只给界面,
@@ -116,13 +133,25 @@ export type MessagePart =
   | DocumentPart
   | ReasoningPart
   | ToolPart
+  | ServerToolPart
   | NoticePart
   | LoadingPart;
 
 /** 专题3 批4:PC 消息 part 判别符注册表(联合类型的运行时镜像)。MessagePart 新增成员
  *  而不登记于此 = 编译失败(下方双向断言);登记后 android-contract-sync.test.ts 会强制
  *  声明其安卓兼容性(安卓 UIMessagePart 已知类型 or 导出过滤黑名单 PC_ONLY_MESSAGE_PART_TYPES)。 */
-export const PC_MESSAGE_PART_TYPES = ["text", "image", "video", "audio", "document", "reasoning", "tool", "notice", "loading"] as const;
+export const PC_MESSAGE_PART_TYPES = [
+  "text",
+  "image",
+  "video",
+  "audio",
+  "document",
+  "reasoning",
+  "tool",
+  "server_tool",
+  "notice",
+  "loading",
+] as const;
 type AssertTrue<T extends true> = T;
 type MutuallyEqual<A extends string, B extends string> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
 export type _PartRegistryComplete = AssertTrue<

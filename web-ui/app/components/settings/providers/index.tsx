@@ -269,11 +269,15 @@ export function ProvidersSection({
               ...(fresh.abilities ?? []).filter((a) => !disabledSet.has(a)),
             ]),
           );
+          const disabledInSet = new Set(existing.disabledInputModalities ?? []);
           const curInputs: ModelModality[] = Array.isArray(existing.inputModalities)
             ? existing.inputModalities
             : ["TEXT"];
           const mergedInputs: ModelModality[] = Array.from(
-            new Set([...curInputs, ...(fresh.inputModalities ?? [])]),
+            new Set([
+              ...curInputs,
+              ...(fresh.inputModalities ?? []).filter((m) => !disabledInSet.has(m)),
+            ]),
           );
           const nextOverwrite = existing.providerOverwrite ?? fresh.providerOverwrite;
           const abilitiesChanged = mergedAbilities.length !== curAbilities.length;

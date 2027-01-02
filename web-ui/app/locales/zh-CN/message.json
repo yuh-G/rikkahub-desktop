@@ -6,7 +6,10 @@
     "deep_thinking": "深度思考",
     "thinking_seconds": "思考了 {{seconds}} 秒",
     "elapsed_running_seconds": "已运行 {{seconds}} 秒",
-    "elapsed_done_seconds": "用时 {{seconds}} 秒"
+    "elapsed_done_seconds": "用时 {{seconds}} 秒",
+    "server_tool_in_progress": "服务端执行中…",
+    "server_tool_completed": "已完成",
+    "server_tool_failed": "执行失败"
   },
   "chat_message": {
     "copy_image": "图片",
@@ -31,6 +34,7 @@
     "next_branch": "下一分支",
     "more_actions": "更多操作",
     "create_fork": "创建分叉",
+    "create_fork_from_checkpoint": "从检查点分叉",
     "delete": "删除",
     "export_markdown": "导出为 Markdown",
     "share": "分享",
@@ -115,6 +119,8 @@
     "search_results_count": "检索到 {{count}} 条结果",
     "denied": "已拒绝",
     "denied_with_reason": "已拒绝: {{reason}}",
+    "auto_approved": "已由自动审核规则放行",
+    "auto_approved_with_reason": "已由自动审核规则放行：{{reason}}",
     "mcp_failed_auth_expired": "{{server}} 授权已过期，请在设置中重新授权",
     "mcp_failed_config_error": "{{server}} 地址配置有误",
     "mcp_failed_server_unavailable": "{{server}} 持续无响应",
@@ -254,5 +260,12 @@
     "resume": "继续",
     "speed": "播放速度",
     "stop": "停止朗读"
+  },
+  "checkpoint": {
+    "title": "上下文已压缩",
+    "earlier_hint": "分隔线上方的历史消息与附件已完整保留供随时翻阅，但不再发送给模型，改由下方摘要代替。删除此检查点即可恢复完整历史上下文。",
+    "delete_confirm_restore": "删除此压缩检查点将恢复其上方的完整对话上下文，确认删除吗？",
+    "save": "保存摘要",
+    "cancel": "取消"
   }
 }
